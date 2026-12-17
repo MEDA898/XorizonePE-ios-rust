@@ -1,0 +1,8 @@
+/target/
+/dist/
+.DS_Store
+*.ipa
+*.p12
+*.mobileprovision
+*.xcuserstate
+__pycache__/

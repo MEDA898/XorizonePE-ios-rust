@@ -1,0 +1,35 @@
+name: VOXEL iOS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: voxel-ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-apple-ios
+      - run: cargo test --locked
+      - run: cargo build --locked --release --target aarch64-apple-ios
+      - name: Link, verify and package
+        if: hashFiles('ios/App.swift') != ''
+        run: bash scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('ios/App.swift') != ''
+        with:
+          name: VOXEL-iOS
+          path: |
+            dist/VOXEL.ipa
+            dist/symbols.txt
+            dist/SHA256SUMS
+          if-no-files-found: error

@@ -1,0 +1,9 @@
+[package]
+name = "voxel_bridge"
+version = "0.17.0"
+license = "MIT"
+edition = "2021"
+[lib]
+crate-type = ["staticlib","rlib"]
+[dependencies]
+md5 = "0.8"
