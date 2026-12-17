@@ -8,13 +8,43 @@ for n in 2 3; do
 done
 cp ios/Info.plist "$app/"
 plutil -lint "$app/Info.plist"
-xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios17.0 -parse-as-library -O ios/*.swift -L target/aarch64-apple-ios/release -lvoxel_bridge -Xlinker -undefined -Xlinker error -o "$app/VOXEL"
+cp engine/LICENSE "$app/Horizon-LICENSE.txt"
+cp engine/THIRD_PARTY_NOTICES.md "$app/"
+sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/iphoneos"
+xcrun --sdk iphoneos swiftc -parse-as-library -module-name VoxelUI \
+  -target arm64-apple-ios17.0 -swift-version 5 -O -whole-module-optimization \
+  -emit-object ios/*.swift -o "$PWD/dist/VoxelUI.o"
+host="$PWD/dist/VoxelUI.o"
+(
+  cd engine
+  cargo rustc --profile fast --locked --target aarch64-apple-ios \
+    -p horizon-client --bin horizon-client -- \
+    -C strip=none -C link-arg="$host" -C link-arg="-L$swift_lib" \
+    -C link-arg="-L$sdk/usr/lib/swift" -C link-arg=-Wl,-rpath,/usr/lib/swift \
+    -C link-arg=-Wl,-u,_voxel_play -C link-arg=-Wl,-u,_voxel_transform \
+    -C link-arg=-Wl,-u,_voxel_free
+)
+cp engine/target/aarch64-apple-ios/fast/horizon-client "$app/VOXEL"
+chmod 755 "$app/VOXEL"
 test "$(lipo -archs "$app/VOXEL")" = arm64
-nm -gU "$app/VOXEL" > dist/defined.txt
-grep -E ' _voxel_(transform|free)$' dist/defined.txt | tee dist/symbols.txt
-test "$(wc -l < dist/symbols.txt)" -eq 2
+nm -U "$app/VOXEL" > dist/defined.txt
 nm -u "$app/VOXEL" > dist/imports.txt
 if grep '_voxel_' dist/imports.txt; then exit 1; fi
+otool -L "$app/VOXEL" > dist/linked.txt
+{
+  for name in play present failure close free transform; do
+    grep -m1 " _voxel_${name}$" dist/defined.txt
+  done
+  for component in horizon_client horizon_world wgpu; do
+    grep -m1 "$component" dist/defined.txt
+  done
+  grep 'Metal.framework' dist/linked.txt
+} | tee dist/symbols.txt
+grep -q 'horizon_world' dist/defined.txt
+grep -q 'wgpu' dist/defined.txt
+grep -q 'horizon_client' dist/defined.txt
+test "$(grep -c ' _voxel_' dist/symbols.txt)" -eq 6
 cd dist
 ditto -c -k --keepParent Payload VOXEL.ipa
 unzip -t VOXEL.ipa

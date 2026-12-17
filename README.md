@@ -1,29 +1,42 @@
-# VOXEL iOS · 0.17.0 alpha
+# VOXEL iOS · 0.18.0 alpha
 
-[Actions](https://github.com/MEDA898/voxel-ios-rust/actions/workflows/ios.yml) · iPhone ARM64 · iOS 17+ · MIT
+[Сборки для iPhone](https://github.com/MEDA898/voxel-ios-rust/actions/workflows/ios.yml) · ARM64 · iOS 17+
 
-Независимый русскоязычный лаунчер для отдельно установленного Horizon. Движок, файлы игры и учётные данные в IPA не включены. Проект не связан с Mojang или Microsoft.
+Независимая оболочка SwiftUI для [Horizon iOS](https://github.com/meehandaniel4/horizon-iOS/tree/69462f01ee04c2d1040eb553fdbfc70217f71ff3), экспериментального Rust-клиента с поддержкой форматов Java 26.3. Один процесс и один IPA. Без JVM и JIT на телефоне. Проект не связан с Mojang или Microsoft. В приложение не включены файлы игры. Нужна собственная копия Java Edition 26.3.
 
-## Запуск
+## Установка
 
-1. Открой успешный запуск VOXEL iOS в Safari под своим аккаунтом GitHub. Нажми Artifacts → VOXEL-iOS. Распакуй ZIP в «Файлах».
-2. Если SideStore уже настроен, включи его VPN, открой My Apps → «+», выбери VOXEL.ipa и подпиши своим Apple ID. Для первоначальной настройки см. [инструкции SideStore](https://docs.sidestore.io/). Sideloadly требует компьютер. JIT лаунчеру не нужен.
-3. Для кнопки «Играть» нужен [Horizon iOS](https://github.com/meehandaniel4/horizon-iOS/blob/69462f01ee04c2d1040eb553fdbfc70217f71ff3/packaging/ios/README.md) с зарегистрированной схемой horizon:// и подготовленными ресурсами из своей копии Java 26.3. Клиент сам показывает меню выбора мира. Ссылка не подтверждает запуск мира.
-4. Закрой Horizon перед правкой настроек. Выбери в системном диалоге его папку Documents, где лежит resources. Проверка читает minecraft и schema из horizon-resources.json. Она не доказывает целостность всех файлов. При запрете доступа со стороны iOS запись невозможна. Для отмены закрой клиент и верни соответствующему файлу .bak исходное имя.
-5. Профиль и вращающийся робот локальны. Версии 26.3 и 1.12.2 служат фильтрами поиска Modrinth. Нет автоматической установки, авторизации, чата или встроенной игры. Вместо неизвестной ссылки TG в шапке открывается GitHub.
+В Safari под своим аккаунтом GitHub открой успешный запуск со стадией Build SwiftUI and Horizon и скачай VOXEL-iOS из Artifacts. Распакуй ZIP в «Файлах». Если уже настроен SideStore, включи его VPN и выбери VOXEL.ipa через My Apps → «+». Для [первой настройки SideStore](https://docs.sidestore.io/) требуется компьютер. Сделай резервную копию сохранений перед заменой приложения.
+
+<a id="resources"></a>
+## Ресурсы
+
+1. Получи подготовленную папку resources из собственной копии игры по [инструкции Horizon для iPhone](https://github.com/meehandaniel4/horizon-iOS/blob/69462f01ee04c2d1040eb553fdbfc70217f71ff3/packaging/ios/README.md#give-it-the-games-resources). Если используешь описанную там подготовку на GitHub, выбери отдельный **приватный** репозиторий. Данный репозиторий публичный. Не загружай сюда ресурсы, аккаунты или пароли.
+2. Распакуй архив. Перемести resources в «На iPhone → VOXEL iOS» и нажми «Проверить снова». Либо нажми «Выбрать папку resources» в VOXEL и укажи распакованную папку для копирования. Не вкладывай resources в ещё одну папку с таким же именем.
+3. Проверь наличие resources/horizon-resources.json, block-tags.json, items.json, assets/minecraft и worldgen. Сборка ожидает schema 7, minecraft 26.3 и data_version 5023. Эта проверка не гарантирует целостность всех данных. Текстуры Modrinth не содержат необходимых таблиц мира.
+
+## Проверка на устройстве
+
+Выбери выживание или творчество для первого запуска и нажми «Играть». Клиенту передаётся локальный мир VOXEL. Следующий запуск откроет тот же мир. Вариант «Меню» открывает главное меню Horizon. Режим уже созданного мира задаётся его сохранением. Для выхода используй Esc → сохранение и выход. Сохранения лежат в saves. Для возврата в лаунчер после сохранения перезапусти приложение.
+
+После первого игрового кадра с игроком и загруженными чанками клиент записывает voxel-frame.txt в папку приложения. Перед запуском убирается предыдущая отметка. Проверь файл, управление, изменение блока, сохранение и повторный вход. Если экран пустой, проверь logs и сообщения о недостающих ресурсах. Лимит кадров в настройках не гарантирует фактических 120 FPS.
+
+## Реализация
+
+GitHub Actions получает исходный код Horizon по закреплённому SHA. scripts/integrate.py добавляет окно SwiftUI на этапе запуска winit, обработчик события Play и замер первого игрового кадра. Штатный Rust-клиент остаётся точкой входа. На нажатие voxel_play посылает событие в тот же цикл. Клиент читает профиль, настройки и ресурсы, передаёт --world VOXEL в свой загрузчик и запускает штатный рендерер. Системные импорты разрешаются iOS. CI проверяет символы VOXEL, Horizon, wgpu и связь с Metal. Отдельная установка Horizon не нужна.
+
+SwiftUI и настройки VOXEL распространяются по MIT. Лицензия Horizon и уведомления о сторонних компонентах включены в IPA. Игровая версия 1.12.2 доступна только как фильтр поиска Modrinth. Нет автоматического получения базовых ресурсов, онлайн-входа или регистрации. Прохождение CI не заменяет тест на iPhone.
 
 ## Сборка
 
-На macOS с Xcode и Rust запусти из корня проекта
+На macOS с Xcode и rustup из чистой копии проекта выполни команды ниже. Скрипт интеграции ожидает неизменённое дерево исходников Horizon.
 
 ```sh
+git clone --branch ios-build https://github.com/meehandaniel4/horizon-iOS.git engine
+git -C engine checkout 69462f01ee04c2d1040eb553fdbfc70217f71ff3
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 rustup target add aarch64-apple-ios
 cargo test --locked
-cargo build --release --locked --target aarch64-apple-ios
+python3 scripts/integrate.py engine
 bash scripts/package.sh
 ```
-
-Скрипт генерирует иконку 1024×1024 в Assets.xcassets, линкует SwiftUI с libvoxel_bridge.a, проверяет arm64, определения voxel_transform и voxel_free и отсутствие неразрешённых ссылок на эти функции. Стандартные импорты iOS разрешаются системой. Результаты находятся в dist. Проверка символов относится только к лаунчеру.
-
-Форматы сверены с веткой ios-build по ссылке выше, файлами packaging/ios/Info.plist, crates/horizon-client-input/src/touch/controls.rs, crates/horizon-client-render/src/settings.rs и crates/horizon-prepare/src/check.rs. Исходники Horizon не скопированы. Rust генерирует офлайн-UUID по имени и меняет только выбранные поля конфигурации. Не публикуй свои файлы игры в репозитории.

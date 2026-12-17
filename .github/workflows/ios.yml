@@ -33,6 +33,16 @@ jobs:
           workspaces: engine
           shared-key: horizon-ios-69462f-v1
           cache-on-failure: true
-      - name: Check pinned Horizon iOS engine build
-        working-directory: engine
-        run: cargo build --locked --profile fast --target aarch64-apple-ios -p horizon-client --lib
+      - name: Integrate VOXEL into the native Horizon event loop
+        run: python3 scripts/integrate.py engine
+      - name: Build SwiftUI and Horizon, check linkage and package
+        run: bash scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VOXEL-iOS
+          path: |
+            dist/VOXEL.ipa
+            dist/symbols.txt
+            dist/linked.txt
+            dist/SHA256SUMS
+          if-no-files-found: error

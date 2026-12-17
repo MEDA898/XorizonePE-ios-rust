@@ -14,9 +14,6 @@ func rust(_ s:String,_ op:Int32 = 0,_ a:Int = 0,_ b:Int = 0,_ c:Int = 0) -> Stri
 }
 let green = Color(red:0.28,green:0.9,blue:0.63)
 let panel = Color(red:0.115,green:0.14,blue:0.18)
-@main struct Voxel:App {
-    var body: some Scene {WindowGroup {Launcher().preferredColorScheme(.dark)}}
-}
 struct Card<Content:View>:View {
     @ViewBuilder var content:Content
     var body:some View {
@@ -41,7 +38,7 @@ struct Snow:View {
     }
 }
 struct Launcher:View {
-    @Environment(\.scenePhase) var phase
+    @ObservedObject var feedback = Feedback.shared
     @Environment(\.accessibilityReduceMotion) var reduce
     @AppStorage("snow") var winter = true
     @AppStorage("nick") var nick = "Player67023"
@@ -56,34 +53,60 @@ struct Launcher:View {
     @State var available = false
     @State var message = ""
     @State var picking = false
-    @State var operation = 0
-    @State var report = "Папка ресурсов ещё не проверена"
-    let url = URL(string:"horizon://")!
+    @State var report = ""
+    @State var importing = false
+    @AppStorage("mode") var mode = 0
+    @AppStorage("hold") var hold = true
+    @AppStorage("delay") var delay = 420.0
     let titles = ["Главная","Управление","Дополнения","Профиль","Настройки"]
     let icons = ["play.circle.fill","gamecontroller.fill","puzzlepiece.fill","person.crop.circle.fill","gearshape.fill"]
-    func pick(_ n:Int){operation=n; picking=true}
+    func refresh() {
+        do {
+            try Resources.verify(Resources.root)
+            report = "Horizon 26.3 • основные файлы найдены"
+            available = true
+        } catch { available=false; report=error.localizedDescription }
+    }
     func inspect(_ result:Result<[URL],Error>) {
         do {
             guard let folder = try result.get().first else{return}
-            let access = folder.startAccessingSecurityScopedResource()
-            defer {if access {folder.stopAccessingSecurityScopedResource()}}
-            let root = folder.appendingPathComponent("resources")
-            let manifest = root.appendingPathComponent("horizon-resources.json")
-            struct Manifest: Decodable {let schema:Int;let minecraft:String}
-            let info = try JSONDecoder().decode(Manifest.self,from:Data(contentsOf:manifest))
-            guard info.minecraft=="26.3", info.schema==7 else {message="Несовместимый манифест • "+info.minecraft;return}
-            report="Манифест 26.3 найден • схема 7"
-            if operation==0 {message=report;return}
-            let file = folder.appendingPathComponent(operation==1 ? "options.txt":"touch-controls.txt")
-            let fm = FileManager.default
-            let exists = fm.fileExists(atPath:file.path)
-            let old = exists ? try String(contentsOf:file,encoding:.utf8) : ""
-            let new = operation==1 ? rust(old,1,fast ? 120:60,distance,tap ? 1:0) : rust(old,2,Int(button),Int(opacity),Int(stick))
-            guard let new else {message="Проверь формат настроек";return}
-            if exists {try fm.copyItem(at:file,to:folder.appendingPathComponent(file.lastPathComponent+"."+UUID().uuidString+".bak"))}
-            try new.write(to:file,atomically:true,encoding:.utf8)
-            message="Сохранено • "+file.lastPathComponent
-        } catch {message="Выбери папку Horizon, содержащую resources. "+error.localizedDescription}
+            importing=true
+            Task {
+                defer { importing=false; refresh() }
+                do {try await Task.detached(priority:.userInitiated){try Resources.install(folder)}.value}
+                catch {message=error.localizedDescription}
+            }
+        } catch {message=error.localizedDescription}
+    }
+    func save(_ op:Int) throws {
+        let file=Resources.docs.appendingPathComponent(op==1 ? "options.txt":"touch-controls.txt")
+        let fm=FileManager.default
+        let exists=fm.fileExists(atPath:file.path)
+        let old=exists ? try String(contentsOf:file,encoding:.utf8) : ""
+        let new=op==1 ? rust(old,1,fast ? 120:60,distance,tap ? 1:0) : rust(old,2,Int(button),Int(opacity),Int(stick))
+        guard let new else {throw Resources.Problem(detail:"Проверь параметры управления и графики")}
+        guard new != old else{return}
+        if exists {
+            let backup=file.appendingPathExtension("bak")
+            if !fm.fileExists(atPath:backup.path) {try fm.copyItem(at:file,to:backup)}
+        }
+        try new.write(to:file,atomically:true,encoding:.utf8)
+    }
+    func launch(){
+        refresh()
+        guard available else {message=report;return}
+        guard rust(nick) != nil else {message="Исправь ник на вкладке «Профиль»";return}
+        do {
+            try save(1)
+            try save(2)
+            let marker=Resources.docs.appendingPathComponent("voxel-frame.txt")
+            if FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
+            feedback.starting=true
+            if nick.withCString({playWorld($0,Int32(mode),hold ? Int32(delay):0)}) == 0 {
+                feedback.starting=false
+                message="Не удалось передать запрос Horizon. Перезапусти VOXEL."
+            }
+        } catch {message=error.localizedDescription}
     }
     var body:some View {
         VStack(spacing:12){
@@ -121,7 +144,10 @@ struct Launcher:View {
         .font(.system(.body,design:.rounded,weight:.bold)).tint(green)
         .background(Color(red:0.052,green:0.072,blue:0.103).ignoresSafeArea())
         .overlay {if winter && !reduce {Snow()}}
-        .onChange(of:phase,initial:true){_,_ in available=UIApplication.shared.canOpenURL(url)}
+        .onAppear {refresh()}
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)){_ in refresh()}
+        .onReceive(feedback.$problem){error in if !error.isEmpty {message=error}}
+        .disabled(importing || feedback.starting)
         .fileImporter(isPresented:$picking,allowedContentTypes:[.folder],allowsMultipleSelection:false,onCompletion:inspect)
         .alert("VOXEL",isPresented:Binding(get:{!message.isEmpty},set:{if !$0 {message=""}})){Button("OK"){message=""}} message:{Text(message)}
     }
@@ -129,27 +155,33 @@ struct Launcher:View {
         Card {
             HStack {
                 Circle().fill(available ? green:Color.orange).frame(width:11,height:11)
-                Text(available ? "Horizon доступен":"Horizon не найден")
+                Text(available ? "Ресурсы найдены":"Нужны ресурсы")
                 Spacer()
                 Text("AArch64").font(.caption.monospaced()).foregroundStyle(green)
             }
             Text(report).font(.footnote).foregroundStyle(.secondary)
-            Button("Проверить папку Horizon"){pick(0)}
-        }
-        Button {
-            UIApplication.shared.open(url,options:[:]){ok in
-                if !ok {message="Для запуска нужен установленный Horizon iOS с поддержкой horizon://."}
+            if importing { ProgressView("Копирование ресурсов…") }
+            else if !available {
+                Button("Выбрать папку resources"){picking=true}
+                Button("Проверить снова"){refresh()}
             }
-        } label:{
-            VStack{Label("ИГРАТЬ",systemImage:"play.fill").font(.title2.bold())
-                Text("Открыть Horizon • Java 26.3").font(.caption)}
+            Picker("Запуск",selection:$mode){
+                Text("Выживание").tag(0)
+                Text("Творчество").tag(1)
+                Text("Меню").tag(2)
+            }.pickerStyle(.segmented)
+            Text("Режим задаётся при создании мира VOXEL. Для выбора другого мира открой меню.").font(.caption).foregroundStyle(.secondary)
+        }
+        Button(action:launch) {
+            VStack{Label(feedback.starting ? "ЗАПУСК…" : "ИГРАТЬ",systemImage:"play.fill").font(.title2.bold())
+                Text(mode==2 ? "Horizon • Меню" : "Мир VOXEL • Java 26.3").font(.caption)}
             .foregroundStyle(.white).frame(maxWidth:.infinity).padding()
             .background(LinearGradient(colors:[.init(red:0.05,green:0.74,blue:0.45),.init(red:0,green:0.55,blue:0.39)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:22))
         }
         Card {
-            HStack {Text("›  ТЕКУЩИЙ РЕЛИЗ  v0.17.0");Spacer();Text("ALPHA")}.font(.footnote).foregroundStyle(.yellow)
-            Text("• Проверка манифеста ресурсов\n• Настройки Horizon с резервной копией\n• Поиск дополнений на Modrinth").font(.footnote).lineSpacing(6)
-            Link("Инструкция для iPhone",destination:URL(string:"https://github.com/meehandaniel4/horizon-iOS/blob/ios-build/packaging/ios/README.md")!)
+            HStack {Text("›  ТЕКУЩИЙ РЕЛИЗ  v0.18.0");Spacer();Text("ALPHA")}.font(.footnote).foregroundStyle(.yellow)
+            Text("• Встроенный Horizon для iPhone\n• Запуск и сохранение мира VOXEL\n• Поиск дополнений на Modrinth").font(.footnote).lineSpacing(6)
+            Link("Инструкция для iPhone",destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust#resources")!)
         }
         Card {Text("Офлайн-профиль").foregroundStyle(.secondary);Text(nick);Button("Открыть профиль"){tab=3}}
     }
@@ -163,14 +195,16 @@ struct Launcher:View {
             slider("Размер кнопок",$button,50...250)
             slider("Джойстик",$stick,50...250)
             slider("Непрозрачность",$opacity,20...100)
-            Text("Размер кнопок влияет на прыжок, приседание и инвентарь. Закрой Horizon перед записью. Предыдущий файл сохранится рядом с расширением .bak.").font(.footnote).foregroundStyle(.secondary)
-            Button("Записать в папку Horizon"){pick(2)}
+            Toggle("Ломание удержанием",isOn:$hold)
+            if hold {
+                Text("Задержка • \(Int(delay)) мс")
+                Slider(value:$delay,in:150...1200,step:10)
+            }
         }
         Card {
             Text("Режим Sneak (Shift)")
             Picker("Sneak",selection:$tap){Text("Удержание").tag(false);Text("Нажатие").tag(true)}.pickerStyle(.segmented)
-            Text("Меняет toggleCrouch в options.txt. Сенсорная кнопка Horizon может переключаться отдельно. Применяется вместе с настройками графики.").font(.footnote).foregroundStyle(.secondary)
-            Button("Перейти в настройки"){tab=4}
+            Text("Изменения применятся при запуске.").font(.footnote).foregroundStyle(.secondary)
         }
     }
     @ViewBuilder var settings:some View {
@@ -180,8 +214,7 @@ struct Launcher:View {
         Card {
             Toggle("ProMotion 120 Hz",isOn:$fast)
             Stepper("Дальность • \(distance) чанков",value:$distance,in:2...32)
-            Text("Лимит \(fast ? 120:60) FPS. Закрой Horizon и выбери его папку. Изменятся maxFps, renderDistance и toggleCrouch. Старая версия сохраняется в .bak.").font(.footnote).foregroundStyle(.secondary)
-            Button("Записать options.txt"){pick(1)}
+            Text("Лимит \(fast ? 120:60) FPS. Фактическая частота зависит от устройства и мира.").font(.footnote).foregroundStyle(.secondary)
         }
     }
     @ViewBuilder var profile:some View {
@@ -189,7 +222,7 @@ struct Launcher:View {
             Text("ОФЛАЙН-ПРОФИЛЬ")
             TextField("Player67023",text:$nick).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).foregroundStyle(green)
             Text(rust(nick) ?? "3–24 символа • A–Z, a–z, 0–9 и _").font(.caption.monospaced()).textSelection(.enabled)
-            Text("Локальный ник и UUID хранятся в лаунчере. Horizon не принимает их через ссылку.").font(.footnote).foregroundStyle(.secondary)
+            Text("Ник передаётся в Horizon при запуске. Офлайн-UUID зависит от имени.").font(.footnote).foregroundStyle(.secondary)
         }
         Card {
             Text("3D ПРЕДПРОСМОТР")
