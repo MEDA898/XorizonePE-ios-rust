@@ -6,3 +6,4 @@
 *.mobileprovision
 *.xcuserstate
 __pycache__/
+/engine/
