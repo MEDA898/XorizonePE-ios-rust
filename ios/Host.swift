@@ -42,7 +42,7 @@ public func failVoxel(_ p: UnsafePointer<CChar>){
 
 enum Resources {
     static let docs = URL.documentsDirectory
-    static let root = docs.appendingPathComponent("resources",isDirectory:true)
+    static let root = docs.appendingPathComponent("lab-resources-v2",isDirectory:true)
     struct Manifest:Decodable {let schema:Int; let minecraft:String; let data_version:Int; let voxel_fixture:String?}
     struct Problem:LocalizedError {
         let detail:String
@@ -70,7 +70,7 @@ enum Resources {
         guard info.minecraft=="26.3", info.schema==7, info.data_version==5023, info.voxel_fixture=="render-loader-v1" else {
             throw Problem(detail:"Нужен Horizon 26.3 со схемой 7. Найдена версия \(info.minecraft) со схемой \(info.schema).")
         }
-        for item in ["block-tags.json","items.json","registries.json","facts.json","cached-collision.nbt","assets/minecraft/textures/block/stone.png"] {
+        for item in ["block-tags.json","items.json","registries.json","facts.json","cached-collision.nbt","assets/minecraft/textures/block/stone.png","assets/minecraft/font/default.json","assets/minecraft/font/lab.ttf"] {
             guard fm.fileExists(atPath:folder.appendingPathComponent(item).path) else {
                 throw Problem(detail:"В resources отсутствует \(item). Проверь распаковку.")
             }

@@ -70,7 +70,7 @@ fn load(request: Launch) -> Result<App> {
     let started = Instant::now();
     let mut args = vec![
         "--resources".to_owned(),
-        "resources".to_owned(),
+        "lab-resources-v2".to_owned(),
         "--test-terrain".to_owned(),
         "--name".to_owned(),
         request.name,
@@ -101,6 +101,11 @@ fn load(request: Launch) -> Result<App> {
         "startedCleanly",
         horizon_client::options_file::V::Bool(false),
     );
+    // VOXEL already has its own first-run screen. Enter the engine title
+    // directly; its Options menu still exposes the accessibility controls.
+    if request.mode == 2 {
+        settings.file.set("onboardAccessibility", horizon_client::options_file::V::Bool(false));
+    }
     settings.save(&Game::options_path());
     narrator::start(&settings);
     Behaviours::set_cache_dir(std::env::current_dir()?.join(".horizon-cache"));

@@ -103,7 +103,7 @@ struct Launcher:View {
             let marker=Resources.docs.appendingPathComponent("voxel-frame.txt")
             if FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
             feedback.starting=true
-            if nick.withCString({playWorld($0,1,hold ? Int32(delay):0)}) == 0 {
+            if nick.withCString({playWorld($0,2,hold ? Int32(delay):0)}) == 0 {
                 feedback.starting=false
                 message="Не удалось передать запрос Horizon. Перезапусти VOXEL."
             }
@@ -163,16 +163,16 @@ struct Launcher:View {
             Text(report).font(.footnote).foregroundStyle(.secondary)
             if importing { ProgressView("Копирование ресурсов…") }
             else if !available { Button("Проверить снова"){refresh()} }
-            Text("Отдельный тестовый мир • творческий режим • без файлов Minecraft").font(.caption).foregroundStyle(.secondary)
+            Text("Создай свой мир в меню Horizon • без файлов Minecraft").font(.caption).foregroundStyle(.secondary)
         }
         Button(action:launch) {
             VStack{Label(feedback.starting ? "ЗАПУСК…" : "ИГРАТЬ",systemImage:"play.fill").font(.title2.bold())
-                Text("Horizon • тестовый мир VOXEL Lab").font(.caption)}
+                Text("Horizon • главное меню").font(.caption)}
             .foregroundStyle(.white).frame(maxWidth:.infinity).padding()
             .background(LinearGradient(colors:[.init(red:0.05,green:0.74,blue:0.45),.init(red:0,green:0.55,blue:0.39)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:22))
         }
         Card {
-            HStack {Text("›  ТЕСТОВАЯ СБОРКА  v0.19.1");Spacer();Text("ALPHA")}.font(.footnote).foregroundStyle(.yellow)
+            HStack {Text("›  ТЕСТОВАЯ СБОРКА  v0.19.2");Spacer();Text("ALPHA")}.font(.footnote).foregroundStyle(.yellow)
             Text("• Встроенный Horizon для iPhone\n• Запуск и сохранение мира VOXEL\n• Поиск дополнений на Modrinth").font(.footnote).lineSpacing(6)
             Link("О проекте VOXEL Lab",destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/voxel-original-lab/experiments/horizon-original")!)
         }

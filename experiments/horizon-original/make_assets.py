@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import struct
+import shutil
 import zlib
 
 BASE = {"bedrock": (51, 49, 67), "dirt": (133, 87, 67), "stone": (95, 106, 122),
@@ -39,6 +40,54 @@ def texture(path, rgb, alpha=255, size=16):
             rows.extend([max(0, min(255, v + shade)) for v in rgb] + [alpha])
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+def draw_gui(path, w, h, rects):
+    """Paint original interface sprites, in vanilla-compatible rectangles."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pixels = bytearray(w * h * 4)
+    for x, y, rw, rh, rgba in rects:
+        for j in range(y, min(h, y + rh)):
+            lo = (j * w + x) * 4
+            n = min(w - x, rw)
+            pixels[lo:lo + n * 4] = bytes(rgba) * n
+    raw = b"".join(b"\0" + pixels[y*w*4:(y+1)*w*4] for y in range(h))
+    def chunk(name, body):
+        return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w,h,8,6,0,0,0))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+def build_interface(gui):
+    ink = (17, 30, 44, 255)
+    teal = (79, 163, 157, 255)
+    panel = (207, 228, 223, 255)
+    recess = (100, 133, 135, 255)
+    def slot(x, y):
+        return [(x,y,17,17,ink),(x+1,y+1,15,15,recess)]
+    def sprite(name,w,h,rects):
+        draw_gui(gui / (name + ".png"), w,h,rects)
+    for name, fill in [("button", (37,75,81,255)), ("button_highlighted", (51,117,115,255)),
+                       ("button_disabled",(54,65,74,255))]:
+        sprite("sprites/widget/"+name,200,20,[(0,0,200,20,ink),(1,1,198,18,teal),(2,2,196,16,fill)])
+    for name in ("tab_items","tab_item_search","tab_inventory"):
+        rects=[(0,0,195,136,ink),(2,2,191,132,panel)]
+        if name != "tab_inventory":
+            for y in range(5):
+                for x in range(9): rects += slot(8+x*18,17+y*18)
+        for x in range(9): rects += slot(8+x*18,111)
+        sprite("container/creative_inventory/"+name,256,256,rects)
+    rects=[(0,0,176,166,ink),(2,2,172,162,panel)]
+    for y in (83,101,119,141):
+        for x in range(9): rects += slot(7+x*18,y)
+    for y in range(4): rects += slot(7,7+y*18)
+    for y in range(2):
+        for x in range(2): rects += slot(97+x*18,17+y*18)
+    rects += slot(153,27)
+    sprite("container/inventory",256,256,rects)
+    rects=[(0,0,182,22,ink),(1,1,180,20,teal)]
+    for x in range(9): rects += slot(3+x*20,3)
+    sprite("sprites/hud/hotbar",182,22,rects)
+    sprite("sprites/hud/hotbar_selection",24,23,[(0,0,24,23,teal),(2,2,20,19,(0,0,0,0))])
+    sprite("sprites/hud/crosshair",15,15,[(7,2,1,11,panel),(2,7,11,1,panel)])
 
 def nbt_payload(kind, value):
     if kind in (1, 3, 5):
@@ -148,8 +197,15 @@ def build(root):
               "leash_knot","wind_charge","shulker_bullet","wither_skull","evoker_fangs","standing_banner"]
     write_json(root / "entity-models.json", {**{f"minecraft:{name}#main": {} for name in models},
                                              "minecraft:standing_banner#flag": {}})
-    write_json(root / "creative-tabs.json",
-        [{"id":"minecraft:building_blocks", "items":["voxel:lab_stone","minecraft:stone","minecraft:dirt"]}])
+    write_json(root / "creative-tabs.json", {"schema": 2, "tabs": [
+        {"id": "minecraft:building_blocks", "type": "CATEGORY",
+         "name": "itemGroup.buildingBlocks", "icon": '{count:1,id:"minecraft:stone"}',
+         "items": [f'{{count:1,id:"{name}"}}' for name in
+                   ("voxel:lab_stone", "minecraft:stone", "minecraft:dirt", "minecraft:oak_planks")],
+         "row": "TOP", "column": 0},
+        {"id": "minecraft:inventory", "type": "INVENTORY", "icon": '{count:1,id:"minecraft:dirt"}',
+         "row": "BOTTOM", "column": 6},
+    ]})
     for dimension, minimum, height in [("the_nether", 0, 256), ("the_end", 0, 256)]:
         write_json(root / "data/minecraft/dimension_type" / f"{dimension}.json",
                   {"min_y":minimum, "height":height, "logical_height":height, "attributes":{}})
@@ -189,7 +245,64 @@ def build(root):
     write_json(root / "render-definitions.json", {name: {"rule": "never", "can_occlude": i != 0, "bars_tag": False}
                                                   for i, name in enumerate(names)})
     assets = root / "assets"
+    # Original fixture interface. The bundled DejaVu font is redistributable
+    # under its accompanying license and covers both English and Russian.
+    font_sources = Path(__file__).resolve().parent / "font"
+    font_dir = assets / NAMESPACE / "font"
+    font_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(font_sources / "DejaVuSansMono.ttf", font_dir / "lab.ttf")
+    shutil.copyfile(font_sources / "LICENSE-DejaVu.txt", font_dir / "LICENSE-DejaVu.txt")
+    write_json(font_dir / "default.json", {
+        "providers": [{"type": "ttf", "file": "minecraft:lab.ttf",
+                       "size": 9, "oversample": 2, "shift": [0, 0]}],
+    })
+    block_labels = {
+        "stone": ("Stone", "Камень"), "dirt": ("Dirt", "Земля"),
+        "lab_stone": ("Lab stone", "Камень лаборатории"),
+    }
+    interface = {
+        "menu.singleplayer": ("Singleplayer", "Одиночная игра"),
+        "menu.multiplayer": ("Multiplayer", "Сетевая игра"),
+        "menu.options": ("Options", "Настройки"),
+        "menu.quit": ("Quit", "Выход"),
+        "selectWorld.title": ("Select World", "Выбор мира"),
+        "selectWorld.create": ("Create New World", "Создать мир"),
+        "selectWorld.select": ("Play Selected World", "Играть"),
+        "selectWorld.newWorld": ("New World", "Новый мир"),
+        "selectWorld.enterName": ("World Name", "Название мира"),
+        "createWorld.tab.game.title": ("Game", "Игра"),
+        "createWorld.tab.world.title": ("World", "Мир"),
+        "createWorld.tab.more.title": ("More", "Ещё"),
+        "options.generic_value": ("%s: %s", "%s: %s"),
+        "options.difficulty": ("Difficulty", "Сложность"),
+        "options.difficulty.peaceful": ("Peaceful", "Мирная"),
+        "options.difficulty.easy": ("Easy", "Лёгкая"),
+        "options.difficulty.normal": ("Normal", "Нормальная"),
+        "options.difficulty.hard": ("Hard", "Сложная"),
+        "options.difficulty.normal.info": ("Standard difficulty.", "Обычная сложность."),
+        "selectWorld.gameMode": ("Game Mode", "Режим игры"),
+        "selectWorld.gameMode.survival": ("Survival", "Выживание"),
+        "selectWorld.gameMode.creative": ("Creative", "Творческий"),
+        "selectWorld.gameMode.hardcore": ("Hardcore", "Хардкор"),
+        "selectWorld.allowCommands": ("Allow Commands", "Разрешить команды"),
+        "options.on": ("On", "Вкл."),
+        "options.off": ("Off", "Выкл."),
+        "gui.cancel": ("Cancel", "Отмена"),
+        "gui.done": ("Done", "Готово"),
+        "container.inventory": ("Inventory", "Инвентарь"),
+        "container.creative": ("Creative inventory", "Инвентарь творчества"),
+        "container.creative.search": ("Search", "Поиск"),
+        "itemGroup.buildingBlocks": ("Building blocks", "Строительные блоки"),
+    }
+    for i, language in enumerate(("en_us", "ru_ru")):
+        write_json(assets / NAMESPACE / "lang" / f"{language}.json", {
+            **{key: value[i] for key, value in interface.items()},
+            **{f"block.minecraft.{key}": block_labels[key][i] for key in ("stone", "dirt")},
+        })
+        write_json(assets / "voxel" / "lang" / f"{language}.json",
+                   {"block.voxel.lab_stone": block_labels["lab_stone"][i]})
     texroot = assets / NAMESPACE / "textures"
+    build_interface(texroot / "gui")
     for channel, color in {"grass": (75, 156, 100), "foliage": (53, 121, 92), "dry_foliage": (138, 107, 58)}.items():
         texture(texroot / "colormap" / f"{channel}.png", color, size=256)
     for face in range(6):
@@ -208,8 +321,11 @@ def build(root):
         write_json(assets / ns / "models/block" / f"{name}.json",
                    {"textures": {"all": tex, "particle": tex}, "elements": [{"from": [0, 0, 0], "to": [16, 16, 16], "faces": uv}]})
         write_json(assets / ns / "blockstates" / f"{name}.json", {"variants": {"": {"model": tex}}})
+        write_json(assets / ns / "items" / f"{name}.json",
+                   {"model": {"type": "minecraft:model", "model": tex}})
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("output", type=Path)
     build(cli.parse_args().output)
+
