@@ -1,0 +1,61 @@
+// Test-only UIApplication host for the launcher, matching winit's legacy lifecycle.
+// This file and its C shim are outside ios/ and never linked into the IPA.
+import UIKit
+import SwiftUI
+
+@main
+final class SimHost: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey:Any]?) -> Bool {
+        presentHorizon()
+        DispatchQueue.main.asyncAfter(deadline:.now()+1.5) { checkLauncher() }
+        return true
+    }
+}
+
+@MainActor private func trace(_ line:String) {
+    let path = URL.documentsDirectory.appendingPathComponent("launcher-check.txt")
+    let previous = (try? String(contentsOf:path,encoding:.utf8)) ?? ""
+    try! (previous + line + "\n").write(to:path,atomically:true,encoding:.utf8)
+}
+
+@MainActor private func checkLauncher() {
+    guard !Feedback.shared.starting, !Feedback.shared.splash,
+          let view = UIApplication.shared.windows.first(where: { $0.isKeyWindow }),
+          view.rootViewController != nil else { trace("FAIL missing launcher"); return }
+    trace("launcher \(view.bounds.width)x\(view.bounds.height)")
+    NotificationCenter.default.post(name:Notification.Name("checkPlay"),object:nil)
+}
+
+@_cdecl("check_play")
+public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<CChar>, _ mode:Int32) {
+    let name = String(cString:player)
+    DispatchQueue.main.async {
+        guard Feedback.shared.starting, Feedback.shared.splash,
+              mode == 2, name == "Player67023", landscape == (index == 1 ? 1 : 0),
+              let window = UIApplication.shared.windows.first(where: { $0.isKeyWindow }),
+              FileManager.default.fileExists(atPath:Resources.root.appendingPathComponent("horizon-resources.json").path),
+              FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("options.txt").path),
+              FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("touch-controls.txt").path)
+        else { trace("FAIL state at Play"); return }
+        let wide = window.bounds.width > window.bounds.height
+        trace("Play \(index), landscape requested \(landscape), actual wide \(wide)")
+        if index == 1 && !wide { trace("FAIL did not rotate"); return }
+        "simulator host check".withCString { loadingLog($0) }
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.6) {
+            guard Feedback.shared.lines == ["simulator host check"] else { trace("FAIL logs"); return }
+            dismissLauncher()
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.4) {
+                if index == 1 { UserDefaults.standard.set(false,forKey:"landscapeGame") }
+                presentHorizon()
+                DispatchQueue.main.asyncAfter(deadline:.now()+1.2) {
+                    if index == 1 { checkLauncher() }
+                    else if index == 2 && !Feedback.shared.starting && !Feedback.shared.splash {
+                        trace("PASS")
+                    } else { trace("FAIL return") }
+                }
+            }
+        }
+    }
+}

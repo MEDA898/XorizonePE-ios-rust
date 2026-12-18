@@ -1,0 +1,44 @@
+#!/bin/bash
+# Exercise the real Swift host and Rust settings bridge. Only the game is simulated.
+set -euo pipefail
+scratch=$(mktemp -d)
+app="$scratch/HorizonPE.app"
+mkdir -p "$app"
+cp ios/*.swift "$scratch/"
+cp ios/Info.plist Artwork/*.png Assets.xcassets/AppIcon.appiconset/Icon.png "$app/"
+plutil -replace CFBundleSupportedPlatforms.0 -string iPhoneSimulator "$app/Info.plist"
+python3 experiments/horizon-original/make_assets.py "$app/LabResources"
+python3 - "$scratch/App.swift" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1])
+s=p.read_text()
+anchor='.onAppear {refresh()}'
+assert s.count(anchor)==1
+p.write_text(s.replace(anchor,anchor+'\n        .onReceive(NotificationCenter.default.publisher(for:Notification.Name("checkPlay"))) { _ in launch() }'))
+PY
+arch=$(uname -m)
+triple="$arch-apple-ios17.0-simulator"
+if [ "$arch" = arm64 ]; then target=aarch64-apple-ios-sim; else target=x86_64-apple-ios; fi
+rustup target add "$target"
+cargo build --locked --target "$target"
+xcrun --sdk iphonesimulator clang -target "$triple" -c tests/ios/shim.c -o "$scratch/shim.o"
+xcrun --sdk iphonesimulator swiftc -target "$triple" -swift-version 5 -parse-as-library \
+    "$scratch"/*.swift tests/ios/SimHost.swift "$scratch/shim.o" \
+    "target/$target/debug/libhorizon_pe_bridge.a" -o "$app/HorizonPE"
+codesign -s - --force "$app"
+phone=$(xcrun simctl list devices available -j | python3 -c 'import json,sys
+devices=json.load(sys.stdin)["devices"]
+print(next(d["udid"] for os in reversed(sorted(devices)) if "iOS-" in os for d in devices[os] if d["name"].startswith("iPhone")))')
+xcrun simctl boot "$phone"
+trap 'xcrun simctl shutdown "$phone" || true' EXIT
+xcrun simctl bootstatus "$phone" -b
+xcrun simctl install "$phone" "$app"
+xcrun simctl launch "$phone" dev.horizonpe.ios
+trace="$(xcrun simctl get_app_container "$phone" dev.horizonpe.ios data)/Documents/launcher-check.txt"
+for _ in {1..60}; do
+  if test -f "$trace" && grep -qE '^(PASS|FAIL)' "$trace"; then break; fi
+  sleep 1
+done
+cat "$trace"
+grep -q '^PASS' "$trace"

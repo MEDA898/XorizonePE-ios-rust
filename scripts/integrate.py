@@ -1,5 +1,6 @@
 """Apply host-only changes to the pinned ios-build tree. Fail on source drift."""
 from pathlib import Path
+from lifecycle import own_session
 import json
 import sys
 import shutil
@@ -78,7 +79,7 @@ part = once(part, 'let window_step = startup::step("window.create");', '''#[cfg(
             attributes, voxel::orientations());
         let window_step = startup::step("window.create");''')
 s = s[:a] + part + s[b:]
-game.write_text(s)
+game.write_text(own_session(crates.parent,src,s,once))
 
 lang = crates/'horizon-client/assets/horizon/lang'
 ru = json.loads((lang/'ru_ru.json').read_text())

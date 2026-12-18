@@ -37,6 +37,6 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
         assert (w > h) == (name == "SplashLandscape.png")
     assert json.loads(read("LabResources/horizon-resources.json"))["voxel_fixture"] == "render-loader-v1"
     assert not any(n.lower().endswith(".zip") or "/java-resources-" in n or "/saves/" in n for n in names)
-    assert read("Horizon-LICENSE.txt") and read("THIRD_PARTY_NOTICES.md") and read("HorizonPE-LICENSE.txt")
+    assert read("Horizon-LICENSE.txt") and read("THIRD_PARTY_NOTICES.md") and read("HorizonPE-LICENSE.txt") and read("self_cell-LICENSE.txt")
     print(json.dumps({**expected, "iconSHA256": hashlib.sha256(icon).hexdigest(),
                       "icon": "1024x1024 RGB, 120/180 px", "crc": "OK"},indent=2))

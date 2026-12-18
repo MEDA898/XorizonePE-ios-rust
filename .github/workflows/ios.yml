@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: horizon-pe-ios-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   ios:
     runs-on: macos-15
@@ -64,3 +64,13 @@ jobs:
             dist/SHA256SUMS
             dist/verification.json
           if-no-files-found: error
+
+  launcher-simulator:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Play twice with the Swift launcher and a simulated game callback
+        run: bash tests/ios/run.sh

@@ -135,7 +135,12 @@ fn load(request: Launch) -> Result<App> {
     ];
     if !has_personal { args.push("--test-terrain".to_owned()); }
     if request.mode != 2 {
-        args.extend(["--world".to_owned(), "VOXEL Lab".to_owned()]);
+        let world = if std::path::Path::new("saves/VOXEL Lab/level.dat").is_file() {
+            "VOXEL Lab"
+        } else {
+            "Horizon PE"
+        };
+        args.extend(["--world".to_owned(), world.to_owned()]);
         if request.mode == 1 {
             args.push("--creative".to_owned());
         }
@@ -175,17 +180,27 @@ fn load(request: Launch) -> Result<App> {
 impl Host {
     fn leave(&mut self, el: &ActiveEventLoop, error: Option<String>) {
         if let Some(mut app) = self.game.take() {
-            if let App::Ready(split) = &mut app {
-                split.host.release_keyboard_mouse();
-                split.host.settings.save(&Game::options_path());
+            if let App::Ready(owned) = &mut app {
+                owned.game(|split| {
+                    split.host.release_keyboard_mouse();
+                    split.host.settings.save(&Game::options_path());
+                });
             }
             app.exiting(el);
-            let (window,renderer) = match &mut app {
-                App::Loading(state) => (&mut state.window, &mut state.renderer),
-                App::Ready(split) => (&mut split.host.window, &mut split.host.renderer),
+            let release = |window: &mut Option<Arc<Window>>, renderer: &mut Option<Renderer>| {
+                if let Some(mut r) = renderer.take() { r.release_surface(); }
+                if let Some(w) = window.take() { w.set_visible(false); }
             };
-            if let Some(mut r) = renderer.take() { r.release_surface(); }
-            if let Some(w) = window.take() { w.set_visible(false); }
+            match &mut app {
+                App::Loading(state) => release(&mut state.window, &mut state.renderer),
+                App::Ready(owned) => owned.game(|split| {
+                    release(&mut split.host.window, &mut split.host.renderer);
+                    if let Some(tail) = split.host.rest_loader.take() {
+                        // Never let an old worker write caches into a replacement pack.
+                        if let Err(e) = tail.finish() { log::warn!("Horizon PE: {e}"); }
+                    }
+                }),
+            }
             // Drop this session's input, audio and GPU objects before re-presenting.
             drop(app);
         }

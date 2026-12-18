@@ -7,3 +7,6 @@ edition = "2021"
 crate-type = ["staticlib","rlib"]
 [dependencies]
 md5 = "0.8"
+
+[dev-dependencies]
+self_cell = "=1.2.1"

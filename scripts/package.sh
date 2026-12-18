@@ -2,6 +2,7 @@ set -euo pipefail
 app=dist/Payload/HorizonPE.app
 mkdir -p "$app"
 cp Artwork/*.png "$app/"
+cp licenses/self_cell.txt "$app/self_cell-LICENSE.txt"
 cp LICENSE "$app/HorizonPE-LICENSE.txt"
 cp Assets.xcassets/AppIcon.appiconset/Icon.png "$app/Icon.png"
 for n in 2 3; do
