@@ -92,6 +92,11 @@ pub extern "C" fn horizon_game_preferences(render_percent: i32, screen_scale: f6
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn horizon_benchmark_cancel() {
+    voxel::cancel_benchmark();
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn horizon_display_tick() {
     voxel::display_tick();
 }
