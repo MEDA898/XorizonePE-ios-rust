@@ -1068,11 +1068,21 @@ jobs:
               print(path, "Wasmtime", versions)
               assert versions == [os.environ["ORBITAL_WASMTIME"]]
           PY
-          examples=orbital-engine/crates/horizon-mods/examples
-          mkdir -p "$examples"
-          cat > "$examples/pe_session_check.rs" <<'RS'
-          extern crate horizon_orbital_runtime as orbital_runtime;
-          #[path = "../../../../engine/crates/horizon-client/src/pe_orbital_session.rs"]
+          # The upstream workspace still references the pre-rename package name.
+          # Resolve from the app lock with the same dependency alias as the iOS client.
+          mkdir -p pe-session-check/src
+          cp engine/Cargo.lock pe-session-check/Cargo.lock
+          cat > pe-session-check/Cargo.toml <<'TOML'
+          [workspace]
+          [package]
+          name = "pe-session-check"
+          version = "0.1.0"
+          edition = "2021"
+          [dependencies]
+          orbital_runtime = { package = "horizon-orbital-runtime", path = "../orbital-engine/crates/horizon-mods", default-features = false, features = ["runtime"] }
+          TOML
+          cat > pe-session-check/src/main.rs <<'RS'
+          #[path = "../../engine/crates/horizon-client/src/pe_orbital_session.rs"]
           mod session;
           use session::OrbitalSession;
           use orbital_runtime::Status;
@@ -1091,7 +1101,7 @@ jobs:
               Ok(())
           }
           RS
-          (cd orbital-engine && cargo run -p horizon-orbital-runtime --features runtime --example pe_session_check -- "$HORIZON_ORBITAL_PACKAGES/runtime/orbital.hmod")
+          cargo run --manifest-path pe-session-check/Cargo.toml -- "$HORIZON_ORBITAL_PACKAGES/runtime/orbital.hmod"
           python3 scripts/integrate.py engine
           python3 - <<'PY'
           from pathlib import Path
