@@ -1,0 +1,36 @@
+name: Horizon PE Simulator startup diagnostic summary
+on:
+  push:
+    branches: [horizon-pe-orbital-sim-report]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  summary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50291577332
+          name: PE-Real-World-Smoke-Not-Orbital
+          path: diagnostics
+      - name: Summarize only the disposable Simulator diagnostic files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          root=Path("diagnostics")
+          for p in sorted(root.iterdir()):
+              print(f"{p.name}: {p.stat().st_size} bytes")
+          for name in ["pe-smoke-swift.txt","pe-smoke-rust.txt","PE-Startup-Log.txt"]:
+              p=root/name
+              if not p.is_file(): continue
+              print(f"--- {name} ---")
+              for line in p.read_text(errors="replace").splitlines()[-100:]:
+                  line=re.sub(r'(?i)\b[a-f0-9]{32,64}\b','[digest-redacted]',line)
+                  line=re.sub(r'(?i)(auth|token)([^a-zA-Z0-9].*)',r'\1 [redacted]',line)
+                  print(line[:700])
+          PY
