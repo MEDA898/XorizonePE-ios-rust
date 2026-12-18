@@ -1,0 +1,22 @@
+name: Horizon PE interface walkthrough
+on:
+  push:
+    branches: [horizon-pe-0210-review]
+permissions:
+  contents: read
+jobs:
+  launcher-walkthrough:
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record the native SwiftUI launcher on iOS Simulator
+        run: bash tests/ios/tour.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Horizon-PE-0210-launcher-video
+          path: simulator-tour/
+          if-no-files-found: warn
