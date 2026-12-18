@@ -48,28 +48,9 @@ otool -L "$app/HorizonPE" > dist/linked.txt
   done
   grep 'Metal.framework' dist/linked.txt
 } | tee dist/symbols.txt
-grep -q ' _horizon_prepare dist/defined.txt
-grep -q 'wgpu' dist/defined.txt
-grep -q 'horizon_client' dist/defined.txt
-test "$(grep -c ' _voxel_' dist/symbols.txt)" -eq 7
-cd dist
-ditto -c -k --keepParent Payload Horizon-PE.ipa
-unzip -tq Horizon-PE.ipa
-python3 ../scripts/verify_ipa.py Horizon-PE.ipa | tee verification.json
-shasum -a 256 Horizon-PE.ipa | tee SHA256SUMS
-shasum -a 256 -c SHA256SUMS
- dist/defined.txt
-grep -q ' _horizon_log dist/defined.txt
-grep -q 'wgpu' dist/defined.txt
-grep -q 'horizon_client' dist/defined.txt
-test "$(grep -c ' _voxel_' dist/symbols.txt)" -eq 7
-cd dist
-ditto -c -k --keepParent Payload Horizon-PE.ipa
-unzip -tq Horizon-PE.ipa
-python3 ../scripts/verify_ipa.py Horizon-PE.ipa | tee verification.json
-shasum -a 256 Horizon-PE.ipa | tee SHA256SUMS
-shasum -a 256 -c SHA256SUMS
- dist/defined.txt
+for name in horizon_prepare horizon_log; do
+  grep -m1 " _${name}$" dist/defined.txt | tee -a dist/symbols.txt
+done
 grep -q 'horizon_world' dist/defined.txt
 grep -q 'wgpu' dist/defined.txt
 grep -q 'horizon_client' dist/defined.txt

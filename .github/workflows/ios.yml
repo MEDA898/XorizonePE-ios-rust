@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: horizon-pe-ios-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   ios:
     runs-on: macos-15
