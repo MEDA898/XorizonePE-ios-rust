@@ -1,4 +1,4 @@
-# VOXEL iOS · 0.18.0 alpha
+# Horizon PE
 
 [Сборки для iPhone](https://github.com/MEDA898/voxel-ios-rust/actions/workflows/ios.yml) · ARM64 · iOS 17+
 
