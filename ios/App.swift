@@ -36,6 +36,7 @@ struct Launcher:View {
     @AppStorage("hz") var fast = false
     @AppStorage("gameRenderScale") private var renderScale: GameRenderScale = .standard
     @AppStorage("gameMemoryProfile") private var memoryProfile: GameMemoryProfile = .automatic
+    @AppStorage("gameAtlasBudgetMiB") private var atlasBudget: GameAtlasBudget = .gameDefault
     @State var tap = true
     @AppStorage("opacity") var opacity = 80.0
     @AppStorage("button") var button = 100.0
@@ -129,7 +130,7 @@ struct Launcher:View {
             if !benchmark && FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
             feedback.start(nick,delay:hold ? Int32(delay):0,landscape:landscape,highRefresh:fast,
                            inventoryMode:Int32(inventoryMode),showHUD:showTouchHUD,gyroscope:gyroscope,
-                           renderScale:renderScale,memoryProfile:memoryProfile,benchmark:benchmark)
+                           renderScale:renderScale,memoryProfile:memoryProfile,atlasBudget:atlasBudget,benchmark:benchmark)
         } catch {message=error.localizedDescription}
     }
 
@@ -480,14 +481,26 @@ struct Launcher:View {
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
         Card {
-            PanelHeading(title:"Оперативная память",icon:"memorychip")
+            PanelHeading(title:"Память игры",icon:"memorychip")
+            Picker("Память атласа текстур",selection:$atlasBudget) {
+                ForEach(GameAtlasBudget.allCases,id:\.self) { preset in
+                    Text(preset.title).tag(preset)
+                }
+            }.pickerStyle(.segmented)
+            Text(atlasBudget.detail)
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+            Text("Меньший бюджет может снизить чёткость крупных текстур. Это не лимит всей памяти игры. Применяется при следующем запуске.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+        Card {
+            PanelHeading(title:"Кэш звуков",icon:"speaker.wave.2")
             Picker("Лимит кэша звуков",selection:$memoryProfile) {
                 ForEach(GameMemoryProfile.allCases,id:\.self) { preset in
                     Text(preset.title).tag(preset)
                 }
             }.pickerStyle(.segmented)
             let budget = memoryProfile.audioCacheMiB(physicalBytes:ProcessInfo.processInfo.physicalMemory)
-            Text("Кэш звуков: до \(budget) МБ. Это не лимит памяти всей игры. При меньшем лимите звуки чаще загружаются заново. Применяется при следующем запуске игры.")
+            Text("Декодированные звуки: до \(budget) МБ. При меньшем лимите звуки чаще загружаются заново. Применяется при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
         Card {
@@ -529,6 +542,11 @@ struct Launcher:View {
                     LabeledContent("FPS у 1% самых медленных кадров", value: String(format:"%.1f", result.frame.low_1pct_fps))
                     LabeledContent("Время кадра · P99", value: String(format:"%.1f мс", result.frame.p99_ms))
                     LabeledContent("Самый долгий кадр", value: String(format:"%.1f мс", result.frame.max_ms))
+                }
+                Section("Условия замера") {
+                    LabeledContent("Дальность отрисовки", value: "\(result.renderDistance) чанков")
+                    LabeledContent("Дальность симуляции", value: "\(result.simulationDistance) чанков")
+                    LabeledContent("Настройка масштаба рендера", value: "\(result.renderScale)%")
                 }
                 Section("Тепловое состояние iOS") {
                     LabeledContent("До старта", value: result.thermalStart)

@@ -78,6 +78,26 @@ pub(super) fn apply_render_scale(attributes: winit::window::WindowAttributes) ->
     }
 }
 
+/// Resources are built by a worker rather than the UIKit thread.
+#[cfg(target_os = "ios")]
+static ATLAS_BUDGET_OVERRIDE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(target_os = "ios")]
+pub fn set_atlas_budget_override(mib: i32) {
+    let mib = match mib { 64 | 128 | 256 => mib as u32, _ => 0 };
+    ATLAS_BUDGET_OVERRIDE.store(mib, std::sync::atomic::Ordering::Release);
+}
+
+pub(super) fn atlas_budget_mib(game_setting: u32) -> u32 {
+    #[cfg(target_os = "ios")]
+    {
+        let value = ATLAS_BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::Acquire);
+        if value != 0 { return value; }
+    }
+    game_setting
+}
+
 pub(super) fn runtime_fps(game_option: i32) -> i32 {
     if cfg!(target_os = "ios") { PHONE.with_borrow(|(_, _, fps)| *fps) }
     else { game_option }
@@ -390,6 +410,7 @@ struct BenchmarkRoute {
     began: Instant,
     origin: Vec3,
     last_frame: Option<Instant>,
+    last_update: Option<Instant>,
     frame_ms: Vec<f32>,
 }
 impl BenchmarkRoute {
@@ -398,6 +419,7 @@ impl BenchmarkRoute {
             began: now,
             origin: Vec3::new(spawn.x, spawn.y + 35.0, spawn.z),
             last_frame: None,
+            last_update: None,
             frame_ms: Vec::with_capacity(1500),
         }
     }
@@ -437,19 +459,82 @@ pub(super) fn benchmark_rendered(game: &Game<'_>) {
         return;
     }
     let now = Instant::now();
-    BENCHMARK.with_borrow_mut(|slot| {
-        let Some(session) = slot.as_mut() else { return; };
-        if session.report.is_some() { return; }
-        let Some(route) = session.route.as_mut() else { return; };
-        if now.duration_since(route.began) < BENCHMARK_WARMUP { return; }
-        if let Some(previous) = route.last_frame.replace(now) {
-            route.frame_ms.push(now.duration_since(previous).as_secs_f32() * 1000.0);
+    let update = BENCHMARK.with_borrow_mut(|slot| {
+        let session = slot.as_mut()?;
+        if session.report.is_some() { return None; }
+        let route = session.route.as_mut()?;
+        let warm = now.duration_since(route.began) < BENCHMARK_WARMUP;
+        if !warm && let Some(previous) = route.last_frame.replace(now) {
+            let frame = now.duration_since(previous).as_secs_f32() * 1000.0;
+            if frame > 0.0 { route.frame_ms.push(frame); }
         }
+        let render_distance = game.streaming.radius;
+        let simulation_distance = game.settings.simulation_distance;
+        let render_scale = game.settings.horizon.resolution_scale;
         if route.elapsed(now) >= BENCHMARK_DURATION {
             let frame = horizon_bench::Frames::of("spawn-flight", 0, &route.frame_ms, &[], &[]);
-            session.report = Some(serde_json::json!({"frames": frame.into_iter().collect::<Vec<_>>()}).to_string());
+            session.report = Some(serde_json::json!({
+                "frames": frame.into_iter().collect::<Vec<_>>(),
+                "render_distance": render_distance,
+                "simulation_distance": simulation_distance,
+                "render_scale": render_scale,
+            }).to_string());
+            return None;
         }
+        if route.last_update.is_some_and(|last| now.duration_since(last) < Duration::from_millis(250)) {
+            return None;
+        }
+        route.last_update = Some(now);
+        let (fps, worst_ms) = live_frame_stats(&route.frame_ms);
+        let latest_ms = route.frame_ms.last().copied();
+        Some(serde_json::json!({
+            "stage": if warm { "warmup" } else { "flight" },
+            "elapsed": if warm { now.duration_since(route.began).as_secs_f64() } else { route.elapsed(now).as_secs_f64() },
+            "duration": if warm { BENCHMARK_WARMUP.as_secs_f64() } else { BENCHMARK_DURATION.as_secs_f64() },
+            "fps": fps,
+            "latest_ms": latest_ms,
+            "worst_ms": worst_ms,
+            "chunks_in_memory": game.world.chunks.len(),
+        }).to_string())
     });
+    if let Some(payload) = update { (ui().benchmark)(&payload); }
+}
+
+/// Rolling FPS over the latest ~1 second of real intervals; the inclusive
+/// oldest interval prevents a long frame from quietly disappearing.
+fn live_frame_stats(samples: &[f32]) -> (Option<f64>, Option<f32>) {
+    let mut total = 0.0;
+    let mut count = 0;
+    let worst = samples.iter().copied().filter(|n| n.is_finite() && *n > 0.0)
+        .max_by(f32::total_cmp);
+    for &ms in samples.iter().rev().filter(|n| n.is_finite() && **n > 0.0) {
+        total += f64::from(ms);
+        count += 1;
+        if total >= 1000.0 { break; }
+    }
+    ((count != 0).then(|| f64::from(count) * 1000.0 / total), worst)
+}
+
+#[cfg(test)]
+mod benchmark_tests {
+    use super::*;
+    #[test]
+    fn mobile_live_frames_are_rolling_and_keep_stalls() {
+        assert_eq!(live_frame_stats(&[f32::NAN, 0.0, -1.0]), (None, None));
+        let mut frames = vec![45.0; 30];
+        frames.extend([20.0; 50]);
+        assert_eq!(live_frame_stats(&frames), (Some(50.0), Some(45.0)));
+        frames.push(1250.0);
+        assert_eq!(live_frame_stats(&frames), (Some(0.8), Some(1250.0)));
+    }
+
+    #[test]
+    fn mobile_benchmark_excludes_warmup_time() {
+        let now = Instant::now();
+        let route = BenchmarkRoute::new(now, Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(route.elapsed(now + Duration::from_secs(2)), Duration::ZERO);
+        assert_eq!(route.elapsed(now + Duration::from_secs(15)), BENCHMARK_DURATION);
+    }
 }
 
 pub fn cancel_benchmark() {

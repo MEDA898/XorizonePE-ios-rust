@@ -8,6 +8,26 @@ final class SimHost: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey:Any]?) -> Bool {
+        let orbitalRedirectCases: [(String, Bool)] = [
+            ("https://github.com/MEDA898/voxel-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", true),
+            ("https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", true),
+            ("https://release-assets.githubusercontent.com/object?signature=test", true),
+            ("https://objects.githubusercontent.com/object", true),
+            ("https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod?unexpected=1", false),
+            ("https://github.com/MEDA898/unrelated/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", false),
+            ("https://github.com:443/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", false),
+            ("https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.2.hmod", false),
+            ("https://github.com/MEDA898/horizon-pe", false),
+            ("https://release-assets.githubusercontent.com.example.org/object", false)
+        ]
+        for (raw, expected) in orbitalRedirectCases {
+            guard let url = URL(string:raw),
+                  OrbitalPreview.allowsContentRedirect(to:url) == expected else {
+                trace("FAIL Orbital download redirect policy")
+                return true
+            }
+        }
+        trace("OK Orbital download redirect policy")
         let docs = URL.documentsDirectory
         try! FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         try! "maxFps:90\nrenderDistance:18\nsimulationDistance:12\n".write(
@@ -45,6 +65,7 @@ final class SimHost: UIResponder, UIApplicationDelegate {
         } catch { trace("FAIL skin import: \(error)"); return true }
         UserDefaults.standard.removeObject(forKey:"gameRenderScale")
         UserDefaults.standard.removeObject(forKey:"gameMemoryProfile")
+        UserDefaults.standard.removeObject(forKey:"gameAtlasBudgetMiB")
         UserDefaults.standard.set(1,forKey:"inventoryMode")
         UserDefaults.standard.set(false,forKey:"touchHUD")
         presentHorizon()
@@ -148,7 +169,7 @@ final class SimHost: UIResponder, UIApplicationDelegate {
 @_cdecl("check_play")
 public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<CChar>, _ mode:Int32,
                       _ inventoryMode:Int32, _ hud:Int32, _ renderScale:Int32,
-                      _ screenScale:Double, _ cacheMiB:Int32) {
+                      _ screenScale:Double, _ cacheMiB:Int32, _ atlasMiB:Int32) {
     let name = String(cString:player)
     DispatchQueue.main.async {
         guard Feedback.shared.starting, Feedback.shared.splash,
@@ -170,6 +191,7 @@ public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<C
         let automaticBudget = GameMemoryProfile.automatic.audioCacheMiB(physicalBytes:ProcessInfo.processInfo.physicalMemory)
         guard renderScale == (index == 1 ? 75 : 65),
               cacheMiB == (index == 1 ? automaticBudget : 16),
+              atlasMiB == (index == 1 ? 0 : 128),
               screenScale == Double((window.windowScene?.screen ?? window.screen).scale) else {
             trace("FAIL graphics or memory preferences not passed to engine")
             return
@@ -190,6 +212,7 @@ public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<C
                     UserDefaults.standard.set(true,forKey:"touchHUD")
                     UserDefaults.standard.set(65,forKey:"gameRenderScale")
                     UserDefaults.standard.set(16,forKey:"gameMemoryProfile")
+                    UserDefaults.standard.set(128,forKey:"gameAtlasBudgetMiB")
                 }
                 presentHorizon()
                 DispatchQueue.main.asyncAfter(deadline:.now()+1.2) {

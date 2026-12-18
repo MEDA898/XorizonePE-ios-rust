@@ -16,7 +16,19 @@ private func cancelHorizonBenchmark()
 private func pulseHorizon()
 
 @_silgen_name("horizon_game_preferences")
-private func gamePreferences(_ renderPercent: Int32, _ screenScale: Double, _ cacheMiB: Int32)
+private func gamePreferences(_ renderPercent: Int32, _ screenScale: Double, _ cacheMiB: Int32, _ atlasMiB: Int32)
+
+/// Budget for the largest mip level of the block texture atlas.
+enum GameAtlasBudget: Int, CaseIterable {
+    case gameDefault = 0, compact = 64, balanced = 128, roomy = 256
+
+    var title: String { self == .gameDefault ? "Как в игре" : "\(rawValue) МБ" }
+    var detail: String {
+        self == .gameDefault
+            ? "Бюджет атласа блоков берётся из настроек игры (обычно 256 МБ)."
+            : "Бюджет для основного уровня атласа блоков: \(rawValue) МБ."
+    }
+}
 
 /// Stored presets; the percentages apply to both drawable dimensions.
 enum GameRenderScale: Int, CaseIterable {
@@ -126,6 +138,63 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
 @MainActor private var benchmarkWindow: UIWindow?
 @MainActor private var benchmarkSuspendObserver: NSObjectProtocol?
 
+struct GameBenchmarkLive: Decodable {
+    let stage: String
+    let elapsed: Double
+    let duration: Double
+    let fps: Double?
+    let latest_ms: Double?
+    let worst_ms: Double?
+    let chunks_in_memory: Int
+}
+
+private struct BenchmarkLivePanel: View {
+    @ObservedObject var feedback: Feedback
+
+    var body: some View {
+        let run = feedback.benchmarkLive
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(run.map { $0.stage == "warmup" ? "Прогрев" : "Тестовый полёт" } ?? "Загрузка мира")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button { cancelHorizonBenchmark() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .imageScale(.large)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Остановить тест")
+                .accessibilityIdentifier("benchmark.cancel")
+            }
+            if let run {
+                ProgressView(value: min(run.elapsed, run.duration), total: run.duration)
+                    .tint(.cyan)
+                    .accessibilityLabel("Прогресс бенчмарка")
+                Text(String(format: "%.1f / %.0f с  ·  Чанков в памяти: %d", run.elapsed, run.duration, run.chunks_in_memory))
+                    .font(.caption.monospacedDigit())
+                if run.stage == "flight", let fps = run.fps, let latest = run.latest_ms, let worst = run.worst_ms {
+                    Text(String(format: "%.0f FPS  ·  %.1f мс  ·  пик %.1f мс", fps, latest, worst))
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .accessibilityIdentifier("benchmark.live.stats")
+                } else {
+                    Text(run.stage == "warmup" ? "Замер начнётся после прогрева" : "Первые кадры замера…")
+                        .font(.caption)
+                }
+            } else {
+                ProgressView().tint(.white).accessibilityLabel("Загрузка тестового мира")
+                Text("Тест запускается автоматически").font(.caption)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .foregroundStyle(.white)
+        .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 16))
+        .ignoresSafeArea()
+    }
+}
+
 @MainActor private func showBenchmarkCancel(from source: UIWindow) {
     guard benchmarkWindow == nil else { return }
     // A small independent window, not a key window. It neither steals the
@@ -134,22 +203,11 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
     if let scene = source.windowScene { overlay = UIWindow(windowScene: scene) }
     else { overlay = UIWindow(frame: .zero) }
     let insets = source.safeAreaInsets
-    overlay.frame = CGRect(x: max(12, insets.left + 8), y: max(12, insets.top + 8), width: 184, height: 44)
+    overlay.frame = CGRect(x: max(12, insets.left + 8), y: max(12, insets.top + 8), width: 280, height: 144)
     overlay.windowLevel = .normal + 2
     overlay.backgroundColor = .clear
     let controller = LauncherController(rootView: AnyView(
-        Button {
-            cancelHorizonBenchmark()
-        } label: {
-            Label("Остановить тест", systemImage: "xmark.circle")
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .foregroundStyle(.white)
-                .background(.black.opacity(0.78), in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("benchmark.cancel")
-        .ignoresSafeArea()
+        BenchmarkLivePanel(feedback: Feedback.shared)
     ))
     controller.view.backgroundColor = .clear
     overlay.rootViewController = controller
@@ -186,16 +244,19 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
     @Published var lines = [String]()
 
     @Published var benchmarkResult: GameBenchmarkResult?
+    @Published var benchmarkLive: GameBenchmarkLive?
     var benchmarkThermalStart: ProcessInfo.ThermalState?
 
     var splashShownAt = Date.distantPast
 
     func start(_ nickname: String, delay: Int32, landscape: Bool, highRefresh: Bool,
                inventoryMode: Int32, showHUD: Bool, gyroscope: Bool,
-               renderScale: GameRenderScale, memoryProfile: GameMemoryProfile, benchmark: Bool = false) {
+               renderScale: GameRenderScale, memoryProfile: GameMemoryProfile,
+               atlasBudget: GameAtlasBudget, benchmark: Bool = false) {
         guard !starting, let window = launcherWindow,
               let controller = window.rootViewController as? LauncherController else { return }
         benchmarkResult = nil
+        benchmarkLive = nil
         benchmarkThermalStart = benchmark ? ProcessInfo.processInfo.thermalState : nil
         starting = true
         lines = []
@@ -228,7 +289,8 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
             FramePulse.shared.start(fps: fps)
             tag.withCString { prepareGame($0, landscape ? 1 : 0, fps) }
             gamePreferences(Int32(renderScale.rawValue), Double(screen.scale),
-                            memoryProfile.audioCacheMiB(physicalBytes: ProcessInfo.processInfo.physicalMemory))
+                            memoryProfile.audioCacheMiB(physicalBytes: ProcessInfo.processInfo.physicalMemory),
+                            Int32(atlasBudget.rawValue))
             inputPreferences(inventoryMode, showHUD && !benchmark ? 1 : 0)
             MotionInput.shared.start(gyroscope && !benchmark)
             if nickname.withCString({ playWorld($0, benchmark ? 3 : 2, delay) }) == 0 {
@@ -314,10 +376,16 @@ struct GameBenchmarkResult: Identifiable {
     }
     struct Report: Decodable {
         let frames: [Frame]
+        let render_distance: Int
+        let simulation_distance: Int
+        let render_scale: Int
     }
     let id = UUID()
     let frame: Frame
     let thermalStart: String
+    let renderDistance: Int
+    let simulationDistance: Int
+    let renderScale: Int
     let thermalEnd: String
 
     static func thermalLabel(_ state: ProcessInfo.ThermalState) -> String {
@@ -341,9 +409,14 @@ public func completeHorizonBenchmark(_ result: UnsafePointer<CChar>) {
     DispatchQueue.main.async {
         let feedback = Feedback.shared
         guard let initial = feedback.benchmarkThermalStart else { return }
+        guard let data = payload.data(using: .utf8) else { return }
+        if let live = try? JSONDecoder().decode(GameBenchmarkLive.self, from: data) {
+            if feedback.starting { feedback.benchmarkLive = live }
+            return
+        }
         feedback.benchmarkThermalStart = nil
-        guard let data = payload.data(using: .utf8),
-              let report = try? JSONDecoder().decode(GameBenchmarkResult.Report.self, from: data),
+        feedback.benchmarkLive = nil
+        guard let report = try? JSONDecoder().decode(GameBenchmarkResult.Report.self, from: data),
               report.frames.count == 1, let frame = report.frames.first, frame.frames > 0 else {
             feedback.problem = "Не удалось получить результаты бенчмарка. Попробуй ещё раз."
             return
@@ -351,6 +424,9 @@ public func completeHorizonBenchmark(_ result: UnsafePointer<CChar>) {
         feedback.benchmarkResult = GameBenchmarkResult(
             frame: frame,
             thermalStart: GameBenchmarkResult.thermalLabel(initial),
+            renderDistance: report.render_distance,
+            simulationDistance: report.simulation_distance,
+            renderScale: report.render_scale,
             thermalEnd: GameBenchmarkResult.thermalLabel(ProcessInfo.processInfo.thermalState)
         )
     }

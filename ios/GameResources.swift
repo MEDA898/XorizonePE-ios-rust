@@ -33,8 +33,8 @@ private final class ResourceTransfer: @unchecked Sendable {
 }
 
 enum PersonalResources {
-    static let root = Resources.docs.appendingPathComponent("java-resources-26.3",isDirectory:true)
-    static let backup = Resources.docs.appendingPathComponent(".java-resources-26.3-old",isDirectory:true)
+    static let root = Resources.docs.appendingPathComponent(ResourcePackageRemoval.installedName,isDirectory:true)
+    static let backup = Resources.docs.appendingPathComponent(undefined)
     static let maxDownload:Int64 = 1_073_741_824
 
     static var isInstalled: Bool {
@@ -95,6 +95,10 @@ enum PersonalResources {
     }
 }
 
+private struct ResourceReleaseUnavailable: LocalizedError {
+    var errorDescription: String? { "GitHub не нашёл ZIP по ссылке. Используй импорт ZIP из Файлов." }
+}
+
 private final class ResourceDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let progress:@Sendable (Int64,Int64)->Void
     private let finish:@Sendable (Result<URL,Error>)->Void
@@ -134,6 +138,9 @@ private final class ResourceDownload: NSObject, URLSessionDownloadDelegate, @unc
         guard let http=downloadTask.response as? HTTPURLResponse else {
             result=problem("Не удалось получить ZIP с GitHub.");return
         }
+        if http.statusCode==404 || http.statusCode==410 {
+            result = .failure(ResourceReleaseUnavailable()); return
+        }
         guard http.statusCode==200 else {
             result=problem("GitHub не отдал ZIP. Проверь прямую ссылку на файл релиза. Если архив приватный, скачай его в Safari после входа и выбери «Импорт из Файлов».")
             return
@@ -156,8 +163,8 @@ private final class ResourceDownload: NSObject, URLSessionDownloadDelegate, @unc
 
 @MainActor
 private final class ResourceTransferModel: ObservableObject {
-    enum Phase: Int { case idle, downloading, checking, unpacking, installing, cancelling }
-    enum Source { case download, files }
+    enum Phase: Int { case idle, downloading, checking, unpacking, installing, cancelling, removing }
+    enum Source { case download, files, removal }
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var fraction: Double? = nil
     @Published private(set) var detail = ""
@@ -171,7 +178,7 @@ private final class ResourceTransferModel: ObservableObject {
     private var finished: (() -> Void)?
 
     var busy: Bool { phase != .idle }
-    var canCancel: Bool { busy && phase != .installing && phase != .cancelling }
+    var canCancel: Bool { busy && phase != .installing && phase != .cancelling && phase != .removing }
     var progressTitle: String {
         switch phase {
         case .idle: return ""
@@ -180,6 +187,7 @@ private final class ResourceTransferModel: ObservableObject {
         case .unpacking: return "Распаковка файлов"
         case .installing: return "Подключение пакета"
         case .cancelling: return "Отмена и очистка временных файлов"
+        case .removing: return "Удаление пакета"
         }
     }
 
@@ -196,9 +204,13 @@ private final class ResourceTransferModel: ObservableObject {
         return id
     }
 
-    func download(_ url: URL, finished: @escaping () -> Void) {
-        guard !busy else { return }
+    func download(_ urls: [URL], finished: @escaping () -> Void) {
+        guard !busy, let url = urls.first else { return }
         let id = start(.download,finished:finished)
+        download(id,url,fallback:Array(urls.dropFirst()))
+    }
+
+    private func download(_ id: UUID, _ url: URL, fallback: [URL]) {
         request = ResourceDownload(progress: { [weak self] done, total in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.identity == id, self.phase == .downloading else { return }
@@ -219,6 +231,9 @@ private final class ResourceTransferModel: ObservableObject {
                 }
                 switch result {
                 case .success(let zip): self.extract(id,zip,downloaded:true)
+                case .failure(let error) where error is ResourceReleaseUnavailable && !fallback.isEmpty:
+                    self.fraction = nil; self.detail = ""
+                    self.download(id,fallback[0],fallback:Array(fallback.dropFirst()))
                 case .failure(let error): self.complete(id,error)
                 }
             }
@@ -229,6 +244,29 @@ private final class ResourceTransferModel: ObservableObject {
         guard !busy else { return }
         let id = start(.files,finished:finished)
         extract(id,file,downloaded:false)
+    }
+
+    func removePackage(finished: @escaping () -> Void) {
+        guard !busy, installed, !Feedback.shared.starting else { return }
+        phase = .removing
+        source = .removal
+        issue = nil; notice = nil; fraction = nil; detail = ""
+        let documents = Resources.docs
+        Task {
+            defer {
+                installed = PersonalResources.isInstalled
+                phase = .idle
+                finished()
+            }
+            do {
+                try await Task.detached(priority:.userInitiated) {
+                    try ResourcePackageRemoval.remove(in:documents)
+                }.value
+                notice = "Пакет удалён. Сохранения и настройки на месте."
+            } catch {
+                issue = error.localizedDescription
+            }
+        }
     }
 
     func pickingFailed(_ error: Error) {
@@ -304,17 +342,23 @@ private final class ResourceTransferModel: ObservableObject {
 struct GameResourcesView:View {
     @Environment(\.dismiss) private var dismiss
     @State private var choosing = false
+    @State private var confirmingRemoval = false
+    @ObservedObject private var feedback = Feedback.shared
     @StateObject private var operation = ResourceTransferModel()
-    private let bundledRelease = "https://github.com/MEDA898/voxel-resources-check/releases/download/resources/resources.zip"
+    private let bundledReleases = [
+        "https://github.com/MEDA898/horizon-pe-resources-check/releases/download/resources/resources.zip",
+        "https://github.com/MEDA898/voxel-resources-check/releases/download/resources/resources.zip"
+    ]
     private let accent = Color.mint
     let didInstall:()->Void
 
     private func download() {
-        guard let url = PersonalResources.releaseLink(bundledRelease) else {
+        let urls = bundledReleases.compactMap { PersonalResources.releaseLink($0) }
+        guard !urls.isEmpty else {
             operation.pickingFailed(Resources.Problem(detail:"В сборке указана неверная ссылка. Используй импорт ZIP."))
             return
         }
-        operation.download(url,finished:didInstall)
+        operation.download(urls,finished:didInstall)
     }
 
     var body:some View {
@@ -333,6 +377,15 @@ struct GameResourcesView:View {
             if !operation.busy { sourceCard }
         }
         .interactiveDismissDisabled(operation.busy)
+        .alert("Удалить ресурсы игры?",isPresented:$confirmingRemoval) {
+            Button("Отмена",role:.cancel) {}
+            Button("Удалить пакет",role:.destructive) {
+                guard !choosing, !feedback.starting else { return }
+                operation.removePackage(finished:didInstall)
+            }
+        } message: {
+            Text("Удалится только загруженный пакет текстур, звуков и данных мира. Миры, настройки и моды останутся. Игру можно запустить со встроенным тестовым пакетом.")
+        }
         .fileImporter(isPresented:$choosing,allowedContentTypes:[.zip]) { result in
             switch result {
             case .success(let file): operation.importZIP(file,finished:didInstall)
@@ -364,6 +417,21 @@ struct GameResourcesView:View {
                   systemImage:operation.installed ? "checkmark.circle.fill" : "info.circle")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(operation.installed ? accent : PanelLook.dim)
+            if operation.installed, !operation.busy {
+                Button {
+                    confirmingRemoval = true
+                } label: {
+                    Label("Удалить пакет",systemImage:"trash")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(PanelLook.dim)
+                        .padding(.horizontal,12)
+                        .frame(minHeight:44)
+                        .background(Color.white.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
+                }
+                .buttonStyle(.plain)
+                .disabled(choosing || feedback.starting)
+                .accessibilityLabel("Удалить ресурсы игры")
+            }
         }
         .padding(16).frame(maxWidth:.infinity,alignment:.leading)
         .background {
@@ -417,11 +485,11 @@ struct GameResourcesView:View {
 
     private func failureCard(_ issue: String) -> some View {
         Card {
-            PanelHeading(title:"Пакет не установлен",icon:"exclamationmark.triangle")
+            PanelHeading(title:operation.source == .removal ? "Не удалось удалить пакет" : "Пакет не установлен",icon:"exclamationmark.triangle")
             Text(issue).font(.subheadline).foregroundStyle(PanelLook.dim).textSelection(.enabled)
             if operation.source == .download {
                 Button("Повторить загрузку",action:download).buttonStyle(.bordered)
-            } else {
+            } else if operation.source != .removal {
                 Button("Выбрать другой ZIP") { choosing = true }.buttonStyle(.bordered)
             }
         }.tint(accent)
