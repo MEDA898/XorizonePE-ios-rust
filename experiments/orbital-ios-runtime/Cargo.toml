@@ -1,0 +1,22 @@
+[package]
+name = "horizon-ios-component-probe"
+version = "0.1.0"
+edition = "2021"
+autobins = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[[bin]]
+name = "precompile"
+path = "src/precompile.rs"
+required-features = ["compiler"]
+
+[features]
+compiler = ["wasmtime/cranelift", "wasmtime/wat"]
+
+[dependencies]
+anyhow = "1"
+wasmtime = { version = "=36.0.18", default-features = false, features = ["runtime", "std", "pulley", "component-model"] }
+
+[workspace]
