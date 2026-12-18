@@ -134,11 +134,7 @@ fn addon_action(op:i32,a:&str,b:&str) -> Result<(),String> {
             let size=fs::metadata(path).map_err(|e|e.to_string())?.len();
             if size > 16*1024*1024 { return Err("Каталог превышает допустимый размер".into()); }
             let data=fs::read_to_string(path).map_err(|e|e.to_string())?;
-            let index=horizon_mods::index::Index::parse(&data)?;
-            let project=index.project(b).ok_or("Мод отсутствует в Horizon Registry")?;
-            if project.kind != horizon_mods::index::Kind::Mod {
-                return Err("Здесь поддерживаются только совместимые файловые моды .hmod".into());
-            }
+            let index=registry_index_for_content(&data,b)?;
             horizon_client::mod_registry::install(&index,b,Path::new("."),|_,_|{})?;
             Ok(())
         }
@@ -266,4 +262,88 @@ fn remove_addon(root:&std::path::Path,op:i32,name:&str) -> Result<(),String> {
         return Err(e.to_string());
     }
     Ok(())
+}
+
+
+/** Scope an install to its chosen content project. The upstream registry also contains
+ * desktop-only projects which this pinned iOS engine cannot interpret. Keep the
+ * schema and the entire revocation list, and pass the retained project through the
+ * unmodified upstream parser and installer (including signature and file checks).
+ */
+fn registry_index_for_content(data: &str, id: &str) -> Result<horizon_mods::index::Index, String> {
+    use serde::{Deserialize, Serialize};
+    use serde_json::value::RawValue;
+    #[derive(Deserialize, Serialize)]
+    struct Envelope<'a> {
+        schema: u32,
+        #[serde(default)]
+        generated: String,
+        #[serde(borrow)]
+        projects: Vec<&'a RawValue>,
+        #[serde(default)]
+        revoked: Vec<horizon_mods::index::Revoked>,
+    }
+    #[derive(Deserialize)]
+    struct Identity<'a> {
+        id: &'a str,
+    }
+    let mut index: Envelope<'_> = serde_json::from_str(data).map_err(|e| format!("mod index: {e}"))?;
+    let mut selected = None;
+    for raw in index.projects {
+        let project: Identity<'_> = serde_json::from_str(raw.get()).map_err(|e| format!("mod index: {e}"))?;
+        if project.id == id && selected.replace(raw).is_some() {
+            return Err("Мод дублируется в Horizon Registry".into());
+        }
+    }
+    index.projects = vec![selected.ok_or("Мод отсутствует в Horizon Registry")?];
+    // Modpack/dependency-bearing entries fail closed if their other projects
+    // are not present; this launcher only installs single content packages.
+    let json = serde_json::to_string(&index).map_err(|e| format!("mod index: {e}"))?;
+    let validated = horizon_mods::index::Index::parse(&json)?;
+    if !validated.project(id).is_some_and(|p| p.kind == horizon_mods::index::Kind::Mod) {
+        return Err("Здесь поддерживаются только совместимые файловые моды .hmod".into());
+    }
+    Ok(validated)
+}
+
+#[cfg(test)]
+mod pe_registry_projection_tests {
+    use super::registry_index_for_content;
+    use serde_json::{json, Value};
+
+    fn p(id: &str, kind: &str, name: &str) -> Value {
+        json!({"id":id, "kind":kind, "name":id, "summary":"test", "license":"MIT",
+               "source":"https://github.com/horizon-rust/horizon-mods",
+               "versions":[{"version":"1.0", "api":"0.2", "game":"26.3",
+                    "file":{"name":name,
+                            "url":format!("https://github.com/horizon-rust/horizon-mods/releases/download/v1/{name}"),
+                            "size":1, "sha256":"a".repeat(64)}}]})
+    }
+
+    #[test]
+    fn unrelated_native_entry_no_longer_blocks_supported_content() {
+        let data = json!({"schema":1,"projects":[p("3dskinlayers","native-mod","3dskinlayers.hmod"),
+            p("one","mod","one.hmod"),p("two","mod","two.hmod"),p("three","mod","three.hmod")]});
+        for id in ["one","two","three"] {
+            let index = registry_index_for_content(&data.to_string(), id).unwrap();
+            assert_eq!(index.projects.len(), 1);
+            assert!(index.project(id).is_some());
+        }
+        assert!(registry_index_for_content(&data.to_string(), "3dskinlayers").is_err());
+    }
+
+    #[test]
+    fn rejected_manifest_metadata_and_revocations_are_not_bypassed() {
+        let project = p("one","mod","one.hmod");
+        let mut data = json!({"schema":1, "projects":[project.clone()], "revoked":[{"id":"one","reason":"withdrawn"}]});
+        let index = registry_index_for_content(&data.to_string(),"one").unwrap();
+        assert!(index.revoked("one", &"a".repeat(64)).is_some());
+        data["projects"][0]["versions"][0]["file"]["sha256"] = json!("invalid");
+        assert!(registry_index_for_content(&data.to_string(),"one").is_err());
+        data["projects"] = json!([project.clone(),project.clone()]);
+        assert!(registry_index_for_content(&data.to_string(),"one").is_err());
+        data["projects"] = json!([project]);
+        data["schema"] = json!(999);
+        assert!(registry_index_for_content(&data.to_string(),"one").is_err());
+    }
 }
