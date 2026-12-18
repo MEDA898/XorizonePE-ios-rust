@@ -34,3 +34,27 @@ pub unsafe extern "C" fn voxel_play(name: *const c_char, mode: i32, delay: i32) 
     }
     i32::from(voxel::play(s.to_owned(), mode, delay))
 }
+
+#[path = "resource_zip.rs"]
+mod resource_zip;
+
+/// Swift retains both C strings until this synchronous worker call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn voxel_unpack_resources(
+    zip: *const c_char,
+    out: *const c_char,
+    progress: extern "C" fn(i32, u64, u64),
+    failure: extern "C" fn(*const c_char),
+) -> i32 {
+    if zip.is_null() || out.is_null() { return 0; }
+    let Ok(a) = (unsafe { CStr::from_ptr(zip) }).to_str() else { return 0; };
+    let Ok(b) = (unsafe { CStr::from_ptr(out) }).to_str() else { return 0; };
+    match std::panic::catch_unwind(|| resource_zip::unpack(std::path::Path::new(a), std::path::Path::new(b), |p,d,t| progress(p,d,t))) {
+        Ok(Ok(())) => 1,
+        Ok(Err(err)) => {
+            if let Ok(msg)=CString::new(err.to_string().replace('\0'," ")) { failure(msg.as_ptr()); }
+            0
+        }
+        Err(_) => 0,
+    }
+}

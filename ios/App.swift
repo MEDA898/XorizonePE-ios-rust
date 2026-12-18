@@ -52,7 +52,7 @@ struct Launcher:View {
     @State var tab = 0
     @State var available = false
     @State var message = ""
-    @State var picking = false
+    @State var showResources = false
     @State var report = ""
     @State var importing = false
     @AppStorage("mode") var mode = 0
@@ -62,22 +62,15 @@ struct Launcher:View {
     let icons = ["play.circle.fill","gamecontroller.fill","puzzlepiece.fill","person.crop.circle.fill","gearshape.fill"]
     func refresh() {
         do {
-            try Resources.installBundledLab()
-            try Resources.verify(Resources.root)
-            report = "Horizon • тестовые ресурсы встроены"
+            if FileManager.default.fileExists(atPath:PersonalResources.root.appendingPathComponent("horizon-resources.json").path) || FileManager.default.fileExists(atPath:PersonalResources.backup.appendingPathComponent("horizon-resources.json").path) {
+                report = "Horizon • подключён пакет Java 26.3"
+            } else {
+                try Resources.installBundledLab()
+                try Resources.verify(Resources.root)
+                report = "Horizon • тестовые ресурсы встроены"
+            }
             available = true
         } catch { available=false; report=error.localizedDescription }
-    }
-    func inspect(_ result:Result<[URL],Error>) {
-        do {
-            guard let folder = try result.get().first else{return}
-            importing=true
-            Task {
-                defer { importing=false; refresh() }
-                do {try await Task.detached(priority:.userInitiated){try Resources.install(folder)}.value}
-                catch {message=error.localizedDescription}
-            }
-        } catch {message=error.localizedDescription}
     }
     func save(_ op:Int) throws {
         let file=Resources.docs.appendingPathComponent(op==1 ? "options.txt":"touch-controls.txt")
@@ -149,7 +142,7 @@ struct Launcher:View {
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)){_ in refresh()}
         .onReceive(feedback.$problem){error in if !error.isEmpty {message=error}}
         .disabled(importing || feedback.starting)
-        .fileImporter(isPresented:$picking,allowedContentTypes:[.folder],allowsMultipleSelection:false,onCompletion:inspect)
+        .sheet(isPresented:$showResources) { GameResourcesView(didInstall:refresh) }
         .alert("VOXEL",isPresented:Binding(get:{!message.isEmpty},set:{if !$0 {message=""}})){Button("OK"){message=""}} message:{Text(message)}
     }
     @ViewBuilder var home:some View {
@@ -163,7 +156,7 @@ struct Launcher:View {
             Text(report).font(.footnote).foregroundStyle(.secondary)
             if importing { ProgressView("Копирование ресурсов…") }
             else if !available { Button("Проверить снова"){refresh()} }
-            Text("Создай свой мир в меню Horizon • без файлов Minecraft").font(.caption).foregroundStyle(.secondary)
+            Button("Ресурсы игры",systemImage:"shippingbox"){showResources=true}
         }
         Button(action:launch) {
             VStack{Label(feedback.starting ? "ЗАПУСК…" : "ИГРАТЬ",systemImage:"play.fill").font(.title2.bold())
@@ -172,7 +165,7 @@ struct Launcher:View {
             .background(LinearGradient(colors:[.init(red:0.05,green:0.74,blue:0.45),.init(red:0,green:0.55,blue:0.39)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:22))
         }
         Card {
-            HStack {Text("›  ТЕСТОВАЯ СБОРКА  v0.19.2");Spacer();Text("ALPHA")}.font(.footnote).foregroundStyle(.yellow)
+            HStack {Text("›  ТЕСТОВАЯ СБОРКА  v0.19.3");Spacer();Text("ALPHA")}.font(.footnote).foregroundStyle(.yellow)
             Text("• Встроенный Horizon для iPhone\n• Запуск и сохранение мира VOXEL\n• Поиск дополнений на Modrinth").font(.footnote).lineSpacing(6)
             Link("О проекте VOXEL Lab",destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/voxel-original-lab/experiments/horizon-original")!)
         }

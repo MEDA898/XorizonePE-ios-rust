@@ -68,13 +68,18 @@ pub(super) fn run() -> Result<()> {
 }
 fn load(request: Launch) -> Result<App> {
     let started = Instant::now();
+    let mut personal = std::path::Path::new("java-resources-26.3");
+    if !personal.exists() && std::path::Path::new(".java-resources-26.3-old").exists() {
+        personal = std::path::Path::new(".java-resources-26.3-old");
+    }
+    let has_personal = personal.join("horizon-resources.json").is_file();
     let mut args = vec![
         "--resources".to_owned(),
-        "lab-resources-v2".to_owned(),
-        "--test-terrain".to_owned(),
+        if has_personal { personal.to_string_lossy().into_owned() } else { "lab-resources-v2".to_owned() },
         "--name".to_owned(),
         request.name,
     ];
+    if !has_personal { args.push("--test-terrain".to_owned()); }
     if request.mode != 2 {
         args.extend(["--world".to_owned(), "VOXEL Lab".to_owned()]);
         if request.mode == 1 {

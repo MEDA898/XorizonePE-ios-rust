@@ -17,6 +17,7 @@ def patch(path, before, after):
 
 shutil.copyfile(base/'scripts/bridge/voxel.rs',src/'game/voxel.rs')
 shutil.copyfile(base/'scripts/bridge/ios_ffi.rs',src/'ios_ffi.rs')
+shutil.copyfile(base/'scripts/bridge/resource_zip.rs',src/'resource_zip.rs')
 # Use the same offline UUID implementation as the embedded client.
 bridge = (base/'src/lib.rs').read_text()
 bridge = once(bridge, 'md5::compute(format!("OfflinePlayer:{n}")).0', 'horizon_protocol::crypto::offline_uuid(n).to_be_bytes()')

@@ -27,7 +27,7 @@ host="$PWD/dist/VoxelUI.o"
     -p horizon-client --bin horizon-client -- \
     -C strip=none -C link-arg="$host" -C link-arg="-L$swift_lib" \
     -C link-arg="-L$sdk/usr/lib/swift" -C link-arg=-Wl,-rpath,/usr/lib/swift \
-    -C link-arg=-Wl,-u,_voxel_play -C link-arg=-Wl,-u,_voxel_transform \
+    -C link-arg=-Wl,-u,_voxel_unpack_resources -C link-arg=-Wl,-u,_voxel_play -C link-arg=-Wl,-u,_voxel_transform \
     -C link-arg=-Wl,-u,_voxel_free
 )
 cp engine/target/aarch64-apple-ios/fast/horizon-client "$app/VOXEL"
@@ -38,7 +38,7 @@ nm -u "$app/VOXEL" > dist/imports.txt
 if grep '_voxel_' dist/imports.txt; then exit 1; fi
 otool -L "$app/VOXEL" > dist/linked.txt
 {
-  for name in play present failure close free transform; do
+  for name in play present failure close free transform unpack_resources; do
     grep -m1 " _voxel_${name}$" dist/defined.txt
   done
   for component in horizon_client horizon_world wgpu; do
@@ -49,7 +49,7 @@ otool -L "$app/VOXEL" > dist/linked.txt
 grep -q 'horizon_world' dist/defined.txt
 grep -q 'wgpu' dist/defined.txt
 grep -q 'horizon_client' dist/defined.txt
-test "$(grep -c ' _voxel_' dist/symbols.txt)" -eq 6
+test "$(grep -c ' _voxel_' dist/symbols.txt)" -eq 7
 cd dist
 ditto -c -k --keepParent Payload VOXEL-Lab.ipa
 unzip -t VOXEL-Lab.ipa
