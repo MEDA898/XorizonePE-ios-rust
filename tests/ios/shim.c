@@ -27,3 +27,5 @@ int32_t horizon_addon_action(int32_t op, const char *path, const char *arg,
     failure("Simulator: native addon installer is not linked");
     return 0;
 }
+
+void horizon_benchmark_cancel(void) {}
