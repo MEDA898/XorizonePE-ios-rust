@@ -1,6 +1,7 @@
 """Apply host-only changes to the pinned ios-build tree. Fail on source drift."""
 from pathlib import Path
 from lifecycle import own_session
+from hud import install_hud
 import json
 import sys
 import shutil
@@ -71,7 +72,7 @@ patch(touch, 'join("touch-controls.txt")', 'join(super::pe_touch::layout_file())
 patch(touch, 'icons::icon(button)', 'super::pe_touch::glyph(button)')
 for axis in (0, 1):
     patch(touch, f'f64::from(frame.look.{axis}) * LOOK_SPEED',
-          f'f64::from(frame.look.{axis}) * super::pe_touch::speed(LOOK_SPEED)')
+          f'super::pe_touch::speed(f64::from(frame.look.{axis}) * LOOK_SPEED)')
 
 # Phone inventory gestures and the independent touch HUD setting.
 touch = src/'game/touch.rs'
@@ -101,6 +102,7 @@ patch(touch, '''        Some((
         Some((layout, batch.scale))''')
 patch(touch, '        if !TOUCH_CONTROLS || !self.touch_playing() {',
       '        if !TOUCH_CONTROLS || !self.touch_playing() || !super::voxel::shows_touch_hud() {')
+install_hud(src, patch)
 game = src/'game.rs'
 s = game.read_text()
 s = once(s, 'mod startup_menu;', 'mod startup_menu;\npub mod voxel;')

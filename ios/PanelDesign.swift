@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.23.1"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.23.2"
     static let isAlpha = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String) == "alpha"
     static let approvedReleaseNotes = Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseNotesApproved") as? Bool ?? false
 }
@@ -41,9 +41,11 @@ struct HorizonPanel<Content: View>: View {
                 PixelTrack()
                 Text(section)
                     .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                    .tracking(1.7)
+                    .tracking(1.25)
                     .foregroundStyle(PanelLook.dim)
-                Spacer()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
                 Button(action: close) {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
@@ -53,6 +55,7 @@ struct HorizonPanel<Content: View>: View {
                 .buttonStyle(PixelPress())
                 .accessibilityLabel("Закрыть")
                 .disabled(!closeEnabled)
+                .opacity(closeEnabled ? 1 : 0.45)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 9)
@@ -88,8 +91,10 @@ struct HorizonPanel<Content: View>: View {
                         .font(.system(.caption2,design:.monospaced).weight(.semibold))
                         .tracking(1.5).foregroundStyle(green)
                     Text(title).font(.system(.title,weight:.semibold)).accessibilityAddTraits(.isHeader)
-                    Text(subtitle).font(.subheadline).foregroundStyle(PanelLook.dim)
-                        .fixedSize(horizontal:false,vertical:true)
+                    if !subtitle.isEmpty {
+                        Text(subtitle).font(.subheadline).foregroundStyle(PanelLook.dim)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
         }
         .frame(minHeight: 128)
@@ -152,6 +157,14 @@ struct ReleaseNotesCard: View {
                 ("photo.on.rectangle.angled", "Обложки авторов в карточках, когда они доступны"),
                 ("tray.and.arrow.down", "Компактный импорт и отдельная библиотека пакетов"),
             ]
+        case "0.23.2" where PanelLook.approvedReleaseNotes:
+            return [
+                ("hand.tap", "Визуальный редактор кнопок доступен из лаунчера и меню паузы."),
+                ("keyboard", "Добавляйте свои кнопки и назначайте им клавиши."),
+                ("gamecontroller", "Отдельный пресет Bedrock и настройка сенсы прямо в игре."),
+                ("square.grid.3x1.below.line.grid.1x2", "Улучшено расположение элементов лаунчера."),
+                ("arrow.down.circle", "«Позже» скрывает окно обновления до следующего запуска."),
+            ]
         case "0.23.1" where PanelLook.approvedReleaseNotes:
             return [
                 ("square.grid.3x1.below.line.grid.1x2", "Обновлены меню и анимации лаунчера."),
@@ -175,6 +188,7 @@ struct ReleaseNotesCard: View {
     }
     private var summary: String {
         if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
+        if PanelLook.version == "0.23.2" && PanelLook.approvedReleaseNotes { return "Визуальный редактор и свои кнопки" }
         if PanelLook.version == "0.23.1" && PanelLook.approvedReleaseNotes { return "Новое меню и управление" }
         if PanelLook.version == "0.23.0" && PanelLook.approvedReleaseNotes {
             return "Orbital Laser, ресурсы и настройки"
@@ -203,6 +217,7 @@ struct ReleaseNotesCard: View {
                     Spacer(minLength:4)
                     Image(systemName:expanded ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.semibold)).foregroundStyle(PanelLook.dim)
+                        .accessibilityHidden(true)
                 }
                 .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                 .contentShape(Rectangle())
@@ -220,6 +235,8 @@ struct ReleaseNotesCard: View {
                 if let announcement {
                     Link(destination: announcement.postURL) {
                         Label("Обновление \(announcement.version) в Telegram", systemImage: "arrow.up.right.square")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }.font(.caption.weight(.semibold)).foregroundStyle(green)
                 }
             }

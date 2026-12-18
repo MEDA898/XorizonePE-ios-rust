@@ -407,6 +407,9 @@ struct Catalog:View {
         importing=true
     }
 
+    @Environment(\.dynamicTypeSize) private var catalogTypeSize
+    @ScaledMetric(relativeTo: .title2) private var catalogBannerHeight: CGFloat = 96
+
     private var selector:some View {
         VStack(alignment:.leading,spacing:10) {
             ZStack(alignment:.bottomLeading) {
@@ -424,7 +427,7 @@ struct Catalog:View {
                         .font(.caption).foregroundStyle(.white.opacity(0.78))
                 }.padding(.horizontal,13).padding(.bottom,11)
             }
-            .frame(height:104)
+            .frame(height: catalogBannerHeight)
             .pixelFrame(edge: green.opacity(0.34))
             HStack(spacing:8) {
                 HStack(spacing:7) {
@@ -433,7 +436,11 @@ struct Catalog:View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
                         .accessibilityIdentifier("catalog-search")
                     if !query.isEmpty {
-                        Button { query="" } label:{Image(systemName:"xmark.circle.fill")}
+                        Button { query="" } label:{
+                            Image(systemName:"xmark.circle.fill")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
                             .buttonStyle(.plain).foregroundStyle(PanelLook.dim).accessibilityLabel("Очистить поиск")
                     }
                 }
@@ -452,8 +459,19 @@ struct Catalog:View {
                         .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
                 }.accessibilityLabel("Импорт из «Файлов»")
             }
-            HStack(spacing:6) {
-                ForEach([AddonTab.textures,.shaders,.mods]) { tabTile($0) }
+            if catalogTypeSize.isAccessibilitySize {
+                VStack(spacing: 6) {
+                    ForEach([AddonTab.textures,.shaders,.mods]) { tabTile($0, compact: false) }
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach([AddonTab.textures,.shaders,.mods]) { tabTile($0, compact: true) }
+                    }
+                    VStack(spacing: 6) {
+                        ForEach([AddonTab.textures,.shaders,.mods]) { tabTile($0, compact: false) }
+                    }
+                }
             }
             Button { changeTab(.installed) } label: {
                 HStack(spacing:9) {
@@ -473,18 +491,23 @@ struct Catalog:View {
         }.disabled(working != nil)
     }
 
-    private func tabTile(_ choice:AddonTab) -> some View {
-        let active=tab == choice
+    private func tabTile(_ choice:AddonTab, compact: Bool) -> some View {
+        let active = tab == choice
+        let layout = compact ? AnyLayout(VStackLayout(spacing: 5)) : AnyLayout(HStackLayout(spacing: 10))
         return Button { changeTab(choice) } label: {
-            VStack(spacing:5) {
-                Image(systemName:choice.icon)
-                    .font(.system(size:15,weight:.semibold)).foregroundStyle(green)
-                Text(choice.title).font(.caption2.weight(.semibold))
-                    .foregroundStyle(active ? .white:PanelLook.dim)
-                    .lineLimit(1).minimumScaleFactor(0.75)
-            }.frame(maxWidth:.infinity,minHeight:52)
-              .background(active ? green.opacity(0.19):panel,in:RoundedRectangle(cornerRadius:10))
-              .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(active ? green.opacity(0.72):PanelLook.stroke))
+            layout {
+                Image(systemName: choice.icon)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(green)
+                    .accessibilityHidden(true)
+                Text(choice.title).font(.caption.weight(.semibold))
+                    .foregroundStyle(active ? .white : PanelLook.dim)
+                    .fixedSize(horizontal: compact, vertical: true)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: compact ? .center : .leading)
+            .background(active ? green.opacity(0.19) : panel, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(active ? green.opacity(0.72) : PanelLook.stroke))
+            .contentShape(Rectangle())
         }.buttonStyle(PixelPress()).accessibilityAddTraits(active ? .isSelected : [])
     }
 

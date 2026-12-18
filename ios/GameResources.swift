@@ -368,8 +368,9 @@ struct GameResourcesView:View {
     var body:some View {
         HorizonPanel(title:"Ресурсы игры",subtitle:"Текстуры, звуки и данные мира",
                      icon:"shippingbox",section:"КАТАЛОГ  /  JAVA 26.3",closeEnabled:!operation.busy,close:{dismiss()}) {
-            packageCard
             if operation.busy { transferCard }
+            if !operation.installed && !operation.busy { sourceCard }
+            packageCard
             if let issue = operation.issue { failureCard(issue) }
             if let notice = operation.notice {
                 Card {
@@ -378,7 +379,7 @@ struct GameResourcesView:View {
                         .accessibilityAddTraits(.updatesFrequently)
                 }
             }
-            if !operation.busy { sourceCard }
+            if operation.installed && !operation.busy { sourceCard }
         }
         .interactiveDismissDisabled(operation.busy)
         .alert("Удалить ресурсы игры?",isPresented:$confirmingRemoval) {
@@ -455,13 +456,22 @@ struct GameResourcesView:View {
         Card {
             PanelHeading(title:operation.installed ? "Обновить пакет" : "Добавить пакет",icon:"tray.and.arrow.down")
             Button(action:download) {
-                PanelOption(title:"Загрузить",subtitle:"Скачать пакет из релиза Horizon PE.",icon:"arrow.down.circle.fill",
-                            selected:false,compact:true)
-            }.buttonStyle(.plain)
+                Label("Загрузить пакет", systemImage: "arrow.down.circle.fill")
+                    .font(.subheadline.weight(.bold))
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                    .pixelFrame(accent, edge: .white.opacity(0.20))
+                    .foregroundStyle(PanelLook.canvas)
+                    .contentShape(Rectangle())
+            }.buttonStyle(PixelPress())
             Button { choosing = true } label:{
-                PanelOption(title:"Импорт ZIP",subtitle:"Выбрать совместимый архив в приложении «Файлы».",
-                            icon:"folder",selected:false,compact:true)
-            }.buttonStyle(.plain)
+                Label("Выбрать ZIP в «Файлах»", systemImage: "folder")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .pixelFrame(panel)
+                    .contentShape(Rectangle())
+            }.buttonStyle(PixelPress())
             Text("При отмене или ошибке прежний пакет останется на месте. Сохранения миров не меняются.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }

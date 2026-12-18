@@ -6,6 +6,7 @@ use std::ffi::{CStr, CString, c_char};
 unsafe extern "C" {
     fn horizon_log(lines: *const c_char);
     fn voxel_present();
+    fn pe_hud_editor(action: i32) -> f64;
     fn voxel_close();
     fn voxel_failure(reason: *const c_char);
     fn horizon_benchmark_complete(result: *const c_char);
@@ -15,6 +16,7 @@ pub fn install() {
     voxel::install(
         || unsafe { voxel_present() },
         || unsafe { voxel_close() },
+        |action| unsafe { pe_hud_editor(action) },
         |lines| {
             if let Ok(text) = CString::new(lines) { unsafe { horizon_log(text.as_ptr()) }; }
         },

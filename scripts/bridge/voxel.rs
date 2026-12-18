@@ -8,17 +8,19 @@ use winit::event_loop::EventLoopProxy;
 struct UI {
     present: fn(),
     close: fn(),
+    editor: fn(i32) -> f64,
     report: fn(&str),
     failure: fn(&str),
     benchmark: fn(&str),
 }
 static UI_HOOKS: std::sync::OnceLock<UI> = std::sync::OnceLock::new();
-pub fn install(present: fn(), close: fn(), report: fn(&str), failure: fn(&str), benchmark: fn(&str)) {
+pub fn install(present: fn(), close: fn(), editor: fn(i32) -> f64, report: fn(&str), failure: fn(&str), benchmark: fn(&str)) {
     assert!(
         UI_HOOKS
             .set(UI {
                 present,
                 close,
+                editor,
                 report,
                 failure,
                 benchmark,
@@ -26,6 +28,7 @@ pub fn install(present: fn(), close: fn(), report: fn(&str), failure: fn(&str), 
             .is_ok()
     );
 }
+pub(super) fn hud_editor(action:i32) -> f64 { (ui().editor)(action) }
 fn ui() -> &'static UI {
     UI_HOOKS
         .get()

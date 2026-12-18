@@ -1,29 +1,62 @@
 //! Per-launch input preferences. Both game editor I/O paths use layout_file().
 use horizon_client_input::touch::{TouchButton, icons};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 
-static BLOCKS: AtomicBool = AtomicBool::new(false);
-static SPEED: AtomicU32 = AtomicU32::new(100);
+static PROFILE: AtomicU8 = AtomicU8::new(0);
+static SPEED: AtomicU64 = AtomicU64::new(100f64.to_bits());
 
 pub(super) fn configure(text: &str) {
     let mut fields = text.split_whitespace();
-    let blocks = fields.next() == Some("Blocks");
-    let percent = fields.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(100);
-    SPEED.store(percent.clamp(10, 300), Relaxed);
-    BLOCKS.store(blocks, Relaxed);
+    PROFILE.store(
+        match fields.next() {
+            Some("Blocks") => 1,
+            Some("Bedrock") => 2,
+            _ => 0,
+        },
+        Relaxed,
+    );
+    set_speed(fields.next().and_then(|v| v.parse().ok()).unwrap_or(100.));
+}
+
+pub(super) fn set_speed(percent: f64) {
+    let valid = percent / 100. > 0. && ((percent / 100.) as f32).is_finite();
+    SPEED.store(if valid { percent } else { 100. }.to_bits(), Relaxed);
+}
+
+pub(super) fn bedrock() -> bool {
+    PROFILE.load(Relaxed) == 2
 }
 
 pub(super) fn layout_file() -> &'static str {
-    if BLOCKS.load(Relaxed) { "touch-blocks.txt" } else { "touch-controls.txt" }
+    match PROFILE.load(Relaxed) {
+        1 => "touch-blocks.txt",
+        2 => "touch-bedrock.txt",
+        _ => "touch-controls.txt",
+    }
+}
+
+pub(super) fn keys_file() -> &'static str {
+    match PROFILE.load(Relaxed) {
+        1 => "pe-keys-Blocks.txt",
+        2 => "pe-keys-Bedrock.txt",
+        _ => "pe-keys-Horizon.txt",
+    }
 }
 
 pub(super) fn speed(base: f64) -> f64 {
-    base * f64::from(SPEED.load(Relaxed)) / 100.0
+    let scaled = base * (f64::from_bits(SPEED.load(Relaxed)) / 100.);
+    if (scaled as f32).is_finite() {
+        scaled
+    } else {
+        0.
+    }
 }
 
 pub(super) fn glyph(button: TouchButton) -> &'static icons::Icon {
-    if !BLOCKS.load(Relaxed) {
-        return icons::icon(button);
+    match PROFILE.load(Relaxed) {
+        0 => return icons::icon(button),
+        2 => return bedrock_glyph(button),
+        _ => {}
     }
     // Original 8x8 silhouettes with a two-pixel clear margin.
     use TouchButton::*;
@@ -184,5 +217,183 @@ pub(super) fn glyph(button: TouchButton) -> &'static icons::Icon {
         ],
         // Preserve any additional buttons installed by the build.
         _ => icons::icon(button),
+    }
+}
+
+// Pixel masks designed for dark ink on a light, inset tile.
+// The optional Orbital button is not present in the standard engine.
+#[allow(unreachable_patterns)]
+fn bedrock_glyph(button: TouchButton) -> &'static icons::Icon {
+    use TouchButton::*;
+    match button {
+        Sprint => icons::icon(button),
+        Jump => &[
+            "............",
+            "............",
+            ".....##.....",
+            "....####....",
+            "...######...",
+            ".....##.....",
+            ".....##.....",
+            ".....##.....",
+            "............",
+            "..########..",
+            "............",
+            "............",
+        ],
+        Sneak => &[
+            "............",
+            "............",
+            ".....##.....",
+            ".....##.....",
+            ".....##.....",
+            "...######...",
+            "....####....",
+            ".....##.....",
+            "............",
+            "..########..",
+            "............",
+            "............",
+        ],
+        Attack => &[
+            "............",
+            "............",
+            ".......###..",
+            "......####..",
+            ".....####...",
+            "....####....",
+            "..#.###.....",
+            "...###......",
+            "..##.##.....",
+            "..#...##....",
+            "............",
+            "............",
+        ],
+        Use => &[
+            "............",
+            "............",
+            ".....##.....",
+            ".....##.....",
+            "............",
+            "..##....##..",
+            "..##....##..",
+            "............",
+            ".....##.....",
+            ".....##.....",
+            "............",
+            "............",
+        ],
+        Drop => &[
+            "............",
+            "............",
+            ".....##.....",
+            "....####....",
+            ".....##.....",
+            "............",
+            "..#......#..",
+            "..#......#..",
+            "..########..",
+            "............",
+            "............",
+            "............",
+        ],
+        Inventory => &[
+            "............",
+            "............",
+            "............",
+            "............",
+            "............",
+            "..##.##.##..",
+            "..##.##.##..",
+            "............",
+            "............",
+            "............",
+            "............",
+            "............",
+        ],
+        Chat => &[
+            "............",
+            "............",
+            "..########..",
+            "..#......#..",
+            "..#.####.#..",
+            "..#......#..",
+            "..########..",
+            "....##......",
+            "....#.......",
+            "............",
+            "............",
+            "............",
+        ],
+        Perspective => &[
+            "............",
+            "............",
+            ".....##.....",
+            "...######...",
+            "..##....##..",
+            "..#..##..#..",
+            "..#..##..#..",
+            "..##....##..",
+            "...######...",
+            "............",
+            "............",
+            "............",
+        ],
+        Pause => &[
+            "............",
+            "............",
+            "............",
+            "..########..",
+            "............",
+            "..########..",
+            "............",
+            "..########..",
+            "............",
+            "............",
+            "............",
+            "............",
+        ],
+        Edit => &[
+            "............",
+            "............",
+            ".......###..",
+            "......##.#..",
+            ".....####...",
+            "....####....",
+            "...####.....",
+            "..####......",
+            "..#.#.......",
+            "..##........",
+            "............",
+            "............",
+        ],
+        Debug => &[
+            "............",
+            "............",
+            "....####....",
+            "....#..#....",
+            "..########..",
+            "..#.#..#.#..",
+            "..#.#..#.#..",
+            "..########..",
+            "....#..#....",
+            "....####....",
+            "............",
+            "............",
+        ],
+        _ => &[
+            "............",
+            "............",
+            "..######....",
+            "..##...##...",
+            "..##...##...",
+            "..######....",
+            "..##.##.....",
+            "..##..##....",
+            "..##...##...",
+            "..##....##..",
+            "............",
+            "............",
+        ],
     }
 }
