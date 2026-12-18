@@ -1,5 +1,6 @@
 """Apply host-only changes to the pinned ios-build tree. Fail on source drift."""
 from pathlib import Path
+import json
 import sys
 import shutil
 
@@ -15,6 +16,7 @@ def once(s, before, after):
 def patch(path, before, after):
     path.write_text(once(path.read_text(), before, after))
 
+shutil.copyfile(base/'scripts/bridge/phone_language.rs',src/'game/phone_language.rs')
 shutil.copyfile(base/'scripts/bridge/voxel.rs',src/'game/voxel.rs')
 shutil.copyfile(base/'scripts/bridge/ios_ffi.rs',src/'ios_ffi.rs')
 shutil.copyfile(base/'scripts/bridge/resource_zip.rs',src/'resource_zip.rs')
@@ -44,15 +46,60 @@ helper += once(s[body:end], 'let mut app = App::Loading(Box::new(loading));', 'O
 s = s[:start] + helper + s[start:body] + '    let mut app = make_loading(options, settings, vanilla_root, pack_error, started)?;\n' + s[end:]
 s = once(s, 'self.world_frames += 1;', '''self.world_frames += 1;
                             if self.world.chunks.len() > 0 {
-                                static FIRST: std::sync::Once = std::sync::Once::new();
-                                FIRST.call_once(|| {
-                                    let line = format!("VOXEL world frame={} chunks={}\\n",
+                                if voxel::FIRST_FRAME.with(|flag| flag.replace(false)) {
+                                    let line = format!("Horizon PE world frame={} chunks={}\\n",
                                         self.world_frames, self.world.chunks.len());
                                     log::info!("{}", line.trim());
                                     let _ = std::fs::write("voxel-frame.txt", line);
-                                });
+                                }
                             }''')
+# Both title paths share this action. Leave world Save and Quit unchanged.
+quit_arm = 'Action::Quit => event_loop.exit(),'
+host_quit = '''Action::Quit if cfg!(target_os = "ios") => voxel::request_return(),
+            Action::Quit => event_loop.exit(),'''
+s = once(s, quit_arm, host_quit)
+menu = src/'game/startup_menu.rs'
+patch(menu, quit_arm, host_quit)
+for path in [menu, src/'game/options.rs']:
+    patch(path,'Event::Language(code) => {','''Event::Language(code) => {
+                    super::voxel::manual_language();''')
+s = once(s, '''            thread_local! {
+                static TOUCH: std::cell::RefCell<horizon_client_input::touch::TouchMouse> =
+                    Default::default();
+            }
+            for event in TOUCH.with_borrow_mut''','''            for event in voxel::TOUCH.with_borrow_mut''')
+# Only loading failures are sent back to Swift. Never stop UIApplicationMain on retry.
+a, b = s.index('impl Loading {', s.index('struct Loading {')), s.index("struct BigStack<'a, A>")
+part = s[a:b].replace('Step::Done => event_loop.exit(),', '''Step::Done if cfg!(target_os = "ios") => voxel::request_return(),
+            Step::Done => event_loop.exit(),''')
+part = part.replace('event_loop.exit();','if !cfg!(target_os = "ios") { event_loop.exit(); }')
+part = once(part, 'let window_step = startup::step("window.create");', '''#[cfg(target_os = "ios")]
+        let attributes = winit::platform::ios::WindowAttributesExtIOS::with_valid_orientations(
+            attributes, voxel::orientations());
+        let window_step = startup::step("window.create");''')
+s = s[:a] + part + s[b:]
 game.write_text(s)
+
+lang = crates/'horizon-client/assets/horizon/lang'
+ru = json.loads((lang/'ru_ru.json').read_text())
+en = json.loads((lang/'en_us.json').read_text())
+touch_labels = {
+    'jump':'Прыжок', 'sneak':'Красться', 'attack':'Атака', 'use':'Действие',
+    'inventory':'Инвентарь', 'pause':'Пауза', 'chat':'Чат', 'drop':'Выбросить',
+    'perspective':'Вид', 'stick':'Джойстик', 'hotbar':'Панель быстрого доступа',
+    'edit':'Настроить кнопки', 'escape':'Esc', 'debug':'Отладка (F3)',
+    'edit.smaller':'Размер −', 'edit.bigger':'Размер +',
+    'edit.fainter':'Непрозр. −', 'edit.stronger':'Непрозр. +',
+    'edit.hide':'Скрыть', 'edit.show':'Показать', 'edit.reset':'Сброс', 'edit.done':'Готово',
+    'edit.caption':'{name} · размер {size}%, непрозрачность {opacity}%',
+    'edit.hidden':'{name} · скрыто',
+    'edit.hint':'Перетащи кнопку или коснись для настройки. Без выбора меняются все кнопки.',
+}
+for suffix, translation in touch_labels.items():
+    key = 'horizon.touch.' + suffix
+    assert key in en, key
+    ru[key] = translation
+(lang/'ru_ru.json').write_text(json.dumps(ru,ensure_ascii=False,indent=2)+'\n')
 touch = crates/'horizon-client-input/src/touch/controls.rs'
 patch(touch,'const HOLD: Duration = Duration::from_millis(300);','''static HOLD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(300);
 pub fn voxel_delay(ms: u64) {
@@ -69,5 +116,5 @@ lan = src/'game/lan.rs'
 patch(lan, '    pub(super) fn lan_open(&mut self, settings: LanSettings) -> Result<()> {',
 """    pub(super) fn lan_open(&mut self, settings: LanSettings) -> Result<()> {
         if self.options.test_terrain {
-            return Err("VOXEL Lab is single-player only".into());
+            return Err("Horizon PE demo is single-player only".into());
         }""")

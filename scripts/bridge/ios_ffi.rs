@@ -1,9 +1,10 @@
-//! The only unsafe boundary in the VOXEL host. All callbacks execute on the
+//! The only unsafe boundary in the Horizon PE host. All callbacks execute on the
 //! UIApplication main thread. The engine library keeps forbid(unsafe_code).
 use horizon_client::game::voxel;
 use std::ffi::{CStr, CString, c_char};
 
 unsafe extern "C" {
+    fn horizon_log(lines: *const c_char);
     fn voxel_present();
     fn voxel_close();
     fn voxel_failure(reason: *const c_char);
@@ -13,6 +14,9 @@ pub fn install() {
     voxel::install(
         || unsafe { voxel_present() },
         || unsafe { voxel_close() },
+        |lines| {
+            if let Ok(text) = CString::new(lines) { unsafe { horizon_log(text.as_ptr()) }; }
+        },
         |reason| {
             let text = CString::new(reason.replace('\0', " ")).unwrap_or_default();
             unsafe { voxel_failure(text.as_ptr()) };
@@ -56,5 +60,13 @@ pub unsafe extern "C" fn voxel_unpack_resources(
             0
         }
         Err(_) => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn horizon_prepare(tag: *const c_char, landscape: i32) {
+    if !tag.is_null() {
+        let locale = unsafe { CStr::from_ptr(tag) }.to_string_lossy().into_owned();
+        voxel::prepare(locale, landscape != 0);
     }
 }

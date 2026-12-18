@@ -29,7 +29,7 @@ host="$PWD/dist/HorizonPEUI.o"
     -C strip=none -C link-arg="$host" -C link-arg="-L$swift_lib" \
     -C link-arg="-L$sdk/usr/lib/swift" -C link-arg=-Wl,-rpath,/usr/lib/swift \
     -C link-arg=-Wl,-u,_voxel_unpack_resources -C link-arg=-Wl,-u,_voxel_play -C link-arg=-Wl,-u,_voxel_transform \
-    -C link-arg=-Wl,-u,_voxel_free
+    -C link-arg=-Wl,-u,_voxel_free -C link-arg=-Wl,-u,_horizon_prepare
 )
 cp engine/target/aarch64-apple-ios/fast/horizon-client "$app/HorizonPE"
 chmod 755 "$app/HorizonPE"
@@ -47,6 +47,28 @@ otool -L "$app/HorizonPE" > dist/linked.txt
   done
   grep 'Metal.framework' dist/linked.txt
 } | tee dist/symbols.txt
+grep -q ' _horizon_prepare dist/defined.txt
+grep -q 'wgpu' dist/defined.txt
+grep -q 'horizon_client' dist/defined.txt
+test "$(grep -c ' _voxel_' dist/symbols.txt)" -eq 7
+cd dist
+ditto -c -k --keepParent Payload Horizon-PE.ipa
+unzip -tq Horizon-PE.ipa
+python3 ../scripts/verify_ipa.py Horizon-PE.ipa | tee verification.json
+shasum -a 256 Horizon-PE.ipa | tee SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+ dist/defined.txt
+grep -q ' _horizon_log dist/defined.txt
+grep -q 'wgpu' dist/defined.txt
+grep -q 'horizon_client' dist/defined.txt
+test "$(grep -c ' _voxel_' dist/symbols.txt)" -eq 7
+cd dist
+ditto -c -k --keepParent Payload Horizon-PE.ipa
+unzip -tq Horizon-PE.ipa
+python3 ../scripts/verify_ipa.py Horizon-PE.ipa | tee verification.json
+shasum -a 256 Horizon-PE.ipa | tee SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+ dist/defined.txt
 grep -q 'horizon_world' dist/defined.txt
 grep -q 'wgpu' dist/defined.txt
 grep -q 'horizon_client' dist/defined.txt

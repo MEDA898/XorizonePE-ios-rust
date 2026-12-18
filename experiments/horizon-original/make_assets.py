@@ -189,7 +189,7 @@ def build(root):
     # Some IPA signers discard empty directories. Horizon opens recipe/ even
     # when this test world ships no recipes; non-JSON notes are not loaded.
     (root / "data/minecraft/recipe/VOXEL-LAB-README.txt").write_text(
-        "VOXEL Lab has no crafting recipes. Keep this directory when repackaging.\n", encoding="utf-8"
+        "The Horizon PE demo has no crafting recipes. Keep this directory when repackaging.\n", encoding="utf-8"
     )
     for file in ("entity-types.json", "command-registries.json"):
         write_json(root / file, {})
@@ -245,6 +245,10 @@ def build(root):
     write_json(root / "render-definitions.json", {name: {"rule": "never", "can_occlude": i != 0, "bars_tag": False}
                                                   for i, name in enumerate(names)})
     assets = root / "assets"
+    write_json(assets / "pack.mcmeta", {"language": {
+        "ru_ru": {"name": "Русский", "region": "Россия", "bidirectional": False},
+        "en_us": {"name": "English", "region": "US", "bidirectional": False}
+    }})
     # Original fixture interface. The bundled DejaVu font is redistributable
     # under its accompanying license and covers both English and Russian.
     font_sources = Path(__file__).resolve().parent / "font"
@@ -264,7 +268,7 @@ def build(root):
         "menu.singleplayer": ("Singleplayer", "Одиночная игра"),
         "menu.multiplayer": ("Multiplayer", "Сетевая игра"),
         "menu.options": ("Options", "Настройки"),
-        "menu.quit": ("Quit", "Выход"),
+        "menu.quit": ("Quit Game", "Выйти из игры"),
         "selectWorld.title": ("Select World", "Выбор мира"),
         "selectWorld.create": ("Create New World", "Создать мир"),
         "selectWorld.select": ("Play Selected World", "Играть"),

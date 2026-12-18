@@ -30,6 +30,10 @@ jobs:
       - run: cargo test --locked
       - name: Check Swift host on iPhone SDK
         run: xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI -target arm64-apple-ios17.0 -swift-version 5 -typecheck ios/*.swift
+      - name: Test phone languages, fallback and manual preference
+        run: |
+          rustc --edition 2024 --test scripts/bridge/phone_language.rs -o "$RUNNER_TEMP/phone_language"
+          "$RUNNER_TEMP/phone_language"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine

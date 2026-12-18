@@ -8,15 +8,17 @@ use winit::event_loop::EventLoopProxy;
 struct UI {
     present: fn(),
     close: fn(),
+    report: fn(&str),
     failure: fn(&str),
 }
 static UI_HOOKS: std::sync::OnceLock<UI> = std::sync::OnceLock::new();
-pub fn install(present: fn(), close: fn(), failure: fn(&str)) {
+pub fn install(present: fn(), close: fn(), report: fn(&str), failure: fn(&str)) {
     assert!(
         UI_HOOKS
             .set(UI {
                 present,
                 close,
+                report,
                 failure
             })
             .is_ok()
@@ -25,8 +27,56 @@ pub fn install(present: fn(), close: fn(), failure: fn(&str)) {
 fn ui() -> &'static UI {
     UI_HOOKS
         .get()
-        .expect("VOXEL callbacks installed before entry")
+        .expect("Horizon PE callbacks installed before entry")
 }
+#[path = "phone_language.rs"]
+mod phone_language;
+
+thread_local! {
+    static PHONE: RefCell<(String, bool)> = RefCell::new(("en-US".to_owned(), true));
+    static RETURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static FIRST_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub(super) static TOUCH: RefCell<horizon_client_input::touch::TouchMouse> = Default::default();
+}
+
+pub fn prepare(locale: String, landscape: bool) {
+    PHONE.with_borrow_mut(|state| *state = (locale, landscape));
+}
+
+#[cfg(target_os = "ios")]
+pub(super) fn orientations() -> winit::platform::ios::ValidOrientations {
+    use winit::platform::ios::ValidOrientations;
+    PHONE.with_borrow(|(_,wide)| if *wide {
+        ValidOrientations::Landscape
+    } else {
+        ValidOrientations::LandscapeAndPortrait
+    })
+}
+
+pub(super) fn request_return() {
+    RETURN.with(|flag| flag.set(true));
+}
+
+const LANGUAGE_MARKER: &str = ".horizon-pe-language";
+pub(super) fn manual_language() {
+    if cfg!(target_os = "ios") {
+        let _ = std::fs::write(Game::options_path().with_file_name(LANGUAGE_MARKER), "manual");
+    }
+}
+fn apply_language(root: &std::path::PathBuf, settings: &mut Settings) {
+    let path = Game::options_path();
+    let marker = path.with_file_name(LANGUAGE_MARKER);
+    let previous = std::fs::read_to_string(&marker).unwrap_or_default();
+    let raw = std::fs::read_to_string(path).unwrap_or_default();
+    let saved = raw.lines().filter_map(|line| line.strip_prefix("lang:")).last().unwrap_or("").trim();
+    let codes: Vec<_> = horizon_client::lang::available(&[root]).into_iter().map(|l| l.code).collect();
+    let selected = PHONE.with_borrow(|(tag,_)| phone_language::choose(tag,&codes,saved,&previous));
+    if saved.is_empty() || previous.strip_prefix("auto:") == Some(saved) {
+        let _ = std::fs::write(marker, format!("auto:{selected}"));
+    }
+    settings.language = selected;
+}
+
 struct Launch {
     name: String,
     mode: i32,
@@ -55,6 +105,8 @@ pub fn play(name: String, mode: i32, delay: i32) -> bool {
 struct Host {
     shown: bool,
     game: Option<App>,
+    splash: bool,
+    last_log: Instant,
 }
 pub(super) fn run() -> Result<()> {
     let events = EventLoop::new()?;
@@ -62,6 +114,8 @@ pub(super) fn run() -> Result<()> {
     let mut host = Host {
         shown: false,
         game: None,
+        splash: false,
+        last_log: Instant::now(),
     };
     events.run_app(&mut BigStack(&mut host))?;
     Ok(())
@@ -97,16 +151,18 @@ fn load(request: Launch) -> Result<App> {
         return Err("Нужны ресурсы Horizon 26.3, схема 7".into());
     }
     horizon_client_input::touch::voxel_delay(request.delay as u64);
-    log::info!("VOXEL: Play accepted, opening {:?}", options.world);
+    log::info!("Horizon PE: Play accepted, opening {:?}", options.world);
     mods::register_components(&root)?;
-    mods::register_standalone_models();
+    static MODELS: std::sync::Once = std::sync::Once::new();
+    MODELS.call_once(mods::register_standalone_models);
     let mut settings = Settings::load(&Game::options_path());
+    apply_language(&root, &mut settings);
     unclean_start_recovery(&mut settings);
     settings.file.set(
         "startedCleanly",
         horizon_client::options_file::V::Bool(false),
     );
-    // VOXEL already has its own first-run screen. Enter the engine title
+    // Horizon PE already has its own first-run screen. Enter the engine title
     // directly; its Options menu still exposes the accessibility controls.
     if request.mode == 2 {
         settings.file.set("onboardAccessibility", horizon_client::options_file::V::Bool(false));
@@ -116,6 +172,33 @@ fn load(request: Launch) -> Result<App> {
     Behaviours::set_cache_dir(std::env::current_dir()?.join(".horizon-cache"));
     make_loading(options, settings, root, None, started)
 }
+impl Host {
+    fn leave(&mut self, el: &ActiveEventLoop, error: Option<String>) {
+        if let Some(mut app) = self.game.take() {
+            if let App::Ready(split) = &mut app {
+                split.host.release_keyboard_mouse();
+                split.host.settings.save(&Game::options_path());
+            }
+            app.exiting(el);
+            let (window,renderer) = match &mut app {
+                App::Loading(state) => (&mut state.window, &mut state.renderer),
+                App::Ready(split) => (&mut split.host.window, &mut split.host.renderer),
+            };
+            if let Some(mut r) = renderer.take() { r.release_surface(); }
+            if let Some(w) = window.take() { w.set_visible(false); }
+            // Drop this session's input, audio and GPU objects before re-presenting.
+            drop(app);
+        }
+        narrator::stop();
+        TOUCH.with_borrow_mut(|t| *t = Default::default());
+        RETURN.with(|flag| flag.set(false));
+        self.splash = false;
+        el.set_control_flow(ControlFlow::Wait);
+        if let Some(reason) = error { (ui().failure)(&reason); }
+        else { (ui().present)(); }
+    }
+}
+
 impl ApplicationHandler for Host {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if let Some(app) = &mut self.game {
@@ -126,58 +209,53 @@ impl ApplicationHandler for Host {
         }
     }
     fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
-        if self.game.is_some() {
-            return;
-        }
-        let Some(request) = REQUEST.with_borrow_mut(Option::take) else {
-            return;
-        };
+        let Some(request) = REQUEST.with_borrow_mut(Option::take) else { return };
+        if self.game.is_some() { return; }
+        FIRST_FRAME.with(|flag| flag.set(true));
         match load(request) {
             Ok(mut app) => {
+                self.splash = true;
                 app.resumed(el);
-                if let App::Loading(state) = &app {
-                    if let Some(err) = &state.error {
-                        (ui().failure)(&err.to_string());
-                        return;
-                    }
-                }
                 self.game = Some(app);
-                WAKE.with_borrow_mut(|p| *p = None);
-                (ui().close)();
+                // Keep the proxy for the next Play. The event loop is process-wide.
             }
-            Err(err) => {
-                log::error!("VOXEL: {err}");
-                (ui().failure)(&err.to_string());
-            }
+            Err(err) => self.leave(el, Some(err.to_string())),
         }
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if let Some(app) = &mut self.game {
-            app.window_event(el, id, event);
-        }
+        if self.splash && matches!(event, WindowEvent::Touch(_)) { return; }
+        if let Some(app) = &mut self.game { app.window_event(el,id,event); }
     }
     fn device_event(&mut self, el: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
-        if let Some(app) = &mut self.game {
-            app.device_event(el, id, event);
-        }
+        if let Some(app) = &mut self.game { app.device_event(el,id,event); }
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if RETURN.with(|flag| flag.get()) {
+            self.leave(el,None);
+            return;
+        }
         if let Some(app) = &mut self.game {
             app.about_to_wait(el);
             if let App::Loading(state) = app {
                 if let Some(error) = &state.error {
                     let msg = error.to_string();
-                    log::error!("VOXEL: {msg}");
-                    self.game = None;
-                    (ui().present)();
-                    (ui().failure)(&msg);
+                    self.leave(el,Some(msg));
+                    return;
                 }
+                if self.splash && self.last_log.elapsed() >= Duration::from_millis(150) {
+                    self.last_log = Instant::now();
+                    let lines = horizon_client::logging::recent_lines();
+                    if !lines.is_empty() {
+                        (ui().report)(&lines[lines.len().saturating_sub(5)..].join("\n"));
+                    }
+                }
+            } else if self.splash {
+                self.splash = false;
+                (ui().close)();
             }
         }
     }
     fn exiting(&mut self, el: &ActiveEventLoop) {
-        if let Some(app) = &mut self.game {
-            app.exiting(el);
-        }
+        if let Some(app) = &mut self.game { app.exiting(el); }
     }
 }
