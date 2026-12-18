@@ -1,4 +1,4 @@
-name: Horizon PE Orbital Laser world hooks check
+name: Horizon PE Orbital Laser original menu check
 on:
   push:
     branches: [horizon-pe-orbital-ios-runtime-probe]
@@ -25,7 +25,7 @@ jobs:
           repository: meehandaniel4/horizon-iOS
           ref: 69462f01ee04c2d1040eb553fdbfc70217f71ff3
           persist-credentials: false
-      - name: Compile the opt-in world lifecycle and command hooks
+      - name: Compile the original Orbital menu, input and sound hooks
         shell: bash
         env:
           GH_PROBE_TOKEN: ${{ github.token }}
@@ -129,16 +129,18 @@ jobs:
               out.write('\n#[cfg(feature = "pe-orbital-preview")]\npub mod pe_orbital_session;\n')
           PY
           cat > "$RUNNER_TEMP/game_orbital.rs" <<'GATE_SOURCE'
-          //! First in-world integration gate: session, real snapshots and command feedback.
-          //! World-changing and render outputs are intentionally not applied by this gate.
-          use super::Game;
+          //! In-world Orbital Laser gate: runtime, player state, commands, audio and original UI.
+          //! World-changing outputs and postprocessing are not yet applied here.
+          use super::{Game, orbital_ui::OWNER};
           use crate::pe_orbital_session::OrbitalSession;
           use horizon_client::{mod_list, text::{self, Text}};
           use orbital_runtime::{Clock, Hit, Output, Player, Snapshot};
           
           #[derive(Default)]
           pub(super) struct OrbitalWorld {
-              session: Option<OrbitalSession>,
+              pub(super) session: Option<OrbitalSession>,
+              pub(super) frame_at: Option<std::time::Instant>,
+              pub(super) font_ready: bool,
               attempted: bool,
           }
           
@@ -150,6 +152,7 @@ jobs:
                       || self.player.is_none()
                       || !self.settings.mods.enabled.contains("orbital")
                   {
+                      self.native_mod_screen_close(OWNER);
                       self.mods.orbital = OrbitalWorld::default();
                       return;
                   }
@@ -185,7 +188,7 @@ jobs:
                   true
               }
           
-              fn pe_orbital_chat(&mut self, outputs: Vec<Output>) {
+              pub(super) fn pe_orbital_chat(&mut self, outputs: Vec<Output>) {
                   for output in outputs {
                       let line = match output {
                           Output::Chat { name, text } => Text::literal(format!("[{name}] {text}")),
@@ -193,7 +196,22 @@ jobs:
                               let line = Text::literal(text);
                               if error { line.with_color(text::RED) } else { line }
                           }
+                          Output::Screen { id, open } if id == OWNER => {
+                              if open {
+                                  if !self.native_mod_screen_open(OWNER) {
+                                      self.pe_orbital_screen_closed();
+                                  }
+                              } else {
+                                  self.native_mod_screen_close(OWNER);
+                              }
+                              continue;
+                          }
+                          Output::Sound { event, at, volume, pitch } => {
+                              self.audio.play(&event, at, volume, pitch);
+                              continue;
+                          }
                           Output::Stopped { name, reason } => {
+                              self.native_mod_screen_close(OWNER);
                               self.mods.orbital.session = None;
                               Text::literal(format!("{name}: {reason}")).with_color(text::RED)
                           }
@@ -271,6 +289,61 @@ jobs:
                '        self.native_command(command, &mut ran);\n        #[cfg(feature = "pe-orbital-preview")]\n        if !ran {\n            ran = self.pe_orbital_command(command);\n        }\n        ran\n')
           for dest, source in [("game/orbital_preview.rs", "game_orbital.rs"), ("pe_orbital_session.rs", "pe_orbital_session.rs")]:
               (root / dest).write_text((assets / source).read_text())
+          edit(root / "game.rs", "mod orbital_preview;\n",
+               'mod orbital_preview;\n#[cfg(feature = "pe-orbital-preview")]\nmod orbital_ui;\n')
+          edit(root / "game.rs",
+               "        self.native_gui_render_post(&mut hud, self.ui.hide_gui, self.focused);\n",
+               '        self.native_gui_render_post(&mut hud, self.ui.hide_gui, self.focused);\n'
+               '        #[cfg(feature = "pe-orbital-preview")]\n        self.pe_orbital_render(&mut hud);\n')
+          edit(root / "game.rs",
+               "            self.key_focus_mouse_press(&event);\n",
+               '''            #[cfg(feature = "pe-orbital-preview")]
+                      if self.native_mod_screen() == Some(orbital_ui::OWNER)
+                          && let WindowEvent::MouseInput { state, button, .. } = &event
+                      {
+                          if *state == ElementState::Pressed {
+                              match *button {
+                                  MouseButton::Left => self.pe_orbital_click(0),
+                                  MouseButton::Right => self.pe_orbital_click(1),
+                                  MouseButton::Middle => self.pe_orbital_click(2),
+                                  _ => {}
+                              }
+                          }
+                          return Ok(());
+                      }
+                      self.key_focus_mouse_press(&event);
+          ''')
+          edit(root / "game/native_hooks.rs",
+               "    pub(super) fn close_mod_screen(&mut self) {\n",
+               '''    pub(super) fn close_mod_screen(&mut self) {
+                  #[cfg(feature = "pe-orbital-preview")]
+                  if self.native_mod_screen() == Some(super::orbital_ui::OWNER) {
+                      self.pe_orbital_screen_closed();
+                  }
+          ''')
+          (root / "game/orbital_ui.rs").write_text((assets / "game_orbital_ui.rs").read_text())
+          
+          # This source only lives in CI's pinned engine checkout, never in the release tree.
+          # The vector and shape algorithms are kept identical to the author's engine.
+          author = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+          target = root / "game/orbital_ui"
+          target.mkdir(exist_ok=True)
+          if author:
+              license_text = (author / "LICENSE").read_text()
+              notice = "".join("// " + line + "\n" for line in license_text.splitlines()) + "\n"
+              source = author / "crates/horizon-client/src"
+              shapes = (source / "game/mods/shapes.rs").read_text()
+              shapes = shapes.replace("use horizon_client::hud_vector::{self, Line, Pen};","use super::vector::{self as hud_vector, Line, Pen};")
+              shapes = shapes.replace("use horizon_mods::{", "use orbital_runtime::{")
+              shapes = shapes.replace("    let white = atlas.white_uv();", """    let n = batch.vertices.len();
+              batch.fill(atlas, 0.0, 0.0, 1.0, 1.0, u32::MAX);
+              let white = batch.vertices[n].uv;
+              batch.vertices.truncate(n);""")
+              (target / "shapes.rs").write_text(notice + shapes)
+              vector = (source / "hud_vector.rs").read_text()
+              vector = vector.replace("use crate::hud::{", "use horizon_client::hud::{")
+              vector = vector.replace("color: pack(v.c), depth: 0.0 }", "color: pack(v.c), depth: 0.0, glint_uv: [0.0; 2], text: 0 }")
+              (target / "vector.rs").write_text(notice + vector)
           GATE_SOURCE
           cat > "$RUNNER_TEMP/pe_orbital_session.rs" <<'GATE_SOURCE'
           //! Game-facing lifecycle for the opt-in Orbital Laser preview.
@@ -320,10 +393,103 @@ jobs:
                   self.runtime.command(line).then(|| self.runtime.drain())
               }
           
+              pub fn runtime_ref(&self) -> &Mods {
+                  &self.runtime
+              }
+          
+              pub fn runtime_mut(&mut self) -> &mut Mods {
+                  &mut self.runtime
+              }
+          
               pub fn panels(&self) -> impl Iterator<Item = &Panel> {
                   self.runtime.panels()
               }
           }
           GATE_SOURCE
-          python3 "$RUNNER_TEMP/apply_game_gate.py" "$PWD"
+          cat > "$RUNNER_TEMP/game_orbital_ui.rs" <<'GATE_SOURCE'
+          use super::{Game, ItemStack};
+          use horizon_client::hud::{HudBatch, rgba};
+          use orbital_runtime::{Click, InputEvent, Shape};
+          use std::time::Instant;
+          
+          mod shapes;
+          mod vector;
+          
+          pub(super) const OWNER: &str = "orbital";
+          
+          impl Game<'_> {
+              pub(super) fn pe_orbital_render(&mut self, batch: &mut HudBatch) {
+                  let open = self.native_mod_screen() == Some(OWNER);
+                  let cursor = (self.cursor.0 - batch.width / 2.0, self.cursor.1 - batch.height / 2.0);
+                  let state = &mut self.mods.orbital;
+                  let Some(session) = state.session.as_mut() else { return };
+                  let now = Instant::now();
+                  let seconds = state.frame_at.replace(now).map_or(0.0, |then| now.duration_since(then).as_secs_f32());
+                  let runtime = session.runtime_mut();
+                  runtime.set_gui_metrics(batch.width, batch.height, batch.scale);
+                  runtime.set_cursor(open.then_some(cursor));
+                  let font = runtime.gui_font();
+                  if !state.font_ready {
+                      state.font_ready = true;
+                      for c in (' '..='~').chain('\u{a0}'..='\u{ff}') {
+                          font.set(c, self.gui.atlas.font.glyph(c).advance);
+                      }
+                  }
+                  for c in font.wanted() {
+                      font.set(c, self.gui.atlas.font.glyph(c).advance);
+                  }
+                  let outputs = session.frame(seconds.min(0.25));
+                  self.pe_orbital_chat(outputs);
+                  let open = self.native_mod_screen() == Some(OWNER);
+                  let Some(session) = self.mods.orbital.session.as_ref() else { return };
+                  let runtime = session.runtime_ref();
+                  if let Some(shapes) = runtime.screen(OWNER).filter(|_| open) {
+                      let (_, dim) = runtime.backdrop(OWNER);
+                      if dim > 0.0 {
+                          batch.fill(&self.gui.atlas, 0.0, 0.0, batch.width, batch.height,
+                              rgba(0, 0, 0, (dim * 255.0).round() as u8));
+                      }
+                      self.pe_orbital_draw_shapes(batch, shapes);
+                  } else if self.native_playing() && !self.ui.hide_gui {
+                      for (_, shapes) in runtime.overlays() {
+                          self.pe_orbital_draw_shapes(batch, shapes);
+                      }
+                  }
+              }
+          
+              fn pe_orbital_draw_shapes(&self, batch: &mut HudBatch, shapes: &[Shape]) {
+                  let (cx, cy) = (batch.width / 2.0, batch.height / 2.0);
+                  shapes::draw(batch, &self.gui.atlas, shapes, cx, cy, |batch, item, model, x, y, scale| {
+                      let mut stack = ItemStack::new(item, 1);
+                      if !model.is_empty() {
+                          let mut data = horizon_client::item_data::StackData::default();
+                          data.set_other("minecraft:item_model", Some(horizon_world::nbt::Tag::String(model.into())));
+                          stack.extra = Some(Box::new(data));
+                      }
+                      let start = batch.vertices.len();
+                      self.draw_item_model(batch, &stack, x, y);
+                      if (scale - 1.0).abs() > 0.001 {
+                          batch.scale_since(start, x, y, scale, scale);
+                      }
+                  });
+              }
+          
+              pub(super) fn pe_orbital_click(&mut self, button: u32) {
+                  let Some(batch) = self.gui_scale() else { return };
+                  let Some(session) = self.mods.orbital.session.as_mut() else { return };
+                  session.runtime_mut().push_event(OWNER, InputEvent::ScreenClick(Click {
+                      x: self.cursor.0 - batch.width / 2.0,
+                      y: self.cursor.1 - batch.height / 2.0,
+                      button,
+                  }));
+              }
+          
+              pub(super) fn pe_orbital_screen_closed(&mut self) {
+                  if let Some(session) = self.mods.orbital.session.as_mut() {
+                      session.runtime_mut().screen_closed(OWNER);
+                  }
+              }
+          }
+          GATE_SOURCE
+          python3 "$RUNNER_TEMP/apply_game_gate.py" "$PWD" "$PWD/../orbital-engine"
           cargo check --target aarch64-apple-ios -p horizon-client --lib --no-default-features --features pe-orbital-preview
