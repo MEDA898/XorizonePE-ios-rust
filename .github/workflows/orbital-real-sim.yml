@@ -22,6 +22,11 @@ jobs:
           ref: 69462f01ee04c2d1040eb553fdbfc70217f71ff3
           path: engine
           persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+          shared-key: pe-real-ios-sim-69462f-v1
+          cache-on-failure: true
       - name: Build and verify the actual iOS Simulator client
         shell: bash
         run: |
@@ -37,9 +42,15 @@ jobs:
           insert("ios/App.swift", ".onChange(of:canTilt) { _, enabled in panorama.setActive(enabled) }", """
                   .task {
                       #if targetEnvironment(simulator)
-                      guard ProcessInfo.processInfo.environment["HORIZON_PE_SMOKE"] == "1" else { return }
+                      let smokeEnabled = ProcessInfo.processInfo.environment["HORIZON_PE_SMOKE"] == "1"
+                      let trace = Resources.docs.appendingPathComponent("pe-smoke-swift.txt")
+                      try? "entered launcher task; gate=\(smokeEnabled)".write(to: trace, atomically: true, encoding: .utf8)
+                      guard smokeEnabled else { return }
                       try? await Task.sleep(nanoseconds: 600_000_000)
-                      if !Task.isCancelled { launch() }
+                      if !Task.isCancelled {
+                          launch()
+                          try? "launcher task ran; resources=\(available); started=\(feedback.starting); error=\(!message.isEmpty)".write(to: trace, atomically: true, encoding: .utf8)
+                      }
                       #endif
                   }
           """)
@@ -47,8 +58,14 @@ jobs:
               #[cfg(all(target_os = "ios", target_abi = "sim"))]
               if std::env::var("HORIZON_PE_SMOKE").as_deref() == Ok("1") {
                   options.control = Some("orbital-smoke-control.json".into());
+                  let _ = std::fs::write("pe-smoke-rust.txt", b"host accepted launch options");
               }
           ''')
+          insert("engine/crates/horizon-client/src/game/voxel.rs", "    narrator::start(&settings);", '''
+              #[cfg(all(target_os = "ios", target_abi = "sim"))]
+              if std::env::var("HORIZON_PE_SMOKE").as_deref() == Ok("1") {
+                  let _ = std::fs::write("pe-smoke-rust.txt", b"host passed resource and options checks");
+              }''')
           PY
           app="$RUNNER_TEMP/HorizonPE.app"
           mkdir -p "$app"
@@ -61,6 +78,7 @@ jobs:
           python3 experiments/horizon-original/make_assets.py "$app/LabResources"
           test -s "$app/LabResources/horizon-resources.json"
           rustup target add aarch64-apple-ios-sim
+          rustc --print cfg --target aarch64-apple-ios-sim | grep -Fx 'target_abi="sim"'
           sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
           swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/iphonesimulator"
           host="$RUNNER_TEMP/HorizonPEUI.o"
@@ -94,7 +112,26 @@ jobs:
           ')"
           read -r device_type runtime <<< "$pair"
           udid="$(xcrun simctl create "PE-Orbital-Smoke-$$" "$device_type" "$runtime")"
+          mkdir -p proof
+          data=""
           cleanup() {
+            rc=$?
+            if [ "$rc" != 0 ]; then
+              xcrun simctl io "$udid" screenshot proof/PE-Simulator-Startup-Diagnostic.png || true
+              if [ -n "$data" ]; then
+                for file in pe-smoke-swift.txt pe-smoke-rust.txt; do
+                  if [ -f "$data/Documents/$file" ]; then
+                    cp "$data/Documents/$file" "proof/$file"
+                    cat "proof/$file"
+                    echo
+                  fi
+                done
+                if [ -f "$data/Documents/logs/latest.log" ]; then
+                  grep -Ei 'Horizon PE:|control socket|metal|gpu|not found|error|warn|panic' "$data/Documents/logs/latest.log" | tail -100 > proof/PE-Startup-Log.txt || true
+                fi
+                if [ -f "$data/Documents/orbital-smoke-control.json" ]; then echo "Local control marker exists (token not copied)"; fi
+              fi
+            fi
             xcrun simctl terminate "$udid" "$bundle" >/dev/null 2>&1 || true
             xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
             xcrun simctl delete "$udid" >/dev/null 2>&1 || true
@@ -151,7 +188,8 @@ jobs:
           PY
           xcrun simctl io "$udid" screenshot proof/PE-Real-World.png
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: PE-Real-World-Smoke-Not-Orbital
           path: proof/
-          if-no-files-found: error
+          if-no-files-found: warn
