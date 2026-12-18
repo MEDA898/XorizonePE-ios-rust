@@ -81,14 +81,15 @@ pub unsafe extern "C" fn horizon_prepare(tag: *const c_char, landscape: i32, fps
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn horizon_game_preferences(render_percent: i32, screen_scale: f64, cache_mib: i32) {
+pub extern "C" fn horizon_game_preferences(render_percent: i32, screen_scale: f64, cache_mib: i32, atlas_mib: i32) {
     #[cfg(target_os = "ios")]
     {
         voxel::set_render_scale(render_percent, screen_scale);
         horizon_client::audio::set_ios_cache_mib(cache_mib);
+        voxel::set_atlas_budget_override(atlas_mib);
     }
     #[cfg(not(target_os = "ios"))]
-    let _ = (render_percent, screen_scale, cache_mib);
+    let _ = (render_percent, screen_scale, cache_mib, atlas_mib);
 }
 
 #[unsafe(no_mangle)]

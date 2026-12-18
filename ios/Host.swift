@@ -16,7 +16,19 @@ private func cancelHorizonBenchmark()
 private func pulseHorizon()
 
 @_silgen_name("horizon_game_preferences")
-private func gamePreferences(_ renderPercent: Int32, _ screenScale: Double, _ cacheMiB: Int32)
+private func gamePreferences(_ renderPercent: Int32, _ screenScale: Double, _ cacheMiB: Int32, _ atlasMiB: Int32)
+
+/// Budget for the largest mip level of the block texture atlas.
+enum GameAtlasBudget: Int, CaseIterable {
+    case gameDefault = 0, compact = 64, balanced = 128, roomy = 256
+
+    var title: String { self == .gameDefault ? "Как в игре" : "\(rawValue) МБ" }
+    var detail: String {
+        self == .gameDefault
+            ? "Бюджет атласа блоков берётся из настроек игры (обычно 256 МБ)."
+            : "Бюджет для основного уровня атласа блоков: \(rawValue) МБ."
+    }
+}
 
 /// Stored presets; the percentages apply to both drawable dimensions.
 enum GameRenderScale: Int, CaseIterable {
@@ -192,7 +204,8 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
 
     func start(_ nickname: String, delay: Int32, landscape: Bool, highRefresh: Bool,
                inventoryMode: Int32, showHUD: Bool, gyroscope: Bool,
-               renderScale: GameRenderScale, memoryProfile: GameMemoryProfile, benchmark: Bool = false) {
+               renderScale: GameRenderScale, memoryProfile: GameMemoryProfile,
+               atlasBudget: GameAtlasBudget, benchmark: Bool = false) {
         guard !starting, let window = launcherWindow,
               let controller = window.rootViewController as? LauncherController else { return }
         benchmarkResult = nil
@@ -228,7 +241,8 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
             FramePulse.shared.start(fps: fps)
             tag.withCString { prepareGame($0, landscape ? 1 : 0, fps) }
             gamePreferences(Int32(renderScale.rawValue), Double(screen.scale),
-                            memoryProfile.audioCacheMiB(physicalBytes: ProcessInfo.processInfo.physicalMemory))
+                            memoryProfile.audioCacheMiB(physicalBytes: ProcessInfo.processInfo.physicalMemory),
+                            Int32(atlasBudget.rawValue))
             inputPreferences(inventoryMode, showHUD && !benchmark ? 1 : 0)
             MotionInput.shared.start(gyroscope && !benchmark)
             if nickname.withCString({ playWorld($0, benchmark ? 3 : 2, delay) }) == 0 {

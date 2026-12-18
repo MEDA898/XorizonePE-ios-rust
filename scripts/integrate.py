@@ -250,3 +250,9 @@ patch(audio, '        self.bytes += Self::size(&samples);', '''        let budge
         self.bytes += sample_bytes;''')
 patch(audio, 'while self.bytes > CACHE_BYTES && self.entries.len() > 1 {',
       'while self.bytes > budget && self.entries.len() > 1 {')
+
+# Resolve the launcher's optional atlas budget in the actual resource loader,
+# before startup/reload workers build the textures. A zero override preserves
+# Horizon's saved in-game budget (and zero here still means engine default).
+patch(game, 'horizon_client::sprites::set_texture_budget(settings.horizon.texture_budget_mib);',
+      'horizon_client::sprites::set_texture_budget(voxel::atlas_budget_mib(settings.horizon.texture_budget_mib));')

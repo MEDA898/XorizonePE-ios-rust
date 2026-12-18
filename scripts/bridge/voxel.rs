@@ -78,6 +78,26 @@ pub(super) fn apply_render_scale(attributes: winit::window::WindowAttributes) ->
     }
 }
 
+/// Resources are built by a worker rather than the UIKit thread.
+#[cfg(target_os = "ios")]
+static ATLAS_BUDGET_OVERRIDE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(target_os = "ios")]
+pub fn set_atlas_budget_override(mib: i32) {
+    let mib = match mib { 64 | 128 | 256 => mib as u32, _ => 0 };
+    ATLAS_BUDGET_OVERRIDE.store(mib, std::sync::atomic::Ordering::Release);
+}
+
+pub(super) fn atlas_budget_mib(game_setting: u32) -> u32 {
+    #[cfg(target_os = "ios")]
+    {
+        let value = ATLAS_BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::Acquire);
+        if value != 0 { return value; }
+    }
+    game_setting
+}
+
 pub(super) fn runtime_fps(game_option: i32) -> i32 {
     if cfg!(target_os = "ios") { PHONE.with_borrow(|(_, _, fps)| *fps) }
     else { game_option }
