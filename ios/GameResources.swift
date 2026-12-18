@@ -2,16 +2,34 @@ import SwiftUI
 import Foundation
 import UniformTypeIdentifiers
 
-private typealias ZipProgress = @convention(c) (Int32, UInt64, UInt64) -> Void
-private typealias ZipError = @convention(c) (UnsafePointer<CChar>) -> Void
+private typealias ZipProgress = @convention(c) (UnsafeMutableRawPointer?, Int32, UInt64, UInt64) -> Void
+private typealias ZipCancelled = @convention(c) (UnsafeMutableRawPointer?) -> Int32
+private typealias ZipError = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>) -> Void
 
 @_silgen_name("voxel_unpack_resources")
 private func unpackResources(_ zip:UnsafePointer<CChar>, _ output:UnsafePointer<CChar>,
-    _ progress:ZipProgress, _ failed:ZipError) -> Int32
+    _ context:UnsafeMutableRawPointer, _ progress:ZipProgress, _ cancelled:ZipCancelled, _ failed:ZipError) -> Int32
 
-private extension Notification.Name {
-    static let voxelZipProgress = Self("voxelZipProgress")
-    static let voxelZipFailure = Self("voxelZipFailure")
+private final class ResourceTransfer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    private var committing = false
+    var explanation: String? // Worker only; Rust invokes callbacks synchronously.
+    let report: @Sendable (Int32, UInt64, UInt64) -> Void
+
+    init(report: @escaping @Sendable (Int32, UInt64, UInt64) -> Void) { self.report = report }
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+    func cancel() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !committing else { return false }
+        stopped = true
+        return true
+    }
+    func beginCommit() throws {
+        lock.lock(); defer { lock.unlock() }
+        if stopped { throw CancellationError() }
+        committing = true
+    }
 }
 
 enum PersonalResources {
@@ -19,26 +37,39 @@ enum PersonalResources {
     static let backup = Resources.docs.appendingPathComponent(".java-resources-26.3-old",isDirectory:true)
     static let maxDownload:Int64 = 1_073_741_824
 
-    static func install(_ archive:URL, accessFiles:Bool) throws {
+    static var isInstalled: Bool {
+        [root,backup].contains {
+            FileManager.default.fileExists(atPath:$0.appendingPathComponent("horizon-resources.json").path)
+        }
+    }
+
+    fileprivate static func install(_ archive:URL, accessFiles:Bool, transfer:ResourceTransfer) throws {
+        if transfer.isCancelled { throw CancellationError() }
         let access = accessFiles && archive.startAccessingSecurityScopedResource()
         defer { if access { archive.stopAccessingSecurityScopedResource() } }
         let fm = FileManager.default
         let staging = Resources.docs.appendingPathComponent(".voxel-import-"+UUID().uuidString,isDirectory:true)
         defer { try? fm.removeItem(at:staging) }
-        let result=archive.path.withCString { src in staging.path.withCString { dst in
-            unpackResources(src,dst,{ phase, done, total in
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name:.voxelZipProgress,object:nil,
-                                                   userInfo:["phase":phase,"done":done,"total":total])
-                }
-            },{ reason in
-                let msg=String(cString:reason)
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name:.voxelZipFailure,object:msg)
-                }
+        let owner = Unmanaged.passRetained(transfer)
+        defer { owner.release() }
+        let result = archive.path.withCString { src in staging.path.withCString { dst in
+            unpackResources(src, dst, owner.toOpaque(), { context, phase, done, total in
+                guard let context else { return }
+                Unmanaged<ResourceTransfer>.fromOpaque(context).takeUnretainedValue().report(phase,done,total)
+            }, { context in
+                guard let context else { return 1 }
+                return Unmanaged<ResourceTransfer>.fromOpaque(context).takeUnretainedValue().isCancelled ? 1 : 0
+            }, { context, reason in
+                guard let context else { return }
+                Unmanaged<ResourceTransfer>.fromOpaque(context).takeUnretainedValue().explanation = String(cString:reason)
             })
         }}
-        guard result==1 else { throw Resources.Problem(detail:"Не удалось установить ZIP.") }
+        if transfer.isCancelled { throw CancellationError() }
+        guard result == 1 else {
+            throw Resources.Problem(detail:transfer.explanation ?? "Не удалось установить ZIP.")
+        }
+        try transfer.beginCommit()
+        transfer.report(3,0,0)
         if !fm.fileExists(atPath:root.path), fm.fileExists(atPath:backup.path) {
             try fm.moveItem(at:backup,to:root)
         }
@@ -50,6 +81,7 @@ enum PersonalResources {
             if hadOld && !fm.fileExists(atPath:root.path) { try? fm.moveItem(at:backup,to:root) }
             throw error
         }
+        if hadOld { try? fm.removeItem(at:backup) }
     }
 
     static func releaseLink(_ input:String) -> URL? {
@@ -64,20 +96,22 @@ enum PersonalResources {
 }
 
 private final class ResourceDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let progress:(Int64,Int64)->Void
-    private let finish:(Result<URL,Error>)->Void
+    private let progress:@Sendable (Int64,Int64)->Void
+    private let finish:@Sendable (Result<URL,Error>)->Void
     private var result:Result<URL,Error>?
-    init(progress:@escaping (Int64,Int64)->Void, finish:@escaping (Result<URL,Error>)->Void) {
+    init(progress:@escaping @Sendable (Int64,Int64)->Void, finish:@escaping @Sendable (Result<URL,Error>)->Void) {
         self.progress=progress; self.finish=finish
     }
     private func problem(_ msg:String) -> Result<URL,Error> {
         .failure(Resources.Problem(detail:msg))
     }
-    func start(_ url:URL) {
+    func start(_ url:URL) -> URLSessionDownloadTask {
         let c=URLSessionConfiguration.ephemeral
         c.timeoutIntervalForResource=1800
         let session=URLSession(configuration:c,delegate:self,delegateQueue:nil)
-        session.downloadTask(with:url).resume()
+        let task = session.downloadTask(with:url)
+        task.resume()
+        return task
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,
                     newRequest request:URLRequest,completionHandler:@escaping (URLRequest?)->Void) {
@@ -120,110 +154,276 @@ private final class ResourceDownload: NSObject, URLSessionDownloadDelegate, @unc
     }
 }
 
+@MainActor
+private final class ResourceTransferModel: ObservableObject {
+    enum Phase: Int { case idle, downloading, checking, unpacking, installing, cancelling }
+    enum Source { case download, files }
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var fraction: Double? = nil
+    @Published private(set) var detail = ""
+    @Published private(set) var issue: String? = nil
+    @Published private(set) var notice: String? = nil
+    @Published private(set) var installed = PersonalResources.isInstalled
+    @Published private(set) var source: Source? = nil
+    private var request: URLSessionDownloadTask?
+    private var transfer: ResourceTransfer?
+    private var identity: UUID?
+    private var finished: (() -> Void)?
+
+    var busy: Bool { phase != .idle }
+    var canCancel: Bool { busy && phase != .installing && phase != .cancelling }
+    var progressTitle: String {
+        switch phase {
+        case .idle: return ""
+        case .downloading: return "Скачивание ZIP"
+        case .checking: return "Проверка архива"
+        case .unpacking: return "Распаковка файлов"
+        case .installing: return "Подключение пакета"
+        case .cancelling: return "Отмена и очистка временных файлов"
+        }
+    }
+
+    private func start(_ source: Source, finished: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        identity = id
+        self.source = source
+        self.finished = finished
+        issue = nil; notice = nil; fraction = nil; detail = ""
+        phase = source == .download ? .downloading : .checking
+        transfer = ResourceTransfer { [weak self] stage, done, total in
+            DispatchQueue.main.async { [weak self] in self?.report(id,stage,done,total) }
+        }
+        return id
+    }
+
+    func download(_ url: URL, finished: @escaping () -> Void) {
+        guard !busy else { return }
+        let id = start(.download,finished:finished)
+        request = ResourceDownload(progress: { [weak self] done, total in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.identity == id, self.phase == .downloading else { return }
+                self.fraction = total > 0 ? min(1,Double(done)/Double(total)) : nil
+                self.detail = Self.bytes(done,total)
+            }
+        }, finish: { [weak self] result in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.identity == id else {
+                    if case .success(let zip) = result { try? FileManager.default.removeItem(at:zip) }
+                    return
+                }
+                self.request = nil
+                if self.phase == .cancelling {
+                    if case .success(let zip) = result { try? FileManager.default.removeItem(at:zip) }
+                    self.complete(id,nil)
+                    return
+                }
+                switch result {
+                case .success(let zip): self.extract(id,zip,downloaded:true)
+                case .failure(let error): self.complete(id,error)
+                }
+            }
+        }).start(url)
+    }
+
+    func importZIP(_ file: URL, finished: @escaping () -> Void) {
+        guard !busy else { return }
+        let id = start(.files,finished:finished)
+        extract(id,file,downloaded:false)
+    }
+
+    func pickingFailed(_ error: Error) {
+        guard !(error is CancellationError), (error as NSError).code != NSUserCancelledError else { return }
+        issue = "Не удалось открыть выбранный ZIP. \(error.localizedDescription)"
+    }
+
+    func cancel() {
+        guard canCancel, let transfer, transfer.cancel() else { return }
+        phase = .cancelling; fraction = nil; detail = ""
+        request?.cancel()
+    }
+
+    private func extract(_ id: UUID, _ file: URL, downloaded: Bool) {
+        guard let transfer else {
+            if downloaded { try? FileManager.default.removeItem(at:file) }
+            return
+        }
+        phase = .checking; fraction = nil; detail = ""
+        Task {
+            do {
+                try await Task.detached(priority:.userInitiated) {
+                    defer { if downloaded { try? FileManager.default.removeItem(at:file) } }
+                    try PersonalResources.install(file,accessFiles:!downloaded,transfer:transfer)
+                }.value
+                complete(id,nil)
+            } catch { complete(id,error) }
+        }
+    }
+
+    private func report(_ id: UUID, _ stage: Int32, _ done: UInt64, _ total: UInt64) {
+        guard identity == id, phase != .cancelling else { return }
+        switch stage {
+        case 0:
+            phase = .checking
+        case 1:
+            phase = .unpacking
+            fraction = total > 0 ? min(1,Double(done)/Double(total)) : nil
+            detail = Self.bytes(Int64(done),Int64(total))
+        case 3:
+            phase = .installing
+            fraction = nil
+            detail = "Заменяем пакет после полной проверки."
+        default: break
+        }
+    }
+
+    private func complete(_ id: UUID, _ error: Error?) {
+        guard identity == id else { return }
+        let cancelled = phase == .cancelling || error is CancellationError
+        phase = .idle; identity = nil; transfer = nil; request = nil
+        fraction = nil; detail = ""
+        installed = PersonalResources.isInstalled
+        let completion = finished
+        finished = nil
+        if cancelled {
+            notice = "Операция отменена. Данные игры не изменились."
+        } else if let error {
+            issue = (error as? Resources.Problem)?.detail ?? error.localizedDescription
+        } else {
+            notice = "Ресурсы игры загружены."
+            completion?()
+        }
+    }
+
+    private static func bytes(_ done: Int64, _ total: Int64) -> String {
+        let value = ByteCountFormatter.string(fromByteCount:done,countStyle:.file)
+        guard total > 0 else { return value }
+        return "\(value) из \(ByteCountFormatter.string(fromByteCount:total,countStyle:.file))"
+    }
+}
+
 struct GameResourcesView:View {
     @Environment(\.dismiss) private var dismiss
-    private let bundledRelease = "https://github.com/MEDA898/voxel-resources-check/releases/download/resources/resources.zip"
     @State private var choosing = false
-    @State private var busy = false
-    @State private var label = ""
-    @State private var fraction:Double? = nil
-    @State private var detail = ""
-    @State private var issue = ""
-    @State private var unpackIssue = ""
+    @StateObject private var operation = ResourceTransferModel()
+    private let bundledRelease = "https://github.com/MEDA898/voxel-resources-check/releases/download/resources/resources.zip"
+    private let accent = Color.mint
     let didInstall:()->Void
 
     private func download() {
-        guard let link=PersonalResources.releaseLink(bundledRelease) else {
-            issue="В сборке указана неверная ссылка на ресурсы.";return
+        guard let url = PersonalResources.releaseLink(bundledRelease) else {
+            operation.pickingFailed(Resources.Problem(detail:"В сборке указана неверная ссылка. Используй импорт ZIP."))
+            return
         }
-        busy=true; label="Загрузка"; fraction=nil; detail=""; unpackIssue=""
-        ResourceDownload(progress:{done,total in
-            DispatchQueue.main.async {
-                guard busy,label=="Загрузка" else{return}
-                fraction=total>0 ? min(1,Double(done)/Double(total)) : nil
-                detail=ByteCountFormatter.string(fromByteCount:done,countStyle:.file)
-            }
-        },finish:{result in
-            DispatchQueue.main.async {
-                switch result {
-                case .success(let zip): install(zip,downloaded:true)
-                case .failure(let error): busy=false; label=""; issue=error.localizedDescription
-                }
-            }
-        }).start(link)
-    }
-
-    private func install(_ zip:URL,downloaded:Bool) {
-        busy=true; label="Проверка архива"; fraction=nil; detail=""; unpackIssue=""
-        Task { @MainActor in
-            do {
-                try await Task.detached(priority:.userInitiated) {
-                    defer { if downloaded { try? FileManager.default.removeItem(at:zip) } }
-                    try PersonalResources.install(zip,accessFiles:!downloaded)
-                }.value
-                label="Готово"; fraction=1; detail=""; didInstall()
-            } catch {
-                label=""; fraction=nil
-                issue=unpackIssue.isEmpty ? error.localizedDescription : unpackIssue
-            }
-            busy=false
-        }
+        operation.download(url,finished:didInstall)
     }
 
     var body:some View {
-        HorizonPanel(title:"Ресурсы игры",subtitle:"Текстуры и звуки для Java Edition 26.3.",
-                     icon:"shippingbox",section:"ПАКЕТ РЕСУРСОВ",closeEnabled:!busy,close:{dismiss()}) {
-            Card {
-                PanelHeading(title:"Java 26.3",icon:"square.3.layers.3d")
-                let installed = FileManager.default.fileExists(
-                    atPath:PersonalResources.root.appendingPathComponent("horizon-resources.json").path)
-                Label(installed ? "Личный пакет подключён" : "Используется встроенный тестовый пакет",
-                      systemImage:installed ? "checkmark.circle.fill" : "cube")
-                    .font(.subheadline)
-                    .foregroundStyle(installed ? Color.mint : PanelLook.dim)
-            }
-            Card {
-                PanelHeading(title:"Подключить пакет",icon:"tray.and.arrow.down")
-                Button(action:download) {
-                    PanelOption(title:"Загрузить",subtitle:"Использовать ссылку на релиз GitHub.",
-                                icon:"arrow.down.circle.fill",selected:false,compact:true)
-                }.buttonStyle(.plain).disabled(busy)
-                Button {choosing=true} label:{
-                    PanelOption(title:"Импорт из Файлов",subtitle:"Выбрать ZIP на iPhone или в облаке.",
-                                icon:"folder",selected:false,compact:true)
-                }.buttonStyle(.plain).disabled(busy)
-                Text("Импорт папку миров не меняет.")
-                    .font(.footnote).foregroundStyle(PanelLook.dim)
-            }
-            if !label.isEmpty {
+        HorizonPanel(title:"Ресурсы игры",subtitle:"Текстуры, звуки и данные мира",
+                     icon:"shippingbox",section:"КАТАЛОГ  /  JAVA 26.3",closeEnabled:!operation.busy,close:{dismiss()}) {
+            packageCard
+            if operation.busy { transferCard }
+            if let issue = operation.issue { failureCard(issue) }
+            if let notice = operation.notice {
                 Card {
-                    PanelHeading(title:"Установка",icon:"clock.arrow.circlepath")
-                    if let fraction {
-                        ProgressView("\(label): \(Int(fraction*100))%",value:fraction)
-                    } else { ProgressView(label) }
-                    if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(PanelLook.dim) }
+                    Label(notice,systemImage:operation.installed ? "checkmark.circle" : "info.circle")
+                        .font(.subheadline)
+                        .accessibilityAddTraits(.updatesFrequently)
                 }
             }
+            if !operation.busy { sourceCard }
         }
-        .interactiveDismissDisabled(busy)
+        .interactiveDismissDisabled(operation.busy)
         .fileImporter(isPresented:$choosing,allowedContentTypes:[.zip]) { result in
             switch result {
-            case .success(let file): install(file,downloaded:false)
-            case .failure(let error): issue=error.localizedDescription
+            case .success(let file): operation.importZIP(file,finished:didInstall)
+            case .failure(let error): operation.pickingFailed(error)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for:.voxelZipProgress)) { n in
-            guard busy,let stage=n.userInfo?["phase"] as? Int32 else{return}
-            if stage==0 {label="Проверка архива"; fraction=nil}
-            else if stage==1,let done=n.userInfo?["done"] as? UInt64,let total=n.userInfo?["total"] as? UInt64,total>0 {
-                label="Распаковка"; fraction=min(1,Double(done)/Double(total))
-            } else if stage==2 {label="Установка"; fraction=nil}
+    }
+
+    private var packageCard:some View {
+        VStack(alignment:.leading,spacing:16) {
+            HStack(alignment:.top,spacing:13) {
+                Image(systemName:"cube.transparent.fill")
+                    .font(.system(size:23,weight:.semibold))
+                    .foregroundStyle(accent)
+                    .frame(width:52,height:52)
+                    .background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:12))
+                    .accessibilityHidden(true)
+                VStack(alignment:.leading,spacing:5) {
+                    Text("Java Edition 26.3").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text("Пакет ресурсов Horizon PE").font(.subheadline).foregroundStyle(PanelLook.dim)
+                }
+            }
+            ViewThatFits(in:.horizontal) {
+                HStack(spacing:12) { contentLabels }
+                VStack(alignment:.leading,spacing:8) { contentLabels }
+            }
+            Divider()
+            Label(operation.installed ? "Ресурсы игры загружены" : "Используется встроенный тестовый пакет",
+                  systemImage:operation.installed ? "checkmark.circle.fill" : "info.circle")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(operation.installed ? accent : PanelLook.dim)
         }
-        .onReceive(NotificationCenter.default.publisher(for:.voxelZipFailure)) { n in
-            if busy,let msg=n.object as? String { unpackIssue=msg }
+        .padding(16).frame(maxWidth:.infinity,alignment:.leading)
+        .background {
+            RoundedRectangle(cornerRadius:16)
+                .fill(LinearGradient(colors:[accent.opacity(0.14),PanelLook.canvas],startPoint:.topLeading,endPoint:.bottomTrailing))
         }
-        .alert("Ресурсы игры",isPresented:Binding(get:{!issue.isEmpty},set:{if !$0 {issue=""}})) {
-            Button("OK"){issue=""}
-        } message:{Text(issue)}
+        .overlay(RoundedRectangle(cornerRadius:16).strokeBorder(PanelLook.stroke))
+    }
+
+    @ViewBuilder private var contentLabels:some View {
+        Label("Текстуры",systemImage:"square.3.layers.3d")
+        Label("Звуки",systemImage:"waveform")
+        Label("Генерация",systemImage:"mountain.2")
+    }
+
+    private var sourceCard:some View {
+        Card {
+            PanelHeading(title:operation.installed ? "Обновить пакет" : "Добавить пакет",icon:"tray.and.arrow.down")
+            Button(action:download) {
+                PanelOption(title:"Загрузить",subtitle:"Скачать пакет из релиза Horizon PE.",icon:"arrow.down.circle.fill",
+                            selected:false,compact:true)
+            }.buttonStyle(.plain)
+            Button { choosing = true } label:{
+                PanelOption(title:"Импорт ZIP",subtitle:"Выбрать совместимый архив в приложении «Файлы».",
+                            icon:"folder",selected:false,compact:true)
+            }.buttonStyle(.plain)
+            Text("При отмене или ошибке прежний пакет останется на месте. Сохранения миров не меняются.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+    }
+
+    private var transferCard:some View {
+        Card {
+            PanelHeading(title:operation.progressTitle,icon:"arrow.down.circle")
+            if let fraction = operation.fraction {
+                ProgressView(value:fraction)
+                    .accessibilityLabel(operation.progressTitle)
+                Text("\(Int(fraction*100))%").font(.subheadline.monospacedDigit())
+            } else {
+                ProgressView().accessibilityLabel(operation.progressTitle)
+            }
+            if !operation.detail.isEmpty {
+                Text(operation.detail).font(.footnote).monospacedDigit().foregroundStyle(PanelLook.dim)
+            }
+            if operation.canCancel {
+                Button("Отменить",action:operation.cancel)
+                    .buttonStyle(.bordered)
+            }
+        }.tint(accent)
+    }
+
+    private func failureCard(_ issue: String) -> some View {
+        Card {
+            PanelHeading(title:"Пакет не установлен",icon:"exclamationmark.triangle")
+            Text(issue).font(.subheadline).foregroundStyle(PanelLook.dim).textSelection(.enabled)
+            if operation.source == .download {
+                Button("Повторить загрузку",action:download).buttonStyle(.bordered)
+            } else {
+                Button("Выбрать другой ZIP") { choosing = true }.buttonStyle(.bordered)
+            }
+        }.tint(accent)
     }
 }

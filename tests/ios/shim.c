@@ -8,7 +8,8 @@ int32_t voxel_play(const char *s, int32_t mode, int32_t delay) {
     return 1;
 }
 int32_t voxel_unpack_resources(const char *zip, const char *out,
-    void (*progress)(int32_t,uint64_t,uint64_t), void (*failure)(const char*)) {
+    void *context, void (*progress)(void*,int32_t,uint64_t,uint64_t),
+    int32_t (*cancelled)(void*), void (*failure)(void*,const char*)) {
     return 0;
 }
 

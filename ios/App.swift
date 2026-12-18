@@ -87,8 +87,8 @@ struct Launcher:View {
             tap = setting == "toggleCrouch:true"
         }
         do {
-            if FileManager.default.fileExists(atPath:PersonalResources.root.appendingPathComponent("horizon-resources.json").path) || FileManager.default.fileExists(atPath:PersonalResources.backup.appendingPathComponent("horizon-resources.json").path) {
-                report = "Java 26.3  •  Личный пакет"
+            if PersonalResources.isInstalled {
+                report = "Java 26.3  •  Ресурсы игры загружены"
             } else {
                 try Resources.installBundledLab()
                 try Resources.verify(Resources.root)
@@ -305,7 +305,7 @@ struct Launcher:View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Java 26.3").font(.headline)
                     Text(!available ? "Проверь ресурсы игры" :
-                           report.contains("Личный") ? "Личный пакет подключён" : "Встроенный тестовый пакет")
+                           PersonalResources.isInstalled ? "Ресурсы игры загружены" : "Встроенный тестовый пакет")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)

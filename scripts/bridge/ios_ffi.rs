@@ -47,16 +47,21 @@ mod resource_zip;
 pub unsafe extern "C" fn voxel_unpack_resources(
     zip: *const c_char,
     out: *const c_char,
-    progress: extern "C" fn(i32, u64, u64),
-    failure: extern "C" fn(*const c_char),
+    context: *mut std::ffi::c_void,
+    progress: extern "C" fn(*mut std::ffi::c_void, i32, u64, u64),
+    cancelled: extern "C" fn(*mut std::ffi::c_void) -> i32,
+    failure: extern "C" fn(*mut std::ffi::c_void, *const c_char),
 ) -> i32 {
     if zip.is_null() || out.is_null() { return 0; }
     let Ok(a) = (unsafe { CStr::from_ptr(zip) }).to_str() else { return 0; };
     let Ok(b) = (unsafe { CStr::from_ptr(out) }).to_str() else { return 0; };
-    match std::panic::catch_unwind(|| resource_zip::unpack(std::path::Path::new(a), std::path::Path::new(b), |p,d,t| progress(p,d,t))) {
+    match std::panic::catch_unwind(|| resource_zip::unpack(
+        std::path::Path::new(a), std::path::Path::new(b),
+        |p, d, t| progress(context, p, d, t), || cancelled(context) != 0,
+    )) {
         Ok(Ok(())) => 1,
         Ok(Err(err)) => {
-            if let Ok(msg)=CString::new(err.to_string().replace('\0'," ")) { failure(msg.as_ptr()); }
+            if let Ok(msg)=CString::new(err.to_string().replace('\0'," ")) { failure(context, msg.as_ptr()); }
             0
         }
         Err(_) => 0,
