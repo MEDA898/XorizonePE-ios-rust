@@ -1,4 +1,4 @@
-name: Horizon PE Orbital Laser shader backend check
+name: Horizon PE Orbital Laser picture and Designator check
 on:
   push:
     branches: [horizon-pe-orbital-ios-runtime-probe]
@@ -25,7 +25,7 @@ jobs:
           repository: meehandaniel4/horizon-iOS
           ref: 69462f01ee04c2d1040eb553fdbfc70217f71ff3
           persist-credentials: false
-      - name: Compile the original Orbital shader backend and frame payload on iOS
+      - name: Compile the original Orbital world picture and touch Designator bridge
         shell: bash
         env:
           GH_PROBE_TOKEN: ${{ github.token }}
@@ -713,4 +713,216 @@ jobs:
               }
           }
           RUST
+          cat > "$RUNNER_TEMP/pe-orbital-input.rs" <<'INPUT_SOURCE'
+          struct DesignatorUse { item: orbital_runtime::HeldItem, slot: usize, ticks: u32 }
+          const DESIGNATOR: &str = "orbital:laser_designator";
+          impl Game<'_> {
+              fn pe_orbital_input_world(&self) -> bool {
+                  self.native_window() && self.title.is_none() && self.player.is_some()
+                      && self.integrated.as_ref().is_some_and(|s| s.published().is_none())
+                      && self.settings.mods.enabled.contains(OWNER)
+              }
+              fn pe_orbital_held(&self, slot: usize) -> Option<orbital_runtime::HeldItem> {
+                  let stack = self.stack_in(slot)?;
+                  let extra = stack.extra.as_deref();
+                  Some(orbital_runtime::HeldItem {
+                      id: stack.item.to_string(), count: stack.count, slot: slot as u32,
+                      custom_name: extra.and_then(|e| e.custom_name_plain()),
+                      custom_data: extra.and_then(|e| e.other("minecraft:custom_data")).map(horizon_client::snbt::to_snbt),
+                  })
+              }
+              pub(super) fn pe_orbital_use_start(&mut self, slot: usize) -> bool {
+                  if !self.pe_orbital_input_world() || slot != self.selected { return false; }
+                  let Some(item) = self.pe_orbital_held(slot).filter(|i| i.id == DESIGNATOR) else { return false };
+                  self.pe_orbital_end_use();
+                  let Some(s) = self.mods.orbital.session.as_mut() else { return false };
+                  if s.runtime_ref().claimant(DESIGNATOR) != Some(OWNER) { return false; }
+                  s.runtime_mut().push_event(OWNER, orbital_runtime::InputEvent::UseStart(
+                      orbital_runtime::ItemUse { item: item.clone(), ticks: 0 },
+                  ));
+                  self.mods.orbital.designator_use = Some(DesignatorUse { item, slot, ticks: 0 });
+                  self.using = Some((slot, 0));
+                  true
+              }
+              pub(super) fn pe_orbital_use_tick(&mut self, slot: usize, ticks: u32, released: bool) -> bool {
+                  let Some(current) = &self.mods.orbital.designator_use else { return false };
+                  if (current.slot, current.ticks) != (slot, ticks) {
+                      self.pe_orbital_end_use();
+                      return false;
+                  }
+                  if released || !self.pe_orbital_input_world() || self.screen != super::Screen::Playing
+                      || slot != self.selected || !self.stack_in(slot).is_some_and(|s| &*s.item == DESIGNATOR)
+                  {
+                      self.pe_orbital_end_use();
+                      return true;
+                  }
+                  let ticks = ticks.saturating_add(1);
+                  if let Some(current) = self.mods.orbital.designator_use.as_mut() { current.ticks = ticks; }
+                  self.using = Some((slot, ticks));
+                  true
+              }
+              pub(super) fn pe_orbital_end_use(&mut self) {
+                  let Some(current) = self.mods.orbital.designator_use.take() else { return };
+                  if self.using == Some((current.slot, current.ticks)) { self.using = None; }
+                  if let Some(s) = self.mods.orbital.session.as_mut() {
+                      s.runtime_mut().push_event(OWNER, orbital_runtime::InputEvent::UseStop(
+                          orbital_runtime::ItemUse { item: current.item, ticks: current.ticks },
+                      ));
+                  }
+              }
+          }
+          INPUT_SOURCE
+          python3 - "$RUNNER_TEMP/pe-orbital-input.rs" <<'PY'
+          from pathlib import Path
+          r=Path("crates/horizon-client-render/src/gfx.rs")
+          g=Path("crates/horizon-client/src/game.rs")
+          u=Path("crates/horizon-client/src/game/orbital_ui.rs")
+          def edit(p,a,b):
+              s=p.read_text()
+              assert s.count(a)==1,(str(p),a)
+              p.write_text(s.replace(a,b,1))
+          edit(r,'    world_post: world_post::Post,\n','''    world_post: world_post::Post,
+              #[cfg(feature = "pe-orbital-preview")]
+              orbital_post: Option<orbital_post::ModPost>,
+              #[cfg(feature = "pe-orbital-preview")]
+              orbital_picture: Option<(orbital_post::OrbitalPicture, f32, f32)>,
+          ''')
+          edit(r,'            world_post,\n','''            world_post,
+                      #[cfg(feature = "pe-orbital-preview")]
+                      orbital_post: None,
+                      #[cfg(feature = "pe-orbital-preview")]
+                      orbital_picture: None,
+          ''')
+          anchor='    pub fn render(&mut self, frame: &Frame) -> Result<bool> {\n'
+          edit(r,anchor,'''    #[cfg(feature = "pe-orbital-preview")]
+              pub fn set_orbital_picture(&mut self, picture: Option<orbital_post::OrbitalPicture>, day: f32, tick: f32) {
+                  self.orbital_picture = picture.map(|picture| (picture, day, tick));
+              }
+          
+              #[cfg(feature = "pe-orbital-preview")]
+              pub fn orbital_post_settled(&self, version: u64, atlas: bool, history: bool) -> bool {
+                  self.orbital_post.as_ref().is_some_and(|p| p.settled(version, atlas, history))
+              }
+          
+          '''+anchor)
+          edit(r,'        let fg = self.frame_gen.on\n','''        #[cfg(feature = "pe-orbital-preview")]
+                  let orbital_requested = !frame.title && self.orbital_picture.is_some();
+                  #[cfg(not(feature = "pe-orbital-preview"))]
+                  let orbital_requested = false;
+                  let fg = self.frame_gen.on && !orbital_requested
+          ''')
+          edit(r,'        let taa = !frame.title\n','        let taa = !frame.title && !orbital_requested\n')
+          anchor='        let pack_reads_world = pack_post || native_post;\n'
+          edit(r,anchor,anchor+'''        #[cfg(feature = "pe-orbital-preview")]
+                  let orbital_draw = if let Some((picture, _, _)) = self.orbital_picture.as_ref().filter(|_| orbital_requested) {
+                      let pipeline = self.orbital_post.get_or_insert_with(|| orbital_post::ModPost::new(&self.device, self.frame_format));
+                      if picture.atlas {
+                          pipeline.set_atlas(&self.sprite_views, &self.sprite_sampler);
+                      }
+                      pipeline.prepare(&self.device, picture.version, &picture.source, picture.atlas, picture.history)
+                  } else {
+                      if let Some(p) = &mut self.orbital_post { p.tend(&self.device); }
+                      false
+                  };
+                  #[cfg(not(feature = "pe-orbital-preview"))]
+                  let orbital_draw = false;
+          ''')
+          edit(r,'        let keep_depth = pack_reads_world\n','        let keep_depth = pack_reads_world || orbital_draw\n')
+          edit(r,'            pack_reads_world || fg,\n','            pack_reads_world || orbital_draw || fg,\n')
+          anchor='        let result = match self.renderer.as_mut() {\n            Some(renderer) => {\n                renderer.set_pass_timing'
+          edit(g,anchor,'''        #[cfg(feature = "pe-orbital-preview")]
+                  let orbital_picture = self.pe_orbital_picture();
+                  let result = match self.renderer.as_mut() {
+                      Some(renderer) => {
+                          #[cfg(feature = "pe-orbital-preview")]
+                          renderer.set_orbital_picture(
+                              orbital_picture,
+                              (self.world.day_time.rem_euclid(24_000) as f32 + alpha as f32) / 24_000.0,
+                              alpha as f32,
+                          );
+                          renderer.set_pass_timing''')
+          anchor='        let state = &mut self.mods.orbital;\n'
+          edit(u,anchor,'''        let post_ready = self.pe_orbital_picture().and_then(|picture| {
+                      self.renderer.as_ref()
+                          .filter(|r| r.orbital_post_settled(picture.version, picture.atlas, picture.history))
+                          .map(|_| picture.version)
+                  });
+                  let (near, far) = if self.player.is_some() {
+                      (self.streaming.radius.max(0) as u32, if self.lod.is_some() { self.lod_distance() } else { 0 })
+                  } else { (0, 0) };
+          '''+anchor)
+          edit(u,'        runtime.set_gui_metrics','''        runtime.set_render_built(post_ready, None);
+                  runtime.set_view_distances(near, far);
+                  runtime.set_gui_metrics''')
+          anchor='        if let Some((color, depth)) = &scaled\n            && pack_post\n'
+          edit(r,anchor,'''        #[cfg(feature = "pe-orbital-preview")]
+                  let orbital_color = if orbital_draw {
+                      match (&scaled, &self.orbital_picture, &mut self.orbital_post) {
+                          (Some((color, depth)), Some((picture, day, partial_tick)), Some(pipeline)) => {
+                              let rotation = Mat4::from_mat3(glam::Mat3::from_mat4(pose)) * views.primary().view;
+                              let eye = rotation.inverse().transform_point3(-pose.w_axis.truncate());
+                              let at = frame.camera + eye.as_dvec3();
+                              let at_hi = at.as_vec3();
+                              let rest = (at - at_hi.as_dvec3()).as_vec3();
+                              let projection = views.primary().projection;
+                              let sky = frame.sky.sky_color;
+                              let mut uniform = orbital_post::FrameUniform {
+                                  view: rotation.to_cols_array_2d(),
+                                  projection: projection.to_cols_array_2d(),
+                                  inverse_view: rotation.inverse().to_cols_array_2d(),
+                                  inverse_projection: projection.inverse().to_cols_array_2d(),
+                                  camera_position: [at_hi.x, at_hi.y, at_hi.z, 0.0],
+                                  camera_rest: [rest.x, rest.y, rest.z, 0.0],
+                                  time: [0.0, 0.0, *day, *partial_tick],
+                                  sun: [sun.x, sun.y, sun.z, sun_angle],
+                                  sky_color: [sky[0], sky[1], sky[2], 1.0],
+                                  fog_color,
+                                  view_params: [NEAR_PLANE, frame.depth_far, frame.distance, frame.fov_degrees.to_radians()],
+                                  ..Default::default()
+                              };
+                              for (to, from) in uniform.mod_params.iter_mut().zip(picture.settings.chunks_exact(4)) {
+                                  to.copy_from_slice(from);
+                              }
+                              pipeline.set_data(&self.device, &self.queue, picture.data.as_ref().map(|(data, version)| (&data[..], *version)));
+                              Some(pipeline.run(&self.device, &self.queue, &mut encoder, color, depth,
+                                  self.world_post.size().unwrap_or([1, 1]), uniform).clone())
+                          }
+                          _ => None,
+                      }
+                  } else { None };
+                  #[cfg(not(feature = "pe-orbital-preview"))]
+                  let orbital_color: Option<wgpu::TextureView> = None;
+          '''+anchor)
+          edit(r,'                color,\n                depth,\n                &view_target,\n                frame,\n                &frame.pack,','                orbital_color.as_ref().unwrap_or(color),\n                depth,\n                &view_target,\n                frame,\n                &frame.pack,')
+          edit(r,'                (color, depth, &native.frame.surface_view),','                (orbital_color.as_ref().unwrap_or(color), depth, &native.frame.surface_view),')
+          anchor='        } else if scaled.is_some() {\n            self.world_post.finish(\n'
+          edit(r,anchor,'''        } else if let Some(color) = orbital_color.as_ref() {
+                      let group = self.world_post.bind(&self.device, color);
+                      self.world_post.finish_with(&mut encoder, &view_target, &group, self.own_timing.as_mut());
+          '''+anchor)
+          n=Path("crates/horizon-client/src/game/native_claimed_items.rs")
+          edit(n,'''        let Some(id) = self.native_input.claimant(&item.id).map(str::to_owned) else {
+                      return false;
+                  };''','''        let Some(id) = self.native_input.claimant(&item.id).map(str::to_owned) else {
+                      #[cfg(feature = "pe-orbital-preview")]
+                      return self.pe_orbital_use_start(slot);
+                      #[cfg(not(feature = "pe-orbital-preview"))]
+                      return false;
+                  };''')
+          anchor='    pub(super) fn mod_use_tick(&mut self, slot: usize, ticks: u32, released: bool) -> bool {\n'
+          edit(n,anchor,anchor+'''        #[cfg(feature = "pe-orbital-preview")]
+                  if self.pe_orbital_use_tick(slot, ticks, released) { return true; }
+          ''')
+          anchor='    pub(super) fn end_mod_use(&mut self) {\n'
+          edit(n,anchor,anchor+'''        #[cfg(feature = "pe-orbital-preview")]
+                  self.pe_orbital_end_use();
+          ''')
+          item=Path("crates/horizon-client/src/game/orbital_preview.rs")
+          edit(item,'    pub(super) replies: std::sync::Arc<super::orbital_world::WorldReplies>,\n','    pub(super) replies: std::sync::Arc<super::orbital_world::WorldReplies>,\n    designator_use: Option<DesignatorUse>,\n')
+          edit(item,'            self.mods.orbital = OrbitalWorld::default();','            self.pe_orbital_end_use();\n            self.mods.orbital = OrbitalWorld::default();')
+          edit(item,'                    self.mods.orbital.session = None;','                    self.pe_orbital_end_use();\n                    self.mods.orbital.session = None;')
+          edit(item,'            held: None,','            held: self.pe_orbital_held(self.selected),')
+          with item.open("a") as out:
+              out.write(Path(__import__("sys").argv[1]).read_text())
+          PY
           cargo check --target aarch64-apple-ios -p horizon-client --lib --no-default-features --features pe-orbital-preview
