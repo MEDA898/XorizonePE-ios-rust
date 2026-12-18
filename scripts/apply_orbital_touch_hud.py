@@ -74,7 +74,12 @@ edit(g,'''    /// The controls' layout on this window, in GUI units, and the GUI
     }
 
     /// The controls' layout on this window, in GUI units, and the GUI scale.''')
-edit(g,'            self.pad.touch.layout(batch.width, batch.height, safe),','            self.touch_controls_layout(batch.width, batch.height, safe),')
+# Launcher bridge wraps the same layout call to hide all buttons when its HUD is off.
+source = (root/g).read_text()
+if 'let mut layout = self.pad.touch.layout(batch.width, batch.height, safe);' in source:
+    edit(g,'let mut layout = self.pad.touch.layout(batch.width, batch.height, safe);','let mut layout = self.touch_controls_layout(batch.width, batch.height, safe);')
+else:
+    edit(g,'            self.pad.touch.layout(batch.width, batch.height, safe),','            self.touch_controls_layout(batch.width, batch.height, safe),')
 edit(g,'''        let layout = self.pad.touch.layout(batch.width, batch.height, safe);
         if let Some(view) = self.pad.touch.editor()''','''        let layout = self.touch_controls_layout(batch.width, batch.height, safe);
         if let Some(view) = self.pad.touch.editor()''')
