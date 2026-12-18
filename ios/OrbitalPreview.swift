@@ -40,31 +40,43 @@ enum OrbitalPreview {
     }
     static var hasReceipt: Bool { available && fm.fileExists(atPath: ready.path) }
 
+    private static let contentReleaseURLs = Set([
+        "https://github.com/MEDA898/voxel-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod",
+        "https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod"
+    ])
+
+    static func allowsContentRedirect(to url: URL) -> Bool {
+        guard url.scheme == "https", url.user == nil, url.password == nil, url.port == nil,
+              url.fragment == nil else { return false }
+        if url.host == "github.com" { return contentReleaseURLs.contains(url.absoluteString) }
+        return ["release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(url.host ?? "")
+    }
+
     private static func configuration() throws -> (URL, Package) {
         guard let directory = bundled else { throw Failure.unavailable }
         let p = try JSONDecoder().decode(Package.self, from: Data(contentsOf: directory.appendingPathComponent("package.json")))
         let valid: (String) -> Bool = { $0.count == 64 && $0.unicodeScalars.allSatisfy { "0123456789abcdef".unicodeScalars.contains($0) } }
         guard p.version == "0.5.20", valid(p.runtime_sha256), valid(p.content_sha256) else { throw Failure.invalid }
         if let url = p.content_url {
-            guard ["https://github.com/MEDA898/voxel-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod",
-                   "https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod"].contains(url.absoluteString),
+            guard contentReleaseURLs.contains(url.absoluteString),
                   let count = p.content_bytes, (1...110_000_000).contains(count) else { throw Failure.invalid }
         } else if p.content_bytes != nil { throw Failure.invalid }
         return (directory, p)
     }
     private final class ContentDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
         let limit: Int
+        private var redirects = 0 // This request's URLSession delegate queue is serial.
         init(limit: Int) { self.limit = limit }
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest,
                         completionHandler: @escaping (URLRequest?) -> Void) {
-            guard let url = request.url, url.scheme == "https", url.user == nil,
-                  url.password == nil, url.port == nil,
-                  ["release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(url.host ?? "") else {
+            guard redirects < 5, let url = request.url,
+                  OrbitalPreview.allowsContentRedirect(to: url) else {
                 completionHandler(nil)
                 return
             }
+            redirects += 1
             completionHandler(request)
         }
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
@@ -88,10 +100,8 @@ enum OrbitalPreview {
             downloaded = try await session.download(from: url)
         } catch { throw Failure.download }
         let (file, reply) = downloaded
-        let host = reply.url?.host ?? ""
-        guard let http = reply as? HTTPURLResponse, http.statusCode == 200,
-              reply.url?.scheme == "https",
-              ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(host) else {
+        guard let http = reply as? HTTPURLResponse, http.statusCode == 200, let finalURL = reply.url,
+              allowsContentRedirect(to: finalURL) else {
             try? fm.removeItem(at: file)
             throw Failure.download
         }
