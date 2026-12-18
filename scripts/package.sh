@@ -48,7 +48,7 @@ otool -L "$app/HorizonPE" > dist/linked.txt
   done
   grep 'Metal.framework' dist/linked.txt
 } | tee dist/symbols.txt
-for name in horizon_prepare horizon_log horizon_display_tick horizon_input_preferences horizon_gyro_motion; do
+for name in horizon_prepare horizon_log horizon_display_tick horizon_input_preferences horizon_gyro_motion horizon_addon_action; do
   grep -m1 " _${name}$" dist/defined.txt | tee -a dist/symbols.txt
 done
 grep -q 'horizon_world' dist/defined.txt

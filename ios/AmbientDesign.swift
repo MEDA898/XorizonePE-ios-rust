@@ -158,3 +158,64 @@ struct AmbientParticles: View {
         Path(ellipseIn: CGRect(x:p.x-r,y:p.y-r,width:2*r,height:2*r))
     }
 }
+
+struct AmbientStylePicker: View {
+    @Binding var selection: AmbientStyle
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.launcherEffectsActive) private var effectsActive
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:9) {
+            Text("Частицы фона").font(.subheadline.weight(.semibold))
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),
+                                     count:dynamicType.isAccessibilitySize ? 1 : 2),spacing:8) {
+                ForEach(AmbientStyle.allCases,id:\.self) { style in
+                    Button { selection = style } label: { tile(style) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(style.title)
+                        .accessibilityAddTraits(selection == style ? .isSelected : [])
+                }
+            }
+        }
+        .accessibilityElement(children:.contain)
+    }
+
+    private func tile(_ style: AmbientStyle) -> some View {
+        let active = selection == style
+        return VStack(alignment:.leading,spacing:7) {
+            ZStack(alignment:.topTrailing) {
+                LinearGradient(colors:swatch(style),startPoint:.topTrailing,endPoint:.bottomLeading)
+                if style == .off {
+                    Image(systemName:"circle.slash").font(.caption.weight(.medium))
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                        .foregroundStyle(PanelLook.dim)
+                } else {
+                    AmbientParticles(style:style,animate:active && effectsActive && !reduced)
+                }
+                if active {
+                    Image(systemName:"checkmark.circle.fill")
+                        .foregroundStyle(green)
+                        .padding(6)
+                }
+            }.frame(height:34).clipShape(RoundedRectangle(cornerRadius:7)).accessibilityHidden(true)
+            Text(style.title)
+                .font(.caption.weight(.semibold)).foregroundStyle(.white)
+                .fixedSize(horizontal:false,vertical:true)
+        }
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .padding(7)
+        .background(active ? green.opacity(0.13) : PanelLook.canvas,in:RoundedRectangle(cornerRadius:9))
+        .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(active ? green.opacity(0.75) : PanelLook.stroke))
+        .contentShape(RoundedRectangle(cornerRadius:9))
+    }
+
+    private func swatch(_ style: AmbientStyle) -> [Color] {
+        switch style {
+        case .fireflies: [Color(red:0.23,green:0.12,blue:0.16), PanelLook.canvas]
+        case .snow: [Color(red:0.10,green:0.18,blue:0.31), PanelLook.canvas]
+        case .stardust: [Color(red:0.22,green:0.12,blue:0.35), PanelLook.canvas]
+        case .off: [PanelLook.canvas, PanelLook.canvas]
+        }
+    }
+}

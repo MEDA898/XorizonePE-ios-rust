@@ -1,7 +1,7 @@
 name: Horizon PE iOS
 on:
   push:
-    branches: [horizon-pe-0211]
+    branches: [horizon-pe-0220]
   workflow_dispatch:
 permissions:
   contents: read
@@ -61,8 +61,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Horizon-PE-iOS
+          path: dist/Horizon-PE.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-PE-verification
           path: |
-            dist/Horizon-PE.ipa
             dist/symbols.txt
             dist/linked.txt
             dist/SHA256SUMS

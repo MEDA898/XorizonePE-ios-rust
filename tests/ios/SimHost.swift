@@ -12,6 +12,37 @@ final class SimHost: UIResponder, UIApplicationDelegate {
         try! FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         try! "maxFps:90\nrenderDistance:18\nsimulationDistance:12\n".write(
             to: docs.appendingPathComponent("options.txt"), atomically: true, encoding: .utf8)
+        let format=UIGraphicsImageRendererFormat()
+        format.scale=1
+        let png=UIGraphicsImageRenderer(size:CGSize(width:64,height:64),format:format).pngData { drawing in
+            UIColor(red:0.60,green:0.43,blue:0.89,alpha:1).setFill()
+            drawing.fill(CGRect(x:0,y:0,width:64,height:64))
+            UIColor.systemTeal.setFill()
+            drawing.fill(CGRect(x:8,y:8,width:8,height:8))
+            UIColor.black.setFill()
+            drawing.fill(CGRect(x:9,y:11,width:2,height:1))
+            drawing.fill(CGRect(x:13,y:11,width:2,height:1))
+        }
+        let source = docs.appendingPathComponent("sim-skin-source.png")
+        do {
+            try png.write(to:source,options:.atomic)
+            try SkinSelection.importPNG(source)
+            let current=SkinSelection.load()
+            guard current.preset == "custom",
+                  SkinSelection.url(.custom,slim:current.slim) != nil else {
+                trace("FAIL custom skin not persisted")
+                return true
+            }
+            let bad=docs.appendingPathComponent("sim-bad-skin.png")
+            try Data([0,1,2,3]).write(to:bad)
+            var rejected=false
+            do { try SkinSelection.importPNG(bad) } catch { rejected=true }
+            guard rejected, FileManager.default.contents(atPath:SkinSelection.imported.path)==png else {
+                trace("FAIL invalid skin replaced imported PNG")
+                return true
+            }
+            trace("OK PNG imported and persisted; invalid PNG rejected without overwrite")
+        } catch { trace("FAIL skin import: \(error)"); return true }
         UserDefaults.standard.set(1,forKey:"inventoryMode")
         UserDefaults.standard.set(false,forKey:"touchHUD")
         presentHorizon()

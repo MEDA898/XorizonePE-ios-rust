@@ -168,6 +168,41 @@ pub(super) fn run() -> Result<()> {
     events.run_app(&mut BigStack(&mut host))?;
     Ok(())
 }
+// Disk names are fixed by the app, never by imported JSON paths.
+const LOCAL_SKIN_TEXTURE: &str = "horizon/offline_skin";
+thread_local! {
+    static LOCAL_SKIN: RefCell<Option<(Vec<u8>, bool)>> = const { RefCell::new(None) };
+}
+fn load_local_skin(root:&std::path::Path) {
+    let pick = std::fs::read("horizon-pe-skin.json").ok()
+        .filter(|b| b.len() < 4096)
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .unwrap_or_default();
+    let name = pick["preset"].as_str().unwrap_or("steve");
+    let slim = pick["slim"].as_bool().unwrap_or(false);
+    let model = if slim { "slim" } else { "classic" };
+    let allowed = ["steve","alex","ari","efe","kai","makena","noor","sunny","zuri"];
+    let file = if name == "custom" {
+        std::path::PathBuf::from("horizon-pe-user-skin.png")
+    } else {
+        let safe = if allowed.contains(&name) { name } else { "steve" };
+        let folder = if slim { "slim" } else { "wide" };
+        root.join(format!("assets/minecraft/textures/entity/player/{folder}/{safe}.png"))
+    };
+    let result = std::fs::metadata(&file).ok().filter(|m| m.is_file() && m.len() <= 1_048_576)
+        .and_then(|_| horizon_client::skins::read_offline_skin(&file,model).ok());
+    LOCAL_SKIN.with_borrow_mut(|current| *current = result);
+}
+pub(super) fn selected_local_skin(game:&mut Game<'_>) -> Option<(&'static str,bool)> {
+    if !cfg!(target_os = "ios") { return None; }
+    let registered = game.gui.atlas.sprites.contains_key(LOCAL_SKIN_TEXTURE);
+    let (bytes,slim) = LOCAL_SKIN.with_borrow(|slot| {
+        slot.as_ref().map(|(rgba,slim)| ((!registered).then(|| rgba.clone()),*slim))
+    })?;
+    if let Some(bytes) = bytes { game.store_skin(LOCAL_SKIN_TEXTURE.into(),bytes); }
+    game.gui.atlas.sprites.contains_key(LOCAL_SKIN_TEXTURE).then_some((LOCAL_SKIN_TEXTURE,slim))
+}
+
 fn load(request: Launch) -> Result<App> {
     let started = Instant::now();
     let mut personal = std::path::Path::new("java-resources-26.3");
@@ -193,7 +228,7 @@ fn load(request: Launch) -> Result<App> {
             args.push("--creative".to_owned());
         }
     }
-    let options = Options::parse(args.into_iter())?.ok_or("Missing launch options")?;
+    let mut options = Options::parse(args.into_iter())?.ok_or("Missing launch options")?;
     let root = options.resources.clone();
     if let Some(error) = missing_resources(&root) {
         return Err(error.into());
@@ -203,6 +238,7 @@ fn load(request: Launch) -> Result<App> {
     if json["schema"].as_i64() != Some(7) || json["minecraft"].as_str() != Some("26.3") {
         return Err("Нужны ресурсы Horizon 26.3, схема 7".into());
     }
+    load_local_skin(&root);
     horizon_client_input::touch::voxel_delay(request.delay as u64);
     log::info!("Horizon PE: Play accepted, opening {:?}", options.world);
     mods::register_components(&root)?;
@@ -223,7 +259,11 @@ fn load(request: Launch) -> Result<App> {
     settings.save(&Game::options_path());
     narrator::start(&settings);
     Behaviours::set_cache_dir(std::env::current_dir()?.join(".horizon-cache"));
-    make_loading(options, settings, root, None, started)
+    let pack_error = match packs::startup_root(&root,&settings.resource_packs,&[]) {
+        Ok(selected) => { options.resources=selected; None }
+        Err(error) => { log::warn!("Horizon PE: {error}"); Some(error.to_string()) }
+    };
+    make_loading(options, settings, root, pack_error, started)
 }
 impl Host {
     fn persist_graphics(&mut self) {

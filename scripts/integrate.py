@@ -173,3 +173,37 @@ patch(lan, '    pub(super) fn lan_open(&mut self, settings: LanSettings) -> Resu
         if self.options.test_terrain {
             return Err("Horizon PE demo is single-player only".into());
         }""")
+# Presets sourced from existing resources; only the local avatar can use this override.
+patch(crates/'horizon-client-render/src/skins.rs',
+      'fn read_offline_skin(path:', 'pub fn read_offline_skin(path:')
+perspective = src/'game/perspective.rs'
+patch(perspective, '        let Some(p) = self.player.as_ref() else {\n            self.player_model = None;',
+      '''        let chosen_skin = if self.remote.is_none() && self.player.is_some() {
+            super::voxel::selected_local_skin(self)
+        } else { None };
+        let Some(p) = self.player.as_ref() else {
+            self.player_model = None;''')
+patch(perspective, '        m.extra.ints[1] = bed;',
+      '''        if let Some((texture,slim)) = chosen_skin {
+            m.skin = Some(texture.into());
+            m.slim = slim;
+        }
+        m.extra.ints[1] = bed;''')
+remote = src/'game/remote.rs'
+patch(remote,
+      '''        if !resolved.iter().any(|(u, _)| *u == local)
+            && let Some((rgba, is_slim)) = horizon_client::skins::offline_skin()
+        {''',
+      '''        if !resolved.iter().any(|(u, _)| *u == local) {
+            if let Some((texture,is_slim)) = super::voxel::selected_local_skin(self) {
+                if is_slim { slim.insert(local); }
+                resolved.push((local,texture.into()));
+            }
+        }
+        if !resolved.iter().any(|(u, _)| *u == local)
+            && let Some((rgba, is_slim)) = horizon_client::skins::offline_skin()
+        {''')
+# Reuse the game's checked registry installer (including revocations and signatures)
+# from the launcher instead of accepting arbitrary native executable mods.
+patch(crates/'horizon-client-render/src/mod_registry.rs',
+      'fn install(\n    index: &Index,', 'pub fn install(\n    index: &Index,')

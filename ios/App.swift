@@ -1,6 +1,5 @@
 import SwiftUI
 import UniformTypeIdentifiers
-import SceneKit
 
 @_silgen_name("voxel_transform")
 func transform(_ p: UnsafePointer<CChar>, _ op:Int32, _ a:Int32, _ b:Int32, _ c:Int32) -> UnsafeMutablePointer<CChar>?
@@ -40,7 +39,6 @@ struct Launcher:View {
     @AppStorage("button") var button = 100.0
     @AppStorage("stick") var stick = 100.0
     @AppStorage("touchDirty") var touchDirty = false
-    @AppStorage("slim") var slim = false
     @AppStorage("inventoryMode") var inventoryMode = 0
     @AppStorage("touchHUD") var showTouchHUD = true
     @AppStorage("gyroEnabled") var gyroscope = false
@@ -202,14 +200,26 @@ struct Launcher:View {
             }.frame(width: 36, height: 36).clipShape(RoundedRectangle(cornerRadius: 10))
             Text("Horizon PE").font(.system(size: 19, weight: .semibold))
             Spacer()
-            Image(systemName: "paperplane.fill")
-                .frame(width: 44, height: 44)
-                .foregroundStyle(.white.opacity(0.6))
-                .accessibilityLabel("Telegram, канал пока недоступен")
+            Link(destination: URL(string:"https://t.me/HorizonePE")!) {
+                Image(systemName:"paperplane.fill")
+                    .font(.system(size:17,weight:.semibold))
+                    .foregroundStyle(Color(red:0.68,green:0.86,blue:1))
+                    .frame(width:44,height:44)
+                    .background(Color(red:0.13,green:0.60,blue:0.91).opacity(0.20),
+                                in:RoundedRectangle(cornerRadius:10))
+                    .overlay(RoundedRectangle(cornerRadius:10)
+                        .strokeBorder(Color(red:0.44,green:0.72,blue:1).opacity(0.53)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Telegram Horizon PE")
+            .accessibilityHint("Открыть канал")
+            .accessibilityIdentifier("telegram-channel")
             Button { page = .settings } label: {
                 Image(systemName: "gearshape").frame(width: 44, height: 44)
                     .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
-            }.accessibilityLabel("Настройки")
+            }.buttonStyle(.plain)
+            .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
+            .accessibilityLabel("Настройки")
         }.foregroundStyle(.white)
     }
 
@@ -459,11 +469,7 @@ struct Launcher:View {
         }
         Card {
             PanelHeading(title:"Оформление",icon:"paintpalette")
-            Picker("Частицы фона",selection:$ambientStyle) {
-                ForEach(AmbientStyle.allCases,id:\.self) { style in
-                    Text(style.title).tag(style)
-                }
-            }.pickerStyle(.menu)
+            AmbientStylePicker(selection:$ambientStyle)
             Toggle("Движение панорам",isOn:$panoramaEnabled)
             Text(reduce ? "Анимация приостановлена: включено «Уменьшение движения»." :
                  "Частицы и наклон панорам действуют только в лаунчере.")
@@ -472,7 +478,7 @@ struct Launcher:View {
         Card {
             PanelHeading(title:"О приложении",icon:"info.circle")
             Link("Horizon PE  •  \(PanelLook.version)",
-                 destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-0211")!)
+                 destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-0220")!)
             Text("Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
         }
     }
@@ -483,37 +489,6 @@ struct Launcher:View {
             Text(rust(nick) ?? "3–24 символа • A–Z, a–z, 0–9 и _").font(.caption.monospaced()).textSelection(.enabled)
             Text("Ник передаётся в Horizon при запуске. Офлайн-UUID зависит от имени.").font(.footnote).foregroundStyle(.secondary)
         }
-        Card {
-            PanelHeading(title:"Предпросмотр персонажа",icon:"cube")
-            Picker("Руки",selection:$slim){Text("4 px").tag(false);Text("3 px").tag(true)}.pickerStyle(.segmented)
-            SceneView(scene:avatar(slim,reduce),options:[.autoenablesDefaultLighting,.allowsCameraControl]).frame(height:265).clipShape(RoundedRectangle(cornerRadius:16))
-        }
+        PlayerSkinPanel()
     }
-}
-func avatar(_ slim:Bool,_ reduce:Bool)->SCNScene {
-    let scene = SCNScene()
-    scene.background.contents = UIColor(red:0.07,green:0.09,blue:0.12,alpha:1)
-    let model = SCNNode()
-    scene.rootNode.addChildNode(model)
-    func box(_ x:Float,_ y:Float,_ z:Float,_ w:CGFloat,_ h:CGFloat,_ d:CGFloat,_ color:UIColor){
-        let shape=SCNBox(width:w,height:h,length:d,chamferRadius:0.06)
-        shape.firstMaterial?.diffuse.contents=color
-        let n=SCNNode(geometry:shape)
-        n.position=SCNVector3(x,y,z)
-        model.addChildNode(n)
-    }
-    box(0,12,0,8,8,8,.systemMint)
-    box(0,12,4,7,3,1,.black)
-    box(0,2,0,8,12,4,.systemTeal)
-    for i:Float in [-1,1] {
-        box(i*2,12,4.6,1,1,0.3,.cyan)
-        box(i*2,-10,0,3.95,12,4,.darkGray)
-        box(i*(slim ? 5.5:6),2,0,slim ? 3:4,12,4,.systemIndigo)
-    }
-    if !reduce { model.runAction(.repeatForever(.rotateBy(x:0,y:6.283185,z:0,duration:12))) }
-    let camera=SCNNode()
-    camera.camera=SCNCamera()
-    camera.position=SCNVector3(0,0,37)
-    scene.rootNode.addChildNode(camera)
-    return scene
 }

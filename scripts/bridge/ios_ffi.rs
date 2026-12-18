@@ -85,3 +85,86 @@ pub extern "C" fn horizon_input_preferences(mode: i32, hud: i32) {
 pub extern "C" fn horizon_gyro_motion(x: f64, y: f64) {
     voxel::gyro_sample(x,y);
 }
+
+/// Blocking launcher operations, called off the UIKit thread. Registry calls
+/// keep the engine's compatibility, signature and revocation enforcement.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn horizon_addon_action(
+    op: i32,
+    text: *const c_char,
+    opts: *const c_char,
+    failure: extern "C" fn(*const c_char),
+) -> i32 {
+    if text.is_null() || opts.is_null() { return 0; }
+    let Ok(a) = (unsafe { CStr::from_ptr(text) }).to_str() else { return 0; };
+    let Ok(b) = (unsafe { CStr::from_ptr(opts) }).to_str() else { return 0; };
+    match std::panic::catch_unwind(|| addon_action(op,a,b)) {
+        Ok(Ok(())) => 1,
+        Ok(Err(err)) => {
+            if let Ok(msg)=CString::new(err.replace('\0'," ")) { failure(msg.as_ptr()); }
+            0
+        }
+        Err(_) => 0,
+    }
+}
+
+fn addon_action(op:i32,a:&str,b:&str) -> Result<(),String> {
+    use std::{fs,io::Read,path::Path};
+    match op {
+        // The text is a path to the exact HTTPS index fetched by the launcher.
+        3 => {
+            let path=Path::new(a);
+            let size=fs::metadata(path).map_err(|e|e.to_string())?.len();
+            if size > 16*1024*1024 { return Err("Каталог превышает допустимый размер".into()); }
+            let data=fs::read_to_string(path).map_err(|e|e.to_string())?;
+            let index=horizon_mods::index::Index::parse(&data)?;
+            let project=index.project(b).ok_or("Мод отсутствует в Horizon Registry")?;
+            if project.kind != horizon_mods::index::Kind::Mod {
+                return Err("Здесь поддерживаются только совместимые файловые моды .hmod".into());
+            }
+            horizon_client::mod_registry::install(&index,b,Path::new("."),|_,_|{})?;
+            Ok(())
+        }
+        // Validate package paths and budgets before parsing any container data.
+        0..=2 => {
+            let path=Path::new(a);
+            let file=fs::File::open(path).map_err(|e|e.to_string())?;
+            if file.metadata().map_err(|e|e.to_string())?.len() > 64*1024*1024 {
+                return Err("Пакет больше 64 МБ".into());
+            }
+            let mut archive=zip::ZipArchive::new(file).map_err(|_|"Не удалось прочитать ZIP")?;
+            if archive.len() == 0 || archive.len() > 24_000 { return Err("Неверное число файлов в архиве".into()); }
+            let mut total=0_u64;
+            let mut seen=std::collections::HashSet::new();
+            for i in 0..archive.len() {
+                let item=archive.by_index(i).map_err(|e|e.to_string())?;
+                let name=item.name().map_err(|e|e.to_string())?;
+                if item.enclosed_name().is_none() || name.contains('\\') ||
+                   item.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) ||
+                   !seen.insert(name.to_ascii_lowercase()) {
+                    return Err("Небезопасный путь или дублирующийся файл в архиве".into());
+                }
+                total=total.saturating_add(item.size());
+                if total > 192*1024*1024 || item.size() > 32*1024*1024 {
+                    return Err("Архив слишком большой после распаковки".into());
+                }
+            }
+            match op {
+                0 => {
+                    let mf=archive.by_name("pack.mcmeta").map_err(|_|"В корне ZIP нет pack.mcmeta")?;
+                    if mf.size() > 65_536 { return Err("Некорректный pack.mcmeta".into()); }
+                    let mut raw=Vec::new();
+                    mf.take(65_537).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+                    let info:serde_json::Value=serde_json::from_slice(&raw).map_err(|_|"Некорректный pack.mcmeta")?;
+                    if !info.get("pack").is_some_and(|p|p.is_object()) || !seen.iter().any(|n|n.starts_with("assets/") && !n.ends_with('/')) {
+                        return Err("Это не ресурс-пак с файлами assets/".into());
+                    }
+                    Ok(())
+                }
+                1 => horizon_shaders::Pack::open(path).map(|_|()).map_err(|e|e.to_string()),
+                _ => horizon_shader_api::Pack::read(path).map(|_|()),
+            }
+        }
+        _ => Err("Неизвестный тип дополнения".into()),
+    }
+}

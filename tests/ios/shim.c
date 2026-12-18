@@ -14,3 +14,8 @@ int32_t voxel_unpack_resources(const char *zip, const char *out,
 
 void horizon_input_preferences(int32_t mode, int32_t hud) { inventory_mode = mode; show_hud = hud; }
 void horizon_gyro_motion(double x, double y) {}
+int32_t horizon_addon_action(int32_t op, const char *path, const char *arg,
+    void (*failure)(const char*)) {
+    failure("Simulator: native addon installer is not linked");
+    return 0;
+}
