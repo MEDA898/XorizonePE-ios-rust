@@ -891,11 +891,22 @@ jobs:
                           );
                           renderer.set_pass_timing''')
           anchor='        let state = &mut self.mods.orbital;\n'
-          edit(u,anchor,'''        let post_ready = self.pe_orbital_picture().and_then(|picture| {
-                      self.renderer.as_ref()
-                          .filter(|r| r.orbital_post_settled(picture.version, picture.atlas, picture.history))
-                          .map(|_| picture.version)
-                  });
+          edit(u,anchor,'''        // The mod clears its warm frame once ready but retains the shader request.
+                  let post_ready = self.mods.orbital.session.as_ref()
+                      .and_then(|s| s.runtime_ref().render_asked().0)
+                      .and_then(|(version, atlas, history)| self.renderer.as_ref()
+                          .filter(|r| r.orbital_post_settled(version, atlas, history))
+                          .map(|_| version));
+                  #[cfg(all(target_os = "ios", target_abi = "sim"))]
+                  if post_ready.is_some() && self.pe_orbital_picture().is_none()
+                      && std::env::var("HORIZON_PE_SMOKE").as_deref() == Ok("1")
+                  {
+                      use std::io::Write;
+                      let marker = Self::game_dir().join("orbital-ready-idle.txt");
+                      if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(marker) {
+                          let _ = f.write_all(b"Original post pass remains ready after warm frame clear");
+                      }
+                  }
                   let (near, far) = if self.player.is_some() {
                       (self.streaming.radius.max(0) as u32, if self.lod.is_some() { self.lod_distance() } else { 0 })
                   } else { (0, 0) };
@@ -1919,7 +1930,9 @@ jobs:
               chat("/orbital terrain off")
               poll(10,"Orbital terrain safety setting",lambda: True if "terrain damage off" in json.dumps(ask("messages 15","read command feedback")).lower() else None)
               chat("/orbital plasma")
+              poll(10,"Plasma selected",lambda: True if "plasma loaded" in json.dumps(ask("messages 15","read mode feedback")).lower() else None)
               poll(90,"Orbital warmed shader submitted to Metal",lambda: True if (docs/"orbital-warm-rendered.txt").is_file() else None)
+              poll(30,"Original shader remains ready after its warm frame clears",lambda: True if (docs/"orbital-ready-idle.txt").is_file() else None)
               # A reachable nearby top face is required; refuse to mark a missed click as success.
               candidates=ask("find-block minecraft:grass_block 12","find test terrain").get("nearest",[])
               for target in candidates:
@@ -1932,8 +1945,32 @@ jobs:
                   raise RuntimeError("No visible grass block under crosshair")
               trace=docs/"orbital-rendered.txt"
               if trace.exists(): raise RuntimeError("Uncorrelated orbital output before Designator use")
-              ask("use-item --hold 1.4","real Designator trigger")
-              poll(90,"Orbital postprocess submitted to Metal",lambda: True if trace.is_file() else None)
+              st=ask("status","verify selected Designator and target immediately before use")
+              assert (st.get("held") or {}).get("item")==item and (st.get("target") or {}).get("pos")==[x,y,z]
+              start_tick=st["ticks"]
+              observed=[]
+              def charged():
+                  state=ask("state","observe actual held-item ticks")
+                  sample={"ticks":state["ticks"],"using":state.get("using"),"screen":state.get("screen")}
+                  if not observed or observed[-1] != sample:
+                      observed.append(sample)
+                  using=sample["using"] or {}
+                  if using.get("slot")==st["selected"]-1 and using.get("ticks",0)>=15:
+                      return sample
+                  if sample["ticks"]-start_tick>=40 and not using:
+                      raise RuntimeError("Designator was held for 40 game ticks but its claimed use never started or was interrupted")
+              assert ask("mouse right down","press the regular in-game use input").get("ok") is True
+              try:
+                  poll(60,"Designator claimed use held for at least 15 actual game ticks",charged)
+                  poll(30,"Orbital postprocess submitted to Metal",lambda: True if trace.is_file() else None)
+              finally:
+                  (proof/"Orbital-Trigger-Ticks.json").write_text(json.dumps(observed,indent=2)+"\n")
+                  try:
+                      ask("mouse right up","release the regular in-game use input")
+                      latest=ask("messages 15","read gameplay feedback after use")
+                      (proof/"Orbital-Trigger-Messages.json").write_text(json.dumps(latest,ensure_ascii=False,indent=2)+"\n")
+                  except (RuntimeError,OSError) as exc:
+                      print(f"Could not collect trigger feedback: {exc}")
               shot("Orbital-Effect.png")
               (proof/"Orbital-Gameplay-Proof.json").write_text(json.dumps({"scope":"Simulator, original built-in Orbital Laser, non-destructive Plasma only","renderer":"Metal","launcher_install_enable":True,"grant_command":True,"wheel":True,"held_item":item,"target":[x,y,z],"submitted_orbital_postprocess":True},indent=2)+"\n")
           PY
