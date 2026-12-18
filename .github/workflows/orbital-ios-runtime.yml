@@ -1,4 +1,4 @@
-name: Horizon PE Orbital Laser original menu check
+name: Horizon PE Orbital Laser world effects check
 on:
   push:
     branches: [horizon-pe-orbital-ios-runtime-probe]
@@ -25,7 +25,7 @@ jobs:
           repository: meehandaniel4/horizon-iOS
           ref: 69462f01ee04c2d1040eb553fdbfc70217f71ff3
           persist-credentials: false
-      - name: Compile the original Orbital menu, input and sound hooks
+      - name: Compile Orbital world edits and terrain queries through the integrated game server
         shell: bash
         env:
           GH_PROBE_TOKEN: ${{ github.token }}
@@ -492,4 +492,178 @@ jobs:
           }
           GATE_SOURCE
           python3 "$RUNNER_TEMP/apply_game_gate.py" "$PWD" "$PWD/../orbital-engine"
+          cat > "$RUNNER_TEMP/apply_world_gate.py" <<'WORLD_SOURCE'
+          """Add the Orbital world bridge after the proven menu gate."""
+          from pathlib import Path
+          import sys
+          import shutil
+          
+          root = Path(sys.argv[1]) / "crates/horizon-client/src"
+          assets = Path(__file__).parent
+          
+          def edit(path, old, new):
+              p = root / path
+              s = p.read_text()
+              if s.count(old) != 1:
+                  raise SystemExit(f"Unexpected upstream code at {p}: {old!r}")
+              p.write_text(s.replace(old, new, 1))
+          
+          edit("game.rs", "mod orbital_ui;\n",
+               'mod orbital_ui;\n#[cfg(feature = "pe-orbital-preview")]\nmod orbital_world;\n')
+          edit("game/integrated.rs","impl Integrated {\n", """impl Integrated {
+              #[cfg(feature = "pe-orbital-preview")]
+              pub(super) fn pe_orbital_task(&self, task: impl FnOnce(&mut Game<'_>) + Send + 'static) {
+                  let _ = self.tasks.send(Box::new(task));
+              }
+          """)
+          edit("game/orbital_preview.rs","    pub(super) font_ready: bool,\n",
+               "    pub(super) font_ready: bool,\n    pub(super) replies: std::sync::Arc<super::orbital_world::WorldReplies>,\n")
+          edit("game/orbital_preview.rs","            || self.integrated.is_none()\n            || self.player.is_none()",
+               "            || !self.integrated.as_ref().is_some_and(|s| s.published().is_none())\n            || self.player.is_none()")
+          edit("game/orbital_preview.rs","            let outputs = self.mods.orbital.session.as_mut().unwrap().tick(snapshot, tick);",
+               """            let replies = &self.mods.orbital.replies;
+                      let session = self.mods.orbital.session.as_mut().unwrap();
+                      if let Ok(mut answers) = replies.surfaces.lock() {
+                          for answer in std::mem::take(&mut *answers) {
+                              session.runtime_mut().push_surface(OWNER, answer);
+                          }
+                      }
+                      if let Ok(mut answers) = replies.columns.lock() {
+                          for answer in std::mem::take(&mut *answers) {
+                              session.runtime_mut().push_columns(OWNER, answer);
+                          }
+                      }
+                      let outputs = session.tick(snapshot, tick);""")
+          edit("game/orbital_preview.rs","                _ => continue,\n",
+               """                effect @ (Output::Commands { .. } | Output::Edit { .. } |
+                                    Output::Surface { .. } | Output::Columns { .. }) => {
+                              self.pe_orbital_world_effect(effect);
+                              continue;
+                          }
+                          _ => continue,
+          """)
+          edit("game/block_edits.rs","        read_size(columns.len(), below, above, self.world.layout().height())?;",
+               """        self.read_columns_with_states(columns, h, below, above, &[])
+              }
+          
+              #[cfg(feature = "pe-orbital-preview")]
+              pub(super) fn pe_orbital_read_columns(
+                  &self, columns: &[(i32, i32)], h: Heightmap, below: u32, above: u32, states: &[String]
+              ) -> Result<ColumnBlocks, String> {
+                  self.read_columns_with_states(columns, h, below, above, states)
+              }
+          
+              fn read_columns_with_states(
+                  &self, columns: &[(i32, i32)], h: Heightmap, below: u32, above: u32, states: &[String]
+              ) -> Result<ColumnBlocks, String> {
+                  read_size(columns.len(), below, above, self.world.layout().height())?;
+                  let whole: Vec<BlockInput> = states.iter().filter_map(|name| {
+                      let mut reader = Reader::new(name);
+                      let block = block::parse(&mut reader, &self.ui.registries, true).ok()?;
+                      (!reader.can_read() && block.nbt.is_none()).then_some(block)
+                  }).collect();
+                  let registry = self.pack.assets.registry;
+                  let world_items = self.world_tables.as_ref().map_or_else(|| self.res.items(), |t| &t.items);
+                  let tags = [&self.res.items().block_tags, &world_items.block_tags];""")
+          edit("game/block_edits.rs","            facts.get(s).name.clone()\n",
+               """            if whole.iter().any(|b| super::commands::block_input_matches(registry, tags, b, s)) {
+                          Arc::from(self.state_string(s))
+                      } else {
+                          facts.get(s).name.clone()
+                      }
+          """)
+          shutil.copyfile(assets / "game_orbital_world.rs", root / "game/orbital_world.rs")
+          WORLD_SOURCE
+          cat > "$RUNNER_TEMP/game_orbital_world.rs" <<'WORLD_SOURCE'
+          //! Orbital outputs applied only on the owned, unpublished integrated game server.
+          use super::{Game, native_world_edit::{NativeBlockEdit, NativeBlockRun, NativeHeightmap}};
+          use orbital_runtime::{ColumnBlocks, Heightmap, Output, SurfaceHeights};
+          use std::sync::{Arc, Mutex};
+          
+          #[derive(Default)]
+          pub(super) struct WorldReplies {
+              pub surfaces: Mutex<Vec<SurfaceHeights>>,
+              pub columns: Mutex<Vec<ColumnBlocks>>,
+          }
+          
+          fn heightmap(h: Heightmap) -> NativeHeightmap {
+              match h {
+                  Heightmap::WorldSurface => NativeHeightmap::WorldSurface,
+                  Heightmap::MotionBlocking => NativeHeightmap::MotionBlocking,
+                  Heightmap::MotionBlockingNoLeaves => NativeHeightmap::MotionBlockingNoLeaves,
+                  Heightmap::OceanFloor => NativeHeightmap::OceanFloor,
+              }
+          }
+          
+          impl Game<'_> {
+              pub(super) fn pe_orbital_world_effect(&mut self, output: Output) {
+                  let Some(server) = self.integrated.as_ref().filter(|s| s.published().is_none()) else { return };
+                  // A task queued by a closed session must not change its old world.
+                  let replies = Arc::downgrade(&self.mods.orbital.replies);
+                  let dimension = self.dim.id().to_owned();
+                  server.pe_orbital_task(move |game| {
+                      let Some(replies) = replies.upgrade() else { return };
+                      if game.published_port().is_some() { return }
+                      match output {
+                          Output::Commands { id, commands } if id == "orbital" => {
+                              game.in_owner_level(|g| {
+                                  if !g.native_level_open(&dimension) { return; }
+                                  for command in commands {
+                                      // No session administration or external connection from a game effect.
+                                      let root = command.trim_start_matches('/').split_whitespace().next().unwrap_or("");
+                                      if matches!(root, "stop" | "op" | "deop" | "ban" | "ban-ip" | "pardon" |
+                                          "pardon-ip" | "publish" | "whitelist" | "transfer" | "save-off" | "reload") {
+                                          continue;
+                                      }
+                                      let _ = g.owner_console_command(&command);
+                                  }
+                              });
+                          }
+                          Output::Edit { id, edit } if id == "orbital" => {
+                              let edit = NativeBlockEdit {
+                                  palette: edit.palette,
+                                  filters: edit.filters,
+                                  runs: edit.runs.into_iter().map(|r| NativeBlockRun {
+                                      x: r.x, z: r.z, y: r.y, height: r.height,
+                                      surface: r.surface.map(heightmap), block: r.block, only: r.only,
+                                  }).collect(),
+                              };
+                              game.in_owner_level(|g| {
+                                  if let Err(e) = g.native_edit_blocks(&dimension, &edit) {
+                                      log::warn!("Orbital PE block edit refused: {e}");
+                                  }
+                              });
+                          }
+                          Output::Surface { id, tag, columns, heightmap: h } if id == "orbital" => {
+                              let heights = game.in_owner_level(|g| g.native_surface_heights(&dimension, &columns, heightmap(h)))
+                                  .unwrap_or_else(|_| vec![None; columns.len()]);
+                              if let Ok(mut answers) = replies.surfaces.lock() {
+                                  if answers.len() < 32 { answers.push(SurfaceHeights { tag, heights }); }
+                              }
+                          }
+                          Output::Columns { id, tag, columns, heightmap: h, below, above, states } if id == "orbital" => {
+                              let result = game.in_owner_level(|g| {
+                                  if !g.native_level_open(&dimension) { return Err("dimension changed".to_owned()); }
+                                  g.pe_orbital_read_columns(&columns, heightmap(h), below, above, &states)
+                              });
+                              if let Ok(mut answers) = replies.columns.lock() {
+                                  if answers.len() < 32 {
+                                      let answer = match result {
+                                          Ok(v) => ColumnBlocks { tag, palette: v.palette, bases: v.bases, blocks: v.blocks, tints: v.tints },
+                                          Err(e) => {
+                                              log::warn!("Orbital PE column read refused: {e}");
+                                              ColumnBlocks { tag, palette: Vec::new(), bases: Vec::new(), blocks: Vec::new(), tints: Vec::new() }
+                                          }
+                                      };
+                                      answers.push(answer);
+                                  }
+                              }
+                          }
+                          _ => {}
+                      }
+                  });
+              }
+          }
+          WORLD_SOURCE
+          python3 "$RUNNER_TEMP/apply_world_gate.py" "$PWD"
           cargo check --target aarch64-apple-ios -p horizon-client --lib --no-default-features --features pe-orbital-preview
