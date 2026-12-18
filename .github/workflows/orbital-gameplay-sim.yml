@@ -1511,6 +1511,14 @@ jobs:
           source=p.read_text()
           key='        let submission = crate::spans::time("submit", || self.queue.submit([commands]));'
           assert source.count(key)==1
+          defer='        let (encoder, surface_frame, after) = if readback.is_none()'
+          assert source.count(defer)==1
+          source=source.replace(defer,'''
+                  #[cfg(all(feature = "pe-orbital-preview", target_os = "ios", target_abi = "sim"))]
+                  let orbital_smoke = std::env::var("HORIZON_PE_SMOKE").as_deref() == Ok("1");
+                  #[cfg(not(all(feature = "pe-orbital-preview", target_os = "ios", target_abi = "sim")))]
+                  let orbital_smoke = false;
+                  let (encoder, surface_frame, after) = if !orbital_smoke && readback.is_none()''',1)
           p.write_text(source.replace(key,key+'''
                   #[cfg(all(feature = "pe-orbital-preview", target_os = "ios", target_abi = "sim"))]
                   if orbital_color.is_some() && std::env::var("HORIZON_PE_SMOKE").as_deref() == Ok("1") {
