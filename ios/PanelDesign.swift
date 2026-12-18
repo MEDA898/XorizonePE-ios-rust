@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.22.1"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.22.2"
 }
 
 struct HorizonPanel<Content: View>: View {
@@ -12,6 +12,7 @@ struct HorizonPanel<Content: View>: View {
     let subtitle: String
     let icon: String
     let section: String
+    var showsBanner: Bool
     var closeEnabled = true
     let close: () -> Void
     @ViewBuilder var content: Content
@@ -20,13 +21,14 @@ struct HorizonPanel<Content: View>: View {
     @Environment(\.launcherEffectsActive) private var effectsActive
 
     init(title:String, subtitle:String, icon:String, section:String,
-         closeEnabled:Bool = true, close:@escaping () -> Void,
+         closeEnabled:Bool = true, showsBanner:Bool = true, close:@escaping () -> Void,
          @ViewBuilder content:() -> Content) {
         self.title = title
         self.subtitle = subtitle
         self.icon = icon
         self.section = section
         self.closeEnabled = closeEnabled
+        self.showsBanner = showsBanner
         self.close = close
         self.content = content()
     }
@@ -53,7 +55,7 @@ struct HorizonPanel<Content: View>: View {
             .padding(.vertical, 9)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    header
+                    if showsBanner { header }
                     content
                 }
                 .frame(maxWidth: 650)
@@ -140,9 +142,9 @@ struct ReleaseNotesCard: View {
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     private let lines = [
-        ("sparkles", "Каталог открывается сразу с подборкой"),
-        ("magnifyingglass", "Поиск обновляет результаты по мере ввода"),
-        ("trash", "Установленные пакеты можно удалять из лаунчера"),
+        ("square.grid.3x1.below.line.grid.1x2", "Новая витрина текстур, шейдеров и модов"),
+        ("photo.on.rectangle.angled", "Обложки авторов в карточках, когда они доступны"),
+        ("tray.and.arrow.down", "Компактный импорт и отдельная библиотека пакетов"),
     ]
 
     var body: some View {
@@ -160,7 +162,7 @@ struct ReleaseNotesCard: View {
                             HStack(spacing:6) { label; badge }
                             VStack(alignment:.leading,spacing:4) { label; badge }
                         }
-                        Text("Новый каталог дополнений")
+                        Text("Новая витрина дополнений")
                             .font(.caption).foregroundStyle(PanelLook.dim)
                     }
                     Spacer(minLength:4)

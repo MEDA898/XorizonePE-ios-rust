@@ -43,6 +43,7 @@ private struct CatalogEntry: Identifiable {
     let icon:URL?
     var preview:URL? = nil
     var downloads:Int? = nil
+    var fixtureArtwork: Bool = false
     let page:URL?
 }
 private struct CatalogPage {
@@ -57,6 +58,7 @@ private struct ModrinthResponse:Decodable {
         let author:String?
         let icon_url:URL?
         let featured_gallery:URL?
+        let gallery:[URL]?
         let downloads:Int?
     }
     let hits:[Hit]
@@ -82,6 +84,8 @@ private struct HorizonRegistry:Decodable {
         let kind:String
         let summary:String?
         let authors:[String]?
+        let icon:String?
+        let screenshots:[String]?
         let versions:[Version]?
         struct Version:Decodable { let game:String }
     }
@@ -118,7 +122,7 @@ private enum AddonStore {
     }
     static func request(_ url:URL) -> URLRequest {
         var request=URLRequest(url:url,timeoutInterval:45)
-        request.setValue("HorizonPE/0.22.1 (github.com/MEDA898/voxel-ios-rust)",forHTTPHeaderField:"User-Agent")
+        request.setValue("HorizonPE/0.22.2 (github.com/MEDA898/voxel-ios-rust)",forHTTPHeaderField:"User-Agent")
         return request
     }
     static func fetchSmall(_ url:URL,maxBytes:Int) async throws -> Data {
@@ -142,7 +146,7 @@ private enum AddonStore {
         let result=try JSONDecoder().decode(ModrinthResponse.self,from:payload)
         let entries=result.hits.map { hit in
             CatalogEntry(id:hit.project_id,title:hit.title,description:hit.description,author:hit.author,
-                         icon:previewURL(hit.icon_url),preview:previewURL(hit.featured_gallery),
+                         icon:previewURL(hit.icon_url),preview:previewURL(hit.featured_gallery) ?? hit.gallery?.compactMap { previewURL($0) }.first,
                          downloads:hit.downloads,page:URL(string:"https://modrinth.com/project/"+hit.project_id))
         }
         let end=offset+result.hits.count
@@ -160,8 +164,23 @@ private enum AddonStore {
             .filter { $0.kind=="mod" && ($0.versions ?? []).contains(where:{$0.game==gameVersion}) }
             .filter { query.isEmpty || ($0.name+" "+$0.id).localizedCaseInsensitiveContains(query) }
             .map { CatalogEntry(id:$0.id,title:$0.name,description:$0.summary ?? "Мод Horizon (.hmod)",
-                         author:$0.authors?.joined(separator:", "),icon:nil,
+                         author:$0.authors?.joined(separator:", "),icon:registryImage($0.icon),
+                         preview:$0.screenshots?.compactMap { registryImage($0) }.first,
                          page:URL(string:"https://horizon-rust.github.io/horizon-mods/")) }
+    }
+
+    private static func registryImage(_ raw:String?) -> URL? {
+        guard let raw,!raw.isEmpty else {return nil}
+        if let url=URL(string:raw),url.scheme == "https",
+           ["horizon-rust.github.io","raw.githubusercontent.com","cdn.modrinth.com","github.com","user-images.githubusercontent.com"].contains(url.host ?? "") {
+            return url
+        }
+        let parts=raw.split(separator:"/",omittingEmptySubsequences:false)
+        guard !parts.isEmpty,parts.allSatisfy({!$0.isEmpty && $0 != ".." && $0 != "."}),
+              !raw.contains(":") && !raw.contains("\\") && (raw.hasPrefix("icons/") || raw.hasPrefix("screenshots/"))
+        else {return nil}
+        return URL(string:"https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/")?
+            .appendingPathComponent(raw)
     }
 
     static func remove(_ entry:InstalledAddon) throws {
@@ -203,12 +222,12 @@ private enum AddonStore {
 
     static func save(_ source:URL,as name:String,tab:AddonTab) throws {
         let ext=(name as NSString).pathExtension.lowercased()
-        guard nameIsSafe(name),tab.extensions.contains(ext),tab != .mods else {
+        guard nameIsSafe(name),tab.extensions.contains(ext),tab != .installed else {
             throw CatalogError("Формат файла не подходит для этого раздела.")
         }
         let fileSize=try source.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? -1
         guard fileSize > 0 && fileSize <= limit else { throw CatalogError("Выбери пакет размером до 64 МБ.") }
-        let opcode:Int32 = tab == .textures ? 0 : (ext=="hshader" ? 2 : 1)
+        let opcode:Int32 = tab == .mods ? 7 : (tab == .textures ? 0 : (ext=="hshader" ? 2 : 1))
         try checked(opcode,source)
         let folder=directory(tab)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -272,6 +291,7 @@ struct Catalog:View {
     @State private var working: String?
     @State private var registry:Data?
     @State private var importing=false
+    @State private var importTab:AddonTab = .textures
     @State private var pendingRemoval:InstalledAddon?
     @State private var nextOffset:Int?
     @State private var revision=0
@@ -299,8 +319,8 @@ struct Catalog:View {
         }
         .onAppear { installed=AddonStore.installed() }
         .task(id:key) { await reload(key) }
-        .fileImporter(isPresented:$importing,allowedContentTypes:tab == .shaders ? [.zip,UTType(filenameExtension:"hshader") ?? .data]:[.zip]) { result in
-            let category=tab
+        .fileImporter(isPresented:$importing,allowedContentTypes:importTypes) { result in
+            let category=importTab
             do {
                 let file=try result.get()
                 working="Проверяю пакет…"
@@ -342,48 +362,99 @@ struct Catalog:View {
         #endif
     }
 
+    private var importTypes:[UTType] {
+        switch importTab {
+        case .shaders: [.zip,UTType(filenameExtension:"hshader") ?? .data]
+        case .mods: [UTType(filenameExtension:"hmod") ?? .data]
+        default: [.zip]
+        }
+    }
+
+    private func importFile(_ category:AddonTab) {
+        importTab=category
+        importing=true
+    }
+
     private var selector:some View {
-        Card {
-            HStack {
-                PanelHeading(title:"Библиотека дополнений",icon:"square.grid.2x2")
-                Spacer(minLength:4)
-                Text("Java 26.3").font(.caption2.weight(.semibold))
-                    .padding(.horizontal,7).padding(.vertical,4)
-                    .foregroundStyle(green).background(green.opacity(0.13),in:Capsule())
+        VStack(alignment:.leading,spacing:10) {
+            ZStack(alignment:.bottomLeading) {
+                if let background=Artwork.image("Valley") {
+                    MovingPanorama(artwork:background,strength:0.65)
+                } else { PanelLook.canvas }
+                LinearGradient(colors:[.black.opacity(0.20),PanelLook.canvas.opacity(0.96)],
+                               startPoint:.topTrailing,endPoint:.bottomLeading)
+                VStack(alignment:.leading,spacing:4) {
+                    Text("ВИТРИНА  /  JAVA 26.3")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .tracking(1.05).foregroundStyle(green)
+                    Text("Дополнения").font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
+                    Text("Найди пакеты для своего мира.")
+                        .font(.caption).foregroundStyle(.white.opacity(0.78))
+                }.padding(.horizontal,13).padding(.bottom,11)
             }
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:112),spacing:8)],spacing:8) {
-                ForEach(AddonTab.allCases) { choice in
-                    Button { changeTab(choice) } label: {
-                        Label(choice.title,systemImage:choice.icon)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                            .frame(maxWidth:.infinity,minHeight:44)
-                            .foregroundStyle(tab == choice ? green:.white)
-                            .background(tab == choice ? green.opacity(0.17):PanelLook.canvas,
-                                        in:RoundedRectangle(cornerRadius:9))
-                            .overlay(RoundedRectangle(cornerRadius:9)
-                                .strokeBorder(tab == choice ? green.opacity(0.6):PanelLook.stroke))
-                    }.buttonStyle(.plain)
-                     .accessibilityAddTraits(tab == choice ? .isSelected : [])
-                }
-            }
+            .frame(height:104)
+            .clipShape(RoundedRectangle(cornerRadius:13))
+            .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(PanelLook.stroke))
             HStack(spacing:8) {
-                Image(systemName:"magnifyingglass").foregroundStyle(green)
-                TextField(tab == .installed ? "Поиск в установленных" : "Поиск по названию",text:$query)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
-                    .accessibilityIdentifier("catalog-search")
-                if !query.isEmpty {
-                    Button { query="" } label:{Image(systemName:"xmark.circle.fill")}
-                        .buttonStyle(.plain).foregroundStyle(PanelLook.dim).accessibilityLabel("Очистить поиск")
+                HStack(spacing:7) {
+                    Image(systemName:"magnifyingglass").foregroundStyle(green)
+                    TextField(tab == .installed ? "Поиск в установленных" : "Поиск дополнений",text:$query)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
+                        .accessibilityIdentifier("catalog-search")
+                    if !query.isEmpty {
+                        Button { query="" } label:{Image(systemName:"xmark.circle.fill")}
+                            .buttonStyle(.plain).foregroundStyle(PanelLook.dim).accessibilityLabel("Очистить поиск")
+                    }
                 }
-            }.padding(.horizontal,12).frame(minHeight:46)
-                .background(PanelLook.canvas,in:RoundedRectangle(cornerRadius:9))
-            if tab == .textures || tab == .shaders {
-                Button { importing=true } label: {
-                    Label(tab == .textures ? "Импорт ZIP" : "Импорт ZIP / .hshader",systemImage:"square.and.arrow.down")
-                }.buttonStyle(.bordered)
+                .padding(.horizontal,11).frame(minHeight:44)
+                .background(panel,in:RoundedRectangle(cornerRadius:10))
+                .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
+                Menu {
+                    Button {importFile(.textures)} label:{Label("Текстуры (.zip)",systemImage:AddonTab.textures.icon)}
+                    Button {importFile(.shaders)} label:{Label("Шейдеры (.zip или .hshader)",systemImage:AddonTab.shaders.icon)}
+                    Button {importFile(.mods)} label:{Label("Мод Horizon (.hmod)",systemImage:AddonTab.mods.icon)}
+                } label: {
+                    Image(systemName:"square.and.arrow.down")
+                        .font(.body.weight(.medium)).foregroundStyle(PanelLook.dim)
+                        .frame(width:44,height:44)
+                        .background(panel,in:RoundedRectangle(cornerRadius:10))
+                        .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
+                }.accessibilityLabel("Импорт из «Файлов»")
             }
+            HStack(spacing:6) {
+                ForEach([AddonTab.textures,.shaders,.mods]) { tabTile($0) }
+            }
+            Button { changeTab(.installed) } label: {
+                HStack(spacing:9) {
+                    Image(systemName:"tray.full").foregroundStyle(green)
+                    Text("Установлено").font(.caption.weight(.semibold))
+                    Text(String(installed.count))
+                        .font(.caption2.monospaced()).foregroundStyle(green)
+                        .padding(.horizontal,6).padding(.vertical,3)
+                        .background(green.opacity(0.12),in:Capsule())
+                    Spacer(minLength:2)
+                    Image(systemName:tab == .installed ? "checkmark" : "chevron.right")
+                        .font(.caption.weight(.semibold)).foregroundStyle(tab == .installed ? green:PanelLook.dim)
+                }.padding(.horizontal,12).frame(minHeight:44)
+                    .background(tab == .installed ? green.opacity(0.14):panel,in:RoundedRectangle(cornerRadius:10))
+                    .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(tab == .installed ? green.opacity(0.6):PanelLook.stroke))
+            }.buttonStyle(.plain).accessibilityAddTraits(tab == .installed ? .isSelected : [])
         }.disabled(working != nil)
+    }
+
+    private func tabTile(_ choice:AddonTab) -> some View {
+        let active=tab == choice
+        return Button { changeTab(choice) } label: {
+            VStack(spacing:5) {
+                Image(systemName:choice.icon)
+                    .font(.system(size:15,weight:.semibold)).foregroundStyle(green)
+                Text(choice.title).font(.caption2.weight(.semibold))
+                    .foregroundStyle(active ? .white:PanelLook.dim)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+            }.frame(maxWidth:.infinity,minHeight:52)
+              .background(active ? green.opacity(0.19):panel,in:RoundedRectangle(cornerRadius:10))
+              .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(active ? green.opacity(0.72):PanelLook.stroke))
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
     }
 
     @ViewBuilder private var results:some View {
@@ -457,39 +528,64 @@ struct Catalog:View {
     }
 
     private func entryCard(_ item:CatalogEntry) -> some View {
-        Card {
-            if let hero=item.preview {
+        VStack(alignment:.leading,spacing:0) {
+            if item.preview != nil || item.fixtureArtwork {
                 GeometryReader { geo in
-                    AsyncImage(url:hero) { image in
-                        image.resizable().scaledToFill()
-                            .frame(width:geo.size.width,height:geo.size.height)
-                    } placeholder: {
-                        LinearGradient(colors:[green.opacity(0.25),PanelLook.canvas],startPoint:.topTrailing,endPoint:.bottomLeading)
-                            .overlay { Image(systemName:tab.icon).foregroundStyle(green) }
+                    Group {
+                        #if HORIZON_CATALOG_TEST
+                        if item.fixtureArtwork, let art=Artwork.image("Valley") {
+                            Image(uiImage:art).resizable().scaledToFill()
+                        } else { previewImage(item.preview) }
+                        #else
+                        previewImage(item.preview)
+                        #endif
+                    }.frame(width:geo.size.width,height:geo.size.height).clipped()
+                }.frame(height:115).accessibilityHidden(true)
+                Rectangle().fill(PanelLook.stroke).frame(height:1)
+            }
+            VStack(alignment:.leading,spacing:8) {
+                HStack(alignment:.center,spacing:9) {
+                    AsyncImage(url:item.icon) { image in image.resizable().scaledToFill() }
+                        placeholder:{ Image(systemName:tab.icon).foregroundStyle(green) }
+                        .frame(width:38,height:38)
+                        .background(PanelLook.canvas,in:RoundedRectangle(cornerRadius:8))
+                        .clipShape(RoundedRectangle(cornerRadius:8)).accessibilityHidden(true)
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(item.title).font(.subheadline.weight(.bold))
+                        if let author=item.author { Text(author).font(.caption).foregroundStyle(PanelLook.dim) }
                     }
-                }.frame(height:116).clipShape(RoundedRectangle(cornerRadius:9)).accessibilityHidden(true)
-            }
-            HStack(alignment:.center,spacing:10) {
-                AsyncImage(url:item.icon) { image in image.resizable().scaledToFill() }
-                   placeholder:{ Image(systemName:tab.icon).foregroundStyle(green) }
-                   .frame(width:42,height:42).background(PanelLook.canvas,in:RoundedRectangle(cornerRadius:8))
-                   .clipShape(RoundedRectangle(cornerRadius:8)).accessibilityHidden(true)
-                VStack(alignment:.leading,spacing:4) {
-                    Text(item.title).font(.headline)
-                    if let author=item.author { Text(author).font(.caption).foregroundStyle(green) }
+                    Spacer(minLength:2)
+                    if let downloads=item.downloads {
+                        Label(downloads.formatted(.number.notation(.compactName)),systemImage:"arrow.down.circle")
+                            .font(.caption2).foregroundStyle(PanelLook.dim)
+                    }
                 }
-                Spacer(minLength:4)
-                if let downloads=item.downloads {
-                    Label(downloads.formatted(.number.notation(.compactName)),systemImage:"arrow.down.circle")
-                        .font(.caption2).foregroundStyle(PanelLook.dim)
+                Text(item.description).font(.caption).foregroundStyle(PanelLook.dim).lineLimit(2)
+                HStack {
+                    if let url=item.page { Link(destination:url) {
+                        Label("О проекте",systemImage:"arrow.up.right").font(.caption)
+                    }.foregroundStyle(PanelLook.dim) }
+                    Spacer(minLength:4)
+                    Button { install(item) } label:{
+                        Label("Установить",systemImage:"plus.circle")
+                            .font(.caption.weight(.semibold)).padding(.horizontal,10).frame(minHeight:38)
+                            .foregroundStyle(green).background(green.opacity(0.15),in:Capsule())
+                    }.buttonStyle(.plain).disabled(working != nil || fetching)
                 }
-            }
-            Text(item.description).font(.footnote).foregroundStyle(PanelLook.dim)
-                .lineLimit(3)
-            HStack {
-                Button { install(item) } label:{ Label("Установить",systemImage:"arrow.down") }
-                    .buttonStyle(.borderedProminent).disabled(working != nil || fetching)
-                if let url=item.page { Link("О проекте",destination:url).font(.footnote) }
+            }.padding(11)
+        }.background(panel,in:RoundedRectangle(cornerRadius:12))
+          .clipShape(RoundedRectangle(cornerRadius:12))
+          .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(PanelLook.stroke))
+    }
+
+    private func previewImage(_ url:URL?) -> some View {
+        AsyncImage(url:url) { phase in
+            switch phase {
+            case .success(let image):image.resizable().scaledToFill()
+            default:
+                LinearGradient(colors:[green.opacity(0.25),PanelLook.canvas],
+                               startPoint:.topTrailing,endPoint:.bottomLeading)
+                    .overlay { Image(systemName:tab.icon).foregroundStyle(green) }
             }
         }
     }
@@ -596,7 +692,7 @@ private enum CatalogTestFixture {
         let matches=samples.filter {query.isEmpty || $0.1.localizedCaseInsensitiveContains(query)}
         return CatalogPage(entries:offset == 0 ? matches.map {sample in
             CatalogEntry(id:sample.0,title:sample.1,description:sample.2,author:"Тестовые данные",icon:nil,
-                         downloads:nil,page:nil)
+                         downloads:nil,fixtureArtwork:true,page:nil)
         } : [],next:nil)
     }
 }

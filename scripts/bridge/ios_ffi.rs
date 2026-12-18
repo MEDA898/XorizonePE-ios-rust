@@ -112,6 +112,22 @@ fn addon_action(op:i32,a:&str,b:&str) -> Result<(),String> {
     use std::{fs,io::Read,path::Path};
     match op {
         4..=6 => remove_addon(Path::new(b),op,a),
+        7 => {
+            let path=Path::new(a);
+            let meta=fs::metadata(path).map_err(|e|e.to_string())?;
+            if !meta.is_file() || meta.len()>64*1024*1024 {
+                return Err("Мод должен быть обычным файлом до 64 МБ".into());
+            }
+            let package=horizon_mods::Package::read(path)?;
+            if package.wasm.is_some() {
+                return Err("Этот мод требует запуска WebAssembly, которого нет в Horizon PE.".into());
+            }
+            if package.manifest.api != "0.2" {
+                return Err("Поддерживаются только контентные моды Horizon API 0.2.".into());
+            }
+            horizon_mods::index::inspect(&horizon_mods::index::Kind::Mod,path)?;
+            Ok(())
+        }
         // The text is a path to the exact HTTPS index fetched by the launcher.
         3 => {
             let path=Path::new(a);

@@ -1,7 +1,7 @@
 name: Horizon PE iOS
 on:
   push:
-    branches: [horizon-pe-0221-alpha]
+    branches: [horizon-pe-0222-alpha]
   workflow_dispatch:
 permissions:
   contents: read

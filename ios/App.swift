@@ -171,7 +171,7 @@ struct Launcher:View {
                 GameResourcesView(didInstall:refresh)
             } else {
                 HorizonPanel(title:item.rawValue,subtitle:item.detail.subtitle,icon:item.detail.icon,
-                             section:item.detail.section,close:{page=nil}) {
+                             section:item.detail.section,showsBanner:item != .catalog,close:{page=nil}) {
                     switch item {
                     case .controls: controls
                     case .profile: profile
@@ -478,7 +478,7 @@ struct Launcher:View {
         Card {
             PanelHeading(title:"О приложении",icon:"info.circle")
             Link("Horizon PE  •  \(PanelLook.version)",
-                 destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-0221-alpha")!)
+                 destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-0222-alpha")!)
             Text("Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
         }
     }
