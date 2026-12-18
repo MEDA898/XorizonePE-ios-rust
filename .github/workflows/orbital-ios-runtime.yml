@@ -1,4 +1,4 @@
-name: Horizon PE Orbital Laser interpreter-only host
+name: Horizon PE Orbital Laser engine bridge check
 on:
   push:
     branches: [horizon-pe-orbital-ios-runtime-probe]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  original-host-api:
+  ios-engine-bridge:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -19,7 +19,13 @@ jobs:
           repository: Stink-O/horizon
           ref: 89b6c6720bf7cfa7eea402fa401ebb297a299f5e
           persist-credentials: false
-      - name: Run pinned Orbital Laser with an interpreter-only host and check its iPhone SDK target
+      - uses: actions/checkout@v4
+        with:
+          path: pe-engine
+          repository: meehandaniel4/horizon-iOS
+          ref: 69462f01ee04c2d1040eb553fdbfc70217f71ff3
+          persist-credentials: false
+      - name: Check that the isolated pinned runtime bridges into the PE iOS engine
         shell: bash
         env:
           GH_PROBE_TOKEN: ${{ github.token }}
@@ -102,4 +108,57 @@ jobs:
           PY
           rustup target add aarch64-apple-ios
           cargo check --target aarch64-apple-ios -p horizon-mods --features runtime
-          SOAK_LOG=1 SOAK_REPORT=1 SOAK_FULL=1 cargo run --release -p horizon-mods --features runtime --example mod_soak -- "$moddir" 2 19
+          cd ../pe-engine
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("../orbital-engine/crates/horizon-mods/Cargo.toml")
+          s=p.read_text()
+          a='name = "horizon-mods"'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,'name = "horizon-orbital-runtime"'))
+          p=Path("crates/horizon-client/Cargo.toml")
+          s=p.read_text()
+          a="[dependencies]\n"
+          assert s.count(a)==1
+          s=s.replace(a,a+'orbital_runtime = { package = "horizon-orbital-runtime", path = "../../../orbital-engine/crates/horizon-mods", default-features = false, features = ["runtime"], optional = true }\n')
+          a="[features]\n"
+          assert s.count(a)==1
+          p.write_text(s.replace(a,a+'pe-orbital-preview = ["dep:orbital_runtime"]\n'))
+          p=Path("crates/horizon-client/src/lib.rs")
+          with p.open("a") as out:
+              out.write('\n#[cfg(feature = "pe-orbital-preview")]\npub mod pe_orbital_session;\n')
+          PY
+          cat > crates/horizon-client/src/pe_orbital_session.rs <<'RUST'
+          //! Isolated optional Orbital runtime. Stock content and native mods keep their existing paths.
+          use orbital_runtime::{Mods, Status};
+          use std::path::{Path, PathBuf};
+          
+          pub struct OrbitalSession {
+              runtime: Mods,
+          }
+          
+          impl OrbitalSession {
+              /// Does not load or instantiate anything when not opted in.
+              /// The runtime independently validates the mod id and exact component digest.
+              pub fn open(
+                  package: &Path,
+                  enabled: bool,
+                  command_reserved: impl Fn(&str) -> bool,
+              ) -> Result<Option<Self>, String> {
+                  if !enabled {
+                      return Ok(None);
+                  }
+                  let paths: [PathBuf; 1] = [package.to_path_buf()];
+                  let runtime = Mods::load(&paths, |_| true, command_reserved);
+                  if !runtime.entries().iter().any(|entry| entry.status == Status::Running) {
+                      return Err("Orbital Laser did not start".to_string());
+                  }
+                  Ok(Some(Self { runtime }))
+              }
+          
+              pub fn runtime_mut(&mut self) -> &mut Mods {
+                  &mut self.runtime
+              }
+          }
+          RUST
+          cargo check --target aarch64-apple-ios -p horizon-client --lib --no-default-features --features pe-orbital-preview
