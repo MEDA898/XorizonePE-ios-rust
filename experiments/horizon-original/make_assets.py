@@ -137,6 +137,11 @@ def build(root):
                   {"values": [f"minecraft:{fluid}", f"minecraft:flowing_{fluid}"]})
     for folder in ("recipe", "worldgen/biome"):
         (root / "data/minecraft" / folder).mkdir(parents=True, exist_ok=True)
+    # Some IPA signers discard empty directories. Horizon opens recipe/ even
+    # when this test world ships no recipes; non-JSON notes are not loaded.
+    (root / "data/minecraft/recipe/VOXEL-LAB-README.txt").write_text(
+        "VOXEL Lab has no crafting recipes. Keep this directory when repackaging.\n", encoding="utf-8"
+    )
     for file in ("entity-types.json", "command-registries.json"):
         write_json(root / file, {})
     models = ["end_crystal","ender_dragon","arrow","trident","armor_stand","cushion",

@@ -9,7 +9,7 @@ done
 cp ios/Info.plist "$app/"
 python3 experiments/horizon-original/make_assets.py "$app/LabResources"
 test -f "$app/LabResources/registries.json"
-for name in horizon-resources.json block-tags.json items.json registries.json facts.json cached-collision.nbt assets/minecraft/textures/block/stone.png; do
+for name in horizon-resources.json block-tags.json items.json registries.json facts.json cached-collision.nbt assets/minecraft/textures/block/stone.png data/minecraft/recipe/VOXEL-LAB-README.txt; do
   test -s "$app/LabResources/$name"
 done
 plutil -lint "$app/Info.plist"
