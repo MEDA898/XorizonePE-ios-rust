@@ -10,16 +10,18 @@ struct UI {
     close: fn(),
     report: fn(&str),
     failure: fn(&str),
+    benchmark: fn(&str),
 }
 static UI_HOOKS: std::sync::OnceLock<UI> = std::sync::OnceLock::new();
-pub fn install(present: fn(), close: fn(), report: fn(&str), failure: fn(&str)) {
+pub fn install(present: fn(), close: fn(), report: fn(&str), failure: fn(&str), benchmark: fn(&str)) {
     assert!(
         UI_HOOKS
             .set(UI {
                 present,
                 close,
                 report,
-                failure
+                failure,
+                benchmark,
             })
             .is_ok()
     );
@@ -135,7 +137,7 @@ thread_local! {
     static REQUEST: RefCell<Option<Launch>> = const { RefCell::new(None) };
 }
 pub fn play(name: String, mode: i32, delay: i32) -> bool {
-    if !(0..=2).contains(&mode) || !(delay == 0 || (150..=1200).contains(&delay)) {
+    if !(0..=3).contains(&mode) || !(delay == 0 || (150..=1200).contains(&delay)) {
         return false;
     }
     REQUEST.with_borrow_mut(|req| {
@@ -247,7 +249,7 @@ fn load(request: Launch) -> Result<App> {
         request.name,
     ];
     if !has_personal { args.push("--test-terrain".to_owned()); }
-    if request.mode != 2 {
+    if request.mode < 2 {
         let world = if std::path::Path::new("saves/VOXEL Lab/level.dat").is_file() {
             "VOXEL Lab"
         } else {
@@ -258,7 +260,17 @@ fn load(request: Launch) -> Result<App> {
             args.push("--creative".to_owned());
         }
     }
+    let benchmark = request.mode == 3;
+    if benchmark {
+        if !has_personal {
+            return Err("Для бенчмарка сначала загрузи ресурсы игры.".into());
+        }
+        args.extend(["--benchmark".to_owned(), "forest".to_owned()]);
+    }
     let mut options = Options::parse(args.into_iter())?.ok_or("Missing launch options")?;
+    if benchmark {
+        options.resources = std::path::absolute(&options.resources)?;
+    }
     let root = options.resources.clone();
     if let Some(error) = missing_resources(&root) {
         return Err(error.into());
@@ -275,6 +287,12 @@ fn load(request: Launch) -> Result<App> {
     static MODELS: std::sync::Once = std::sync::Once::new();
     MODELS.call_once(mods::register_standalone_models);
     let mut settings = Settings::load(&Game::options_path());
+    if benchmark {
+        enter_benchmark()?;
+        settings.resource_packs.clear();
+        settings.mods.enabled.clear();
+        options.no_pause = true;
+    }
     apply_language(&root, &mut settings);
     unclean_start_recovery(&mut settings);
     settings.file.set(
@@ -283,7 +301,7 @@ fn load(request: Launch) -> Result<App> {
     );
     // Horizon PE already has its own first-run screen. Enter the engine title
     // directly; its Options menu still exposes the accessibility controls.
-    if request.mode == 2 {
+    if request.mode >= 2 {
         settings.file.set("onboardAccessibility", horizon_client::options_file::V::Bool(false));
     }
     settings.save(&Game::options_path());
@@ -304,6 +322,64 @@ fn load(request: Launch) -> Result<App> {
     }
     make_loading(options, settings, root, pack_error, started)
 }
+struct BenchmarkSession {
+    previous: std::path::PathBuf,
+    temporary: std::path::PathBuf,
+    deadline: Instant,
+}
+thread_local! {
+    static BENCHMARK: RefCell<Option<BenchmarkSession>> = const { RefCell::new(None) };
+    static BENCH_INTERRUPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+fn benchmark_running() -> bool { BENCHMARK.with_borrow(Option::is_some) }
+
+fn enter_benchmark() -> Result<()> {
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+    let previous = std::env::current_dir()?;
+    // iOS Documents and Library are siblings. Never put a workload in saves/.
+    let caches = previous.parent().ok_or("Нет папки кэша iOS")?.join("Library/Caches");
+    fs::create_dir_all(&caches)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let temporary = caches.join(format!("horizon-pe-benchmark-{}-{now}", std::process::id()));
+    fs::create_dir(&temporary)?;
+    if let Err(error) = std::env::set_current_dir(&temporary) {
+        let _ = fs::remove_dir(&temporary);
+        return Err(error.into());
+    }
+    BENCH_INTERRUPTED.with(|flag| flag.set(false));
+    BENCHMARK.with_borrow_mut(|slot| {
+        *slot = Some(BenchmarkSession { previous, temporary, deadline: Instant::now() + Duration::from_secs(180) });
+    });
+    Ok(())
+}
+
+fn benchmark_result() -> Option<Result<String>> {
+    if BENCH_INTERRUPTED.with(|flag| flag.get()) {
+        return Some(Err("Бенчмарк прерван: приложение потеряло активность.".into()));
+    }
+    BENCHMARK.with_borrow(|slot| {
+        let session = slot.as_ref()?;
+        let path = session.temporary.join(".horizon-pe-benchmark-result");
+        match std::fs::read_to_string(path) {
+            Ok(payload) => Some(Ok(payload)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && Instant::now() < session.deadline => None,
+            Err(_) => Some(Err("Бенчмарк не завершился. Проверь ресурсы игры и повтори.".into())),
+        }
+    })
+}
+
+fn leave_benchmark() -> Result<()> {
+    BENCH_INTERRUPTED.with(|flag| flag.set(false));
+    let Some(session) = BENCHMARK.with_borrow_mut(Option::take) else { return Ok(()); };
+    if let Err(error) = std::env::set_current_dir(&session.previous) {
+        // Retain isolation and block subsequent launches; never start the normal game here.
+        BENCHMARK.with_borrow_mut(|slot| *slot = Some(session));
+        return Err(error.into());
+    }
+    let _ = std::fs::remove_dir_all(&session.temporary);
+    Ok(())
+}
+
 impl Host {
     fn persist_graphics(&mut self) {
         match &mut self.game {
@@ -340,6 +416,7 @@ impl Host {
             // Drop this session's input, audio and GPU objects before re-presenting.
             drop(app);
         }
+        let cleanup = leave_benchmark();
         narrator::stop();
         TOUCH.with_borrow_mut(|t| *t = Default::default());
         clear_inventory_touch();
@@ -347,7 +424,8 @@ impl Host {
         RETURN.with(|flag| flag.set(false));
         self.splash = false;
         el.set_control_flow(ControlFlow::Wait);
-        if let Some(reason) = error { (ui().failure)(&reason); }
+        if cleanup.is_err() { (ui().failure)("Не удалось вернуть папку игры. Перезапусти приложение."); }
+        else if let Some(reason) = error { (ui().failure)(&reason); }
         else { (ui().present)(); }
     }
 }
@@ -371,6 +449,10 @@ impl ApplicationHandler for Host {
             return;
         };
         if self.game.is_some() { return; }
+        if benchmark_running() {
+            (ui().failure)("Перезапусти приложение перед запуском игры.");
+            return;
+        }
         FIRST_FRAME.with(|flag| flag.set(true));
         match load(request) {
             Ok(mut app) => {
@@ -383,13 +465,24 @@ impl ApplicationHandler for Host {
         }
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if self.splash && matches!(event, WindowEvent::Touch(_)) { return; }
+        if (self.splash || benchmark_running()) && matches!(event, WindowEvent::Touch(_)) { return; }
+        if benchmark_running() && matches!(event,
+            WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } |
+            WindowEvent::MouseWheel { .. }
+        ) { return; }
         if let Some(app) = &mut self.game { app.window_event(el,id,event); }
     }
     fn device_event(&mut self, el: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
         if let Some(app) = &mut self.game { app.device_event(el,id,event); }
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if let Some(result) = benchmark_result() {
+            match result {
+                Ok(payload) => { self.leave(el,None); (ui().benchmark)(&payload); }
+                Err(error) => self.leave(el,Some(error.to_string())),
+            }
+            return;
+        }
         if RETURN.with(|flag| flag.get()) {
             self.leave(el,None);
             return;
@@ -416,6 +509,7 @@ impl ApplicationHandler for Host {
         }
     }
     fn suspended(&mut self, _el: &ActiveEventLoop) {
+        if benchmark_running() { BENCH_INTERRUPTED.with(|flag| flag.set(true)); }
         self.persist_graphics();
     }
     fn exiting(&mut self, el: &ActiveEventLoop) {
