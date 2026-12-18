@@ -199,7 +199,7 @@ jobs:
                       self.mods.orbital.attempted = true;
                       let path = Self::game_dir().join(mod_list::DIR).join("orbital.hmod");
                       if path.is_file() {
-                          match OrbitalSession::open(&path, true, true, |name| name != "orbital") {
+                          match OrbitalSession::open(&path, true, true, |name| name.split_ascii_whitespace().next() != Some("orbital")) {
                               Ok(session) => self.mods.orbital.session = session,
                               Err(error) => self.system_message(Text::literal(error).with_color(text::RED)),
                           }
@@ -1729,6 +1729,37 @@ jobs:
           plutil -replace CFBundleIdentifier -string "$bundle" "$app/Info.plist"
           plutil -lint "$app/Info.plist"
           python3 experiments/horizon-original/make_assets.py "$app/LabResources"
+          # Only the redistributable test fixture needs the vanilla item template.
+          # Stock mod_content copies the real Orbital Designator from this base entry.
+          python3 - "$app/LabResources" <<'PY'
+          import json, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          item = "minecraft:spyglass"
+          items_path = root / "items.json"
+          items = json.loads(items_path.read_text())
+          assert "orbital:laser_designator" not in items
+          assert item not in items
+          items[item] = {"minecraft:max_stack_size": 1}
+          items_path.write_text(json.dumps(items, separators=(",", ":"))+"\n")
+          registries_path = root / "registries.json"
+          registries = json.loads(registries_path.read_text())
+          net = registries["minecraft:item"]["entries"]
+          assert item not in net and "orbital:laser_designator" not in net
+          net[item] = {"protocol_id":max(v["protocol_id"] for v in net.values())+1}
+          registries_path.write_text(json.dumps(registries, separators=(",", ":"))+"\n")
+          # Provide the command registries expected by the native mod-content overlay.
+          cmd_path = root / "command-registries.json"
+          cmd = json.loads(cmd_path.read_text())
+          blocks = list(registries["minecraft:block"]["entries"])
+          vanilla_items = list(net)
+          cmd.setdefault("blocks", blocks)
+          cmd.setdefault("items", vanilla_items)
+          by = cmd.setdefault("by_registry", {})
+          by.setdefault("minecraft:item", {}).setdefault("ids", vanilla_items)
+          by.setdefault("minecraft:block", {}).setdefault("ids", blocks)
+          cmd_path.write_text(json.dumps(cmd, separators=(",", ":"))+"\n")
+          PY
           test -s "$app/LabResources/horizon-resources.json"
           mkdir -p "$app/OrbitalPreview"
           cp -R "$HORIZON_ORBITAL_PACKAGES/runtime" "$HORIZON_ORBITAL_PACKAGES/content" "$app/OrbitalPreview/"
