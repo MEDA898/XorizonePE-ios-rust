@@ -1070,5 +1070,13 @@ jobs:
               for name in ("runtime","content"):
                   assert hashlib.sha256(z.read(root+name+"/orbital.hmod")).hexdigest()==m[name+"_sha256"]
               assert not any("orbital-smoke-control" in p for p in z.namelist())
-          print("Candidate package verified; not a gameplay test and no IPA published")
+          print("Early tester candidate verified structurally; not a gameplay test")
           PY
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-Orbital-Preview.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-PE-Orbital-Preview-iOS
+          path: dist/Horizon-PE-Orbital-Preview.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
