@@ -46,7 +46,8 @@ enum OrbitalPreview {
         let valid: (String) -> Bool = { $0.count == 64 && $0.unicodeScalars.allSatisfy { "0123456789abcdef".unicodeScalars.contains($0) } }
         guard p.version == "0.5.20", valid(p.runtime_sha256), valid(p.content_sha256) else { throw Failure.invalid }
         if let url = p.content_url {
-            guard url.absoluteString == "https://github.com/MEDA898/voxel-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod",
+            guard ["https://github.com/MEDA898/voxel-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod",
+                   "https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod"].contains(url.absoluteString),
                   let count = p.content_bytes, (1...110_000_000).contains(count) else { throw Failure.invalid }
         } else if p.content_bytes != nil { throw Failure.invalid }
         return (directory, p)
