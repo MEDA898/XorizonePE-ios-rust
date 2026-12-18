@@ -207,3 +207,46 @@ patch(remote,
 # from the launcher instead of accepting arbitrary native executable mods.
 patch(crates/'horizon-client-render/src/mod_registry.rs',
       'fn install(\n    index: &Index,', 'pub fn install(\n    index: &Index,')
+
+# Launcher render scale sets winit's UIView content scale before either game window is created.
+# Resized surfaces and touches then use that same physical pixel coordinate space.
+patch(game, '''    if cfg!(target_os = "ios") {
+        attributes
+    } else {
+        attributes.with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
+    }''', '''    #[cfg(target_os = "ios")]
+    {
+        let _ = size;
+        voxel::apply_render_scale(attributes)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        attributes.with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
+    }''')
+
+# This setting limits decoded sound samples retained for reuse, not playing
+# sounds or total app RAM. Outside iOS the upstream cache policy is unchanged.
+audio = crates/'horizon-client-render/src/audio.rs'
+patch(audio, 'const CACHE_BYTES: usize = 64 << 20;', '''const CACHE_BYTES: usize = 64 << 20;
+
+#[cfg(target_os = "ios")]
+static IOS_CACHE_BYTES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(CACHE_BYTES);
+
+#[cfg(target_os = "ios")]
+pub fn set_ios_cache_mib(mib: i32) {
+    let mib = match mib { 16 | 32 | 64 => mib, _ => 32 };
+    IOS_CACHE_BYTES.store((mib as usize) << 20, std::sync::atomic::Ordering::Relaxed);
+}''')
+patch(audio, '        self.bytes += Self::size(&samples);', '''        let budget = CACHE_BYTES;
+        #[cfg(target_os = "ios")]
+        let budget = IOS_CACHE_BYTES.load(std::sync::atomic::Ordering::Relaxed).min(budget);
+        let sample_bytes = Self::size(&samples);
+        // An oversized sample may still play from the decoder's caller, but
+        // does not occupy this reusable cache. Keep the desktop policy intact.
+        if cfg!(target_os = "ios") && sample_bytes > budget {
+            return;
+        }
+        self.bytes += sample_bytes;''')
+patch(audio, 'while self.bytes > CACHE_BYTES && self.entries.len() > 1 {',
+      'while self.bytes > budget && self.entries.len() > 1 {')

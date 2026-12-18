@@ -43,6 +43,8 @@ final class SimHost: UIResponder, UIApplicationDelegate {
             }
             trace("OK PNG imported and persisted; invalid PNG rejected without overwrite")
         } catch { trace("FAIL skin import: \(error)"); return true }
+        UserDefaults.standard.removeObject(forKey:"gameRenderScale")
+        UserDefaults.standard.removeObject(forKey:"gameMemoryProfile")
         UserDefaults.standard.set(1,forKey:"inventoryMode")
         UserDefaults.standard.set(false,forKey:"touchHUD")
         presentHorizon()
@@ -145,7 +147,8 @@ final class SimHost: UIResponder, UIApplicationDelegate {
 
 @_cdecl("check_play")
 public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<CChar>, _ mode:Int32,
-                      _ inventoryMode:Int32, _ hud:Int32) {
+                      _ inventoryMode:Int32, _ hud:Int32, _ renderScale:Int32,
+                      _ screenScale:Double, _ cacheMiB:Int32) {
     let name = String(cString:player)
     DispatchQueue.main.async {
         guard Feedback.shared.starting, Feedback.shared.splash,
@@ -164,6 +167,13 @@ public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<C
             trace("FAIL input preferences not passed to engine")
             return
         }
+        let automaticBudget = GameMemoryProfile.automatic.audioCacheMiB(physicalBytes:ProcessInfo.processInfo.physicalMemory)
+        guard renderScale == (index == 1 ? 75 : 65),
+              cacheMiB == (index == 1 ? automaticBudget : 16),
+              screenScale == Double((window.windowScene?.screen ?? window.screen).scale) else {
+            trace("FAIL graphics or memory preferences not passed to engine")
+            return
+        }
         trace("Input bridge: mode \(inventoryMode), HUD \(hud)")
         let wide = window.bounds.width > window.bounds.height
         trace("Play \(index), landscape requested \(landscape), actual wide \(wide)")
@@ -178,6 +188,8 @@ public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<C
                     UserDefaults.standard.set(false,forKey:"landscapeGame")
                     UserDefaults.standard.set(3,forKey:"inventoryMode")
                     UserDefaults.standard.set(true,forKey:"touchHUD")
+                    UserDefaults.standard.set(65,forKey:"gameRenderScale")
+                    UserDefaults.standard.set(16,forKey:"gameMemoryProfile")
                 }
                 presentHorizon()
                 DispatchQueue.main.asyncAfter(deadline:.now()+1.2) {

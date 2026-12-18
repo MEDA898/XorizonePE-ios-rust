@@ -12,6 +12,32 @@ private func prepareGame(_ language: UnsafePointer<CChar>, _ landscape: Int32, _
 @_silgen_name("horizon_display_tick")
 private func pulseHorizon()
 
+@_silgen_name("horizon_game_preferences")
+private func gamePreferences(_ renderPercent: Int32, _ screenScale: Double, _ cacheMiB: Int32)
+
+/// Stored presets; the percentages apply to both drawable dimensions.
+enum GameRenderScale: Int, CaseIterable {
+    case half = 50, balanced = 65, standard = 75, native = 100
+
+    var title: String { "\(rawValue)%" }
+}
+
+/// The audio sample cache is only one part of the game's memory usage.
+enum GameMemoryProfile: Int, CaseIterable {
+    case automatic = 0, small = 16, medium = 32, large = 64
+
+    var title: String { self == .automatic ? "Авто" : "\(rawValue) МБ" }
+
+    func audioCacheMiB(physicalBytes: UInt64) -> Int32 {
+        if self != .automatic { return Int32(rawValue) }
+        // Allow for the system's reserved memory on 4 GB and 6 GB devices.
+        if physicalBytes < 7 * (1 << 29) { return 16 }
+        if physicalBytes < 11 * (1 << 29) { return 32 }
+        return 64
+    }
+}
+
+
 /// The original images are standalone PNGs in the signed bundle, not SwiftUI
 /// asset catalog names. Decode by URL and cache the result for each rotation.
 @MainActor enum Artwork {
@@ -120,12 +146,18 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
     @Published var splash = false
     @Published var lines = [String]()
 
+    @Published var benchmarkResult: GameBenchmarkResult?
+    var benchmarkThermalStart: ProcessInfo.ThermalState?
+
     var splashShownAt = Date.distantPast
 
     func start(_ nickname: String, delay: Int32, landscape: Bool, highRefresh: Bool,
-               inventoryMode: Int32, showHUD: Bool, gyroscope: Bool) {
+               inventoryMode: Int32, showHUD: Bool, gyroscope: Bool,
+               renderScale: GameRenderScale, memoryProfile: GameMemoryProfile, benchmark: Bool = false) {
         guard !starting, let window = launcherWindow,
               let controller = window.rootViewController as? LauncherController else { return }
+        benchmarkResult = nil
+        benchmarkThermalStart = benchmark ? ProcessInfo.processInfo.thermalState : nil
         starting = true
         lines = []
         let scene = window.windowScene
@@ -148,7 +180,7 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
             guard launcherWindow === window else { return }
             self.splash = true
             self.splashShownAt = Date()
-            self.lines = ["iOS \(UIDevice.current.systemVersion)  •  Java 26.3", "Загрузка Horizon…"]
+            self.lines = ["iOS \(UIDevice.current.systemVersion)  •  Java 26.3", benchmark ? "Подготовка тестового мира…" : "Загрузка Horizon…"]
             // Let SwiftUI commit a frame before winit starts the Metal device.
             try? await Task.sleep(nanoseconds: 65_000_000)
             let tag = Locale.preferredLanguages.first ?? "en-US"
@@ -156,9 +188,11 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
             let fps = Int32(highRefresh ? min(120, max(60, screen.maximumFramesPerSecond)) : 60)
             FramePulse.shared.start(fps: fps)
             tag.withCString { prepareGame($0, landscape ? 1 : 0, fps) }
+            gamePreferences(Int32(renderScale.rawValue), Double(screen.scale),
+                            memoryProfile.audioCacheMiB(physicalBytes: ProcessInfo.processInfo.physicalMemory))
             inputPreferences(inventoryMode, showHUD ? 1 : 0)
-            MotionInput.shared.start(gyroscope)
-            if nickname.withCString({ playWorld($0, 2, delay) }) == 0 {
+            MotionInput.shared.start(gyroscope && !benchmark)
+            if nickname.withCString({ playWorld($0, benchmark ? 3 : 2, delay) }) == 0 {
                 showLauncher("Horizon не принял запрос запуска.")
             }
         }
@@ -217,6 +251,59 @@ public func dismissLauncher() {
 public func failedLaunch(_ p: UnsafePointer<CChar>) {
     let text = String(cString: p)
     DispatchQueue.main.async { showLauncher(text) }
+}
+
+struct GameBenchmarkResult: Identifiable {
+    struct Frame: Decodable {
+        let frames: Int
+        let seconds: Double
+        let avg_fps: Double
+        let low_1pct_fps: Double
+        let p99_ms: Double
+        let max_ms: Double
+    }
+    struct Report: Decodable {
+        let frames: [Frame]
+    }
+    let id = UUID()
+    let frame: Frame
+    let thermalStart: String
+    let thermalEnd: String
+
+    static func thermalLabel(_ state: ProcessInfo.ThermalState) -> String {
+        #if targetEnvironment(simulator)
+        return "Недоступно в симуляторе"
+        #else
+        switch state {
+        case .nominal: return "Норма"
+        case .fair: return "Повышенное"
+        case .serious: return "Сильное"
+        case .critical: return "Критическое"
+        @unknown default: return "Неизвестно"
+        }
+        #endif
+    }
+}
+
+@_cdecl("horizon_benchmark_complete")
+public func completeHorizonBenchmark(_ result: UnsafePointer<CChar>) {
+    let payload = String(cString: result)
+    DispatchQueue.main.async {
+        let feedback = Feedback.shared
+        guard let initial = feedback.benchmarkThermalStart else { return }
+        feedback.benchmarkThermalStart = nil
+        guard let data = payload.data(using: .utf8),
+              let report = try? JSONDecoder().decode(GameBenchmarkResult.Report.self, from: data),
+              report.frames.count == 1, let frame = report.frames.first, frame.frames > 0 else {
+            feedback.problem = "Не удалось получить результаты бенчмарка. Попробуй ещё раз."
+            return
+        }
+        feedback.benchmarkResult = GameBenchmarkResult(
+            frame: frame,
+            thermalStart: GameBenchmarkResult.thermalLabel(initial),
+            thermalEnd: GameBenchmarkResult.thermalLabel(ProcessInfo.processInfo.thermalState)
+        )
+    }
 }
 
 @_cdecl("horizon_log")

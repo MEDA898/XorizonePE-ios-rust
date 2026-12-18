@@ -4,13 +4,14 @@ import Foundation
 
 enum OrbitalPreview {
     enum Failure: LocalizedError {
-        case unavailable, invalid, occupied, notInstalled
+        case unavailable, invalid, occupied, notInstalled, download
         var errorDescription: String? {
             switch self {
             case .unavailable: return "Пакет Orbital Laser не включён в эту сборку."
             case .invalid: return "Не удалось подтвердить целостность Orbital Laser."
             case .occupied: return "Уже существует другой orbital.hmod. Он не был изменён."
             case .notInstalled: return "Сначала установи Orbital Laser."
+            case .download: return "Не удалось скачать Orbital Laser. Проверь интернет и повтори установку."
             }
         }
     }
@@ -18,6 +19,8 @@ enum OrbitalPreview {
         let version: String
         let runtime_sha256: String
         let content_sha256: String
+        let content_url: URL?
+        let content_bytes: Int?
     }
     enum State: Sendable { case missing, installed, enabled }
     enum Action: Sendable { case install, enable, disable, remove }
@@ -42,7 +45,60 @@ enum OrbitalPreview {
         let p = try JSONDecoder().decode(Package.self, from: Data(contentsOf: directory.appendingPathComponent("package.json")))
         let valid: (String) -> Bool = { $0.count == 64 && $0.unicodeScalars.allSatisfy { "0123456789abcdef".unicodeScalars.contains($0) } }
         guard p.version == "0.5.20", valid(p.runtime_sha256), valid(p.content_sha256) else { throw Failure.invalid }
+        if let url = p.content_url {
+            guard url.absoluteString == "https://github.com/MEDA898/voxel-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod",
+                  let count = p.content_bytes, (1...110_000_000).contains(count) else { throw Failure.invalid }
+        } else if p.content_bytes != nil { throw Failure.invalid }
         return (directory, p)
+    }
+    private final class ContentDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+        let limit: Int
+        init(limit: Int) { self.limit = limit }
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            guard let url = request.url, url.scheme == "https", url.user == nil,
+                  url.password == nil, url.port == nil,
+                  ["release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(url.host ?? "") else {
+                completionHandler(nil)
+                return
+            }
+            completionHandler(request)
+        }
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                        didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                        totalBytesExpectedToWrite: Int64) {
+            if totalBytesWritten > Int64(limit) || totalBytesExpectedToWrite > Int64(limit) {
+                downloadTask.cancel()
+            }
+        }
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                        didFinishDownloadingTo location: URL) {}
+    }
+    private static func downloadContent(_ url: URL, count: Int) async throws -> URL {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 600
+        let session = URLSession(configuration: config, delegate: ContentDownload(limit: count), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let downloaded: (URL, URLResponse)
+        do {
+            downloaded = try await session.download(from: url)
+        } catch { throw Failure.download }
+        let (file, reply) = downloaded
+        let host = reply.url?.host ?? ""
+        guard let http = reply as? HTTPURLResponse, http.statusCode == 200,
+              reply.url?.scheme == "https",
+              ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(host) else {
+            try? fm.removeItem(at: file)
+            throw Failure.download
+        }
+        defer { try? fm.removeItem(at: file) }
+        guard try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == count else { throw Failure.invalid }
+        let staged = fm.temporaryDirectory.appendingPathComponent("orbital-content-\(UUID().uuidString).hmod")
+        try fm.moveItem(at: file, to: staged)
+        return staged
     }
     private static func matches(_ file: URL, hash: String) throws -> Bool {
         let v = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -93,10 +149,8 @@ enum OrbitalPreview {
         }
         return enabled ? .enabled : .installed
     }
-    static func apply(_ action: Action) throws -> State {
+    static func apply(_ action: Action) async throws -> State {
         let (bundle, p) = try configuration()
-        let packages = [(bundle.appendingPathComponent("runtime/orbital.hmod"), runtime, p.runtime_sha256),
-                        (bundle.appendingPathComponent("content/orbital.hmod"), content, p.content_sha256)]
         switch action {
         case .enable:
             guard try verified(p) else { throw Failure.notInstalled }
@@ -115,6 +169,23 @@ enum OrbitalPreview {
             return .missing
         case .install:
             if try verified(p) { return try state() }
+            var downloaded: URL?
+            defer { if let downloaded { try? fm.removeItem(at: downloaded) } }
+            // Existing verified content can be reused even if the package's host is offline.
+            let packagedContent = bundle.appendingPathComponent("content/orbital.hmod")
+            let contentSource: URL
+            if fm.fileExists(atPath: content.path) {
+                guard try matches(content, hash: p.content_sha256) else { throw Failure.occupied }
+                contentSource = content
+            } else if let url = p.content_url, let count = p.content_bytes {
+                let file = try await downloadContent(url, count: count)
+                downloaded = file
+                contentSource = file
+            } else {
+                contentSource = packagedContent
+            }
+            let packages = [(bundle.appendingPathComponent("runtime/orbital.hmod"), runtime, p.runtime_sha256),
+                            (contentSource, content, p.content_sha256)]
             for dir in [privateDir, modsDir] {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
                 let v = try dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
@@ -194,7 +265,7 @@ struct OrbitalPreviewCard: View {
         busy = true; defer { busy = false }
         do {
             state = try await Task.detached(priority: .userInitiated) {
-                if let action { return try OrbitalPreview.apply(action) }
+                if let action { return try await OrbitalPreview.apply(action) }
                 return try OrbitalPreview.state()
             }.value
             issue = nil

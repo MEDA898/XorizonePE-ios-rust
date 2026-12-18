@@ -34,6 +34,8 @@ struct Launcher:View {
     private var canTilt: Bool { canAnimate && panoramaEnabled }
     @AppStorage("nick") var nick = "Player67023"
     @AppStorage("hz") var fast = false
+    @AppStorage("gameRenderScale") private var renderScale: GameRenderScale = .standard
+    @AppStorage("gameMemoryProfile") private var memoryProfile: GameMemoryProfile = .automatic
     @State var tap = true
     @AppStorage("opacity") var opacity = 80.0
     @AppStorage("button") var button = 100.0
@@ -87,8 +89,8 @@ struct Launcher:View {
             tap = setting == "toggleCrouch:true"
         }
         do {
-            if FileManager.default.fileExists(atPath:PersonalResources.root.appendingPathComponent("horizon-resources.json").path) || FileManager.default.fileExists(atPath:PersonalResources.backup.appendingPathComponent("horizon-resources.json").path) {
-                report = "Java 26.3  •  Личный пакет"
+            if PersonalResources.isInstalled {
+                report = "Java 26.3  •  Ресурсы игры загружены"
             } else {
                 try Resources.installBundledLab()
                 try Resources.verify(Resources.root)
@@ -111,20 +113,23 @@ struct Launcher:View {
         }
         try new.write(to:file,atomically:true,encoding:.utf8)
     }
-    func launch(){
+    func launch() { launchGame(benchmark: false) }
+
+    private func launchGame(benchmark: Bool) {
         refresh()
         guard available else {message=report;return}
         guard rust(nick) != nil else {message="Проверь ник в разделе «Профиль»";return}
         do {
             // Preserve individual in-game edits unless these sliders changed.
-            if touchDirty || !FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("touch-controls.txt").path) {
+            if !benchmark && (touchDirty || !FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("touch-controls.txt").path)) {
                 try save(2)
                 touchDirty = false
             }
             let marker=Resources.docs.appendingPathComponent("voxel-frame.txt")
-            if FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
+            if !benchmark && FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
             feedback.start(nick,delay:hold ? Int32(delay):0,landscape:landscape,highRefresh:fast,
-                           inventoryMode:Int32(inventoryMode),showHUD:showTouchHUD,gyroscope:gyroscope)
+                           inventoryMode:Int32(inventoryMode),showHUD:showTouchHUD,gyroscope:gyroscope,
+                           renderScale:renderScale,memoryProfile:memoryProfile,benchmark:benchmark)
         } catch {message=error.localizedDescription}
     }
 
@@ -184,6 +189,9 @@ struct Launcher:View {
         }
         .environmentObject(panorama)
         .environment(\.launcherEffectsActive,canAnimate)
+        .sheet(item: $feedback.benchmarkResult) { result in
+            benchmarkResults(result)
+        }
         .alert("Horizon PE",isPresented:Binding(get:{!message.isEmpty},set:{if !$0 {message="";feedback.problem=""}})){
             Button("OK"){message="";feedback.problem=""}
         } message:{Text(message)}
@@ -305,7 +313,7 @@ struct Launcher:View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Java 26.3").font(.headline)
                     Text(!available ? "Проверь ресурсы игры" :
-                           report.contains("Личный") ? "Личный пакет подключён" : "Встроенный тестовый пакет")
+                           PersonalResources.isInstalled ? "Ресурсы игры загружены" : "Встроенный тестовый пакет")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -462,10 +470,39 @@ struct Launcher:View {
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
         Card {
+            PanelHeading(title:"Масштаб рендера",icon:"viewfinder")
+            Picker("Масштаб рендера",selection:$renderScale) {
+                ForEach(GameRenderScale.allCases,id:\.self) { preset in
+                    Text(preset.title).tag(preset)
+                }
+            }.pickerStyle(.segmented)
+            Text("75% — по умолчанию. 100% — полное разрешение. Меняется только разрешение окна игры, не лаунчера. Применяется при следующем запуске игры.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+        Card {
+            PanelHeading(title:"Оперативная память",icon:"memorychip")
+            Picker("Лимит кэша звуков",selection:$memoryProfile) {
+                ForEach(GameMemoryProfile.allCases,id:\.self) { preset in
+                    Text(preset.title).tag(preset)
+                }
+            }.pickerStyle(.segmented)
+            let budget = memoryProfile.audioCacheMiB(physicalBytes:ProcessInfo.processInfo.physicalMemory)
+            Text("Кэш звуков: до \(budget) МБ. Это не лимит памяти всей игры. При меньшем лимите звуки чаще загружаются заново. Применяется при следующем запуске игры.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+        Card {
             PanelHeading(title:"Плавность",icon:"speedometer")
             Toggle("ProMotion 120 Hz",isOn:$fast)
             Text("Лимит \(fast ? 120:60) FPS. Фактическая частота зависит от устройства и мира.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+        Card {
+            PanelHeading(title:"Бенчмарк",icon:"gauge.with.dots.needle.67percent")
+            Text("Одинаковый полёт над лесом: 12 секунд после загрузки. Временный мир без модов; твои сохранения не затрагиваются.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+            Button { launchGame(benchmark: true) } label: {
+                Label("Запустить бенчмарк", systemImage: "play.fill")
+            }.buttonStyle(.borderedProminent).accessibilityIdentifier("benchmark.start")
         }
         Card {
             PanelHeading(title:"Оформление",icon:"paintpalette")
@@ -482,6 +519,32 @@ struct Launcher:View {
             Text("Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
         }
     }
+    private func benchmarkResults(_ result: GameBenchmarkResult) -> some View {
+        NavigationStack {
+            List {
+                Section("Полёт над лесом") {
+                    LabeledContent("Кадров", value: String(result.frame.frames))
+                    LabeledContent("Время замера", value: String(format:"%.1f с", result.frame.seconds))
+                    LabeledContent("Средний FPS", value: String(format:"%.1f", result.frame.avg_fps))
+                    LabeledContent("FPS у 1% самых медленных кадров", value: String(format:"%.1f", result.frame.low_1pct_fps))
+                    LabeledContent("Время кадра · P99", value: String(format:"%.1f мс", result.frame.p99_ms))
+                    LabeledContent("Самый долгий кадр", value: String(format:"%.1f мс", result.frame.max_ms))
+                }
+                Section("Тепловое состояние iOS") {
+                    LabeledContent("До старта", value: result.thermalStart)
+                    LabeledContent("После полёта", value: result.thermalEnd)
+                    Text("Это оценка iOS, а не температура в градусах.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Результаты")
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                Button("Готово") { feedback.benchmarkResult = nil }
+            }}
+            .accessibilityIdentifier("benchmark.results")
+        }
+    }
+
     @ViewBuilder var profile:some View {
         Card {
             PanelHeading(title:"Офлайн-профиль",icon:"person.text.rectangle")

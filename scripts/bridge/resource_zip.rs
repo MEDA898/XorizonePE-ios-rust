@@ -28,7 +28,18 @@ fn check_manifest(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn unpack(source: &Path, destination: &Path, mut on_phase: impl FnMut(i32, u64, u64)) -> Result<()> {
+fn check_cancel(cancelled: &mut impl FnMut() -> bool) -> Result<()> {
+    if cancelled() {
+        return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+    }
+    Ok(())
+}
+
+pub(super) fn unpack(
+    source: &Path, destination: &Path, mut on_phase: impl FnMut(i32, u64, u64),
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<()> {
+    check_cancel(&mut cancelled)?;
     on_phase(0, 0, 0);
     let source = File::open(source)?;
     let len = source.metadata()?.len();
@@ -37,6 +48,7 @@ pub(super) fn unpack(source: &Path, destination: &Path, mut on_phase: impl FnMut
     if zip.len() > MAX_COUNT { return Err("В ZIP слишком много файлов.".into()); }
     let mut manifest = None;
     for i in 0..zip.len() {
+        check_cancel(&mut cancelled)?;
         let f = zip.by_index(i)?;
         if f.is_dir() { continue; }
         let Some(p) = f.enclosed_name().map(|p| p.to_path_buf()) else { return Err("В ZIP найден небезопасный путь.".into()); };
@@ -55,6 +67,7 @@ pub(super) fn unpack(source: &Path, destination: &Path, mut on_phase: impl FnMut
     let mut total = 0u64;
     let mut has_worldgen = false;
     for i in 0..zip.len() {
+        check_cancel(&mut cancelled)?;
         let f = zip.by_index(i)?;
         if f.is_dir() { continue; }
         let p = f.enclosed_name().ok_or("В ZIP найден небезопасный путь.")?.to_path_buf();
@@ -81,6 +94,7 @@ pub(super) fn unpack(source: &Path, destination: &Path, mut on_phase: impl FnMut
     if !has_worldgen || REQUIRED.iter().any(|p| !names.contains(*p)) {
         return Err("ZIP неполный: нужны ресурсы, звуки, шрифт и данные генерации Horizon 26.3.".into());
     }
+    check_cancel(&mut cancelled)?;
     fs::create_dir(destination)?;
     let result = (|| -> Result<()> {
         let mut written = 0u64;
@@ -88,6 +102,7 @@ pub(super) fn unpack(source: &Path, destination: &Path, mut on_phase: impl FnMut
         on_phase(1,0,total);
         let mut buf = vec![0u8; 128*1024];
         for (i,p) in entries {
+            check_cancel(&mut cancelled)?;
             let f = zip.by_index(i)?;
             let expected = f.size();
             let out = destination.join(p);
@@ -96,6 +111,7 @@ pub(super) fn unpack(source: &Path, destination: &Path, mut on_phase: impl FnMut
             let mut f = f.take(expected+1);
             let mut n = 0u64;
             loop {
+                check_cancel(&mut cancelled)?;
                 let read = f.read(&mut buf)?;
                 if read==0 {break}
                 n += read as u64;
@@ -110,9 +126,76 @@ pub(super) fn unpack(source: &Path, destination: &Path, mut on_phase: impl FnMut
             }
             if n!=expected {return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into())}
         }
+        check_cancel(&mut cancelled)?;
         on_phase(2,total,total);
         Ok(())
     })();
     if result.is_err() { let _=fs::remove_dir_all(destination); }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, process::Command, time::{SystemTime, UNIX_EPOCH}};
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn create() -> Self {
+            let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let base = std::env::temp_dir().join(format!("horizon-resource-test-{}-{time}", std::process::id()));
+            fs::create_dir(&base).unwrap();
+            let paths = REQUIRED.join("\n");
+            let python = r#"
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w', compression=zipfile.ZIP_DEFLATED) as z:
+    for name in sys.argv[2].splitlines():
+        content = '{"schema":7,"minecraft":"26.3","data_version":5023}' if name == 'horizon-resources.json' else 'test'
+        z.writestr('package/' + name, content)
+    z.writestr('package/assets/test/padding.bin', b'x' * (1 << 20))
+    z.writestr('package/worldgen/synthetic.json', '{}')
+    z.writestr('package/saves/untouched.json', '{}')
+"#;
+            let good = Command::new("python3").arg("-c").arg(python)
+                .arg(base.join("source.zip")).arg(paths).status().unwrap();
+            assert!(good.success());
+            Self(base)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn cancelled_during_extraction_removes_the_entire_staging_directory() {
+        let f = Fixture::create();
+        let staging = f.0.join("staging");
+        let installed = f.0.join("installed");
+        fs::create_dir(&installed).unwrap();
+        fs::write(installed.join("preserve.txt"), b"original").unwrap();
+        let observed_real_progress = Cell::new(false);
+        let result = unpack(&f.0.join("source.zip"), &staging, |phase, done, _| {
+            if phase == 1 && done > 0 { observed_real_progress.set(true); }
+        }, || observed_real_progress.get());
+        assert!(observed_real_progress.get());
+        assert!(result.unwrap_err().downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::Interrupted));
+        assert!(!staging.exists());
+        assert_eq!(fs::read(installed.join("preserve.txt")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn checked_package_reports_real_progress_and_does_not_import_saves() {
+        let f = Fixture::create();
+        let staging = f.0.join("staging");
+        let mut newest = None;
+        unpack(&f.0.join("source.zip"), &staging, |phase, done, total| {
+            newest = Some((phase,done,total));
+        }, || false).unwrap();
+        let (phase, done, total) = newest.unwrap();
+        assert_eq!(phase, 2);
+        assert!(total >= 1 << 20);
+        assert_eq!(done,total);
+        assert!(staging.join(MANIFEST).is_file());
+        assert!(!staging.join("saves").exists());
+    }
 }

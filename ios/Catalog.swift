@@ -302,7 +302,7 @@ struct Catalog:View {
     private static let orbitalEntry = CatalogEntry(
         id:"built-in:orbital",title:"Orbital Laser",
         description:"Оригинальный мод v0.5.20 для одиночной игры.",
-        author:"Встроенный мод · не Modrinth",icon:nil,page:nil)
+        author:"Поддерживается Horizon PE · не из Modrinth",icon:nil,page:nil)
 
     private struct SearchKey:Equatable {
         let tab:AddonTab
@@ -331,7 +331,7 @@ struct Catalog:View {
         .onAppear { installed=AddonStore.installed() }
         .task(id:key) { await reload(key) }
         .sheet(isPresented:$showingOrbitalDetails) {
-            HorizonPanel(title:"Orbital Laser",subtitle:"Встроенный мод · не Modrinth",
+            HorizonPanel(title:"Orbital Laser",subtitle:"Поддерживается Horizon PE · не из Modrinth",
                          icon:"puzzlepiece",section:"МОДЫ",close:{showingOrbitalDetails=false}) {
                 OrbitalPreviewCard { installed = AddonStore.installed() }
             }
