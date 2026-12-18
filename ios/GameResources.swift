@@ -34,7 +34,7 @@ private final class ResourceTransfer: @unchecked Sendable {
 
 enum PersonalResources {
     static let root = Resources.docs.appendingPathComponent(ResourcePackageRemoval.installedName,isDirectory:true)
-    static let backup = Resources.docs.appendingPathComponent(undefined)
+    static let backup = Resources.docs.appendingPathComponent(ResourcePackageRemoval.recoveryName,isDirectory:true)
     static let maxDownload:Int64 = 1_073_741_824
 
     static var isInstalled: Bool {
