@@ -1,0 +1,19 @@
+name: Orbital catalog Swift typecheck
+on:
+  push:
+    branches: [horizon-pe-orbital-catalog-card]
+    paths:
+      - '.github/workflows/orbital-catalog-typecheck.yml'
+      - 'ios/**'
+permissions:
+  contents: read
+jobs:
+  swift-typecheck:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Typecheck launcher with the iPhone SDK
+        run: xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI -target arm64-apple-ios17.0 -swift-version 5 -typecheck ios/*.swift
