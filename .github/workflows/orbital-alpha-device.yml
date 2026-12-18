@@ -1,7 +1,7 @@
-name: Horizon PE Orbital Alpha device candidate
+name: Horizon PE Orbital Alpha with original terrain deformation
 on:
   push:
-    branches: [horizon-pe-orbital-alpha]
+    branches: [horizon-pe-orbital-alpha-full]
   workflow_dispatch:
 permissions:
   contents: read
@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
       - name: Check opt-in catalog installer on iPhone SDK
         run: xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI -target arm64-apple-ios17.0 -swift-version 5 -typecheck ios/*.swift
-      - name: Compile the original Orbital world picture and touch Designator bridge
+      - name: Build the complete alpha device integration with original terrain shaders
         shell: bash
         env:
           GH_PROBE_TOKEN: ${{ github.token }}
@@ -944,6 +944,416 @@ jobs:
           edit(item,'            held: None,','            held: self.pe_orbital_held(self.selected),')
           with item.open("a") as out:
               out.write(Path(__import__("sys").argv[1]).read_text())
+          PY
+          cat > crates/horizon-client-render/src/gfx/orbital_warp.rs <<'WARP'
+          //! Optional original Orbital terrain warp and original custom material fragments.
+          use super::TERRAIN_ATTRIBUTES;
+          use crate::mesher::TerrainVertex;
+          use std::borrow::Cow;
+          
+          fn replace_once(s: &mut String, from: &str, to: &str) -> Result<(), String> {
+              if s.matches(from).count() != 1 { return Err(format!("orbital terrain anchor changed: {from}")); }
+              *s = s.replacen(from, to, 1);
+              Ok(())
+          }
+          
+          pub(super) fn shader(source: &str) -> Result<String, String> {
+              let mut terrain = include_str!("../terrain.wgsl").to_owned();
+              let source = source.replace("globals.warp", "orbital_warp.warp");
+              let prelude = r#"
+          struct OrbitalWarpUniform {
+              warp: array<vec4<f32>, 6>,
+              warp_data: array<vec4<f32>, 64>,
+              copy_info: vec4<u32>,
+          }
+          @group(2) @binding(0) var<uniform> orbital_warp: OrbitalWarpUniform;
+          var<private> warp_section: vec3<f32>;
+          struct Warped { pos: vec3<f32>, tint: vec3<f32> }
+          struct OrbitalVertex { base: TerrainOut, home: vec3<f32>, at: vec3<f32>, light: vec2<f32>, cut: f32, copy: u32 }
+          struct OrbitalOut {
+              @builtin(position) clip: vec4<f32>,
+              @location(0) uv: vec2<f32>,
+              @location(1) @interpolate(flat) layer: u32,
+              @location(2) color: vec4<f32>,
+              @location(3) spherical: f32,
+              @location(4) cylindrical: f32,
+              @location(5) home: vec3<f32>,
+              @location(6) at: vec3<f32>,
+              @location(7) warp_light: vec2<f32>,
+              @location(8) cut: f32,
+              @location(9) @interpolate(flat) copy: u32,
+          }
+          fn orbital_out(v: OrbitalVertex) -> OrbitalOut {
+              let b=v.base;
+              return OrbitalOut(b.clip,b.uv,b.layer,b.color,b.spherical,b.cylindrical,v.home,v.at,v.light,v.cut,v.copy);
+          }
+          fn orbital_copy(instance: u32) -> u32 {
+              let base = orbital_warp.copy_info.x;
+              let stride = orbital_warp.copy_info.y;
+              if instance < base || stride == 0u { return 0u; }
+              return ((instance - base) / stride) + 1u;
+          }
+          "#;
+              let vertex = "fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,\n    light: vec2<u32>, origin: vec3<f32>, w: f32) -> TerrainOut {\n    let pos = position + origin;";
+              let replacement = format!("{prelude}\n{source}\n{}", r#"
+          fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
+              light: vec2<u32>, origin: vec3<f32>, w: f32) -> TerrainOut {
+              return orbital_vertex(position, uv, layer, color, light, origin, w, 0u).base;
+          }
+          fn orbital_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
+              light: vec2<u32>, origin: vec3<f32>, w: f32, copy: u32) -> OrbitalVertex {
+              warp_section = origin;
+              let warped = world_warp(position + origin, copy);
+              let pos = warped.pos;"#);
+              replace_once(&mut terrain, vertex, &replacement)?;
+              replace_once(&mut terrain, "    out.emission = 15u -", "    out.color = vec4(out.color.rgb * warped.tint, out.color.a);\n    out.emission = 15u -")?;
+              replace_once(&mut terrain, "    return out;\n}\nfn linear_fog(", "    return OrbitalVertex(out, position+origin, pos, vec2(f32(light.x),f32(light.y))/16.0, select(0.0,1.0,warped.tint.r<0.0),copy);\n}\nfn linear_fog(")?;
+              terrain.push_str(r#"
+          @vertex fn vs_orbital_terrain(
+              @builtin(instance_index) instance: u32,
+              @location(0) position: vec3<f32>, @location(1) uv: vec2<u32>,
+              @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec2<u32>,
+              @location(5) origin: vec4<f32>) -> OrbitalOut {
+              return orbital_out(orbital_vertex(position, terrain_uv(uv, origin.w), layer, color, light,
+                  origin.xyz, origin.w, orbital_copy(instance)));
+          }
+          @vertex fn vs_orbital_section(@builtin(vertex_index) vertex: u32,
+              @builtin(instance_index) instance: u32, @location(5) origin: vec4<f32>) -> OrbitalOut {
+              let c = section_corner(vertex).c;
+              let uv = vec2(c.r.x & 0xffffu, c.r.x >> 16u);
+              let light = vec2((c.r.y >> 16u) & 0xffu, c.r.y >> 24u);
+              return orbital_out(orbital_vertex(bitcast<vec3<f32>>(c.p), terrain_uv(uv, origin.w), corner_layer(c),
+                  unorm8x4(c.r.z), light, origin.xyz, origin.w, orbital_copy(instance)));
+          }
+          "#);
+              terrain.push_str(&include_str!("orbital_warp_fragment.wgsl").replace("TerrainOut","OrbitalOut"));
+              if !source.contains("fn world_fragment") {
+                  terrain.push_str(r#"
+          fn world_fragment(f: Fragment) -> Painted {
+              if f.cut > 0.0 || (f.light.x < 0.5 && f.light.y < 0.5) { return Painted(vec4(0.0, 0.0, 0.0, -1.0), 1.0); }
+              return Painted(sprite(f.uv, f.layer) * f.color, 1.0);
+          }
+          "#);
+              }
+              let module = naga::front::wgsl::parse_str(&terrain).map_err(|e| e.emit_to_string(&terrain))?;
+              naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                  .validate(&module).map_err(|e| e.emit_to_string(&terrain))?;
+              Ok(terrain)
+          }
+          #[repr(C)]
+          #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+          pub(super) struct Uniform {
+              warp: [[f32; 4]; 6],
+              warp_data: [[f32; 4]; 64],
+              copy_info: [u32; 4],
+          }
+          impl Uniform {
+              pub(super) fn new(camera: glam::DVec3, alpha: f32, params: &[f32;16], data: &[f32], base: u32, width: u32) -> Self {
+                  let hi = camera.as_vec3();
+                  let lo = (camera - hi.as_dvec3()).as_vec3();
+                  let mut warp = [[0.0;4];6];
+                  for (out, p) in warp[..4].iter_mut().zip(params.chunks_exact(4)) { out.copy_from_slice(p); }
+                  warp[4] = [hi.x, hi.y, hi.z, alpha];
+                  warp[5] = [lo.x, lo.y, lo.z, 1.0];
+                  let mut warp_data = [[0.0;4];64];
+                  for (i,&v) in data.iter().take(256).enumerate() { warp_data[i/4][i%4] = v; }
+                  Self { warp, warp_data, copy_info: [base,width,0,0] }
+              }
+          }
+          
+          pub(super) struct TerrainWarp {
+              pub solid: wgpu::RenderPipeline,
+              pub translucent: wgpu::RenderPipeline,
+              pub group: wgpu::BindGroup,
+              pub buffer: wgpu::Buffer,
+          }
+          impl TerrainWarp {
+              pub(super) fn build(device: &wgpu::Device, stock_layout: &wgpu::BindGroupLayout,
+                  page_layout: Option<&wgpu::BindGroupLayout>, format: wgpu::TextureFormat,
+                  sprites: &[(&str,f64)], original: &str) -> Result<Self,String>
+              {
+                  let source = shader(original)?;
+                  let check = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                  let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                      label: Some("Orbital original warp"), source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
+                  });
+                  let uniform_size = std::mem::size_of::<Uniform>() as u64;
+                  let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                      label: Some("Orbital warp parameters"),
+                      entries: &[wgpu::BindGroupLayoutEntry {
+                          binding: 0, visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                          ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform,
+                              has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(uniform_size) }, count: None,
+                      }],
+                  });
+                  let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                      label: Some("Orbital warp parameters"), size: uniform_size,
+                      usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+                  });
+                  let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                      label: Some("Orbital warp parameters"), layout: &layout,
+                      entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+                  });
+                  let regular = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                      label: Some("Orbital terrain layout"), bind_group_layouts: &[Some(stock_layout), None, Some(&layout)],
+                      ..Default::default()
+                  });
+                  let packed = page_layout.map(|page| device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                      label: Some("Orbital packed terrain layout"), bind_group_layouts: &[Some(stock_layout),Some(page),Some(&layout)],
+                      ..Default::default()
+                  }));
+                  let origins_attributes = wgpu::vertex_attr_array![5=>Float32x4];
+                  let origins = Some(wgpu::VertexBufferLayout { array_stride: 16,
+                      step_mode: wgpu::VertexStepMode::Instance, attributes: &origins_attributes });
+                  let ordinary = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<TerrainVertex>() as u64,
+                      step_mode: wgpu::VertexStepMode::Vertex, attributes: &TERRAIN_ATTRIBUTES }), origins.clone()];
+                  let pulled = [None, origins];
+                  let pipeline = |pull: bool, translucent: bool| {
+                      device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                          label: Some("Orbital warped terrain"),
+                          layout: Some(if pull { packed.as_ref().unwrap_or(&regular) } else { &regular }),
+                          vertex: wgpu::VertexState { module: &module,
+                              entry_point: Some(if pull { "vs_orbital_section" } else { "vs_orbital_terrain" }),
+                              compilation_options: Default::default(), buffers: if pull { &pulled } else { &ordinary } },
+                          primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                          depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth32Float,
+                              depth_write_enabled: Some(!translucent), depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                              stencil: Default::default(), bias: Default::default() }),
+                          multisample: Default::default(),
+                          fragment: Some(wgpu::FragmentState { module: &module,
+                              entry_point: Some(if translucent { "fs_warp_translucent" } else { "fs_warp_solid" }),
+                              compilation_options: wgpu::PipelineCompilationOptions { constants: sprites, ..Default::default() },
+                              targets: &[Some(wgpu::ColorTargetState { format,
+                                  blend: translucent.then_some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })] }),
+                          multiview_mask: None, cache: None,
+                      })
+                  };
+                  let solid = pipeline(page_layout.is_some(), false);
+                  let translucent = pipeline(false, true);
+                  if let Some(e) = pollster::block_on(check.pop()) { return Err(e.to_string()); }
+                  Ok(Self { solid, translucent, group, buffer })
+              }
+          }
+          use std::sync::{Arc, mpsc};
+          
+          pub struct ActiveWarp {
+              pub params: [f32;16],
+              pub anchor: [f64;3],
+              pub copies: u32,
+              pub radius: f32,
+              pub data: Arc<[f32]>,
+          }
+          
+          pub struct WarpFrame {
+              pub source: Arc<str>,
+              pub version: u64,
+              pub active: Option<ActiveWarp>,
+              pub partial_tick: f32,
+          }
+          
+          #[derive(Default)]
+          pub(super) struct Builds {
+              compiling: Option<(Arc<str>, mpsc::Receiver<Result<TerrainWarp,String>>)>,
+              ready: Option<(Arc<str>, TerrainWarp)>,
+              refused: Option<Arc<str>>,
+          }
+          impl Builds {
+              pub(super) fn tend(&mut self) {
+                  let Some((source, rx)) = self.compiling.as_ref() else { return };
+                  let result = match rx.try_recv() {
+                      Ok(result) => result,
+                      Err(mpsc::TryRecvError::Disconnected) => Err("Orbital warp worker stopped".into()),
+                      Err(mpsc::TryRecvError::Empty) => return,
+                  };
+                  let source = source.clone();
+                  self.compiling = None;
+                  match result {
+                      Ok(p) => self.ready = Some((source, p)),
+                      Err(e) => { log::warn!("Orbital terrain warp unavailable: {e}"); self.refused = Some(source); },
+                  }
+              }
+              pub(super) fn settled(&self, source: &Arc<str>) -> bool {
+                  self.ready.as_ref().is_some_and(|(key,_)| Arc::ptr_eq(key, source))
+                      || self.refused.as_ref().is_some_and(|key| Arc::ptr_eq(key, source))
+              }
+              pub(super) fn ready_for(&self, source: &Arc<str>) -> Option<&TerrainWarp> {
+                  self.ready.as_ref().filter(|(key,_)| Arc::ptr_eq(key, source)).map(|(_, p)| p)
+              }
+              pub(super) fn build_for(&mut self, source: &Arc<str>, device: &wgpu::Device,
+                  terrain: &wgpu::BindGroupLayout, page: Option<&wgpu::BindGroupLayout>,
+                  format: wgpu::TextureFormat, sprites: [f64;2]) {
+                  self.tend();
+                  if self.compiling.is_some() || self.settled(source) { return; }
+                  let (device, terrain, page, code) = (device.clone(), terrain.clone(), page.cloned(), source.clone());
+                  let (tx, rx) = mpsc::channel();
+                  if let Err(e) = std::thread::Builder::new().name("Orbital terrain warp".into()).stack_size(64 << 20).spawn(move || {
+                      let constants = [("SPRITE_ARRAYS", sprites[0]), ("SPRITE_SPLIT", sprites[1])];
+                      let _ = tx.send(TerrainWarp::build(&device, &terrain, page.as_ref(), format, &constants, &code));
+                  }) {
+                      log::warn!("Orbital terrain warp worker unavailable: {e}");
+                      self.refused = Some(source.clone());
+                      return;
+                  }
+                  self.compiling = Some((source.clone(),rx));
+              }
+          }
+          WARP
+          cp ../orbital-engine/crates/horizon-client/src/gfx/warp_fragment.wgsl crates/horizon-client-render/src/gfx/orbital_warp_fragment.wgsl
+          python3 - <<'PY'
+          from pathlib import Path
+          r=Path("crates/horizon-client-render/src/gfx.rs")
+          g=Path("crates/horizon-client/src/game.rs")
+          u=Path("crates/horizon-client/src/game/orbital_ui.rs")
+          oruntime=Path("../orbital-engine/crates/horizon-mods/src/runtime.rs")
+          def edit(p,a,b):
+              s=p.read_text()
+              assert s.count(a)==1,(str(p),a)
+              p.write_text(s.replace(a,b,1))
+          a='    pub fn warp(&self) -> Option<Warp> {\n'
+          edit(oruntime,a,'''    pub fn warp_source_for_renderer(&self) -> Option<(Arc<str>, u64)> {
+                  self.entries.iter().find_map(|e| e.run.as_ref()?.store.data().warp_source.clone())
+              }
+          '''+a)
+          a='pub mod orbital_post;\n'
+          edit(r,a,a+'#[cfg(feature = "pe-orbital-preview")]\npub mod orbital_warp;\n')
+          a='    orbital_picture: Option<(orbital_post::OrbitalPicture, f32, f32)>,\n'
+          edit(r,a,a+'''    #[cfg(feature = "pe-orbital-preview")]
+              orbital_warp_frame: Option<orbital_warp::WarpFrame>,
+              #[cfg(feature = "pe-orbital-preview")]
+              orbital_warp_builds: orbital_warp::Builds,
+          ''')
+          a='            orbital_picture: None,\n'
+          edit(r,a,a+'''            #[cfg(feature = "pe-orbital-preview")]
+                      orbital_warp_frame: None,
+                      #[cfg(feature = "pe-orbital-preview")]
+                      orbital_warp_builds: Default::default(),
+          ''')
+          a='    pub fn render(&mut self, frame: &Frame) -> Result<bool> {\n'
+          edit(r,a,'''    #[cfg(feature = "pe-orbital-preview")]
+              pub fn set_orbital_warp(&mut self, frame: Option<orbital_warp::WarpFrame>) { self.orbital_warp_frame = frame; }
+              #[cfg(feature = "pe-orbital-preview")]
+              pub fn orbital_warp_settled(&self, source: &std::sync::Arc<str>) -> bool {
+                  self.orbital_warp_builds.settled(source)
+              }
+          '''+a)
+          a='        laps.lap("r_prepare");\n'
+          edit(r,a,a+'''        #[cfg(feature = "pe-orbital-preview")]
+                  let warp_on = {
+                      self.orbital_warp_builds.tend();
+                      let allowed = !frame.title && self.native.is_none() && self.hdr.is_none()
+                          && self.pack_post.as_ref().is_none_or(|p| p.1.is_none());
+                      if let Some(w) = self.orbital_warp_frame.as_ref().filter(|_| allowed) {
+                          self.orbital_warp_builds.build_for(&w.source, &self.device, &self.terrain_layout,
+                              self.flat.as_ref().map(|f| &f.draw_layout), self.frame_format, self.terrain_sprites);
+                          w.active.is_some() && self.orbital_warp_builds.ready_for(&w.source).is_some()
+                      } else { false }
+                  };
+                  #[cfg(not(feature = "pe-orbital-preview"))]
+                  let warp_on = false;
+          ''')
+          edit(r,'        let fg = self.frame_gen.on && !orbital_requested\n','        let fg = self.frame_gen.on && !orbital_requested && !warp_on\n')
+          edit(r,'        let taa = !frame.title && !orbital_requested\n','        let taa = !frame.title && !orbital_requested && !warp_on\n')
+          edit(r,'            planes: frustum(cull_proj),','            planes: if warp_on { [Vec4::new(0.0,0.0,0.0,1.0);6] } else { frustum(cull_proj) },')
+          edit(r,'.filter(|_| !frame.title && self.wants_water_plane());','.filter(|_| !frame.title && !warp_on && self.wants_water_plane());')
+          edit(r,'let eye = projection_center(cull_proj).filter(|_| self.sides_on);','let eye = projection_center(cull_proj).filter(|_| self.sides_on && !warp_on);')
+          edit(r,'        let culling = !frame.title && frame.cave_culling;','        let culling = !frame.title && frame.cave_culling && !warp_on;')
+          edit(r,'        let mut gpu_frame = self.gpu_culling.is_some()\n','        let mut gpu_frame = self.gpu_culling.is_some() && !warp_on\n')
+          edit(r,'                self.cull_on\n                    && !frame.title','                self.cull_on && !warp_on\n                    && !frame.title')
+          edit(r,'        let oit_on = self.improved_transparency\n','        let oit_on = self.improved_transparency && !warp_on\n')
+          edit(r,'                if self.flat_on\n                    // They copy','                if self.flat_on && !warp_on\n                    // They copy')
+          s=r.read_text(); a='let split_solid = self.info.backend == wgpu::Backend::Metal;'; assert s.count(a)==2; r.write_text(s.replace(a,a[:-1]+' && !warp_on;'))
+          edit(r,'        let instances = listed + shadow_visible.len();\n','''        let copy_base = listed + shadow_visible.len();
+                  #[cfg(feature = "pe-orbital-preview")]
+                  let (copies, copied): (u32, Vec<usize>) = if let Some((frame, warp)) = self.orbital_warp_frame.as_ref()
+                      .filter(|_| warp_on).and_then(|frame| Some((frame, frame.active.as_ref()?))) {
+                      let distance = f64::from(warp.radius) + 12.0;
+                      let (ax, az) = (warp.anchor[0] - camera.x, warp.anchor[2] - camera.z);
+                      let copied: Vec<_> = if warp.copies == 0 { Vec::new() } else {
+                          visible.iter().enumerate().filter(|(_, section)| {
+                              let (dx,dz) = (f64::from(section.origin[0])+8.0-ax, f64::from(section.origin[2])+8.0-az);
+                              dx*dx + dz*dz <= distance*distance
+                          }).map(|(i,_)|i).collect()
+                      };
+                      if let Some(ready) = self.orbital_warp_builds.ready_for(&frame.source) {
+                          let uniform = orbital_warp::Uniform::new(camera, frame.partial_tick, &warp.params, &warp.data,
+                              copy_base as u32, copied.len() as u32);
+                          self.queue.write_buffer(&ready.buffer, 0, bytemuck::bytes_of(&uniform));
+                      }
+                      (warp.copies, copied)
+                  } else { (0, Vec::new()) };
+                  #[cfg(not(feature = "pe-orbital-preview"))]
+                  let (copies, copied): (u32, Vec<usize>) = (0, Vec::new());
+                  let instances = copy_base + copies as usize * copied.len();
+          ''')
+          a='        if !self.origins.is_empty() {\n'
+          edit(r,a,'''        for _ in 0..copies {
+                      self.origins.extend(copied.iter().map(|&i| section_instance(visible[i].origin, 0, 1.0)));
+                  }
+          '''+a)
+          a="        // Phase 2's draws are tested where grouping left them.\n"
+          edit(r,a,'''        for copy in 0..copies as usize {
+                      for (n, &i) in copied.iter().enumerate() {
+                          let v = &visible[i];
+                          let s = self.sections.get(v.slot);
+                          let first = self.draws.len();
+                          let instance = (copy_base + copy * copied.len() + n) as u32;
+                          facing_runs_from(&s.sides, None, None, v.origin, Quads::All, |start, quads| {
+                              self.draws.push([quads*6,1,0,s.solid_base()+start*4,instance]);
+                              self.draw_pages.push((s.page,None));
+                          });
+                          self.solid_runs.push_in(0,v.distance,s.page,first,self.draws.len()-first,[0;3]);
+                      }
+                  }
+          '''+a)
+          a='        let solid_pipeline = material.map_or(&self.solid, |(m, _)| &m.solid);\n'
+          edit(r,a,'''        #[cfg(feature = "pe-orbital-preview")]
+                  let orbital_terrain = self.orbital_warp_frame.as_ref().filter(|_| warp_on)
+                      .and_then(|f| self.orbital_warp_builds.ready_for(&f.source))
+                      .map(|w| (w.solid.clone(),w.translucent.clone(),w.group.clone()));
+          '''+a+'''        #[cfg(feature = "pe-orbital-preview")]
+                  let solid_pipeline = orbital_terrain.as_ref().map_or(solid_pipeline, |w| &w.0);
+          ''')
+          a='        let translucent_pipeline = material.map_or(&self.translucent, |(m, _)| &m.translucent);\n'
+          edit(r,a,a+'''        #[cfg(feature = "pe-orbital-preview")]
+                  let translucent_pipeline = orbital_terrain.as_ref().map_or(translucent_pipeline, |w| &w.1);
+          ''')
+          a='                    // Without a native material, on Metal, the opaque pass, then the\n'
+          edit(r,a,'''                    #[cfg(feature = "pe-orbital-preview")]
+                              if let Some(w) = &orbital_terrain { pass.set_bind_group(2, &w.2, &[]); }
+          '''+a)
+          a='                None => {\n                    pass.set_pipeline(translucent_pipeline);\n'
+          edit(r,a,a+'''                    #[cfg(feature = "pe-orbital-preview")]
+                              if let Some(w) = &orbital_terrain { pass.set_bind_group(2, &w.2, &[]); }
+          ''')
+          a='        let orbital_picture = self.pe_orbital_picture();\n'
+          edit(g,a,a+'''        #[cfg(feature = "pe-orbital-preview")]
+                  let orbital_warp = self.pe_orbital_warp_frame(alpha as f32);
+          ''')
+          a='                renderer.set_pass_timing(self.debug || self.gpu_passes);\n'
+          edit(g,a,'''                #[cfg(feature = "pe-orbital-preview")]
+                          renderer.set_orbital_warp(orbital_warp);
+          '''+a)
+          a='        let state = &mut self.mods.orbital;\n'
+          edit(u,a,'''        let warp_ready = self.pe_orbital_warp_frame(0.0).and_then(|w| {
+                      self.renderer.as_ref().filter(|r| r.orbital_warp_settled(&w.source)).map(|_| w.version)
+                  });
+          '''+a)
+          edit(u,'runtime.set_render_built(post_ready, None);','runtime.set_render_built(post_ready, warp_ready);')
+          item=Path('crates/horizon-client/src/game/orbital_preview.rs')
+          with item.open('a') as out:
+              out.write('''
+          impl Game<'_> {
+              pub(super) fn pe_orbital_warp_frame(&self, partial_tick: f32) -> Option<horizon_client_render::gfx::orbital_warp::WarpFrame> {
+                  use horizon_client_render::gfx::orbital_warp::{ActiveWarp, WarpFrame};
+                  if self.title.is_some() || !self.integrated.as_ref().is_some_and(|s| s.published().is_none()) { return None; }
+                  let runtime = self.mods.orbital.session.as_ref()?.runtime_ref();
+                  let (source, version) = runtime.warp_source_for_renderer()?;
+                  let active = runtime.warp().map(|w| ActiveWarp { params: w.params, anchor: w.anchor,
+                      copies: w.copies, radius: w.radius, data: w.data });
+                  Some(WarpFrame { source, version, active, partial_tick })
+              }
+          }
+          ''')
           PY
           cargo check --target aarch64-apple-ios -p horizon-client --lib --no-default-features --features pe-orbital-preview
           cd ..
