@@ -1,4 +1,4 @@
-name: Horizon PE iOS no-JIT runtime probe
+name: Horizon PE Orbital Laser host API compatibility
 on:
   push:
     branches: [horizon-pe-orbital-ios-runtime-probe]
@@ -6,11 +6,68 @@ on:
 permissions:
   contents: read
 jobs:
-  no-jit-ios-component:
+  original-host-api:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
+          repository: Stink-O/horizon
+          ref: 89b6c6720bf7cfa7eea402fa401ebb297a299f5e
           persist-credentials: false
-      - run: bash experiments/orbital-ios-runtime/probe.sh
+      - name: Run authentic Orbital Laser against the authors headless host without JIT
+        shell: bash
+        run: |
+          set -euo pipefail
+          moddir="$RUNNER_TEMP/orbital-official"
+          mkdir "$moddir"
+          python3 - "$moddir" <<'PY'
+          import hashlib, io, json, pathlib, sys, urllib.request, zipfile
+          name = "orbital-laser-v0.5.20.zip"
+          release = "https://api.github.com/repos/Stink-O/orbital-laser/releases/tags/v0.5.20"
+          def fetch(url, limit):
+              req = urllib.request.Request(url, headers={"User-Agent":"Horizon-PE-compatibility-probe"})
+              with urllib.request.urlopen(req,timeout=90) as r:
+                  data=r.read(limit+1)
+              if len(data)>limit: raise SystemExit("Upstream asset exceeded the size limit")
+              return data
+          (a,) = [a for a in json.loads(fetch(release,2_000_000))["assets"] if a["name"]==name]
+          url="https://github.com/Stink-O/orbital-laser/releases/download/v0.5.20/" + name
+          assert a["browser_download_url"]==url
+          payload=fetch(url,150_000_000)
+          assert len(payload)==a["size"] and a["digest"]=="sha256:"+hashlib.sha256(payload).hexdigest()
+          dest=pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(io.BytesIO(payload)) as z:
+              (wasm,)= [f for f in z.infolist() if f.filename.rstrip("/").endswith("orbital/mod.wasm")]
+              root=wasm.filename.removesuffix("mod.wasm")
+              entries=[f for f in z.infolist() if not f.is_dir() and f.filename.startswith(root)]
+              assert len(entries)<5000 and sum(f.file_size for f in entries)<220_000_000
+              for f in entries:
+                  name=f.filename.removeprefix(root)
+                  assert not name.startswith("/") and "\\" not in name
+                  assert all(p not in ("", ".", "..") for p in name.split("/"))
+                  target=dest/name
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(z.read(f))
+          print("Verified original package; running the author's headless test harness only.")
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("crates/horizon-mods/Cargo.toml")
+          s=p.read_text()
+          a='"runtime", "cranelift", "component-model", "std"'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,a+', "pulley"'))
+          p=Path("crates/horizon-mods/src/runtime.rs")
+          s=p.read_text()
+          a="            let mut config = Config::new();"
+          assert s.count(a)==1
+          p.write_text(s.replace(a,a+'''
+                      config.target("pulley64").map_err(|e| e.to_string())?;
+                      config.signals_based_traps(false)
+                          .memory_guard_size(0)
+                          .memory_reservation(0)
+                          .memory_reservation_for_growth(0);
+          '''))
+          PY
+          SOAK_LOG=1 SOAK_REPORT=1 cargo run --release -p horizon-mods --features runtime --example mod_soak -- "$moddir" 3 19
