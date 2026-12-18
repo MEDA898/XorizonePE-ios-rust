@@ -1,7 +1,7 @@
-name: Horizon PE integrated Orbital test alpha for iPhone
+name: Horizon PE Orbital alpha with catalog and retained readiness
 on:
   push:
-    branches: [horizon-pe-orbital-fixed-alpha]
+    branches: [horizon-pe-orbital-ready-alpha]
   workflow_dispatch:
 permissions:
   contents: read
@@ -883,11 +883,14 @@ jobs:
                           );
                           renderer.set_pass_timing''')
           anchor='        let state = &mut self.mods.orbital;\n'
-          edit(u,anchor,'''        let post_ready = self.pe_orbital_picture().and_then(|picture| {
-                      self.renderer.as_ref()
-                          .filter(|r| r.orbital_post_settled(picture.version, picture.atlas, picture.history))
-                          .map(|_| picture.version)
-                  });
+          edit(u,anchor,'''        // A warmed pass can clear its visible picture while retaining its build request.
+                  let post_ready = self.mods.orbital.session.as_ref()
+                      .and_then(|s| s.runtime_ref().render_asked().0)
+                      .and_then(|(version, atlas, history)| {
+                          self.renderer.as_ref()
+                              .filter(|r| r.orbital_post_settled(version, atlas, history))
+                              .map(|_| version)
+                      });
                   let (near, far) = if self.player.is_some() {
                       (self.streaming.radius.max(0) as u32, if self.lod.is_some() { self.lod_distance() } else { 0 })
                   } else { (0, 0) };
