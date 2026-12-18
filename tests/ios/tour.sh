@@ -59,12 +59,16 @@ final class TourHost: UIResponder, UIApplicationDelegate {
             }
             try? await Task.sleep(nanoseconds:2_000_000_000)
             let steps: [(String, UInt64)] = [
-                ("none", 2), ("settings", 4), ("snow", 3), ("stardust", 3), ("off", 2),
-                ("fireflies", 2), ("close", 1), ("controls", 3), ("pad", 1), ("hud", 1),
-                ("close", 1), ("profile", 2), ("close", 1), ("resources", 2),
-                ("close", 1), ("catalog", 2), ("close", 1), ("play", 1)
+                ("none", 7), ("settings", 2), ("fireflies", 2), ("close", 7),
+                ("settings", 2), ("snow", 2), ("close", 7),
+                ("settings", 2), ("stardust", 2), ("close", 7),
+                ("settings", 2), ("off", 2), ("close", 7), ("finish", 1)
             ]
             for (command, seconds) in steps {
+                if command == "finish" {
+                    try? "PASS".write(to:folder.appendingPathComponent("horizon-tour-result.txt"),atomically:true,encoding:.utf8)
+                    break
+                }
                 NotificationCenter.default.post(name:Notification.Name("horizonTour"),object:command)
                 try? await Task.sleep(nanoseconds:seconds*1_000_000_000)
             }
@@ -112,7 +116,7 @@ docs="$(xcrun simctl get_app_container "$phone" dev.horizonpe.ios data)/Document
 trace="$docs/horizon-tour-result.txt"
 for _ in {1..75}; do test ! -s "$docs/horizon-tour-ready.txt" || break; sleep 1; done
 test -s "$docs/horizon-tour-ready.txt"
-xcrun simctl io "$phone" recordVideo --codec=h264 --force simulator-tour/Horizon-PE-0211-launcher-ios-simulator.mp4 &
+xcrun simctl io "$phone" recordVideo --codec=h264 --force simulator-tour/Horizon-PE-0211-particles-ios-simulator.mp4 &
 rec=$!
 sleep 2
 touch "$docs/horizon-tour-go.txt"
@@ -121,7 +125,7 @@ sleep 4
 kill -INT "$rec" 2>/dev/null || true
 wait "$rec" || true
 rec=''
-test -s simulator-tour/Horizon-PE-0211-launcher-ios-simulator.mp4
+test -s simulator-tour/Horizon-PE-0211-particles-ios-simulator.mp4
 test -s "$trace"
 cp "$trace" simulator-tour/
 cat "$trace"

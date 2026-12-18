@@ -1,7 +1,7 @@
 name: Horizon PE interface walkthrough
 on:
   push:
-    branches: [horizon-pe-0211-review]
+    branches: [horizon-pe-0211-particles]
 permissions:
   contents: read
 jobs:
@@ -17,6 +17,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Horizon-PE-0211-launcher-video
+          name: Horizon-PE-0211-particles-video
           path: simulator-tour/
           if-no-files-found: warn
