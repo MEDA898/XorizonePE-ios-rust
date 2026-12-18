@@ -34,6 +34,8 @@ struct Launcher:View {
     private var canTilt: Bool { canAnimate && panoramaEnabled }
     @AppStorage("nick") var nick = "Player67023"
     @AppStorage("hz") var fast = false
+    @AppStorage("gameRenderScale") private var renderScale: GameRenderScale = .standard
+    @AppStorage("gameMemoryProfile") private var memoryProfile: GameMemoryProfile = .automatic
     @State var tap = true
     @AppStorage("opacity") var opacity = 80.0
     @AppStorage("button") var button = 100.0
@@ -124,7 +126,8 @@ struct Launcher:View {
             let marker=Resources.docs.appendingPathComponent("voxel-frame.txt")
             if FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
             feedback.start(nick,delay:hold ? Int32(delay):0,landscape:landscape,highRefresh:fast,
-                           inventoryMode:Int32(inventoryMode),showHUD:showTouchHUD,gyroscope:gyroscope)
+                           inventoryMode:Int32(inventoryMode),showHUD:showTouchHUD,gyroscope:gyroscope,
+                           renderScale:renderScale,memoryProfile:memoryProfile)
         } catch {message=error.localizedDescription}
     }
 
@@ -459,6 +462,27 @@ struct Launcher:View {
                 Text("Как на iPhone").tag(false)
             }.pickerStyle(.segmented)
             Text("Определяет, повернётся ли экран сразу после «Играть».")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+        Card {
+            PanelHeading(title:"Масштаб рендера",icon:"viewfinder")
+            Picker("Масштаб рендера",selection:$renderScale) {
+                ForEach(GameRenderScale.allCases,id:\.self) { preset in
+                    Text(preset.title).tag(preset)
+                }
+            }.pickerStyle(.segmented)
+            Text("75% — по умолчанию. 100% — полное разрешение. Меняется только разрешение окна игры, не лаунчера. Применяется при следующем запуске игры.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+        Card {
+            PanelHeading(title:"Оперативная память",icon:"memorychip")
+            Picker("Лимит кэша звуков",selection:$memoryProfile) {
+                ForEach(GameMemoryProfile.allCases,id:\.self) { preset in
+                    Text(preset.title).tag(preset)
+                }
+            }.pickerStyle(.segmented)
+            let budget = memoryProfile.audioCacheMiB(physicalBytes:ProcessInfo.processInfo.physicalMemory)
+            Text("Кэш звуков: до \(budget) МБ. Это не лимит памяти всей игры. При меньшем лимите звуки чаще загружаются заново. Применяется при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
         Card {

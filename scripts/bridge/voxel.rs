@@ -49,6 +49,33 @@ pub fn prepare(locale: String, landscape: bool, fps: i32) {
     PHONE.with_borrow_mut(|state| *state = (locale, landscape, fps.clamp(60, 120)));
 }
 
+#[cfg(target_os = "ios")]
+thread_local! {
+    static CONTENT_SCALE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+/// UIKit scale keeps window bounds and input in points; winit converts
+/// touch coordinates and renderer dimensions using the same view factor.
+#[cfg(target_os = "ios")]
+pub fn set_render_scale(percent: i32, native_scale: f64) {
+    let percent = match percent { 50 | 65 | 75 | 100 => percent, _ => 75 };
+    let scale = if native_scale.is_finite() && (1.0..=4.0).contains(&native_scale) {
+        native_scale
+    } else {
+        1.0
+    };
+    CONTENT_SCALE.with(|value| value.set(Some(scale * f64::from(percent) / 100.0)));
+}
+
+#[cfg(target_os = "ios")]
+pub(super) fn apply_render_scale(attributes: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    use winit::platform::ios::WindowAttributesExtIOS;
+    match CONTENT_SCALE.with(|value| value.get()) {
+        Some(scale) => attributes.with_scale_factor(scale),
+        None => attributes,
+    }
+}
+
 pub(super) fn runtime_fps(game_option: i32) -> i32 {
     if cfg!(target_os = "ios") { PHONE.with_borrow(|(_, _, fps)| *fps) }
     else { game_option }

@@ -12,6 +12,32 @@ private func prepareGame(_ language: UnsafePointer<CChar>, _ landscape: Int32, _
 @_silgen_name("horizon_display_tick")
 private func pulseHorizon()
 
+@_silgen_name("horizon_game_preferences")
+private func gamePreferences(_ renderPercent: Int32, _ screenScale: Double, _ cacheMiB: Int32)
+
+/// Stored presets; the percentages apply to both drawable dimensions.
+enum GameRenderScale: Int, CaseIterable {
+    case half = 50, balanced = 65, standard = 75, native = 100
+
+    var title: String { "\(rawValue)%" }
+}
+
+/// The audio sample cache is only one part of the game's memory usage.
+enum GameMemoryProfile: Int, CaseIterable {
+    case automatic = 0, small = 16, medium = 32, large = 64
+
+    var title: String { self == .automatic ? "Авто" : "\(rawValue) МБ" }
+
+    func audioCacheMiB(physicalBytes: UInt64) -> Int32 {
+        if self != .automatic { return Int32(rawValue) }
+        // Allow for the system's reserved memory on 4 GB and 6 GB devices.
+        if physicalBytes < 7 * (1 << 29) { return 16 }
+        if physicalBytes < 11 * (1 << 29) { return 32 }
+        return 64
+    }
+}
+
+
 /// The original images are standalone PNGs in the signed bundle, not SwiftUI
 /// asset catalog names. Decode by URL and cache the result for each rotation.
 @MainActor enum Artwork {
@@ -123,7 +149,8 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
     var splashShownAt = Date.distantPast
 
     func start(_ nickname: String, delay: Int32, landscape: Bool, highRefresh: Bool,
-               inventoryMode: Int32, showHUD: Bool, gyroscope: Bool) {
+               inventoryMode: Int32, showHUD: Bool, gyroscope: Bool,
+               renderScale: GameRenderScale, memoryProfile: GameMemoryProfile) {
         guard !starting, let window = launcherWindow,
               let controller = window.rootViewController as? LauncherController else { return }
         starting = true
@@ -156,6 +183,8 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
             let fps = Int32(highRefresh ? min(120, max(60, screen.maximumFramesPerSecond)) : 60)
             FramePulse.shared.start(fps: fps)
             tag.withCString { prepareGame($0, landscape ? 1 : 0, fps) }
+            gamePreferences(Int32(renderScale.rawValue), Double(screen.scale),
+                            memoryProfile.audioCacheMiB(physicalBytes: ProcessInfo.processInfo.physicalMemory))
             inputPreferences(inventoryMode, showHUD ? 1 : 0)
             MotionInput.shared.start(gyroscope)
             if nickname.withCString({ playWorld($0, 2, delay) }) == 0 {
