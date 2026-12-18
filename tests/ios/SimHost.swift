@@ -8,6 +8,26 @@ final class SimHost: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey:Any]?) -> Bool {
+        let orbitalRedirectCases: [(String, Bool)] = [
+            ("https://github.com/MEDA898/voxel-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", true),
+            ("https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", true),
+            ("https://release-assets.githubusercontent.com/object?signature=test", true),
+            ("https://objects.githubusercontent.com/object", true),
+            ("https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod?unexpected=1", false),
+            ("https://github.com/MEDA898/unrelated/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", false),
+            ("https://github.com:443/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", false),
+            ("https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.2.hmod", false),
+            ("https://github.com/MEDA898/horizon-pe", false),
+            ("https://release-assets.githubusercontent.com.example.org/object", false)
+        ]
+        for (raw, expected) in orbitalRedirectCases {
+            guard let url = URL(string:raw),
+                  OrbitalPreview.allowsContentRedirect(to:url) == expected else {
+                trace("FAIL Orbital download redirect policy")
+                return true
+            }
+        }
+        trace("OK Orbital download redirect policy")
         let docs = URL.documentsDirectory
         try! FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         try! "maxFps:90\nrenderDistance:18\nsimulationDistance:12\n".write(
