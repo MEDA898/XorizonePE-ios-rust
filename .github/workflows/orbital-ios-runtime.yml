@@ -1,4 +1,4 @@
-name: Horizon PE Orbital Laser engine bridge check
+name: Horizon PE Orbital Laser world hooks check
 on:
   push:
     branches: [horizon-pe-orbital-ios-runtime-probe]
@@ -25,7 +25,7 @@ jobs:
           repository: meehandaniel4/horizon-iOS
           ref: 69462f01ee04c2d1040eb553fdbfc70217f71ff3
           persist-credentials: false
-      - name: Check that the isolated pinned runtime bridges into the PE iOS engine
+      - name: Compile the opt-in world lifecycle and command hooks
         shell: bash
         env:
           GH_PROBE_TOKEN: ${{ github.token }}
@@ -128,37 +128,202 @@ jobs:
           with p.open("a") as out:
               out.write('\n#[cfg(feature = "pe-orbital-preview")]\npub mod pe_orbital_session;\n')
           PY
-          cat > crates/horizon-client/src/pe_orbital_session.rs <<'RUST'
-          //! Isolated optional Orbital runtime. Stock content and native mods keep their existing paths.
-          use orbital_runtime::{Mods, Status};
-          use std::path::{Path, PathBuf};
+          cat > "$RUNNER_TEMP/game_orbital.rs" <<'GATE_SOURCE'
+          //! First in-world integration gate: session, real snapshots and command feedback.
+          //! World-changing and render outputs are intentionally not applied by this gate.
+          use super::Game;
+          use crate::pe_orbital_session::OrbitalSession;
+          use horizon_client::{mod_list, text::{self, Text}};
+          use orbital_runtime::{Clock, Hit, Output, Player, Snapshot};
+          
+          #[derive(Default)]
+          pub(super) struct OrbitalWorld {
+              session: Option<OrbitalSession>,
+              attempted: bool,
+          }
+          
+          impl Game<'_> {
+              pub(super) fn pe_orbital_tick(&mut self) {
+                  if !self.native_window()
+                      || self.title.is_some()
+                      || self.integrated.is_none()
+                      || self.player.is_none()
+                      || !self.settings.mods.enabled.contains("orbital")
+                  {
+                      self.mods.orbital = OrbitalWorld::default();
+                      return;
+                  }
+                  if !self.mods.orbital.attempted {
+                      self.mods.orbital.attempted = true;
+                      let path = Self::game_dir().join(mod_list::DIR).join("orbital.hmod");
+                      if path.is_file() {
+                          match OrbitalSession::open(&path, true, true, |name| name != "orbital") {
+                              Ok(session) => self.mods.orbital.session = session,
+                              Err(error) => self.system_message(Text::literal(error).with_color(text::RED)),
+                          }
+                      }
+                  }
+                  if self.mods.orbital.session.is_some() {
+                      let snapshot = self.pe_orbital_snapshot();
+                      let tick = self.visual_ticks();
+                      let outputs = self.mods.orbital.session.as_mut().unwrap().tick(snapshot, tick);
+                      self.pe_orbital_chat(outputs);
+                  }
+              }
+          
+              pub(super) fn pe_orbital_command(&mut self, command: &str) -> bool {
+                  if self.title.is_some()
+                      || self.integrated.is_none()
+                      || !self.settings.mods.enabled.contains("orbital")
+                  {
+                      return false;
+                  }
+                  let Some(outputs) = self.mods.orbital.session.as_mut().and_then(|s| s.command(command)) else {
+                      return false;
+                  };
+                  self.pe_orbital_chat(outputs);
+                  true
+              }
+          
+              fn pe_orbital_chat(&mut self, outputs: Vec<Output>) {
+                  for output in outputs {
+                      let line = match output {
+                          Output::Chat { name, text } => Text::literal(format!("[{name}] {text}")),
+                          Output::Feedback { text, error } => {
+                              let line = Text::literal(text);
+                              if error { line.with_color(text::RED) } else { line }
+                          }
+                          Output::Stopped { name, reason } => {
+                              self.mods.orbital.session = None;
+                              Text::literal(format!("{name}: {reason}")).with_color(text::RED)
+                          }
+                          _ => continue,
+                      };
+                      self.system_message(line);
+                  }
+              }
+          
+              fn pe_orbital_snapshot(&self) -> Snapshot {
+                  let player = self.player.as_ref().map(|p| Player {
+                      x: p.position.x,
+                      y: p.position.y,
+                      z: p.position.z,
+                      yaw: self.yaw,
+                      pitch: self.pitch,
+                      health: p.health.health(),
+                      food: p.health.food.food.max(0) as u32,
+                      dimension: self.dim.id().to_owned(),
+                  });
+                  let clock = player.is_some().then(|| Clock {
+                      game_time: self.world.game_time.max(0) as u64,
+                      day_time: self.world.day_time.max(0) as u64,
+                  });
+                  let view_hit = (|| {
+                      let eye = self.eye_position()?;
+                      let dir = super::view_vector(self.yaw, self.pitch);
+                      let hit = self.clip_ray(eye, dir, f64::from(orbital_runtime::RAYCAST_MAX))?;
+                      let [x, y, z] = hit.pos;
+                      let distance = (0..3).map(|i| (hit.point[i] - eye[i]).powi(2)).sum::<f64>();
+                      let state = self.world.block(x, y, z);
+                      Some((distance.sqrt() as f32, Hit {
+                          block_x: x,
+                          block_y: y,
+                          block_z: z,
+                          x: hit.point[0],
+                          y: hit.point[1],
+                          z: hit.point[2],
+                          block: self.res.facts().get(state).name.to_string(),
+                      }))
+                  })();
+                  Snapshot {
+                      player,
+                      clock,
+                      held: None,
+                      view_hit,
+                      carried: false,
+                      flying: self.player.as_ref().is_some_and(|p| p.flying || p.spectator),
+                      shiftable: false,
+                  }
+              }
+          }
+          GATE_SOURCE
+          cat > "$RUNNER_TEMP/apply_game_gate.py" <<'GATE_SOURCE'
+          """Add the opt-in world lifecycle gate to the pinned PE source checkout."""
+          from pathlib import Path
+          import sys
+          
+          root = Path(sys.argv[1]) / "crates/horizon-client/src"
+          assets = Path(__file__).parent
+          
+          def edit(path, old, new):
+              source = path.read_text()
+              if source.count(old) != 1:
+                  raise SystemExit(f"Unexpected upstream code at {path}: {old!r}")
+              path.write_text(source.replace(old, new, 1))
+          
+          edit(root / "game.rs", "mod mods;\n", 'mod mods;\n#[cfg(feature = "pe-orbital-preview")]\nmod orbital_preview;\n')
+          edit(root / "game/mods.rs", "pub(super) struct ModsState {\n",
+               'pub(super) struct ModsState {\n    #[cfg(feature = "pe-orbital-preview")]\n    pub(super) orbital: super::orbital_preview::OrbitalWorld,\n')
+          edit(root / "game/native_hooks.rs", "pub(super) fn native_tick(&mut self) {\n",
+               'pub(super) fn native_tick(&mut self) {\n        #[cfg(feature = "pe-orbital-preview")]\n        self.pe_orbital_tick();\n')
+          edit(root / "game/native_hooks.rs",
+               "        self.native_command(command, &mut ran);\n        ran\n",
+               '        self.native_command(command, &mut ran);\n        #[cfg(feature = "pe-orbital-preview")]\n        if !ran {\n            ran = self.pe_orbital_command(command);\n        }\n        ran\n')
+          for dest, source in [("game/orbital_preview.rs", "game_orbital.rs"), ("pe_orbital_session.rs", "pe_orbital_session.rs")]:
+              (root / dest).write_text((assets / source).read_text())
+          GATE_SOURCE
+          cat > "$RUNNER_TEMP/pe_orbital_session.rs" <<'GATE_SOURCE'
+          //! Game-facing lifecycle for the opt-in Orbital Laser preview.
+          use orbital_runtime::{Mods, Output, Panel, Snapshot, Status};
+          use std::path::Path;
           
           pub struct OrbitalSession {
               runtime: Mods,
           }
           
           impl OrbitalSession {
-              /// Does not load or instantiate anything when not opted in.
-              /// The runtime independently validates the mod id and exact component digest.
+              /// Never constructs a Wasm engine when the user has not enabled the mod, or
+              /// when the current world is not owned by the client's integrated server.
               pub fn open(
                   package: &Path,
                   enabled: bool,
-                  command_reserved: impl Fn(&str) -> bool,
+                  integrated_world: bool,
+                  reserved_command: impl Fn(&str) -> bool,
               ) -> Result<Option<Self>, String> {
-                  if !enabled {
+                  if !enabled || !integrated_world {
                       return Ok(None);
                   }
-                  let paths: [PathBuf; 1] = [package.to_path_buf()];
-                  let runtime = Mods::load(&paths, |_| true, command_reserved);
+                  let paths = [package.to_path_buf()];
+                  let runtime = Mods::load(&paths, |id| id == "orbital", reserved_command);
                   if !runtime.entries().iter().any(|entry| entry.status == Status::Running) {
                       return Err("Orbital Laser did not start".to_string());
                   }
                   Ok(Some(Self { runtime }))
               }
           
-              pub fn runtime_mut(&mut self) -> &mut Mods {
-                  &mut self.runtime
+              /// The caller supplies real world state each game tick. Never assumes a position.
+              pub fn tick(&mut self, snapshot: Snapshot, tick: u64) -> Vec<Output> {
+                  self.runtime.set_snapshot(snapshot);
+                  self.runtime.tick(tick);
+                  self.runtime.drain()
+              }
+          
+              /// Call once per rendered frame, with elapsed time in seconds.
+              pub fn frame(&mut self, seconds: f32) -> Vec<Output> {
+                  self.runtime.frame(seconds);
+                  self.runtime.drain()
+              }
+          
+              /// Return outputs only for commands actually handled by the loaded component.
+              pub fn command(&mut self, line: &str) -> Option<Vec<Output>> {
+                  let line = line.strip_prefix('/').unwrap_or(line);
+                  self.runtime.command(line).then(|| self.runtime.drain())
+              }
+          
+              pub fn panels(&self) -> impl Iterator<Item = &Panel> {
+                  self.runtime.panels()
               }
           }
-          RUST
+          GATE_SOURCE
+          python3 "$RUNNER_TEMP/apply_game_gate.py" "$PWD"
           cargo check --target aarch64-apple-ios -p horizon-client --lib --no-default-features --features pe-orbital-preview
