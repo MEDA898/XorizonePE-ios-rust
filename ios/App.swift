@@ -530,6 +530,11 @@ struct Launcher:View {
                     LabeledContent("Время кадра · P99", value: String(format:"%.1f мс", result.frame.p99_ms))
                     LabeledContent("Самый долгий кадр", value: String(format:"%.1f мс", result.frame.max_ms))
                 }
+                Section("Условия замера") {
+                    LabeledContent("Дальность отрисовки", value: "\(result.renderDistance) чанков")
+                    LabeledContent("Дальность симуляции", value: "\(result.simulationDistance) чанков")
+                    LabeledContent("Настройка масштаба рендера", value: "\(result.renderScale)%")
+                }
                 Section("Тепловое состояние iOS") {
                     LabeledContent("До старта", value: result.thermalStart)
                     LabeledContent("После полёта", value: result.thermalEnd)
