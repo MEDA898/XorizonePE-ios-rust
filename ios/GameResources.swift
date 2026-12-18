@@ -171,24 +171,39 @@ struct GameResourcesView:View {
     }
 
     var body:some View {
-        NavigationStack {
-            Form {
-                Section("Ресурсы игры") {
-                    Text("Java 26.3").font(.headline)
-                    Button("Загрузить",systemImage:"arrow.down.circle.fill",action:download).disabled(busy)
-                    Button("Импорт из Файлов",systemImage:"folder"){choosing=true}.disabled(busy)
-                }
-                if !label.isEmpty {
-                    Section {
-                        if let fraction {
-                            ProgressView("\(label): \(Int(fraction*100))%",value:fraction)
-                        } else { ProgressView(label) }
-                        if !detail.isEmpty { Text(detail).font(.footnote) }
-                    }
+        HorizonPanel(title:"Ресурсы игры",subtitle:"Текстуры и звуки для Java Edition 26.3.",
+                     icon:"shippingbox",section:"ПАКЕТ РЕСУРСОВ",closeEnabled:!busy,close:{dismiss()}) {
+            Card {
+                PanelHeading(title:"Java 26.3",icon:"square.3.layers.3d")
+                let installed = FileManager.default.fileExists(
+                    atPath:PersonalResources.root.appendingPathComponent("horizon-resources.json").path)
+                Label(installed ? "Личный пакет подключён" : "Используется встроенный тестовый пакет",
+                      systemImage:installed ? "checkmark.circle.fill" : "cube")
+                    .font(.subheadline)
+                    .foregroundStyle(installed ? Color.mint : PanelLook.dim)
+            }
+            Card {
+                PanelHeading(title:"Подключить пакет",icon:"tray.and.arrow.down")
+                Button(action:download) {
+                    PanelOption(title:"Загрузить",subtitle:"Использовать ссылку на релиз GitHub.",
+                                icon:"arrow.down.circle.fill",selected:false,compact:true)
+                }.buttonStyle(.plain).disabled(busy)
+                Button {choosing=true} label:{
+                    PanelOption(title:"Импорт из Файлов",subtitle:"Выбрать ZIP на iPhone или в облаке.",
+                                icon:"folder",selected:false,compact:true)
+                }.buttonStyle(.plain).disabled(busy)
+                Text("Импорт папку миров не меняет.")
+                    .font(.footnote).foregroundStyle(PanelLook.dim)
+            }
+            if !label.isEmpty {
+                Card {
+                    PanelHeading(title:"Установка",icon:"clock.arrow.circlepath")
+                    if let fraction {
+                        ProgressView("\(label): \(Int(fraction*100))%",value:fraction)
+                    } else { ProgressView(label) }
+                    if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(PanelLook.dim) }
                 }
             }
-            .navigationTitle("Ресурсы игры")
-            .toolbar { ToolbarItem(placement:.cancellationAction){Button("Закрыть"){dismiss()}.disabled(busy)} }
         }
         .interactiveDismissDisabled(busy)
         .fileImporter(isPresented:$choosing,allowedContentTypes:[.zip]) { result in

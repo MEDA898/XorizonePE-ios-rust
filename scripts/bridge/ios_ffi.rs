@@ -75,3 +75,13 @@ pub unsafe extern "C" fn horizon_prepare(tag: *const c_char, landscape: i32, fps
 pub extern "C" fn horizon_display_tick() {
     voxel::display_tick();
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_input_preferences(mode: i32, hud: i32) {
+    voxel::input_preferences(mode, hud != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_gyro_motion(x: f64, y: f64) {
+    voxel::gyro_sample(x,y);
+}

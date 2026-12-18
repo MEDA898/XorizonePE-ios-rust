@@ -1,7 +1,7 @@
 name: Horizon PE iOS
 on:
   push:
-    branches: [horizon-pe-021]
+    branches: [horizon-pe-0210]
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,6 +34,10 @@ jobs:
         run: |
           rustc --edition 2024 --test scripts/bridge/phone_language.rs -o "$RUNNER_TEMP/phone_language"
           "$RUNNER_TEMP/phone_language"
+      - name: Test inventory gestures and gyro input filtering
+        run: |
+          rustc --edition 2024 --test scripts/bridge/pe_input.rs -o "$RUNNER_TEMP/pe_input"
+          "$RUNNER_TEMP/pe_input"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine

@@ -19,7 +19,8 @@ struct Card<Content:View>:View {
     var body:some View {
         VStack(alignment:.leading,spacing:15){content}
             .frame(maxWidth:.infinity,alignment:.leading).padding(17)
-            .background(panel,in:RoundedRectangle(cornerRadius:22))
+            .background(panel,in:RoundedRectangle(cornerRadius:13))
+            .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(PanelLook.stroke))
     }
 }
 struct Snow:View {
@@ -50,6 +51,9 @@ struct Launcher:View {
     @AppStorage("stick") var stick = 100.0
     @AppStorage("touchDirty") var touchDirty = false
     @AppStorage("slim") var slim = false
+    @AppStorage("inventoryMode") var inventoryMode = 0
+    @AppStorage("touchHUD") var showTouchHUD = true
+    @AppStorage("gyroEnabled") var gyroscope = false
     @State var page: Page?
     @State var available = false
     @State var message = ""
@@ -61,6 +65,33 @@ struct Launcher:View {
         case controls = "Управление", catalog = "Дополнения", profile = "Профиль"
         case settings = "Настройки", resources = "Ресурсы игры"
         var id: String { rawValue }
+        var detail: (section:String,subtitle:String,icon:String) {
+            switch self {
+            case .controls: return ("УПРАВЛЕНИЕ","Настрой инвентарь, кнопки и движение камеры.","gamecontroller")
+            case .catalog: return ("КАТАЛОГ","Найди дополнения для своей версии игры.","square.grid.2x2")
+            case .profile: return ("ИГРОК","Офлайн-профиль и вид персонажа.","person.crop.circle")
+            case .settings: return ("ЛАУНЧЕР","Экран и запуск игры.","gearshape")
+            case .resources: return ("ПАКЕТ РЕСУРСОВ","Подключи звуки и текстуры Java Edition.","shippingbox")
+            }
+        }
+    }
+
+    enum InventoryMode: Int, CaseIterable {
+        case classic = 0, twoTaps, cursor, pad
+        var title: String {
+            switch self {case .classic:"Классика"; case .twoTaps:"2 тапа"; case .cursor:"Курсор"; case .pad:"Виртуальный пад"}
+        }
+        var description: String {
+            switch self {
+            case .classic: "Тап сразу нажимает на предмет."
+            case .twoTaps: "Первый тап показывает подсказку. Второй по тому же слоту берёт предмет."
+            case .cursor: "Перемещай курсор свайпом. Короткий тап нажимает там, где он стоит."
+            case .pad: "Стрелки двигают курсор. A берёт или кладёт предмет; B работает как правая кнопка."
+            }
+        }
+        var icon: String {
+            switch self {case .classic:"hand.tap"; case .twoTaps:"hand.point.up.braille"; case .cursor:"cursorarrow"; case .pad:"gamecontroller"}
+        }
     }
     func refresh() {
         if let text = try? String(contentsOf:Resources.docs.appendingPathComponent("options.txt"), encoding:.utf8),
@@ -104,7 +135,8 @@ struct Launcher:View {
             }
             let marker=Resources.docs.appendingPathComponent("voxel-frame.txt")
             if FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
-            feedback.start(nick,delay:hold ? Int32(delay):0,landscape:landscape,highRefresh:fast)
+            feedback.start(nick,delay:hold ? Int32(delay):0,landscape:landscape,highRefresh:fast,
+                           inventoryMode:Int32(inventoryMode),showHUD:showTouchHUD,gyroscope:gyroscope)
         } catch {message=error.localizedDescription}
     }
 
@@ -136,23 +168,16 @@ struct Launcher:View {
             if item == .resources {
                 GameResourcesView(didInstall:refresh)
             } else {
-                NavigationStack {
-                    ScrollView {
-                        VStack(spacing:16) {
-                            switch item {
-                            case .controls: controls
-                            case .profile: profile
-                            case .catalog: Catalog()
-                            case .settings: settings
-                            case .resources: EmptyView()
-                            }
-                        }.padding()
+                HorizonPanel(title:item.rawValue,subtitle:item.detail.subtitle,icon:item.detail.icon,
+                             section:item.detail.section,close:{page=nil}) {
+                    switch item {
+                    case .controls: controls
+                    case .profile: profile
+                    case .catalog: Catalog()
+                    case .settings: settings
+                    case .resources: EmptyView()
                     }
-                    .navigationTitle(item.rawValue)
-                    .toolbar {
-                        ToolbarItem(placement:.confirmationAction){Button("Готово"){page=nil}}
-                    }
-                }.tint(green)
+                }
             }
         }
         .alert("Horizon PE",isPresented:Binding(get:{!message.isEmpty},set:{if !$0 {message="";feedback.problem=""}})){
@@ -195,10 +220,11 @@ struct Launcher:View {
                     playPanel
                     libraryPanel
                 }
+                ReleaseNotesCard()
                 HStack {
                     Text("HORIZON PE")
                     Spacer()
-                    Text("0.20.1")
+                    Text(PanelLook.version)
                 }
                 .font(.system(.caption2, design: .monospaced).weight(.semibold))
                 .tracking(1.4)
@@ -362,7 +388,33 @@ struct Launcher:View {
     }
     @ViewBuilder var controls:some View {
         Card {
-            Label("Сенсорное управление",systemImage:"hand.tap.fill")
+            PanelHeading(title:"Управление в инвентаре",icon:"square.grid.3x3")
+            Text((InventoryMode(rawValue:inventoryMode) ?? .classic).description)
+                .font(.subheadline).foregroundStyle(PanelLook.dim)
+            LazyVGrid(columns:[GridItem(.flexible(),spacing:8),GridItem(.flexible(),spacing:8)],spacing:8) {
+                ForEach([InventoryMode.twoTaps,.classic,.cursor,.pad],id:\.rawValue) { mode in
+                    Button { inventoryMode=mode.rawValue } label:{
+                        PanelOption(title:mode.title,subtitle:"",icon:mode.icon,
+                                    selected:inventoryMode==mode.rawValue,compact:true)
+                    }.buttonStyle(.plain)
+                }
+            }
+            Text("Выбор сохранится и применится при следующем запуске игры.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+        Card {
+            PanelHeading(title:"Экран и камера",icon:"viewfinder")
+            Toggle("Наэкранные кнопки HUD",isOn:$showTouchHUD)
+            Text("Скрывает джойстик и кнопки действий. Хотбар и Esc остаются доступны.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+            Divider()
+            Toggle("Гироскоп",isOn:$gyroscope).disabled(!MotionInput.shared.available)
+            Text(MotionInput.shared.available ? "Камера реагирует на повороты телефона только в мире."
+                 : "На этом устройстве гироскоп недоступен.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+        Card {
+            PanelHeading(title:"Сенсорные кнопки",icon:"hand.tap.fill")
             slider("Размер кнопок",$button,50...250)
             slider("Джойстик",$stick,50...250)
             slider("Непрозрачность",$opacity,20...100)
@@ -373,7 +425,7 @@ struct Launcher:View {
             }
         }
         Card {
-            Text("Режим Sneak (Shift)")
+            PanelHeading(title:"Режим приседания",icon:"figure.walk")
             Picker("Sneak",selection:Binding(get:{ tap },set:{ value in
                 let old = tap
                 tap = value
@@ -384,28 +436,40 @@ struct Launcher:View {
     }
     @ViewBuilder var settings:some View {
         Card {
-            Text("Ориентация игры")
+            PanelHeading(title:"Ориентация игры",icon:"iphone.gen3.landscape")
             Picker("Ориентация игры",selection:$landscape) {
                 Text("Горизонтальная").tag(true)
                 Text("Как на iPhone").tag(false)
             }.pickerStyle(.segmented)
-            Toggle("Снег в лаунчере",isOn:$winter).disabled(reduce)
-            Link("Horizon PE  •  0.20.1",destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-021")!)
+            Text("Определяет, повернётся ли экран сразу после «Играть».")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
         }
         Card {
+            PanelHeading(title:"Плавность",icon:"speedometer")
             Toggle("ProMotion 120 Hz",isOn:$fast)
-            Text("Лимит \(fast ? 120:60) FPS. Фактическая частота зависит от устройства и мира.").font(.footnote).foregroundStyle(.secondary)
+            Text("Лимит \(fast ? 120:60) FPS. Фактическая частота зависит от устройства и мира.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+        Card {
+            PanelHeading(title:"Оформление",icon:"paintpalette")
+            Toggle("Снег в лаунчере",isOn:$winter).disabled(reduce)
+        }
+        Card {
+            PanelHeading(title:"О приложении",icon:"info.circle")
+            Link("Horizon PE  •  \(PanelLook.version)",
+                 destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-0210")!)
+            Text("Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
         }
     }
     @ViewBuilder var profile:some View {
         Card {
-            Text("ОФЛАЙН-ПРОФИЛЬ")
+            PanelHeading(title:"Офлайн-профиль",icon:"person.text.rectangle")
             TextField("Player67023",text:$nick).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).foregroundStyle(green)
             Text(rust(nick) ?? "3–24 символа • A–Z, a–z, 0–9 и _").font(.caption.monospaced()).textSelection(.enabled)
             Text("Ник передаётся в Horizon при запуске. Офлайн-UUID зависит от имени.").font(.footnote).foregroundStyle(.secondary)
         }
         Card {
-            Text("3D ПРЕДПРОСМОТР")
+            PanelHeading(title:"Предпросмотр персонажа",icon:"cube")
             Picker("Руки",selection:$slim){Text("4 px").tag(false);Text("3 px").tag(true)}.pickerStyle(.segmented)
             SceneView(scene:avatar(slim,reduce),options:[.autoenablesDefaultLighting,.allowsCameraControl]).frame(height:265).clipShape(RoundedRectangle(cornerRadius:16))
         }

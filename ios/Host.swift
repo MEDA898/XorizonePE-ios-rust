@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import QuartzCore
+import CoreMotion
 
 @_silgen_name("voxel_play")
 func playWorld(_ name:UnsafePointer<CChar>, _ mode:Int32, _ delay:Int32) -> Int32
@@ -26,6 +27,52 @@ private func pulseHorizon()
         cache[name] = decoded
         return decoded
     }
+}
+
+@_silgen_name("horizon_input_preferences")
+private func inputPreferences(_ mode: Int32, _ hud: Int32)
+
+@_silgen_name("horizon_gyro_motion")
+private func gyroMotion(_ yaw: Double, _ pitch: Double)
+
+@MainActor final class MotionInput {
+    static let shared = MotionInput()
+    private let motion = CMMotionManager()
+    private var previous: TimeInterval?
+    var available: Bool { motion.isGyroAvailable }
+
+    func start(_ enabled: Bool) {
+        stop()
+        guard enabled, available else { return }
+        motion.gyroUpdateInterval = 1.0 / 60.0
+        motion.startGyroUpdates(to: .main) { [weak self] data, _ in
+            guard let data else { return }
+            // Core Motion dispatches this callback on .main.
+            DispatchQueue.main.async { self?.sample(data) }
+        }
+    }
+
+    private func sample(_ data: CMGyroData) {
+        guard motion.isGyroActive, UIApplication.shared.applicationState == .active else {
+            previous = nil
+            return
+        }
+        let older = previous
+        previous = data.timestamp
+        guard let older else { return }
+        let dt = min(0.04, max(0, data.timestamp - older))
+        let degrees = dt * 180 / Double.pi
+        let rates = data.rotationRate
+        let scene = UIApplication.shared.windows.first(where:{ $0.isKeyWindow })?.windowScene
+        switch scene?.interfaceOrientation ?? UIApplication.shared.statusBarOrientation {
+        case .landscapeLeft: gyroMotion(-rates.x * degrees, -rates.y * degrees)
+        case .landscapeRight: gyroMotion(rates.x * degrees, rates.y * degrees)
+        case .portraitUpsideDown: gyroMotion(rates.y * degrees, -rates.x * degrees)
+        default: gyroMotion(-rates.y * degrees, rates.x * degrees)
+        }
+    }
+
+    func stop() { motion.stopGyroUpdates(); previous = nil }
 }
 
 @MainActor private final class FramePulse: NSObject {
@@ -75,7 +122,8 @@ private func pulseHorizon()
 
     var splashShownAt = Date.distantPast
 
-    func start(_ nickname: String, delay: Int32, landscape: Bool, highRefresh: Bool) {
+    func start(_ nickname: String, delay: Int32, landscape: Bool, highRefresh: Bool,
+               inventoryMode: Int32, showHUD: Bool, gyroscope: Bool) {
         guard !starting, let window = launcherWindow,
               let controller = window.rootViewController as? LauncherController else { return }
         starting = true
@@ -108,6 +156,8 @@ private func pulseHorizon()
             let fps = Int32(highRefresh ? min(120, max(60, screen.maximumFramesPerSecond)) : 60)
             FramePulse.shared.start(fps: fps)
             tag.withCString { prepareGame($0, landscape ? 1 : 0, fps) }
+            inputPreferences(inventoryMode, showHUD ? 1 : 0)
+            MotionInput.shared.start(gyroscope)
             if nickname.withCString({ playWorld($0, 2, delay) }) == 0 {
                 showLauncher("Horizon не принял запрос запуска.")
             }
@@ -117,6 +167,7 @@ private func pulseHorizon()
 
 @MainActor private func showLauncher(_ error: String = "") {
     FramePulse.shared.stop()
+    MotionInput.shared.stop()
     let feedback = Feedback.shared
     feedback.starting = false
     feedback.splash = false

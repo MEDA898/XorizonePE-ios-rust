@@ -18,6 +18,7 @@ def patch(path, before, after):
     path.write_text(once(path.read_text(), before, after))
 
 shutil.copyfile(base/'scripts/bridge/phone_language.rs',src/'game/phone_language.rs')
+shutil.copyfile(base/'scripts/bridge/pe_input.rs',src/'game/pe_input.rs')
 shutil.copyfile(base/'scripts/bridge/voxel.rs',src/'game/voxel.rs')
 shutil.copyfile(base/'scripts/bridge/ios_ffi.rs',src/'ios_ffi.rs')
 shutil.copyfile(base/'scripts/bridge/resource_zip.rs',src/'resource_zip.rs')
@@ -54,9 +55,39 @@ patch(src/'game/options.rs', '''        let limit = self
         } else {
             self.settings.horizon.battery_limit(limit, context.has_level, context.focused)
         };''')
+# Phone inventory gestures and the independent touch HUD setting.
+touch = src/'game/touch.rs'
+patch(touch, '    /// Once per loop iteration, before the pads are read:',
+      (base/'scripts/bridge/pe_inventory_glue.rs').read_text() + '    /// Once per loop iteration, before the pads are read:')
+patch(touch, '        self.pad.touch_mouse.translate(WindowEvent::Touch(touch))',
+      '        if let Some(events) = self.pe_inventory_touch(&touch) { return events; }\n'
+      '        self.pad.touch_mouse.translate(WindowEvent::Touch(touch))')
+patch(touch, '        self.mods_poll();', '''        self.mods_poll();
+        if !self.pe_inventory_open() { super::voxel::clear_inventory_touch(); }
+        let (yaw,pitch) = super::voxel::take_gyro();
+        if !self.pad_in_menu() && self.player.is_some() && self.focused
+            && self.pending_save.is_none() && !self.screen_over_playing()
+            && !self.pad.touch.editing() && (yaw != 0.0 || pitch != 0.0)
+        {
+            self.look_turn(yaw, pitch);
+        }''')
+patch(touch, '''        Some((
+            self.pad.touch.layout(batch.width, batch.height, safe),
+            batch.scale,
+        ))''', '''        let mut layout = self.pad.touch.layout(batch.width, batch.height, safe);
+        if !super::voxel::shows_touch_hud() && !self.pad.touch.editing() {
+            for item in &mut layout.items {
+                if item.control != Control::Hotbar { item.hidden = true; }
+            }
+        }
+        Some((layout, batch.scale))''')
+patch(touch, '        if !TOUCH_CONTROLS || !self.touch_playing() {',
+      '        if !TOUCH_CONTROLS || !self.touch_playing() || !super::voxel::shows_touch_hud() {')
 game = src/'game.rs'
 s = game.read_text()
 s = once(s, 'mod startup_menu;', 'mod startup_menu;\npub mod voxel;')
+s = once(s, '        self.draw_touch_close(&mut batch);',
+            '        self.pe_draw_inventory_controls(&mut batch);\n        self.draw_touch_close(&mut batch);')
 s = once(s, '    let vanilla_root = options.resources.clone();', '''    if cfg!(target_os = "ios") && !synchronous_startup(&options) {
         return voxel::run();
     }

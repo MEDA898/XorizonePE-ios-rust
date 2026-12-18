@@ -12,8 +12,23 @@ final class SimHost: UIResponder, UIApplicationDelegate {
         try! FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         try! "maxFps:90\nrenderDistance:18\nsimulationDistance:12\n".write(
             to: docs.appendingPathComponent("options.txt"), atomically: true, encoding: .utf8)
+        UserDefaults.standard.set(1,forKey:"inventoryMode")
+        UserDefaults.standard.set(false,forKey:"touchHUD")
         presentHorizon()
-        DispatchQueue.main.asyncAfter(deadline:.now()+1.5) { checkLauncher() }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds:1_500_000_000)
+            for (page, name) in [("controls","Controls.png"),("settings","Settings.png"),
+                                 ("resources","Resources.png"),("profile","Profile.png"),("catalog","Catalog.png")] {
+                NotificationCenter.default.post(name:Notification.Name("checkPane"),object:page)
+                try? await Task.sleep(nanoseconds:480_000_000)
+                if let visible = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) {
+                    screenshot(name,visible)
+                }
+                NotificationCenter.default.post(name:Notification.Name("checkPane"),object:"none")
+                try? await Task.sleep(nanoseconds:320_000_000)
+            }
+            checkLauncher()
+        }
         return true
     }
 }
@@ -50,7 +65,8 @@ final class SimHost: UIResponder, UIApplicationDelegate {
 }
 
 @_cdecl("check_play")
-public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<CChar>, _ mode:Int32) {
+public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<CChar>, _ mode:Int32,
+                      _ inventoryMode:Int32, _ hud:Int32) {
     let name = String(cString:player)
     DispatchQueue.main.async {
         guard Feedback.shared.starting, Feedback.shared.splash,
@@ -65,6 +81,11 @@ public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<C
             trace("FAIL launcher rewrote game graphics")
             return
         }
+        guard inventoryMode == (index == 1 ? 1 : 3), hud == (index == 1 ? 0 : 1) else {
+            trace("FAIL input preferences not passed to engine")
+            return
+        }
+        trace("Input bridge: mode \(inventoryMode), HUD \(hud)")
         let wide = window.bounds.width > window.bounds.height
         trace("Play \(index), landscape requested \(landscape), actual wide \(wide)")
         if index == 1 && !wide { trace("FAIL did not rotate"); return }
@@ -74,7 +95,11 @@ public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<C
             if index == 1 { screenshot("Landscape-splash.png", window) }
             dismissLauncher()
             DispatchQueue.main.asyncAfter(deadline:.now()+0.4) {
-                if index == 1 { UserDefaults.standard.set(false,forKey:"landscapeGame") }
+                if index == 1 {
+                    UserDefaults.standard.set(false,forKey:"landscapeGame")
+                    UserDefaults.standard.set(3,forKey:"inventoryMode")
+                    UserDefaults.standard.set(true,forKey:"touchHUD")
+                }
                 presentHorizon()
                 DispatchQueue.main.asyncAfter(deadline:.now()+1.2) {
                     if index == 1 { checkLauncher() }

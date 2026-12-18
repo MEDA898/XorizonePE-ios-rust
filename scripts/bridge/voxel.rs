@@ -31,8 +31,14 @@ fn ui() -> &'static UI {
 }
 #[path = "phone_language.rs"]
 mod phone_language;
+#[path = "pe_input.rs"]
+pub(super) mod pe_input;
 
 thread_local! {
+    static PHONE_INPUT: std::cell::Cell<(pe_input::Mode,bool)> =
+        const { std::cell::Cell::new((pe_input::Mode::Classic,true)) };
+    pub(super) static INVENTORY_TOUCH: RefCell<pe_input::InventoryTouch> = Default::default();
+    static GYRO: std::cell::Cell<(f64,f64)> = const { std::cell::Cell::new((0.0,0.0)) };
     static PHONE: RefCell<(String, bool, i32)> = RefCell::new(("en-US".to_owned(), true, 60));
     static RETURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static FIRST_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
@@ -67,6 +73,33 @@ pub(super) fn orientations() -> winit::platform::ios::ValidOrientations {
         ValidOrientations::LandscapeAndPortrait
     })
 }
+
+pub fn input_preferences(mode: i32, hud: bool) {
+    PHONE_INPUT.with(|state| state.set((pe_input::Mode::from_code(mode),hud)));
+    clear_inventory_touch();
+    let _ = take_gyro();
+}
+
+pub(super) fn inventory_mode() -> pe_input::Mode {
+    if cfg!(target_os = "ios") { PHONE_INPUT.with(|state| state.get().0) }
+    else { pe_input::Mode::Classic }
+}
+
+pub(super) fn shows_touch_hud() -> bool {
+    !cfg!(target_os = "ios") || PHONE_INPUT.with(|state| state.get().1)
+}
+
+pub(super) fn clear_inventory_touch() { INVENTORY_TOUCH.with_borrow_mut(|state| state.clear()); }
+
+pub fn gyro_sample(x: f64, y: f64) {
+    let (x,y) = pe_input::gyro_delta(x,y);
+    GYRO.with(|g| {
+        let before = g.get();
+        g.set(((before.0+x).clamp(-8.0,8.0),(before.1+y).clamp(-8.0,8.0)));
+    });
+}
+
+pub(super) fn take_gyro() -> (f64,f64) { GYRO.with(|g| g.replace((0.0,0.0))) }
 
 pub(super) fn request_return() {
     RETURN.with(|flag| flag.set(true));
@@ -230,6 +263,8 @@ impl Host {
         }
         narrator::stop();
         TOUCH.with_borrow_mut(|t| *t = Default::default());
+        clear_inventory_touch();
+        let _ = take_gyro();
         RETURN.with(|flag| flag.set(false));
         self.splash = false;
         el.set_control_flow(ControlFlow::Wait);
