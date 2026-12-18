@@ -1,0 +1,31 @@
+name: Orbital Laser iOS compatibility probe
+on:
+  push:
+    branches: [horizon-pe-orbital-probe]
+permissions:
+  contents: read
+jobs:
+  orbital-ios:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Stink-O/horizon
+          ref: 89b6c6720bf7cfa7eea402fa401ebb297a299f5e
+          persist-credentials: false
+      - run: rustup target add aarch64-apple-ios
+      - name: Check the author's original runtime against the iPhone target
+        shell: bash
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+          CARGO_BUILD_JOBS: "3"
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/orbital-probe"
+          cargo check --locked --target aarch64-apple-ios -p horizon-client --features mods 2>&1 | tee "$RUNNER_TEMP/orbital-probe/check.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orbital-ios-probe-log
+          path: ${{ runner.temp }}/orbital-probe/check.txt
