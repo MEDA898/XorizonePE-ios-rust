@@ -1,0 +1,21 @@
+name: Horizon PE live textures walkthrough
+on:
+  push:
+    branches: [horizon-pe-0222-texture-review]
+permissions:
+  contents: read
+jobs:
+  textures-walkthrough:
+    runs-on: macos-15
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash tests/ios/textures-tour.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Horizon-PE-0222-live-textures-video
+          path: simulator-tour/
+          if-no-files-found: warn
