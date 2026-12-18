@@ -40,6 +40,13 @@ jobs:
           repository: Stink-O/orbital-laser
           ref: v0.5.20
           persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            engine
+            bridge-patches/experiments/orbital-ios-runtime
+          shared-key: pe-orbital-full-sim-runtime-36-0-25
+          cache-on-failure: true
       - name: Run the fixed Horizon PE with original Orbital and native R on Simulator
         shell: bash
         env:
@@ -1745,7 +1752,8 @@ jobs:
               -C link-arg=-Wl,-u,_horizon_prepare
           )
           # Check the actual app lockfile as well as the producer and host test.
-          python3 - "$runtime_root/Cargo.lock" orbital-engine/Cargo.lock engine/Cargo.lock <<'PY'
+          # The author checkout is only a path dependency here; its unused workspace lock stays unchanged.
+          python3 - "$runtime_root/Cargo.lock" engine/Cargo.lock <<'PY'
           import os, sys, tomllib
           for path in sys.argv[1:]:
               with open(path, "rb") as f:
