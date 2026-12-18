@@ -120,12 +120,17 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
     @Published var splash = false
     @Published var lines = [String]()
 
+    @Published var benchmarkResult: GameBenchmarkResult?
+    var benchmarkThermalStart: ProcessInfo.ThermalState?
+
     var splashShownAt = Date.distantPast
 
     func start(_ nickname: String, delay: Int32, landscape: Bool, highRefresh: Bool,
-               inventoryMode: Int32, showHUD: Bool, gyroscope: Bool) {
+               inventoryMode: Int32, showHUD: Bool, gyroscope: Bool, benchmark: Bool = false) {
         guard !starting, let window = launcherWindow,
               let controller = window.rootViewController as? LauncherController else { return }
+        benchmarkResult = nil
+        benchmarkThermalStart = benchmark ? ProcessInfo.processInfo.thermalState : nil
         starting = true
         lines = []
         let scene = window.windowScene
@@ -148,7 +153,7 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
             guard launcherWindow === window else { return }
             self.splash = true
             self.splashShownAt = Date()
-            self.lines = ["iOS \(UIDevice.current.systemVersion)  •  Java 26.3", "Загрузка Horizon…"]
+            self.lines = ["iOS \(UIDevice.current.systemVersion)  •  Java 26.3", benchmark ? "Подготовка тестового мира…" : "Загрузка Horizon…"]
             // Let SwiftUI commit a frame before winit starts the Metal device.
             try? await Task.sleep(nanoseconds: 65_000_000)
             let tag = Locale.preferredLanguages.first ?? "en-US"
@@ -157,8 +162,8 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
             FramePulse.shared.start(fps: fps)
             tag.withCString { prepareGame($0, landscape ? 1 : 0, fps) }
             inputPreferences(inventoryMode, showHUD ? 1 : 0)
-            MotionInput.shared.start(gyroscope)
-            if nickname.withCString({ playWorld($0, 2, delay) }) == 0 {
+            MotionInput.shared.start(gyroscope && !benchmark)
+            if nickname.withCString({ playWorld($0, benchmark ? 3 : 2, delay) }) == 0 {
                 showLauncher("Horizon не принял запрос запуска.")
             }
         }
@@ -217,6 +222,59 @@ public func dismissLauncher() {
 public func failedLaunch(_ p: UnsafePointer<CChar>) {
     let text = String(cString: p)
     DispatchQueue.main.async { showLauncher(text) }
+}
+
+struct GameBenchmarkResult: Identifiable {
+    struct Frame: Decodable {
+        let frames: Int
+        let seconds: Double
+        let avg_fps: Double
+        let low_1pct_fps: Double
+        let p99_ms: Double
+        let max_ms: Double
+    }
+    struct Report: Decodable {
+        let frames: [Frame]
+    }
+    let id = UUID()
+    let frame: Frame
+    let thermalStart: String
+    let thermalEnd: String
+
+    static func thermalLabel(_ state: ProcessInfo.ThermalState) -> String {
+        #if targetEnvironment(simulator)
+        return "Недоступно в симуляторе"
+        #else
+        switch state {
+        case .nominal: return "Норма"
+        case .fair: return "Повышенное"
+        case .serious: return "Сильное"
+        case .critical: return "Критическое"
+        @unknown default: return "Неизвестно"
+        }
+        #endif
+    }
+}
+
+@_cdecl("horizon_benchmark_complete")
+public func completeHorizonBenchmark(_ result: UnsafePointer<CChar>) {
+    let payload = String(cString: result)
+    DispatchQueue.main.async {
+        let feedback = Feedback.shared
+        guard let initial = feedback.benchmarkThermalStart else { return }
+        feedback.benchmarkThermalStart = nil
+        guard let data = payload.data(using: .utf8),
+              let report = try? JSONDecoder().decode(GameBenchmarkResult.Report.self, from: data),
+              report.frames.count == 1, let frame = report.frames.first, frame.frames > 0 else {
+            feedback.problem = "Не удалось получить результаты бенчмарка. Попробуй ещё раз."
+            return
+        }
+        feedback.benchmarkResult = GameBenchmarkResult(
+            frame: frame,
+            thermalStart: GameBenchmarkResult.thermalLabel(initial),
+            thermalEnd: GameBenchmarkResult.thermalLabel(ProcessInfo.processInfo.thermalState)
+        )
+    }
 }
 
 @_cdecl("horizon_log")
