@@ -7,6 +7,9 @@ for n in 2 3; do
   sips -z $((60*n)) $((60*n)) "$app/Icon.png" --out "$app/AppIcon60x60@${n}x.png"
 done
 cp ios/Info.plist "$app/"
+python3 experiments/horizon-original/make_assets.py "$app/LabResources"
+test -f "$app/LabResources/registries.json"
+test -f "$app/LabResources/cached-collision.nbt"
 plutil -lint "$app/Info.plist"
 cp engine/LICENSE "$app/Horizon-LICENSE.txt"
 cp engine/THIRD_PARTY_NOTICES.md "$app/"
@@ -46,6 +49,6 @@ grep -q 'wgpu' dist/defined.txt
 grep -q 'horizon_client' dist/defined.txt
 test "$(grep -c ' _voxel_' dist/symbols.txt)" -eq 6
 cd dist
-ditto -c -k --keepParent Payload VOXEL.ipa
-unzip -t VOXEL.ipa
-shasum -a 256 VOXEL.ipa > SHA256SUMS
+ditto -c -k --keepParent Payload VOXEL-Lab.ipa
+unzip -t VOXEL-Lab.ipa
+shasum -a 256 VOXEL-Lab.ipa > SHA256SUMS

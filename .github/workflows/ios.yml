@@ -1,7 +1,7 @@
-name: VOXEL iOS
+name: VOXEL Lab iOS
 on:
   push:
-    branches: [main]
+    branches: [voxel-original-lab]
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,15 +33,26 @@ jobs:
           workspaces: engine
           shared-key: horizon-ios-69462f-v1
           cache-on-failure: true
+      - name: Verify the original-resource fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 experiments/horizon-original/make_assets.py "$RUNNER_TEMP/voxel-original"
+          mkdir -p engine/crates/horizon-world/tests engine/crates/horizon-client-render/tests
+          cp experiments/horizon-original/world_roundtrip.rs engine/crates/horizon-world/tests/voxel_original_chunk.rs
+          cp experiments/horizon-original/render_loader.rs engine/crates/horizon-client-render/tests/voxel_original_render.rs
+          cd engine
+          cargo test --locked -p horizon-world --test voxel_original_chunk
+          VOXEL_RENDER_FIXTURE="$RUNNER_TEMP/voxel-original" cargo test --locked -p horizon-client-render --test voxel_original_render
       - name: Integrate VOXEL into the native Horizon event loop
         run: python3 scripts/integrate.py engine
       - name: Build SwiftUI and Horizon, check linkage and package
         run: bash scripts/package.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: VOXEL-iOS
+          name: VOXEL-Lab-iOS
           path: |
-            dist/VOXEL.ipa
+            dist/VOXEL-Lab.ipa
             dist/symbols.txt
             dist/linked.txt
             dist/SHA256SUMS

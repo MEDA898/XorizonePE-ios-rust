@@ -62,3 +62,11 @@ patch(touch,'now.duration_since(*since) >= HOLD','now.duration_since(*since) >= 
 patch(src/'game/touch.rs','''self.pad.touch.sneak_taps =
             self.settings.controller.toggle_sneak && !self.settings.toggle_crouch;''','''self.pad.touch.sneak_taps = true;''')
 patch(src/'game/pad.rs','if self.settings.controller.toggle_sneak && !self.settings.toggle_crouch =>','if !cfg!(target_os = "ios") && self.settings.controller.toggle_sneak && !self.settings.toggle_crouch =>')
+
+# The fixture's protocol registry is deliberately local-only.
+lan = src/'game/lan.rs'
+patch(lan, '    pub(super) fn lan_open(&mut self, settings: LanSettings) -> Result<()> {',
+"""    pub(super) fn lan_open(&mut self, settings: LanSettings) -> Result<()> {
+        if self.options.test_terrain {
+            return Err("VOXEL Lab is single-player only".into());
+        }""")

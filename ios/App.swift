@@ -62,8 +62,9 @@ struct Launcher:View {
     let icons = ["play.circle.fill","gamecontroller.fill","puzzlepiece.fill","person.crop.circle.fill","gearshape.fill"]
     func refresh() {
         do {
+            try Resources.installBundledLab()
             try Resources.verify(Resources.root)
-            report = "Horizon 26.3 • основные файлы найдены"
+            report = "Horizon • тестовые ресурсы встроены"
             available = true
         } catch { available=false; report=error.localizedDescription }
     }
@@ -102,7 +103,7 @@ struct Launcher:View {
             let marker=Resources.docs.appendingPathComponent("voxel-frame.txt")
             if FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
             feedback.starting=true
-            if nick.withCString({playWorld($0,Int32(mode),hold ? Int32(delay):0)}) == 0 {
+            if nick.withCString({playWorld($0,1,hold ? Int32(delay):0)}) == 0 {
                 feedback.starting=false
                 message="Не удалось передать запрос Horizon. Перезапусти VOXEL."
             }
@@ -113,8 +114,8 @@ struct Launcher:View {
             HStack {
                 Image("Icon").resizable().frame(width:46,height:46).clipShape(RoundedRectangle(cornerRadius:13))
                 VStack(alignment:.leading){
-                    Text("VOXEL  ⁱᴼˢ ❄").font(.title2.bold())
-                    Text("Minecraft Java • Metal & Rust").font(.caption).foregroundStyle(.secondary)
+                    Text("VOXEL Lab").font(.title2.bold())
+                    Text("Horizon • Metal & Rust").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Link(destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust")!){Image(systemName:"chevron.left.forwardslash.chevron.right").padding(12).background(.blue.opacity(0.15),in:Capsule())}
@@ -161,27 +162,19 @@ struct Launcher:View {
             }
             Text(report).font(.footnote).foregroundStyle(.secondary)
             if importing { ProgressView("Копирование ресурсов…") }
-            else if !available {
-                Button("Выбрать папку resources"){picking=true}
-                Button("Проверить снова"){refresh()}
-            }
-            Picker("Запуск",selection:$mode){
-                Text("Выживание").tag(0)
-                Text("Творчество").tag(1)
-                Text("Меню").tag(2)
-            }.pickerStyle(.segmented)
-            Text("Режим задаётся при создании мира VOXEL. Для выбора другого мира открой меню.").font(.caption).foregroundStyle(.secondary)
+            else if !available { Button("Проверить снова"){refresh()} }
+            Text("Отдельный тестовый мир • творческий режим • без файлов Minecraft").font(.caption).foregroundStyle(.secondary)
         }
         Button(action:launch) {
             VStack{Label(feedback.starting ? "ЗАПУСК…" : "ИГРАТЬ",systemImage:"play.fill").font(.title2.bold())
-                Text(mode==2 ? "Horizon • Меню" : "Мир VOXEL • Java 26.3").font(.caption)}
+                Text("Horizon • тестовый мир VOXEL Lab").font(.caption)}
             .foregroundStyle(.white).frame(maxWidth:.infinity).padding()
             .background(LinearGradient(colors:[.init(red:0.05,green:0.74,blue:0.45),.init(red:0,green:0.55,blue:0.39)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:22))
         }
         Card {
-            HStack {Text("›  ТЕКУЩИЙ РЕЛИЗ  v0.18.0");Spacer();Text("ALPHA")}.font(.footnote).foregroundStyle(.yellow)
+            HStack {Text("›  ТЕСТОВАЯ СБОРКА  v0.19.0");Spacer();Text("ALPHA")}.font(.footnote).foregroundStyle(.yellow)
             Text("• Встроенный Horizon для iPhone\n• Запуск и сохранение мира VOXEL\n• Поиск дополнений на Modrinth").font(.footnote).lineSpacing(6)
-            Link("Инструкция для iPhone",destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust#resources")!)
+            Link("О проекте VOXEL Lab",destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/voxel-original-lab/experiments/horizon-original")!)
         }
         Card {Text("Офлайн-профиль").foregroundStyle(.secondary);Text(nick);Button("Открыть профиль"){tab=3}}
     }

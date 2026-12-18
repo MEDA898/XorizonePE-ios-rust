@@ -5,7 +5,7 @@
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDisplayName</key>
-	<string>VOXEL iOS</string>
+	<string>VOXEL Lab</string>
 	<key>CFBundleExecutable</key>
 	<string>VOXEL</string>
 	<key>CFBundleIcons</key>
@@ -19,29 +19,27 @@
 		</dict>
 	</dict>
 	<key>CFBundleIdentifier</key>
-	<string>dev.meda898.voxel</string>
+	<string>dev.meda898.voxel.lab</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>VOXEL</string>
+	<string>VOXEL Lab</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.18.0</string>
+	<string>0.19.0</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>iPhoneOS</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>17.0</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Horizon использует локальную сеть для игры по LAN.</string>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>

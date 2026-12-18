@@ -43,19 +43,31 @@ public func failVoxel(_ p: UnsafePointer<CChar>){
 enum Resources {
     static let docs = URL.documentsDirectory
     static let root = docs.appendingPathComponent("resources",isDirectory:true)
-    struct Manifest:Decodable {let schema:Int; let minecraft:String; let data_version:Int}
+    struct Manifest:Decodable {let schema:Int; let minecraft:String; let data_version:Int; let voxel_fixture:String?}
     struct Problem:LocalizedError {
         let detail:String
         var errorDescription:String? {detail}
+    }
+    static func installBundledLab() throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath:root.path) { return }
+        guard let source = Bundle.main.resourceURL?.appendingPathComponent("LabResources",isDirectory:true) else {
+            throw Problem(detail:"В сборке не найден встроенный пакет VOXEL Lab.")
+        }
+        try verify(source)
+        let temp = docs.appendingPathComponent(".lab-"+UUID().uuidString)
+        defer { try? fm.removeItem(at:temp) }
+        try fm.copyItem(at:source,to:temp)
+        try fm.moveItem(at:temp,to:root)
     }
     static func verify(_ folder:URL) throws {
         let fm = FileManager.default
         let file = folder.appendingPathComponent("horizon-resources.json")
         guard fm.fileExists(atPath:file.path) else {
-            throw Problem(detail:"В «Файлы → На iPhone → VOXEL iOS → resources» нужен horizon-resources.json. Подготовь ресурсы из своей копии Java 26.3.")
+            throw Problem(detail:"В «Файлы → На iPhone → VOXEL iOS → resources» нужен horizon-resources.json. В VOXEL Lab ресурсы должны быть внутри сборки.")
         }
         let info = try JSONDecoder().decode(Manifest.self,from:Data(contentsOf:file))
-        guard info.minecraft=="26.3", info.schema==7, info.data_version==5023 else {
+        guard info.minecraft=="26.3", info.schema==7, info.data_version==5023, info.voxel_fixture=="render-loader-v1" else {
             throw Problem(detail:"Нужен Horizon 26.3 со схемой 7. Найдена версия \(info.minecraft) со схемой \(info.schema).")
         }
         for item in ["block-tags.json","items.json","assets/minecraft","worldgen"] {

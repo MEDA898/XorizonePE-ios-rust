@@ -71,11 +71,12 @@ fn load(request: Launch) -> Result<App> {
     let mut args = vec![
         "--resources".to_owned(),
         "resources".to_owned(),
+        "--test-terrain".to_owned(),
         "--name".to_owned(),
         request.name,
     ];
     if request.mode != 2 {
-        args.extend(["--world".to_owned(), "VOXEL".to_owned()]);
+        args.extend(["--world".to_owned(), "VOXEL Lab".to_owned()]);
         if request.mode == 1 {
             args.push("--creative".to_owned());
         }
