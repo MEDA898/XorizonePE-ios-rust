@@ -109,7 +109,7 @@ jobs:
                       if n=="mod.wasm":
                           assert content.startswith(b"\0asm")
                           wasm_digest = hashlib.sha256(content).hexdigest()
-                  assert wasm_digest=="09e93eced12da10f29f7cd79c673b12363b7eb36365b7c8203165c450d8b6e10"
+                          assert wasm_digest=="09e93eced12da10f29f7cd79c673b12363b7eb36365b7c8203165c450d8b6e10"
                       if n.startswith(("assets/","data/")):
                           p=parts(n)
                           assert len(p)>=3 and all(re.fullmatch(r"[a-z0-9_.-]+",x) for x in p), n
