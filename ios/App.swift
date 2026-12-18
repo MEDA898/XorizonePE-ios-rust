@@ -111,20 +111,22 @@ struct Launcher:View {
         }
         try new.write(to:file,atomically:true,encoding:.utf8)
     }
-    func launch(){
+    func launch() { launchGame(benchmark: false) }
+
+    private func launchGame(benchmark: Bool) {
         refresh()
         guard available else {message=report;return}
         guard rust(nick) != nil else {message="Проверь ник в разделе «Профиль»";return}
         do {
             // Preserve individual in-game edits unless these sliders changed.
-            if touchDirty || !FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("touch-controls.txt").path) {
+            if !benchmark && (touchDirty || !FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("touch-controls.txt").path)) {
                 try save(2)
                 touchDirty = false
             }
             let marker=Resources.docs.appendingPathComponent("voxel-frame.txt")
-            if FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
+            if !benchmark && FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
             feedback.start(nick,delay:hold ? Int32(delay):0,landscape:landscape,highRefresh:fast,
-                           inventoryMode:Int32(inventoryMode),showHUD:showTouchHUD,gyroscope:gyroscope)
+                           inventoryMode:Int32(inventoryMode),showHUD:showTouchHUD,gyroscope:gyroscope,benchmark:benchmark)
         } catch {message=error.localizedDescription}
     }
 
@@ -184,6 +186,9 @@ struct Launcher:View {
         }
         .environmentObject(panorama)
         .environment(\.launcherEffectsActive,canAnimate)
+        .sheet(item: $feedback.benchmarkResult) { result in
+            benchmarkResults(result)
+        }
         .alert("Horizon PE",isPresented:Binding(get:{!message.isEmpty},set:{if !$0 {message="";feedback.problem=""}})){
             Button("OK"){message="";feedback.problem=""}
         } message:{Text(message)}
@@ -468,6 +473,14 @@ struct Launcher:View {
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
         Card {
+            PanelHeading(title:"Бенчмарк",icon:"gauge.with.dots.needle.67percent")
+            Text("Одинаковый полёт над лесом: 12 секунд после загрузки. Временный мир без модов; твои сохранения не затрагиваются.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+            Button { launchGame(benchmark: true) } label: {
+                Label("Запустить бенчмарк", systemImage: "play.fill")
+            }.buttonStyle(.borderedProminent).accessibilityIdentifier("benchmark.start")
+        }
+        Card {
             PanelHeading(title:"Оформление",icon:"paintpalette")
             AmbientStylePicker(selection:$ambientStyle)
             Toggle("Движение панорам",isOn:$panoramaEnabled)
@@ -482,6 +495,32 @@ struct Launcher:View {
             Text("Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
         }
     }
+    private func benchmarkResults(_ result: GameBenchmarkResult) -> some View {
+        NavigationStack {
+            List {
+                Section("Полёт над лесом") {
+                    LabeledContent("Кадров", value: String(result.frame.frames))
+                    LabeledContent("Время замера", value: String(format:"%.1f с", result.frame.seconds))
+                    LabeledContent("Средний FPS", value: String(format:"%.1f", result.frame.avg_fps))
+                    LabeledContent("FPS у 1% самых медленных кадров", value: String(format:"%.1f", result.frame.low_1pct_fps))
+                    LabeledContent("Время кадра · P99", value: String(format:"%.1f мс", result.frame.p99_ms))
+                    LabeledContent("Самый долгий кадр", value: String(format:"%.1f мс", result.frame.max_ms))
+                }
+                Section("Тепловое состояние iOS") {
+                    LabeledContent("До старта", value: result.thermalStart)
+                    LabeledContent("После полёта", value: result.thermalEnd)
+                    Text("Это оценка iOS, а не температура в градусах.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Результаты")
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                Button("Готово") { feedback.benchmarkResult = nil }
+            }}
+            .accessibilityIdentifier("benchmark.results")
+        }
+    }
+
     @ViewBuilder var profile:some View {
         Card {
             PanelHeading(title:"Офлайн-профиль",icon:"person.text.rectangle")
