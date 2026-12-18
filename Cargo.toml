@@ -1,6 +1,6 @@
 [package]
-name = "voxel_bridge"
-version = "0.18.0"
+name = "horizon_pe_bridge"
+version = "0.20.0"
 license = "MIT"
 edition = "2021"
 [lib]

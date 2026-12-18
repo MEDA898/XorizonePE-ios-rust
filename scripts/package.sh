@@ -1,7 +1,8 @@
 set -euo pipefail
-app=dist/Payload/VOXEL.app
+app=dist/Payload/HorizonPE.app
 mkdir -p "$app"
-python3 scripts/icon.py
+cp Artwork/*.png "$app/"
+cp LICENSE "$app/HorizonPE-LICENSE.txt"
 cp Assets.xcassets/AppIcon.appiconset/Icon.png "$app/Icon.png"
 for n in 2 3; do
   sips -z $((60*n)) $((60*n)) "$app/Icon.png" --out "$app/AppIcon60x60@${n}x.png"
@@ -17,10 +18,10 @@ cp engine/LICENSE "$app/Horizon-LICENSE.txt"
 cp engine/THIRD_PARTY_NOTICES.md "$app/"
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/iphoneos"
-xcrun --sdk iphoneos swiftc -parse-as-library -module-name VoxelUI \
+xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI \
   -target arm64-apple-ios17.0 -swift-version 5 -O -whole-module-optimization \
-  -emit-object ios/*.swift -o "$PWD/dist/VoxelUI.o"
-host="$PWD/dist/VoxelUI.o"
+  -emit-object ios/*.swift -o "$PWD/dist/HorizonPEUI.o"
+host="$PWD/dist/HorizonPEUI.o"
 (
   cd engine
   cargo rustc --profile fast --locked --target aarch64-apple-ios \
@@ -30,13 +31,13 @@ host="$PWD/dist/VoxelUI.o"
     -C link-arg=-Wl,-u,_voxel_unpack_resources -C link-arg=-Wl,-u,_voxel_play -C link-arg=-Wl,-u,_voxel_transform \
     -C link-arg=-Wl,-u,_voxel_free
 )
-cp engine/target/aarch64-apple-ios/fast/horizon-client "$app/VOXEL"
-chmod 755 "$app/VOXEL"
-test "$(lipo -archs "$app/VOXEL")" = arm64
-nm -U "$app/VOXEL" > dist/defined.txt
-nm -u "$app/VOXEL" > dist/imports.txt
+cp engine/target/aarch64-apple-ios/fast/horizon-client "$app/HorizonPE"
+chmod 755 "$app/HorizonPE"
+test "$(lipo -archs "$app/HorizonPE")" = arm64
+nm -U "$app/HorizonPE" > dist/defined.txt
+nm -u "$app/HorizonPE" > dist/imports.txt
 if grep '_voxel_' dist/imports.txt; then exit 1; fi
-otool -L "$app/VOXEL" > dist/linked.txt
+otool -L "$app/HorizonPE" > dist/linked.txt
 {
   for name in play present failure close free transform unpack_resources; do
     grep -m1 " _voxel_${name}$" dist/defined.txt
@@ -51,6 +52,8 @@ grep -q 'wgpu' dist/defined.txt
 grep -q 'horizon_client' dist/defined.txt
 test "$(grep -c ' _voxel_' dist/symbols.txt)" -eq 7
 cd dist
-ditto -c -k --keepParent Payload VOXEL-Lab.ipa
-unzip -t VOXEL-Lab.ipa
-shasum -a 256 VOXEL-Lab.ipa > SHA256SUMS
+ditto -c -k --keepParent Payload Horizon-PE.ipa
+unzip -tq Horizon-PE.ipa
+python3 ../scripts/verify_ipa.py Horizon-PE.ipa | tee verification.json
+shasum -a 256 Horizon-PE.ipa | tee SHA256SUMS
+shasum -a 256 -c SHA256SUMS

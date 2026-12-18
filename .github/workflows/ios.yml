@@ -1,12 +1,12 @@
-name: VOXEL Lab iOS
+name: Horizon PE iOS
 on:
   push:
-    branches: [voxel-original-lab]
+    branches: [horizon-pe-next]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: voxel-ios-${{ github.ref }}
+  group: horizon-pe-ios-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   ios:
@@ -28,6 +28,8 @@ jobs:
           persist-credentials: false
       - run: rustup target add aarch64-apple-ios
       - run: cargo test --locked
+      - name: Check Swift host on iPhone SDK
+        run: xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI -target arm64-apple-ios17.0 -swift-version 5 -typecheck ios/*.swift
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
@@ -44,16 +46,17 @@ jobs:
           cd engine
           cargo test --locked -p horizon-world --test voxel_original_chunk
           VOXEL_RENDER_FIXTURE="$RUNNER_TEMP/voxel-original" cargo test --locked -p horizon-client-render --test voxel_original_render
-      - name: Integrate VOXEL into the native Horizon event loop
+      - name: Integrate Horizon PE into the native Horizon event loop
         run: python3 scripts/integrate.py engine
       - name: Build SwiftUI and Horizon, check linkage and package
         run: bash scripts/package.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: VOXEL-Lab-iOS
+          name: Horizon-PE-iOS
           path: |
-            dist/VOXEL-Lab.ipa
+            dist/Horizon-PE.ipa
             dist/symbols.txt
             dist/linked.txt
             dist/SHA256SUMS
+            dist/verification.json
           if-no-files-found: error
