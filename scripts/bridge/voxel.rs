@@ -33,20 +33,35 @@ fn ui() -> &'static UI {
 mod phone_language;
 
 thread_local! {
-    static PHONE: RefCell<(String, bool)> = RefCell::new(("en-US".to_owned(), true));
+    static PHONE: RefCell<(String, bool, i32)> = RefCell::new(("en-US".to_owned(), true, 60));
     static RETURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static FIRST_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     pub(super) static TOUCH: RefCell<horizon_client_input::touch::TouchMouse> = Default::default();
 }
 
-pub fn prepare(locale: String, landscape: bool) {
-    PHONE.with_borrow_mut(|state| *state = (locale, landscape));
+pub fn prepare(locale: String, landscape: bool, fps: i32) {
+    PHONE.with_borrow_mut(|state| *state = (locale, landscape, fps.clamp(60, 120)));
+}
+
+pub(super) fn runtime_fps(game_option: i32) -> i32 {
+    if cfg!(target_os = "ios") { PHONE.with_borrow(|(_, _, fps)| *fps) }
+    else { game_option }
+}
+
+pub(super) fn high_refresh() -> bool {
+    cfg!(target_os = "ios") && PHONE.with_borrow(|(_, _, fps)| *fps > 60)
+}
+
+pub fn display_tick() {
+    WAKE.with_borrow(|queue| {
+        if let Some(proxy) = queue { let _ = proxy.send_event(()); }
+    });
 }
 
 #[cfg(target_os = "ios")]
 pub(super) fn orientations() -> winit::platform::ios::ValidOrientations {
     use winit::platform::ios::ValidOrientations;
-    PHONE.with_borrow(|(_,wide)| if *wide {
+    PHONE.with_borrow(|(_,wide,_)| if *wide {
         ValidOrientations::Landscape
     } else {
         ValidOrientations::LandscapeAndPortrait
@@ -70,7 +85,7 @@ fn apply_language(root: &std::path::PathBuf, settings: &mut Settings) {
     let raw = std::fs::read_to_string(path).unwrap_or_default();
     let saved = raw.lines().filter_map(|line| line.strip_prefix("lang:")).last().unwrap_or("").trim();
     let codes: Vec<_> = horizon_client::lang::available(&[root]).into_iter().map(|l| l.code).collect();
-    let selected = PHONE.with_borrow(|(tag,_)| phone_language::choose(tag,&codes,saved,&previous));
+    let selected = PHONE.with_borrow(|(tag,_,_)| phone_language::choose(tag,&codes,saved,&previous));
     if saved.is_empty() || previous.strip_prefix("auto:") == Some(saved) {
         let _ = std::fs::write(marker, format!("auto:{selected}"));
     }
@@ -178,6 +193,15 @@ fn load(request: Launch) -> Result<App> {
     make_loading(options, settings, root, None, started)
 }
 impl Host {
+    fn persist_graphics(&mut self) {
+        match &mut self.game {
+            Some(App::Ready(owned)) => owned.game(|split| {
+                split.host.settings.save(&Game::options_path());
+            }),
+            Some(App::Loading(state)) => state.settings.save(&Game::options_path()),
+            None => {}
+        }
+    }
     fn leave(&mut self, el: &ActiveEventLoop, error: Option<String>) {
         if let Some(mut app) = self.game.take() {
             if let App::Ready(owned) = &mut app {
@@ -224,7 +248,14 @@ impl ApplicationHandler for Host {
         }
     }
     fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
-        let Some(request) = REQUEST.with_borrow_mut(Option::take) else { return };
+        let Some(request) = REQUEST.with_borrow_mut(Option::take) else {
+            if let Some(App::Ready(owned)) = &mut self.game {
+                owned.game(|split| {
+                    if let Some(window) = &split.host.window { window.request_redraw(); }
+                });
+            }
+            return;
+        };
         if self.game.is_some() { return; }
         FIRST_FRAME.with(|flag| flag.set(true));
         match load(request) {
@@ -270,7 +301,11 @@ impl ApplicationHandler for Host {
             }
         }
     }
+    fn suspended(&mut self, _el: &ActiveEventLoop) {
+        self.persist_graphics();
+    }
     fn exiting(&mut self, el: &ActiveEventLoop) {
+        self.persist_graphics();
         if let Some(app) = &mut self.game { app.exiting(el); }
     }
 }

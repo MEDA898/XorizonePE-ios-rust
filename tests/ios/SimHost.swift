@@ -8,6 +8,10 @@ final class SimHost: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey:Any]?) -> Bool {
+        let docs = URL.documentsDirectory
+        try! FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try! "maxFps:90\nrenderDistance:18\nsimulationDistance:12\n".write(
+            to: docs.appendingPathComponent("options.txt"), atomically: true, encoding: .utf8)
         presentHorizon()
         DispatchQueue.main.asyncAfter(deadline:.now()+1.5) { checkLauncher() }
         return true
@@ -20,10 +24,27 @@ final class SimHost: UIResponder, UIApplicationDelegate {
     try! (previous + line + "\n").write(to:path,atomically:true,encoding:.utf8)
 }
 
+@MainActor private func screenshot(_ name: String, _ window: UIWindow) {
+    let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+        window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+    }
+    try? image.pngData()?.write(to: URL.documentsDirectory.appendingPathComponent(name), options: .atomic)
+}
+
 @MainActor private func checkLauncher() {
     guard !Feedback.shared.starting, !Feedback.shared.splash,
           let view = UIApplication.shared.windows.first(where: { $0.isKeyWindow }),
           view.rootViewController != nil else { trace("FAIL missing launcher"); return }
+    guard (Artwork.image("Valley")?.size.height ?? 0) > 100,
+          (Artwork.image("SplashPortrait")?.size.height ?? 0) > 100,
+          (Artwork.image("SplashLandscape")?.size.width ?? 0) > 100 else {
+        trace("FAIL artwork could not be decoded")
+        return
+    }
+    trace("OK decoded launcher background and both splashes")
+    if !FileManager.default.fileExists(atPath:URL.documentsDirectory.appendingPathComponent("Launcher.png").path) {
+        screenshot("Launcher.png", view)
+    }
     trace("launcher \(view.bounds.width)x\(view.bounds.height)")
     NotificationCenter.default.post(name:Notification.Name("checkPlay"),object:nil)
 }
@@ -39,12 +60,18 @@ public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<C
               FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("options.txt").path),
               FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("touch-controls.txt").path)
         else { trace("FAIL state at Play"); return }
+        let options = (try? String(contentsOf:Resources.docs.appendingPathComponent("options.txt"),encoding:.utf8)) ?? ""
+        guard options == "maxFps:90\nrenderDistance:18\nsimulationDistance:12\n" else {
+            trace("FAIL launcher rewrote game graphics")
+            return
+        }
         let wide = window.bounds.width > window.bounds.height
         trace("Play \(index), landscape requested \(landscape), actual wide \(wide)")
         if index == 1 && !wide { trace("FAIL did not rotate"); return }
         "simulator host check".withCString { loadingLog($0) }
         DispatchQueue.main.asyncAfter(deadline:.now()+0.6) {
             guard Feedback.shared.lines == ["simulator host check"] else { trace("FAIL logs"); return }
+            if index == 1 { screenshot("Landscape-splash.png", window) }
             dismissLauncher()
             DispatchQueue.main.asyncAfter(deadline:.now()+0.4) {
                 if index == 1 { UserDefaults.standard.set(false,forKey:"landscapeGame") }

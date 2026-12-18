@@ -31,6 +31,29 @@ mod ios_ffi;
 #[allow(unsafe_code)]
 mod settings_ffi;''')
 patch(src/'main.rs','    horizon_client::entry::main();','    ios_ffi::install();\n    horizon_client::entry::main();')
+# Horizon PE has a launcher; the upstream in-game store button is redundant.
+# Removing its shared hit rectangle suppresses both drawing and touch activation.
+mods = src/'game/mod_browser.rs'
+s = mods.read_text()
+start = s.index("    /// The title screen's \"Get mods\" button")
+end = s.index("    /// A touch for the mods screen", start)
+s = s[:start] + "    fn get_mods_button(&self, _batch: &HudBatch) -> Option<Area> { None }\n\n" + s[end:]
+mods.write_text(s)
+patch(src/'game/touch.rs', '        if !TOUCH_CONTROLS\n            || self.pad.mod_browser.is_some()',
+      '        if !TOUCH_CONTROLS\n            || self.title.is_some()\n            || self.player.is_none()\n            || self.pad.mod_browser.is_some()')
+# The iPhone's requested cap is runtime-only; do not overwrite options.txt.
+# Horizon's own 60 FPS battery clamp still applies unless high refresh is
+# explicitly requested in a focused world. AFK/menu throttles still apply.
+patch(src/'game/options.rs', '        let limit = framerate_limit(self.settings.max_fps as i32, context);',
+      '        let limit = framerate_limit(super::voxel::runtime_fps(self.settings.max_fps as i32), context);')
+patch(src/'game/options.rs', '''        let limit = self
+            .settings
+            .horizon
+            .battery_limit(limit, self.title.is_none(), self.focused);''', '''        let limit = if super::voxel::high_refresh() && context.has_level && context.focused {
+            limit
+        } else {
+            self.settings.horizon.battery_limit(limit, context.has_level, context.focused)
+        };''')
 game = src/'game.rs'
 s = game.read_text()
 s = once(s, 'mod startup_menu;', 'mod startup_menu;\npub mod voxel;')

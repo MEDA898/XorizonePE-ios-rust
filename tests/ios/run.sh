@@ -42,3 +42,11 @@ for _ in {1..60}; do
 done
 cat "$trace"
 grep -q '^PASS' "$trace"
+mkdir -p simulator-proof
+for proof in Launcher.png Landscape-splash.png; do
+  file="$(dirname "$trace")/$proof"
+  test -s "$file"
+  cp "$file" simulator-proof/
+done
+cp "$trace" simulator-proof/
+

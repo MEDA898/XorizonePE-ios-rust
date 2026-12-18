@@ -64,9 +64,14 @@ pub unsafe extern "C" fn voxel_unpack_resources(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn horizon_prepare(tag: *const c_char, landscape: i32) {
+pub unsafe extern "C" fn horizon_prepare(tag: *const c_char, landscape: i32, fps: i32) {
     if !tag.is_null() {
         let locale = unsafe { CStr::from_ptr(tag) }.to_string_lossy().into_owned();
-        voxel::prepare(locale, landscape != 0);
+        voxel::prepare(locale, landscape != 0, fps);
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn horizon_display_tick() {
+    voxel::display_tick();
 }

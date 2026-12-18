@@ -1,7 +1,7 @@
 name: Horizon PE iOS
 on:
   push:
-    branches: [horizon-pe-next]
+    branches: [horizon-pe-021]
   workflow_dispatch:
 permissions:
   contents: read
@@ -74,3 +74,8 @@ jobs:
           persist-credentials: false
       - name: Play twice with the Swift launcher and a simulated game callback
         run: bash tests/ios/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-PE-simulator
+          path: simulator-proof/
+          if-no-files-found: error

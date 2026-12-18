@@ -28,6 +28,8 @@ fn update(input: &str, mode: i32, a: i32, b: i32, c: i32) -> Option<String> {
                 ("toggleCrouch", (c == 1).to_string()),
             ],
         ),
+        // Update only the setting that the player deliberately changed in the launcher.
+        3 if (0..=1).contains(&a) => (':', vec![("toggleCrouch", (a == 1).to_string())]),
         2 if (50..=250).contains(&a) && (20..=100).contains(&b) && (50..=250).contains(&c) => {
             let mut list = Vec::new();
             for key in ["jump", "sneak", "inventory", "stick"] {
@@ -125,6 +127,14 @@ mod tests {
         );
         assert_eq!(s, update(&s, 1, 120, 8, 1).unwrap());
         assert!(update("", 1, 20, 1, 2).is_none());
+    }
+    #[test]
+    fn crouch_keeps_graphics_and_fps() {
+        let original = "maxFps:90\nrenderDistance:18\nsimulationDistance:12\nlang:ru_ru\ntoggleCrouch:false\n";
+        assert_eq!(
+            update(original, 3, 1, 0, 0).unwrap(),
+            "maxFps:90\nrenderDistance:18\nsimulationDistance:12\nlang:ru_ru\ntoggleCrouch:true\n"
+        );
     }
     #[test]
     fn layout() {

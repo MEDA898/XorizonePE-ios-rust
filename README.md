@@ -1,12 +1,12 @@
-# Horizon PE · 0.20.0
+# Horizon PE · 0.20.1
 
-[Сборки iPhone](https://github.com/MEDA898/voxel-ios-rust/actions/workflows/ios.yml?query=branch%3Ahorizon-pe-next) · iOS 17+ · ARM64 · Rust / Metal
+[Сборки iPhone](https://github.com/MEDA898/voxel-ios-rust/actions/workflows/ios.yml?query=branch%3Ahorizon-pe-021) · iOS 17+ · ARM64 · Rust / Metal
 
 Horizon PE — независимый лаунчер SwiftUI и нативный [клиент Horizon](https://github.com/meehandaniel4/horizon-iOS/tree/69462f01ee04c2d1040eb553fdbfc70217f71ff3) в одном приложении. Клиент работает с данными Java Edition 26.3 без JVM и JIT. Проект не связан с Mojang или Microsoft.
 
 ## Установка на iPhone
 
-1. Открой успешный запуск **Horizon PE iOS** для ветки `horizon-pe-next` и скачай **Horizon-PE-iOS** из Artifacts, войдя в GitHub. Распакуй архив один раз.
+1. Открой успешный запуск **Horizon PE iOS** для ветки `horizon-pe-021` и скачай **Horizon-PE-iOS** из Artifacts, войдя в GitHub. Распакуй архив один раз.
 2. Установи неподписанный `Horizon-PE.ipa` через настроенное средство подписи, например [SideStore](https://docs.sidestore.io/). Для проверки скачанного файла на Mac выполни `shasum -a 256 -c SHA256SUMS` в папке артефакта.
 3. Открой **Horizon PE**. Кнопка **Играть** ведёт в главное меню Horizon. Без импорта используется небольшой [тестовый пакет](experiments/horizon-original/) со своими текстурами и упрощённым миром.
 
@@ -51,3 +51,11 @@ cargo test --locked
 python3 scripts/integrate.py engine
 bash scripts/package.sh
 ```
+
+## 0.20.1
+- Новый лаунчер: тёмная тема, фиолетовый акцент Horizon, пейзаж и компактная библиотека.
+- Фон и обе заставки декодируются из PNG в пакете; логи загрузки остались на экране.
+- Запуск больше не перезаписывает дальность и графику. Меняй их внутри Horizon.
+- ProMotion запрашивает до 120 Гц на поддерживаемом дисплее, не меняя сохранённую графику.
+  Фактическая скорость зависит от устройства, мира и системных ограничений.
+- Get mods и Esc скрыты из меню до входа в мир. Esc остаётся в одиночной игре и на сервере.

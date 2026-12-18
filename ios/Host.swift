@@ -1,11 +1,50 @@
 import SwiftUI
 import UIKit
+import QuartzCore
 
 @_silgen_name("voxel_play")
 func playWorld(_ name:UnsafePointer<CChar>, _ mode:Int32, _ delay:Int32) -> Int32
 
 @_silgen_name("horizon_prepare")
-private func prepareGame(_ language: UnsafePointer<CChar>, _ landscape: Int32)
+private func prepareGame(_ language: UnsafePointer<CChar>, _ landscape: Int32, _ fps: Int32)
+
+@_silgen_name("horizon_display_tick")
+private func pulseHorizon()
+
+/// The original images are standalone PNGs in the signed bundle, not SwiftUI
+/// asset catalog names. Decode by URL and cache the result for each rotation.
+@MainActor enum Artwork {
+    private static var cache: [String: UIImage] = [:]
+    static func image(_ name: String) -> UIImage? {
+        if let value = cache[name] { return value }
+        guard let base = Bundle.main.resourceURL else { return nil }
+        let path = base.appendingPathComponent(name).appendingPathExtension("png")
+        guard let decoded = UIImage(contentsOfFile: path.path) else {
+            NSLog("Horizon PE could not decode artwork: %@", name)
+            return nil
+        }
+        cache[name] = decoded
+        return decoded
+    }
+}
+
+@MainActor private final class FramePulse: NSObject {
+    static let shared = FramePulse()
+    private var link: CADisplayLink?
+
+    func start(fps: Int32) {
+        stop()
+        guard fps > 60 else { return }
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        let maximum = Float(fps)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: maximum, preferred: maximum)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func tick() { pulseHorizon() }
+    func stop() { link?.invalidate(); link = nil }
+}
 
 @MainActor private var launcherWindow: UIWindow?
 @MainActor private var restoreMask: UIInterfaceOrientationMask?
@@ -34,7 +73,9 @@ private func prepareGame(_ language: UnsafePointer<CChar>, _ landscape: Int32)
     @Published var splash = false
     @Published var lines = [String]()
 
-    func start(_ nickname: String, delay: Int32, landscape: Bool) {
+    var splashShownAt = Date.distantPast
+
+    func start(_ nickname: String, delay: Int32, landscape: Bool, highRefresh: Bool) {
         guard !starting, let window = launcherWindow,
               let controller = window.rootViewController as? LauncherController else { return }
         starting = true
@@ -58,11 +99,15 @@ private func prepareGame(_ language: UnsafePointer<CChar>, _ landscape: Int32)
             }
             guard launcherWindow === window else { return }
             self.splash = true
+            self.splashShownAt = Date()
             self.lines = ["iOS \(UIDevice.current.systemVersion)  •  Java 26.3", "Загрузка Horizon…"]
             // Let SwiftUI commit a frame before winit starts the Metal device.
             try? await Task.sleep(nanoseconds: 65_000_000)
             let tag = Locale.preferredLanguages.first ?? "en-US"
-            tag.withCString { prepareGame($0, landscape ? 1 : 0) }
+            let screen = window.windowScene?.screen ?? window.screen
+            let fps = Int32(highRefresh ? min(120, max(60, screen.maximumFramesPerSecond)) : 60)
+            FramePulse.shared.start(fps: fps)
+            tag.withCString { prepareGame($0, landscape ? 1 : 0, fps) }
             if nickname.withCString({ playWorld($0, 2, delay) }) == 0 {
                 showLauncher("Horizon не принял запрос запуска.")
             }
@@ -71,6 +116,7 @@ private func prepareGame(_ language: UnsafePointer<CChar>, _ landscape: Int32)
 }
 
 @MainActor private func showLauncher(_ error: String = "") {
+    FramePulse.shared.stop()
     let feedback = Feedback.shared
     feedback.starting = false
     feedback.splash = false
@@ -102,9 +148,16 @@ public func presentHorizon() {
 
 @_cdecl("voxel_close")
 public func dismissLauncher() {
-    DispatchQueue.main.async {
-        launcherWindow?.isHidden = true
-        launcherWindow?.rootViewController = nil
+    Task { @MainActor in
+        guard let window = launcherWindow else { return }
+        // Keep a first-frame fast path from hiding the image before iOS draws it.
+        let left = max(0, 0.55 - Date().timeIntervalSince(Feedback.shared.splashShownAt))
+        if left > 0 {
+            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+        }
+        guard launcherWindow === window, Feedback.shared.starting else { return }
+        window.isHidden = true
+        window.rootViewController = nil
         launcherWindow = nil
     }
 }

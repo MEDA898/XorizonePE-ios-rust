@@ -12,8 +12,8 @@ func rust(_ s:String,_ op:Int32 = 0,_ a:Int = 0,_ b:Int = 0,_ c:Int = 0) -> Stri
     defer {releaseText(p)}
     return String(validatingUTF8:p)
 }
-let green = Color(red:0.31,green:0.94,blue:0.88)
-let panel = Color(red:0.075,green:0.10,blue:0.21)
+let green = Color(red:0.604,green:0.525,blue:1.0)
+let panel = Color(red:0.094,green:0.102,blue:0.133)
 struct Card<Content:View>:View {
     @ViewBuilder var content:Content
     var body:some View {
@@ -38,13 +38,13 @@ struct Snow:View {
     }
 }
 struct Launcher:View {
+    private static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     @ObservedObject var feedback = Feedback.shared
     @Environment(\.accessibilityReduceMotion) var reduce
     @AppStorage("snow") var winter = false
     @AppStorage("nick") var nick = "Player67023"
     @AppStorage("hz") var fast = false
-    @AppStorage("distance") var distance = 6
-    @AppStorage("tap") var tap = true
+    @State var tap = true
     @AppStorage("opacity") var opacity = 80.0
     @AppStorage("button") var button = 100.0
     @AppStorage("stick") var stick = 100.0
@@ -63,6 +63,10 @@ struct Launcher:View {
         var id: String { rawValue }
     }
     func refresh() {
+        if let text = try? String(contentsOf:Resources.docs.appendingPathComponent("options.txt"), encoding:.utf8),
+           let setting = text.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix("toggleCrouch:") }) {
+            tap = setting == "toggleCrouch:true"
+        }
         do {
             if FileManager.default.fileExists(atPath:PersonalResources.root.appendingPathComponent("horizon-resources.json").path) || FileManager.default.fileExists(atPath:PersonalResources.backup.appendingPathComponent("horizon-resources.json").path) {
                 report = "Java 26.3  •  Личный пакет"
@@ -75,11 +79,11 @@ struct Launcher:View {
         } catch { available=false; report=error.localizedDescription }
     }
     func save(_ op:Int) throws {
-        let file=Resources.docs.appendingPathComponent(op==1 ? "options.txt":"touch-controls.txt")
+        let file=Resources.docs.appendingPathComponent(op==3 ? "options.txt":"touch-controls.txt")
         let fm=FileManager.default
         let exists=fm.fileExists(atPath:file.path)
         let old=exists ? try String(contentsOf:file,encoding:.utf8) : ""
-        let new=op==1 ? rust(old,1,fast ? 120:60,distance,tap ? 1:0) : rust(old,2,Int(button),Int(opacity),Int(stick))
+        let new=op==3 ? rust(old,3,tap ? 1:0) : rust(old,2,Int(button),Int(opacity),Int(stick))
         guard let new else {throw Resources.Problem(detail:"Проверь параметры управления и графики")}
         guard new != old else{return}
         if exists {
@@ -93,7 +97,6 @@ struct Launcher:View {
         guard available else {message=report;return}
         guard rust(nick) != nil else {message="Проверь ник в разделе «Профиль»";return}
         do {
-            try save(1)
             // Preserve individual in-game edits unless these sliders changed.
             if touchDirty || !FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("touch-controls.txt").path) {
                 try save(2)
@@ -101,7 +104,7 @@ struct Launcher:View {
             }
             let marker=Resources.docs.appendingPathComponent("voxel-frame.txt")
             if FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
-            feedback.start(nick,delay:hold ? Int32(delay):0,landscape:landscape)
+            feedback.start(nick,delay:hold ? Int32(delay):0,landscape:landscape,highRefresh:fast)
         } catch {message=error.localizedDescription}
     }
 
@@ -110,31 +113,13 @@ struct Launcher:View {
             let wide = geo.size.width > geo.size.height
             VStack(spacing: 10) {
                 header
-                Spacer(minLength: 0)
-                if wide {
-                    HStack(alignment: .bottom, spacing: 24) {
-                        shortcuts
-                        actions.frame(maxWidth: 350)
-                    }
-                } else {
-                    actions
-                    shortcuts.padding(.top, 6)
-                }
+                    .frame(maxWidth: 850)
+                    .padding(.horizontal, wide ? 25 : 18)
+                    .padding(.top, 7)
+                home(wide)
             }
-            .padding(.horizontal, wide ? 26 : 20)
-            .padding(.vertical, 12)
             .frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background {
-                GeometryReader { canvas in
-                    Image(wide ? "Icon" : "Valley")
-                        .resizable().interpolation(.none).scaledToFill()
-                        .frame(width:canvas.size.width,height:canvas.size.height)
-                        .clipped()
-                }.ignoresSafeArea()
-                LinearGradient(colors:[.black.opacity(0.38),.clear,.clear,panel.opacity(0.94)],
-                               startPoint:.top,endPoint:.bottom).ignoresSafeArea()
-                if winter && !reduce { Snow() }
-            }
+            .background(Self.canvas.ignoresSafeArea())
             .overlay { if feedback.splash { splash(wide) } }
         }
         .font(.system(.body,design:.rounded,weight:.semibold)).tint(green)
@@ -175,67 +160,191 @@ struct Launcher:View {
         } message:{Text(message)}
     }
 
+    // A compact iPhone adaptation of Horizon's dark, violet-accented launcher.
     private var header: some View {
-        HStack(spacing:10) {
-            (Text("HORIZON ")+Text("PE").foregroundColor(green))
-                .font(.system(size:24,weight:.black,design:.rounded))
-                .tracking(1).minimumScaleFactor(0.65).lineLimit(1)
+        HStack(spacing: 11) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10).fill(panel)
+                if let icon = Artwork.image("Icon") {
+                    Image(uiImage: icon).resizable().scaledToFill()
+                }
+            }.frame(width: 36, height: 36).clipShape(RoundedRectangle(cornerRadius: 10))
+            Text("Horizon PE").font(.system(size: 19, weight: .semibold))
             Spacer()
-            Image(systemName:"paperplane.fill")
-                .rotationEffect(.degrees(9)).font(.title3)
-                .frame(width:38,height:38).background(Color(red:0.12,green:0.62,blue:0.87),in:Circle())
+            Image(systemName: "paperplane.fill")
+                .frame(width: 44, height: 44)
+                .foregroundStyle(.white.opacity(0.6))
                 .accessibilityLabel("Telegram, канал пока недоступен")
-            Button {page = .settings} label:{
-                Image(systemName:"gearshape.fill").frame(width:44,height:44)
-                    .background(.white.opacity(0.13),in:Circle())
+            Button { page = .settings } label: {
+                Image(systemName: "gearshape").frame(width: 44, height: 44)
+                    .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
             }.accessibilityLabel("Настройки")
         }.foregroundStyle(.white)
     }
 
-    private var actions: some View {
-        VStack(spacing:10) {
-            HStack(spacing:7) {
-                Circle().fill(available ? green : .orange).frame(width:7,height:7)
-                Text(available ? report : "Проверь ресурсы игры").font(.footnote.bold()).lineLimit(1)
-            }.padding(.horizontal,12).padding(.vertical,7).background(panel.opacity(0.82),in:Capsule())
-            Button(action:launch) {
-                Label(feedback.starting ? "Запуск…" : "Играть",systemImage:"play.fill")
-                    .font(.title2.bold()).frame(maxWidth:.infinity,minHeight:56)
-                    .background(LinearGradient(colors:[green,.init(red:0.1,green:0.82,blue:0.85)],
-                                               startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:19))
-                    .foregroundStyle(panel)
-            }.accessibilityIdentifier("play")
-            Button {page = .resources} label:{
-                Label("Ресурсы игры",systemImage:"shippingbox.fill")
-                    .frame(maxWidth:.infinity,minHeight:48).foregroundStyle(.white)
-                    .background(panel.opacity(0.95),in:RoundedRectangle(cornerRadius:17))
-                    .overlay(RoundedRectangle(cornerRadius:17).stroke(.white.opacity(0.2)))
-            }.accessibilityIdentifier("resources")
-        }.lineLimit(1).minimumScaleFactor(0.7)
+    private func home(_ wide: Bool) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                hero(wide)
+                if wide {
+                    HStack(alignment: .top, spacing: 14) {
+                        playPanel
+                        libraryPanel
+                    }
+                } else {
+                    playPanel
+                    libraryPanel
+                }
+                HStack {
+                    Text("HORIZON PE")
+                    Spacer()
+                    Text("0.20.1")
+                }
+                .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                .tracking(1.4)
+                .foregroundStyle(.white.opacity(0.44))
+                .padding(.horizontal, 2)
+                .accessibilityHidden(true)
+            }
+            .frame(maxWidth: 850)
+            .padding(.horizontal, wide ? 25 : 18)
+            .padding(.top, 4)
+            .padding(.bottom, 20)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
-    private var shortcuts: some View {
-        HStack(spacing:0) {
-            shortcut(.profile,"person.crop.circle")
-            shortcut(.controls,"gamecontroller")
-            shortcut(.catalog,"square.grid.2x2")
-        }.padding(.vertical,9).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:22))
+    private func hero(_ wide: Bool) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .bottomLeading) {
+                LinearGradient(colors: [Color(red: 0.22, green: 0.17, blue: 0.36), Self.canvas],
+                               startPoint: .topTrailing, endPoint: .bottomLeading)
+                if let art = Artwork.image("Valley") {
+                    Image(uiImage: art).resizable().interpolation(.none).scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                }
+                if winter && !reduce { Snow() }
+                LinearGradient(stops: [.init(color: .clear, location: 0.10),
+                    .init(color: .black.opacity(0.18), location: 0.36),
+                    .init(color: Self.canvas.opacity(0.96), location: 1)],
+                    startPoint: .top, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("JAVA EDITION   /   26.3")
+                        .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                        .tracking(1.3)
+                        .padding(.horizontal, 9).padding(.vertical, 6)
+                        .background(.black.opacity(0.56), in: RoundedRectangle(cornerRadius: 5))
+                    Text("Horizon")
+                        .font(.system(size: wide ? 38 : 52, weight: .semibold))
+                        .tracking(-2)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Миры Java Edition на iPhone")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.78))
+                }.padding(wide ? 20 : 23)
+            }
+        }
+        .frame(height: wide ? 162 : 262)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.13)))
     }
-    private func shortcut(_ item:Page,_ symbol:String) -> some View {
-        Button {page=item} label:{
-            VStack(spacing:5) {
-                Image(systemName:symbol).font(.title3)
-                Text(item.rawValue).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.65)
-            }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
-        }.foregroundStyle(.white)
+
+    private var playPanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "square.3.layers.3d")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(green)
+                    .frame(width: 42, height: 42)
+                    .background(green.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Java 26.3").font(.headline)
+                    Text(!available ? "Проверь ресурсы игры" :
+                           report.contains("Личный") ? "Личный пакет подключён" : "Встроенный тестовый пакет")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if available {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.mint)
+                        .accessibilityLabel("Ресурсы готовы")
+                }
+            }
+            Button(action: launch) {
+                HStack {
+                    Label(feedback.starting ? "Запуск…" : "Играть", systemImage: "play.fill")
+                    Spacer()
+                    Image(systemName: "arrow.up.right").font(.subheadline.weight(.semibold))
+                }
+                .font(.system(.headline, weight: .bold))
+                .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 56)
+                .background(green, in: RoundedRectangle(cornerRadius: 9))
+                .foregroundStyle(Self.canvas)
+            }.buttonStyle(.plain).accessibilityIdentifier("play")
+        }
+        .padding(15).frame(maxWidth: .infinity, alignment: .leading)
+        .background(panel, in: RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.08)))
+    }
+
+    private var libraryPanel: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("БИБЛИОТЕКА")
+                .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                .tracking(1.45).foregroundStyle(.secondary)
+                .padding(.horizontal, 4).padding(.bottom, 4)
+            Button { page = .resources } label: {
+                utilityRow("Ресурсы игры", "Импорт или загрузка ZIP", "shippingbox")
+            }.buttonStyle(.plain).accessibilityIdentifier("resources")
+            HStack(spacing: 8) {
+                utilityTile(.profile, "person.crop.circle")
+                utilityTile(.controls, "gamecontroller")
+                utilityTile(.catalog, "square.grid.2x2")
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func utilityRow(_ title: String, _ detail: String, _ icon: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 18)).foregroundStyle(green)
+                .frame(width: 38, height: 38)
+                .background(green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12).frame(minHeight: 62)
+        .background(panel, in: RoundedRectangle(cornerRadius: 10)).contentShape(Rectangle())
+    }
+
+    private func utilityTile(_ item: Page, _ icon: String) -> some View {
+        Button { page = item } label: {
+            VStack(spacing: 8) {
+                Image(systemName: icon).font(.system(size: 20, weight: .regular)).foregroundStyle(green)
+                Text(item.rawValue).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .frame(maxWidth: .infinity, minHeight: 67)
+            .background(panel, in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
     private func splash(_ wide:Bool) -> some View {
         ZStack(alignment:.bottomLeading) {
             Color(red:0.014,green:0.034,blue:0.113).ignoresSafeArea()
-            Image(wide ? "SplashLandscape":"SplashPortrait")
-                .resizable().interpolation(.none).scaledToFit()
-                .frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()
+            if let backdrop = Artwork.image(wide ? "SplashLandscape" : "SplashPortrait") {
+                Image(uiImage: backdrop)
+                    .resizable().interpolation(.none).scaledToFit()
+                    .frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()
+            } else {
+                VStack(spacing: 8) {
+                    Text("HORIZON PE").font(.system(.largeTitle, design: .monospaced).weight(.heavy))
+                    Text("Запуск игры…").font(.subheadline).foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }
             VStack(alignment:.leading,spacing:3) {
                 ForEach(Array(feedback.lines.suffix(wide ? 3 : 5).enumerated()),id:\.offset) { _,line in
                     Text(verbatim:line).lineLimit(1).truncationMode(.middle)
@@ -265,8 +374,12 @@ struct Launcher:View {
         }
         Card {
             Text("Режим Sneak (Shift)")
-            Picker("Sneak",selection:$tap){Text("Удержание").tag(false);Text("Нажатие").tag(true)}.pickerStyle(.segmented)
-            Text("Изменения применятся при запуске.").font(.footnote).foregroundStyle(.secondary)
+            Picker("Sneak",selection:Binding(get:{ tap },set:{ value in
+                let old = tap
+                tap = value
+                do { try save(3) } catch { tap = old; message = error.localizedDescription }
+            })) { Text("Удержание").tag(false); Text("Нажатие").tag(true) }.pickerStyle(.segmented)
+            Text("Другие параметры графики меняются в меню игры.").font(.footnote).foregroundStyle(.secondary)
         }
     }
     @ViewBuilder var settings:some View {
@@ -277,11 +390,10 @@ struct Launcher:View {
                 Text("Как на iPhone").tag(false)
             }.pickerStyle(.segmented)
             Toggle("Снег в лаунчере",isOn:$winter).disabled(reduce)
-            Link("Horizon PE  •  0.20.0",destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-next")!)
+            Link("Horizon PE  •  0.20.1",destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-021")!)
         }
         Card {
             Toggle("ProMotion 120 Hz",isOn:$fast)
-            Stepper("Дальность • \(distance) чанков",value:$distance,in:2...32)
             Text("Лимит \(fast ? 120:60) FPS. Фактическая частота зависит от устройства и мира.").font(.footnote).foregroundStyle(.secondary)
         }
     }

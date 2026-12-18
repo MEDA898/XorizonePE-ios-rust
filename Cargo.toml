@@ -1,6 +1,6 @@
 [package]
 name = "horizon_pe_bridge"
-version = "0.20.0"
+version = "0.20.1"
 license = "MIT"
 edition = "2021"
 [lib]
