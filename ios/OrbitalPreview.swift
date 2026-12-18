@@ -22,7 +22,7 @@ enum OrbitalPreview {
         let content_url: URL?
         let content_bytes: Int?
     }
-    enum State: Sendable { case missing, installed, enabled }
+    enum State: Sendable, Equatable { case missing, installed, enabled }
     enum Action: Sendable { case install, enable, disable, remove }
 
     private static let fm = FileManager.default
@@ -169,6 +169,9 @@ enum OrbitalPreview {
             return .missing
         case .install:
             if try verified(p) { return try state() }
+            // Fresh user-initiated installation enables the mod for next world entry.
+            // Repairing a previous receipt must not override its enable/disable preference.
+            let hadReceipt = hasReceipt
             var downloaded: URL?
             defer { if let downloaded { try? fm.removeItem(at: downloaded) } }
             // Existing verified content can be reused even if the package's host is offline.
@@ -199,6 +202,7 @@ enum OrbitalPreview {
             }
             var staged: [(URL, URL)] = []
             var moved: [URL] = []
+            var madeReceipt = false
             defer { for (file, _) in staged { try? fm.removeItem(at: file) } }
             do {
                 for (source, target, hash) in packages where !fm.fileExists(atPath: target.path) {
@@ -208,19 +212,24 @@ enum OrbitalPreview {
                     guard try matches(temp, hash: hash) else { throw Failure.invalid }
                 }
                 for (file, target) in staged { try fm.moveItem(at: file, to: target); moved.append(target) }
-                try writeEnabled(false)
-                try Data("0.5.20\n".utf8).write(to: ready, options: .atomic)
+                if !hadReceipt {
+                    try Data("0.5.20\n".utf8).write(to: ready, options: .atomic)
+                    madeReceipt = true
+                    try writeEnabled(true)
+                }
             } catch {
+                if madeReceipt { try? fm.removeItem(at: ready) }
                 for target in moved { try? fm.removeItem(at: target) }
                 throw error
             }
-            return .installed
+            if hadReceipt { return try state() }
+            return .enabled
         }
     }
 }
 
 struct OrbitalPreviewCard: View {
-    var didChange: () -> Void
+    var didChange: (OrbitalPreview.State) -> Void
     @State private var state: OrbitalPreview.State = .missing
     @State private var busy = true
     @State private var issue: String?
@@ -236,7 +245,8 @@ struct OrbitalPreviewCard: View {
                 HStack {
                     switch state {
                     case .missing:
-                        Button("Установить") { update(.install) }.accessibilityIdentifier("orbital-install")
+                        Text("Пакет не найден. Установи мод заново из «Популярного».")
+                            .font(.caption).foregroundStyle(PanelLook.dim)
                     case .installed:
                         Button("Включить") { update(.enable) }.accessibilityIdentifier("orbital-enable")
                         Button("Удалить", role: .destructive) { confirmRemoval = true }
@@ -269,7 +279,7 @@ struct OrbitalPreviewCard: View {
                 return try OrbitalPreview.state()
             }.value
             issue = nil
-            if action != nil { didChange() }
+            if action != nil { didChange(state) }
         } catch { issue = error.localizedDescription }
     }
 }
