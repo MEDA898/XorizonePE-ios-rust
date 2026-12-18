@@ -498,7 +498,7 @@ struct Launcher:View {
         }
         Card {
             PanelHeading(title:"Бенчмарк",icon:"gauge.with.dots.needle.67percent")
-            Text("Одинаковый полёт над лесом: 12 секунд после загрузки. Временный мир без модов; твои сохранения не затрагиваются.")
+            Text("Одинаковый полёт от точки появления: 12 секунд после прогрева. Временный мир без модов; твои сохранения не затрагиваются.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Button { launchGame(benchmark: true) } label: {
                 Label("Запустить бенчмарк", systemImage: "play.fill")
@@ -522,7 +522,7 @@ struct Launcher:View {
     private func benchmarkResults(_ result: GameBenchmarkResult) -> some View {
         NavigationStack {
             List {
-                Section("Полёт над лесом") {
+                Section("Тестовый полёт") {
                     LabeledContent("Кадров", value: String(result.frame.frames))
                     LabeledContent("Время замера", value: String(format:"%.1f с", result.frame.seconds))
                     LabeledContent("Средний FPS", value: String(format:"%.1f", result.frame.avg_fps))
