@@ -1,0 +1,158 @@
+name: Orbital Laser original terrain warp shaders
+on:
+  push:
+    branches: [horizon-pe-orbital-warp-probe]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pe-engine
+          repository: meehandaniel4/horizon-iOS
+          ref: 69462f01ee04c2d1040eb553fdbfc70217f71ff3
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: orbital-engine
+          repository: Stink-O/horizon
+          ref: 89b6c6720bf7cfa7eea402fa401ebb297a299f5e
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: orbital-source
+          repository: Stink-O/orbital-laser
+          ref: v0.5.20
+          persist-credentials: false
+      - name: Validate three original warp programs with actual PE terrain shader
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/pe-warp"
+          mkdir -p "$work/src"
+          cp pe-engine/crates/horizon-client-render/src/terrain.wgsl "$work/terrain.wgsl"
+          cp orbital-engine/crates/horizon-client/src/gfx/warp_fragment.wgsl "$work/src/orbital_warp_fragment.wgsl"
+          cat >"$work/Cargo.toml" <<'TOML'
+          [package]
+          name = "pe-orbital-warp-validation"
+          version = "0.1.0"
+          edition = "2024"
+          [dependencies]
+          naga = { version = "=30.0.1", features = ["wgsl-in"] }
+          TOML
+          cat >"$work/src/main.rs" <<'RS'
+          //! Optional original Orbital terrain warp and original custom material fragments.
+          
+          fn replace_once(s: &mut String, from: &str, to: &str) -> Result<(), String> {
+              if s.matches(from).count() != 1 { return Err(format!("orbital terrain anchor changed: {from}")); }
+              *s = s.replacen(from, to, 1);
+              Ok(())
+          }
+          
+          fn shader(source: &str) -> Result<String, String> {
+              let mut terrain = include_str!("../terrain.wgsl").to_owned();
+              let source = source.replace("globals.warp", "orbital_warp.warp");
+              let prelude = r#"
+          struct OrbitalWarpUniform {
+              warp: array<vec4<f32>, 6>,
+              warp_data: array<vec4<f32>, 64>,
+              copy_info: vec4<u32>,
+          }
+          @group(2) @binding(0) var<uniform> orbital_warp: OrbitalWarpUniform;
+          var<private> warp_section: vec3<f32>;
+          struct Warped { pos: vec3<f32>, tint: vec3<f32> }
+          struct OrbitalVertex { base: TerrainOut, home: vec3<f32>, at: vec3<f32>, light: vec2<f32>, cut: f32, copy: u32 }
+          struct OrbitalOut {
+              @builtin(position) clip: vec4<f32>,
+              @location(0) uv: vec2<f32>,
+              @location(1) @interpolate(flat) layer: u32,
+              @location(2) color: vec4<f32>,
+              @location(3) spherical: f32,
+              @location(4) cylindrical: f32,
+              @location(5) home: vec3<f32>,
+              @location(6) at: vec3<f32>,
+              @location(7) warp_light: vec2<f32>,
+              @location(8) cut: f32,
+              @location(9) @interpolate(flat) copy: u32,
+          }
+          fn orbital_out(v: OrbitalVertex) -> OrbitalOut {
+              let b=v.base;
+              return OrbitalOut(b.clip,b.uv,b.layer,b.color,b.spherical,b.cylindrical,v.home,v.at,v.light,v.cut,v.copy);
+          }
+          fn orbital_copy(instance: u32) -> u32 {
+              let base = orbital_warp.copy_info.x;
+              let stride = orbital_warp.copy_info.y;
+              if instance < base || stride == 0u { return 0u; }
+              return ((instance - base) / stride) + 1u;
+          }
+          "#;
+              let vertex = "fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,\n    light: vec2<u32>, origin: vec3<f32>, w: f32) -> TerrainOut {\n    let pos = position + origin;";
+              let replacement = format!("{prelude}\n{source}\n{}", r#"
+          fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
+              light: vec2<u32>, origin: vec3<f32>, w: f32) -> TerrainOut {
+              return orbital_vertex(position, uv, layer, color, light, origin, w, 0u).base;
+          }
+          fn orbital_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: vec4<f32>,
+              light: vec2<u32>, origin: vec3<f32>, w: f32, copy: u32) -> OrbitalVertex {
+              warp_section = origin;
+              let warped = world_warp(position + origin, copy);
+              let pos = warped.pos;"#);
+              replace_once(&mut terrain, vertex, &replacement)?;
+              replace_once(&mut terrain, "    out.emission = 15u -", "    out.color = vec4(out.color.rgb * warped.tint, out.color.a);\n    out.emission = 15u -")?;
+              replace_once(&mut terrain, "    return out;\n}\nfn linear_fog(", "    return OrbitalVertex(out, position+origin, pos, vec2(f32(light.x),f32(light.y))/16.0, select(0.0,1.0,warped.tint.r<0.0),copy);\n}\nfn linear_fog(")?;
+              terrain.push_str(r#"
+          @vertex fn vs_orbital_terrain(
+              @builtin(instance_index) instance: u32,
+              @location(0) position: vec3<f32>, @location(1) uv: vec2<u32>,
+              @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec2<u32>,
+              @location(5) origin: vec4<f32>) -> OrbitalOut {
+              return orbital_out(orbital_vertex(position, terrain_uv(uv, origin.w), layer, color, light,
+                  origin.xyz, origin.w, orbital_copy(instance)));
+          }
+          @vertex fn vs_orbital_section(@builtin(vertex_index) vertex: u32,
+              @builtin(instance_index) instance: u32, @location(5) origin: vec4<f32>) -> OrbitalOut {
+              let c = section_corner(vertex).c;
+              let uv = vec2(c.r.x & 0xffffu, c.r.x >> 16u);
+              let light = vec2((c.r.y >> 16u) & 0xffu, c.r.y >> 24u);
+              return orbital_out(orbital_vertex(bitcast<vec3<f32>>(c.p), terrain_uv(uv, origin.w), corner_layer(c),
+                  unorm8x4(c.r.z), light, origin.xyz, origin.w, orbital_copy(instance)));
+          }
+          "#);
+              terrain.push_str(&include_str!("orbital_warp_fragment.wgsl").replace("TerrainOut","OrbitalOut"));
+              if !source.contains("fn world_fragment") {
+                  terrain.push_str(r#"
+          fn world_fragment(f: Fragment) -> Painted {
+              if f.cut > 0.0 || (f.light.x < 0.5 && f.light.y < 0.5) { return Painted(vec4(0.0, 0.0, 0.0, -1.0), 1.0); }
+              return Painted(sprite(f.uv, f.layer) * f.color, 1.0);
+          }
+          "#);
+              }
+              let module = naga::front::wgsl::parse_str(&terrain).map_err(|e| e.emit_to_string(&terrain))?;
+              naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                  .validate(&module).map_err(|e| e.emit_to_string(&terrain))?;
+              Ok(terrain)
+          }
+          
+          fn main() {
+              use std::{env,fs,path::Path};
+              let root=env::args_os().nth(1).expect("path to verified public author source");
+              let root=Path::new(&root).join("mod").join("shaders");
+              let read=|name| fs::read_to_string(root.join(name)).unwrap();
+              let fold=read("fold_warp.wgsl");
+              let earthquake=format!("{}\n{}",read("earthquake_plates.wgsl"),read("earthquake_warp.wgsl"));
+              let path=read("worldeater_path.wgsl");
+              let marker="// [warp too]";
+              let start=path.find(marker).expect("upstream World Eater warp helper marker");
+              let end=path[start..].find("// [end warp too]").expect("matching helper marker")+start;
+              let eater=format!("{}\n{}",&path[start..end],read("worldeater_warp.wgsl"));
+              for (name,src) in [("Fold",fold),("Earthquake",earthquake),("World Eater",eater)] {
+                  shader(&src).unwrap_or_else(|e|panic!("{name} stock material validation: {e}"));
+                  println!("Original {name} vertex + material validated against target PE WGSL");
+              }
+          }
+          RS
+          cargo run --manifest-path "$work/Cargo.toml" -- "$PWD/orbital-source"
