@@ -172,7 +172,7 @@ struct Launcher:View {
             .background(LinearGradient(colors:[.init(red:0.05,green:0.74,blue:0.45),.init(red:0,green:0.55,blue:0.39)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:22))
         }
         Card {
-            HStack {Text("›  ТЕСТОВАЯ СБОРКА  v0.19.0");Spacer();Text("ALPHA")}.font(.footnote).foregroundStyle(.yellow)
+            HStack {Text("›  ТЕСТОВАЯ СБОРКА  v0.19.1");Spacer();Text("ALPHA")}.font(.footnote).foregroundStyle(.yellow)
             Text("• Встроенный Horizon для iPhone\n• Запуск и сохранение мира VOXEL\n• Поиск дополнений на Modrinth").font(.footnote).lineSpacing(6)
             Link("О проекте VOXEL Lab",destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/voxel-original-lab/experiments/horizon-original")!)
         }

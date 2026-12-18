@@ -70,7 +70,7 @@ enum Resources {
         guard info.minecraft=="26.3", info.schema==7, info.data_version==5023, info.voxel_fixture=="render-loader-v1" else {
             throw Problem(detail:"Нужен Horizon 26.3 со схемой 7. Найдена версия \(info.minecraft) со схемой \(info.schema).")
         }
-        for item in ["block-tags.json","items.json","assets/minecraft","worldgen"] {
+        for item in ["block-tags.json","items.json","registries.json","facts.json","cached-collision.nbt","assets/minecraft/textures/block/stone.png"] {
             guard fm.fileExists(atPath:folder.appendingPathComponent(item).path) else {
                 throw Problem(detail:"В resources отсутствует \(item). Проверь распаковку.")
             }

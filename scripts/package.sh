@@ -9,7 +9,9 @@ done
 cp ios/Info.plist "$app/"
 python3 experiments/horizon-original/make_assets.py "$app/LabResources"
 test -f "$app/LabResources/registries.json"
-test -f "$app/LabResources/cached-collision.nbt"
+for name in horizon-resources.json block-tags.json items.json registries.json facts.json cached-collision.nbt assets/minecraft/textures/block/stone.png; do
+  test -s "$app/LabResources/$name"
+done
 plutil -lint "$app/Info.plist"
 cp engine/LICENSE "$app/Horizon-LICENSE.txt"
 cp engine/THIRD_PARTY_NOTICES.md "$app/"
