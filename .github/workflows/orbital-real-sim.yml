@@ -127,7 +127,7 @@ jobs:
                   fi
                 done
                 if [ -f "$data/Documents/logs/latest.log" ]; then
-                  grep -Ei 'Horizon PE:|control socket|metal|gpu|not found|error|warn|panic' "$data/Documents/logs/latest.log" | tail -100 > proof/PE-Startup-Log.txt || true
+                  grep -Ei -A 9 -B 2 'Horizon PE:|control socket|metal|gpu|not found|error|warn|panic' "$data/Documents/logs/latest.log" | tail -160 > proof/PE-Startup-Log.txt || true
                 fi
                 if [ -f "$data/Documents/orbital-smoke-control.json" ]; then echo "Local control marker exists (token not copied)"; fi
               fi
@@ -140,7 +140,10 @@ jobs:
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "$app"
-          SIMCTL_CHILD_HORIZON_PE_SMOKE=1 xcrun simctl launch "$udid" "$bundle"
+          # Simulator Metal can lack indirect draws / unrestricted index usages.
+          # Keep the stock CPU draw path; these settings are not in the device IPA.
+          SIMCTL_CHILD_HORIZON_PE_SMOKE=1 SIMCTL_CHILD_HORIZON_FLAT_DRAWS=0 \
+            SIMCTL_CHILD_HORIZON_GPU_CULL=0 xcrun simctl launch "$udid" "$bundle"
           data="$(xcrun simctl get_app_container "$udid" "$bundle" data)"
           mkdir -p proof
           python3 - "$data/Documents" proof <<'PY'
