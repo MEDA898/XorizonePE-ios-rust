@@ -195,7 +195,7 @@ jobs:
                       self.mods.orbital.attempted = true;
                       let path = Self::game_dir().join(mod_list::DIR).join("orbital.hmod");
                       if path.is_file() {
-                          match OrbitalSession::open(&path, true, true, |name| name != "orbital") {
+                          match OrbitalSession::open(&path, true, true, |name| name.split_ascii_whitespace().next() != Some("orbital")) {
                               Ok(session) => self.mods.orbital.session = session,
                               Err(error) => self.system_message(Text::literal(error).with_color(text::RED)),
                           }
