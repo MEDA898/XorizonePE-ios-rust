@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.23.2"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.23.3"
     static let isAlpha = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String) == "alpha"
     static let approvedReleaseNotes = Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseNotesApproved") as? Bool ?? false
 }
@@ -157,6 +157,11 @@ struct ReleaseNotesCard: View {
                 ("photo.on.rectangle.angled", "Обложки авторов в карточках, когда они доступны"),
                 ("tray.and.arrow.down", "Компактный импорт и отдельная библиотека пакетов"),
             ]
+        case "0.23.3" where PanelLook.approvedReleaseNotes:
+            return [
+                ("hand.tap", "Доработано открытие редактора управления из игры."),
+                ("arrow.up.left.and.arrow.down.right", "Увеличен предпросмотр раскладки в редакторе."),
+            ]
         case "0.23.2" where PanelLook.approvedReleaseNotes:
             return [
                 ("hand.tap", "Визуальный редактор кнопок доступен из лаунчера и меню паузы."),
@@ -188,6 +193,7 @@ struct ReleaseNotesCard: View {
     }
     private var summary: String {
         if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
+        if PanelLook.version == "0.23.3" && PanelLook.approvedReleaseNotes { return "Доработка редактора управления" }
         if PanelLook.version == "0.23.2" && PanelLook.approvedReleaseNotes { return "Визуальный редактор и свои кнопки" }
         if PanelLook.version == "0.23.1" && PanelLook.approvedReleaseNotes { return "Новое меню и управление" }
         if PanelLook.version == "0.23.0" && PanelLook.approvedReleaseNotes {

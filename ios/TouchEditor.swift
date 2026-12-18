@@ -79,18 +79,23 @@ struct TouchEditor: View {
                 }.buttonStyle(.bordered)
             }
             GeometryReader { geo in
-                let w = min(geo.size.width, geo.size.height * 1.9)
-                let size = CGSize(width: w, height: w / 1.9)
-                ZStack {
-                    Color(red:0.10, green:0.19, blue:0.22)
-                    Text("+").foregroundStyle(.white.opacity(0.6))
-                    ForEach(items) { item in tile(item, size) }
+                // Give the editor all remaining safe-area space. Keep the
+                // inspector beside the canvas on wide screens so it doesn't
+                // consume the height available for editing.
+                let wide = geo.size.width >= 590 && geo.size.width > geo.size.height * 1.35
+                if wide {
+                    HStack(alignment: .top, spacing: 8) {
+                        canvas.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ScrollView { inspector(stacked: true) }
+                            .frame(width: min(215, geo.size.width * 0.30))
+                    }
+                } else {
+                    VStack(spacing: 6) {
+                        canvas.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        inspector(stacked: geo.size.width < 345)
+                    }
                 }
-                .frame(width: size.width, height: size.height)
-                .coordinateSpace(name: "hud")
-                .frame(maxWidth:.infinity, maxHeight:.infinity)
             }
-            inspector
         }
         .padding(8).font(.subheadline.weight(.semibold))
         .background(PanelLook.canvas.ignoresSafeArea()).preferredColorScheme(.dark).tint(green)
@@ -116,7 +121,25 @@ struct TouchEditor: View {
         }
     }
 
-    private var inspector: some View {
+    private var canvas: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            ZStack {
+                Color(red:0.10, green:0.19, blue:0.22)
+                Text("+").foregroundStyle(.white.opacity(0.6))
+                    .accessibilityHidden(true)
+                if size.width > 0 && size.height > 0 {
+                    ForEach(items) { item in tile(item, size) }
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .coordinateSpace(name: "hud")
+            .clipped()
+            .overlay(Rectangle().strokeBorder(PanelLook.stroke).allowsHitTesting(false))
+        }
+    }
+
+    private func inspector(stacked: Bool) -> some View {
         VStack(spacing: 4) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
@@ -139,11 +162,16 @@ struct TouchEditor: View {
                 }.buttonStyle(.bordered)
             }
             if selected != "hotbar" {
-                HStack {
-                    Label("\(Int((placement.wrappedValue.size * 100).rounded()))%",systemImage:"arrow.up.left.and.arrow.down.right")
-                    Slider(value: placement.size, in: 0.5...2.5, step:0.05).accessibilityLabel("Размер")
-                    Label("\(Int((placement.wrappedValue.opacity * 100).rounded()))%",systemImage:"circle.lefthalf.filled")
-                    Slider(value: placement.opacity, in: 0.2...1, step:0.05).accessibilityLabel("Непрозрачность")
+                let layout = stacked ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    HStack {
+                        Label("\(Int((placement.wrappedValue.size * 100).rounded()))%",systemImage:"arrow.up.left.and.arrow.down.right")
+                        Slider(value: placement.size, in: 0.5...2.5, step:0.05).accessibilityLabel("Размер")
+                    }
+                    HStack {
+                        Label("\(Int((placement.wrappedValue.opacity * 100).rounded()))%",systemImage:"circle.lefthalf.filled")
+                        Slider(value: placement.opacity, in: 0.2...1, step:0.05).accessibilityLabel("Непрозрачность")
+                    }
                 }.font(.caption.monospacedDigit())
             }
         }
@@ -171,8 +199,12 @@ struct TouchEditor: View {
 
     private func tile(_ item: HUDItem, _ size: CGSize) -> some View {
         let p = drafts[profile]?[item.id] ?? TouchPlacement(item.id, in: "")
-        let h: CGFloat = CGFloat(item.side * p.size) * size.height / 290.0
-        let w: CGFloat = item.id == "hotbar" ? size.width * 182.0 / 550.0 : h
+        // A portrait canvas can be taller than the original game viewport.
+        // Scale icons by both axes so the compact top row stays usable;
+        // positions and drag coordinates still use the full canvas.
+        let iconScale = min(size.width / 550, size.height / 290)
+        let h = min(size.height, max(1, CGFloat(item.side * p.size) * iconScale))
+        let w = item.id == "hotbar" ? size.width * 182 / 550 : min(size.width, h)
         let x: CGFloat = CGFloat(p.custom ? p.x : item.x) * size.width
         let y: CGFloat = CGFloat(p.custom ? p.y : item.y) * size.height
         let centerX: CGFloat = min(size.width - w / 2.0, max(w / 2.0, x))
