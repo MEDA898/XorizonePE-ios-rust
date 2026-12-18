@@ -1,6 +1,6 @@
 # Horizon PE · 0.21.0
 
-[Сборки iPhone](https://github.com/MEDA898/voxel-ios-rust/actions/workflows/ios.yml?query=branch%3Ahorizon-pe-0210) · iOS 17+ · ARM64 · Rust / Metal
+[Сборки iPhone](https://github.com/MEDA898/XorizonePE-ios-rust/actions) · iOS 17+ · ARM64 · Rust / Metal
 
 Horizon PE — независимый лаунчер SwiftUI и нативный [клиент Horizon](https://github.com/meehandaniel4/horizon-iOS/tree/69462f01ee04c2d1040eb553fdbfc70217f71ff3) в одном приложении. Клиент работает с данными Java Edition 26.3 без JVM и JIT. Проект не связан с Mojang или Microsoft.
 

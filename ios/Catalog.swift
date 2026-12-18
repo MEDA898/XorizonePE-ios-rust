@@ -123,7 +123,7 @@ private enum AddonStore {
     }
     static func request(_ url:URL) -> URLRequest {
         var request=URLRequest(url:url,timeoutInterval:45)
-        request.setValue("HorizonPE/0.22.2 (github.com/MEDA898/voxel-ios-rust)",forHTTPHeaderField:"User-Agent")
+        request.setValue("HorizonPE/0.23.0 (github.com/MEDA898/XorizonePE-ios-rust)",forHTTPHeaderField:"User-Agent")
         return request
     }
     static func fetchSmall(_ url:URL,maxBytes:Int) async throws -> Data {

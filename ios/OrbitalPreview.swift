@@ -42,7 +42,7 @@ enum OrbitalPreview {
 
     private static let contentReleaseURLs = Set([
         "https://github.com/MEDA898/voxel-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod",
-        "https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod"
+        "https://github.com/MEDA898/XorizonePE-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod"
     ])
 
     static func allowsContentRedirect(to url: URL) -> Bool {

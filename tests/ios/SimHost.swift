@@ -10,14 +10,14 @@ final class SimHost: UIResponder, UIApplicationDelegate {
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey:Any]?) -> Bool {
         let orbitalRedirectCases: [(String, Bool)] = [
             ("https://github.com/MEDA898/voxel-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", true),
-            ("https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", true),
+            ("https://github.com/MEDA898/XorizonePE-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", true),
             ("https://release-assets.githubusercontent.com/object?signature=test", true),
             ("https://objects.githubusercontent.com/object", true),
-            ("https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod?unexpected=1", false),
+            ("https://github.com/MEDA898/XorizonePE-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod?unexpected=1", false),
             ("https://github.com/MEDA898/unrelated/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", false),
-            ("https://github.com:443/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", false),
-            ("https://github.com/MEDA898/horizon-pe/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.2.hmod", false),
-            ("https://github.com/MEDA898/horizon-pe", false),
+            ("https://github.com:443/MEDA898/XorizonePE-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", false),
+            ("https://github.com/MEDA898/XorizonePE-ios-rust/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.2.hmod", false),
+            ("https://github.com/MEDA898/XorizonePE-ios-rust", false),
             ("https://release-assets.githubusercontent.com.example.org/object", false)
         ]
         for (raw, expected) in orbitalRedirectCases {

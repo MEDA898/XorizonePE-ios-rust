@@ -1468,7 +1468,7 @@ jobs:
           import hashlib,json,os,sys
           from pathlib import Path
           repository=os.environ["GITHUB_REPOSITORY"]
-          assert repository.lower() in {"meda898/voxel-ios-rust","meda898/horizon-pe"}, repository
+          assert repository.lower() in {"meda898/voxel-ios-rust","meda898/xorizonepe-ios-rust"}, repository
           slug=repository.rsplit("/",1)[1].lower()
           p=Path(sys.argv[1]); values={"version":"0.5.20", "content_url":f"https://github.com/MEDA898/{slug}/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", "content_bytes":(p/"content/orbital.hmod").stat().st_size}
           for name in ("runtime","content"):
