@@ -1,7 +1,7 @@
 name: Horizon PE Orbital Alpha device candidate
 on:
   push:
-    branches: [horizon-pe-orbital-alpha]
+    branches: [codex/orbital-pulley-version-fix]
   workflow_dispatch:
 permissions:
   contents: read
@@ -85,6 +85,17 @@ jobs:
           print("Verified original package; running the author's headless test harness only.")
           PY
           runtime_root="$PWD/bridge-patches/experiments/orbital-ios-runtime"
+          # Wasmtime serialized components require the same patch release in both workspaces.
+          export ORBITAL_WASMTIME=36.0.25
+          python3 - "$runtime_root/Cargo.toml" <<'PY'
+          import os, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          s = p.read_text()
+          old = 'wasmtime = { version = "=36.0.18"'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, old.replace("36.0.18", os.environ["ORBITAL_WASMTIME"])))
+          PY
           cargo run --manifest-path "$runtime_root/Cargo.toml" --features compiler --bin precompile -- \
               "$RUNNER_TEMP/synthetic.cwasm" "$moddir/mod.wasm" "$RUNNER_TEMP/orbital.cwasm"
           export HORIZON_ORBITAL_PRECOMPILED="$RUNNER_TEMP/orbital.cwasm"
@@ -95,6 +106,10 @@ jobs:
           from pathlib import Path
           p=Path("crates/horizon-mods/Cargo.toml")
           s=p.read_text()
+          import os
+          old = 'wasmtime = { version = "36.0.18"'
+          assert s.count(old) == 1
+          s = s.replace(old, old.replace("36.0.18", "=" + os.environ["ORBITAL_WASMTIME"]))
           a='"runtime", "cranelift", "component-model", "std"'
           assert s.count(a)==1
           s=s.replace(a,'"runtime", "pulley", "component-model", "std"')
@@ -389,7 +404,11 @@ jobs:
                   let paths = [package.to_path_buf()];
                   let runtime = Mods::load(&paths, |id| id == "orbital", reserved_command);
                   if !runtime.entries().iter().any(|entry| entry.status == Status::Running) {
-                      return Err("Orbital Laser did not start".to_string());
+                      let reason = runtime.entries().iter().find_map(|entry| match &entry.status {
+                          Status::Failed(error) => Some(error.as_str()),
+                          _ => None,
+                      }).unwrap_or("no running entry");
+                      return Err(format!("Orbital Laser did not start: {reason}"));
                   }
                   Ok(Some(Self { runtime }))
               }
@@ -1040,6 +1059,39 @@ jobs:
           PY
           read -r HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256 < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["runtime_sha256"],p["content_sha256"])' "$HORIZON_ORBITAL_PACKAGES/package.json")
           export HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256
+          # Check the actual app lockfile as well as the producer and host test.
+          python3 - "$runtime_root/Cargo.lock" orbital-engine/Cargo.lock engine/Cargo.lock <<'PY'
+          import os, sys, tomllib
+          for path in sys.argv[1:]:
+              with open(path, "rb") as f:
+                  versions = [p["version"] for p in tomllib.load(f)["package"] if p["name"] == "wasmtime"]
+              print(path, "Wasmtime", versions)
+              assert versions == [os.environ["ORBITAL_WASMTIME"]]
+          PY
+          examples=orbital-engine/crates/horizon-mods/examples
+          mkdir -p "$examples"
+          cat > "$examples/pe_session_check.rs" <<'RS'
+          extern crate horizon_orbital_runtime as orbital_runtime;
+          #[path = "../../../../engine/crates/horizon-client/src/pe_orbital_session.rs"]
+          mod session;
+          use session::OrbitalSession;
+          use orbital_runtime::Status;
+          fn main() -> Result<(), String> {
+              let package = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
+              let reserved = |name: &str| name != "orbital";
+              assert!(OrbitalSession::open(&package, false, true, reserved)?.is_none());
+              assert!(OrbitalSession::open(&package, true, false, reserved)?.is_none());
+              let mut session = OrbitalSession::open(&package, true, true, reserved)?.unwrap();
+              assert!(session.command("/orbital give").is_some(), "command unregistered");
+              for entry in session.runtime_ref().entries() {
+                  if let Status::Failed(reason) = &entry.status { return Err(reason.clone()); }
+                  assert!(entry.status == Status::Running);
+              }
+              println!("PE session: opt-out, multiplayer exclusion, init and /orbital give dispatch passed");
+              Ok(())
+          }
+          RS
+          (cd orbital-engine && cargo run -p horizon-orbital-runtime --features runtime --example pe_session_check -- "$HORIZON_ORBITAL_PACKAGES/runtime/orbital.hmod")
           python3 scripts/integrate.py engine
           python3 - <<'PY'
           from pathlib import Path
