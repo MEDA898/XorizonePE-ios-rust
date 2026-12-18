@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.23.0"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.23.1"
     static let isAlpha = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String) == "alpha"
     static let approvedReleaseNotes = Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseNotesApproved") as? Bool ?? false
 }
@@ -38,7 +38,8 @@ struct HorizonPanel<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .center) {
-                Text("HORIZON PE")
+                PixelTrack()
+                Text(section)
                     .font(.system(.caption2, design: .monospaced).weight(.semibold))
                     .tracking(1.7)
                     .foregroundStyle(PanelLook.dim)
@@ -49,7 +50,7 @@ struct HorizonPanel<Content: View>: View {
                         .frame(width: 44, height: 44)
                         .background(panel,in:RoundedRectangle(cornerRadius: 10))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PixelPress())
                 .accessibilityLabel("Закрыть")
                 .disabled(!closeEnabled)
             }
@@ -83,7 +84,7 @@ struct HorizonPanel<Content: View>: View {
                 LinearGradient(colors:[PanelLook.canvas.opacity(0.02),PanelLook.canvas.opacity(0.94)],
                                startPoint:.topTrailing,endPoint:.bottomLeading)
                 VStack(alignment:.leading,spacing:7) {
-                    Label(section,systemImage:icon)
+                    Label("HORIZON PE",systemImage:icon)
                         .font(.system(.caption2,design:.monospaced).weight(.semibold))
                         .tracking(1.5).foregroundStyle(green)
                     Text(title).font(.system(.title,weight:.semibold)).accessibilityAddTraits(.isHeader)
@@ -91,9 +92,8 @@ struct HorizonPanel<Content: View>: View {
                         .fixedSize(horizontal:false,vertical:true)
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
         }
-        .frame(height: 148)
-        .clipShape(RoundedRectangle(cornerRadius: 13))
-        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(PanelLook.stroke))
+        .frame(minHeight: 128)
+        .pixelFrame(edge: green.opacity(0.34))
         .accessibilityElement(children: .combine)
     }
 }
@@ -103,7 +103,7 @@ struct PanelHeading: View {
     let icon: String
     var body: some View {
         Label(title, systemImage: icon)
-            .font(.headline.weight(.semibold))
+            .font(.system(.headline, design: .monospaced).weight(.bold))
             .symbolRenderingMode(.hierarchical)
             .accessibilityAddTraits(.isHeader)
     }
@@ -141,6 +141,7 @@ struct PanelOption: View {
 }
 
 struct ReleaseNotesCard: View {
+    var announcement: ReleaseAnnouncement? = nil
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     private var lines: [(String, String)] {
@@ -150,6 +151,14 @@ struct ReleaseNotesCard: View {
                 ("square.grid.3x1.below.line.grid.1x2", "Новая витрина текстур, шейдеров и модов"),
                 ("photo.on.rectangle.angled", "Обложки авторов в карточках, когда они доступны"),
                 ("tray.and.arrow.down", "Компактный импорт и отдельная библиотека пакетов"),
+            ]
+        case "0.23.1" where PanelLook.approvedReleaseNotes:
+            return [
+                ("square.grid.3x1.below.line.grid.1x2", "Обновлены меню и анимации лаунчера."),
+                ("gamecontroller", "Чувствительность камеры, редактор кнопок и отдельный пресет «Блоки»."),
+                ("tray.and.arrow.down", "Для запуска нужны проверенные ресурсы; посторонние файлы сохраняются при удалении пакета."),
+                ("puzzlepiece", "Orbital Laser отображается в общем списке установленных дополнений."),
+                ("arrow.down.circle", "Лаунчер сообщает об опубликованном обновлении и открывает пост в Telegram."),
             ]
         case "0.23.0" where PanelLook.approvedReleaseNotes:
             return [
@@ -166,6 +175,7 @@ struct ReleaseNotesCard: View {
     }
     private var summary: String {
         if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
+        if PanelLook.version == "0.23.1" && PanelLook.approvedReleaseNotes { return "Новое меню и управление" }
         if PanelLook.version == "0.23.0" && PanelLook.approvedReleaseNotes {
             return "Orbital Laser, ресурсы и настройки"
         }
@@ -178,7 +188,7 @@ struct ReleaseNotesCard: View {
                 withAnimation(reduced ? nil : .easeInOut(duration:0.22)) { expanded.toggle() }
             } label: {
                 HStack(spacing:10) {
-                    Image(systemName:"sparkles")
+                    Image(systemName:"square.stack.3d.up.fill")
                         .foregroundStyle(green)
                         .frame(width:34,height:34)
                         .background(green.opacity(0.13),in:RoundedRectangle(cornerRadius:8))
@@ -197,7 +207,7 @@ struct ReleaseNotesCard: View {
                 .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PixelPress())
             .accessibilityIdentifier("release-notes")
             .accessibilityHint(expanded ? "Свернуть список изменений" : "Показать список изменений")
             if expanded {
@@ -207,11 +217,15 @@ struct ReleaseNotesCard: View {
                         .font(.caption).foregroundStyle(PanelLook.dim)
                         .fixedSize(horizontal:false,vertical:true)
                 }
+                if let announcement {
+                    Link(destination: announcement.postURL) {
+                        Label("Обновление \(announcement.version) в Telegram", systemImage: "arrow.up.right.square")
+                    }.font(.caption.weight(.semibold)).foregroundStyle(green)
+                }
             }
         }
         .padding(.horizontal,12).padding(.vertical,7)
-        .background(panel,in:RoundedRectangle(cornerRadius:12))
-        .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(PanelLook.stroke))
+        .pixelFrame(panel, edge: expanded ? green.opacity(0.52) : PanelLook.stroke)
         .accessibilityElement(children:.contain)
     }
     private var label: some View {

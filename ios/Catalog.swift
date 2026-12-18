@@ -94,7 +94,13 @@ private struct HorizonRegistry:Decodable {
 private struct InstalledAddon:Identifiable {
     let name:String
     let tab:AddonTab
-    var id:String { tab.folder + "/" + name }
+    let managedOrbital:Bool
+    init(name:String, tab:AddonTab, managedOrbital:Bool = false) {
+        self.name=name
+        self.tab=tab
+        self.managedOrbital=managedOrbital
+    }
+    var id:String { managedOrbital ? "managed/orbital" : tab.folder + "/" + name }
 }
 
 private enum AddonStore {
@@ -301,9 +307,9 @@ struct Catalog:View {
     private var orbitalInstalled:Bool {
         orbitalState == .installed || orbitalState == .enabled
     }
-    private var visibleInstalledOrbital:Bool {
-        orbitalInstalled && (key.query.isEmpty ||
-            "Orbital Laser orbital.hmod".localizedCaseInsensitiveContains(key.query))
+    private var allInstalled:[InstalledAddon] {
+        guard orbitalInstalled else { return installed }
+        return installed + [InstalledAddon(name:"Orbital Laser.hmod",tab:.mods,managedOrbital:true)]
     }
 
     private static let orbitalEntry = CatalogEntry(
@@ -322,7 +328,10 @@ struct Catalog:View {
     }
     private var visibleInstalled:[InstalledAddon] {
         let text=key.query
-        return installed.filter { text.isEmpty || $0.name.localizedCaseInsensitiveContains(text) }
+        return allInstalled.filter {
+            text.isEmpty || $0.name.localizedCaseInsensitiveContains(text) ||
+                ($0.managedOrbital && "orbital.hmod".localizedCaseInsensitiveContains(text))
+        }
     }
 
     var body: some View {
@@ -416,8 +425,7 @@ struct Catalog:View {
                 }.padding(.horizontal,13).padding(.bottom,11)
             }
             .frame(height:104)
-            .clipShape(RoundedRectangle(cornerRadius:13))
-            .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(PanelLook.stroke))
+            .pixelFrame(edge: green.opacity(0.34))
             HStack(spacing:8) {
                 HStack(spacing:7) {
                     Image(systemName:"magnifyingglass").foregroundStyle(green)
@@ -451,7 +459,7 @@ struct Catalog:View {
                 HStack(spacing:9) {
                     Image(systemName:"tray.full").foregroundStyle(green)
                     Text("Установлено").font(.caption.weight(.semibold))
-                    Text(String(installed.count + (orbitalInstalled ? 1 : 0)))
+                    Text(String(allInstalled.count))
                         .font(.caption2.monospaced()).foregroundStyle(green)
                         .padding(.horizontal,6).padding(.vertical,3)
                         .background(green.opacity(0.12),in:Capsule())
@@ -477,7 +485,7 @@ struct Catalog:View {
             }.frame(maxWidth:.infinity,minHeight:52)
               .background(active ? green.opacity(0.19):panel,in:RoundedRectangle(cornerRadius:10))
               .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(active ? green.opacity(0.72):PanelLook.stroke))
-        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+        }.buttonStyle(PixelPress()).accessibilityAddTraits(active ? .isSelected : [])
     }
 
     @ViewBuilder private var results:some View {
@@ -519,18 +527,12 @@ struct Catalog:View {
 
     @ViewBuilder private var installedList:some View {
         if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.orange) }
-        if visibleInstalled.isEmpty && !visibleInstalledOrbital {
+        if visibleInstalled.isEmpty {
             Card {
-                Label(installed.isEmpty && !orbitalInstalled ? "Пока ничего не установлено" : "Ничего не найдено",
-                      systemImage:installed.isEmpty && !orbitalInstalled ? "tray" : "magnifyingglass")
-                Text(installed.isEmpty && !orbitalInstalled ? "Установленные текстуры, шейдеры и моды появятся здесь." : "Попробуй другое имя файла.")
+                Label(allInstalled.isEmpty ? "Пока ничего не установлено" : "Ничего не найдено",
+                      systemImage:allInstalled.isEmpty ? "tray" : "magnifyingglass")
+                Text(allInstalled.isEmpty ? "Установленные текстуры, шейдеры и моды появятся здесь." : "Попробуй другое имя файла.")
                     .font(.caption).foregroundStyle(PanelLook.dim)
-            }
-        }
-        if visibleInstalledOrbital {
-            OrbitalPreviewCard { updated in
-                orbitalState=updated
-                installed=AddonStore.installed()
             }
         }
         ForEach([AddonTab.textures,.shaders,.mods]) { category in
@@ -545,6 +547,10 @@ struct Catalog:View {
                                     .font(.subheadline.weight(.semibold)).lineLimit(2)
                                 Text((file.name as NSString).pathExtension.uppercased())
                                     .font(.caption2.monospaced()).foregroundStyle(green)
+                                if file.managedOrbital && orbitalState == .installed {
+                                    Text("Выключен в прежней версии. Чтобы включить, удали и установи снова.")
+                                        .font(.caption).foregroundStyle(PanelLook.dim)
+                                }
                             }
                             Spacer(minLength:4)
                             Button(role:.destructive) {pendingRemoval=file} label: {
@@ -612,9 +618,7 @@ struct Catalog:View {
                             .accessibilityIdentifier(orbital ? "orbital-install" : "catalog-install-\(item.id)")
                 }
             }.padding(11)
-        }.background(panel,in:RoundedRectangle(cornerRadius:12))
-          .clipShape(RoundedRectangle(cornerRadius:12))
-          .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(PanelLook.stroke))
+        }.pixelFrame(panel)
     }
 
     private func previewImage(_ url:URL?) -> some View {
@@ -683,11 +687,18 @@ struct Catalog:View {
 
     private func delete(_ item:InstalledAddon) {
         pendingRemoval=nil
+        guard working == nil else { return }
         working="Удаляю дополнение…"
         Task { @MainActor in
             defer {working=nil}
             do {
-                try await Task.detached(priority:.userInitiated) { try AddonStore.remove(item) }.value
+                if item.managedOrbital {
+                    orbitalState = try await Task.detached(priority:.userInitiated) {
+                        try await OrbitalPreview.apply(.remove)
+                    }.value
+                } else {
+                    try await Task.detached(priority:.userInitiated) { try AddonStore.remove(item) }.value
+                }
                 installed=AddonStore.installed()
                 status=""
                 #if HORIZON_CATALOG_TEST

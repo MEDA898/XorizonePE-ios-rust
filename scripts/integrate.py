@@ -55,6 +55,24 @@ patch(src/'game/options.rs', '''        let limit = self
         } else {
             self.settings.horizon.battery_limit(limit, context.has_level, context.focused)
         };''')
+# Reload once per Play, including when returning from another game in this process.
+shutil.copyfile(base/'scripts/bridge/pe_touch.rs',src/'game/pe_touch.rs')
+patch(src/'game.rs', 'mod touch;', 'mod touch;\nmod pe_touch;')
+patch(src/'game/voxel.rs', '    horizon_client_input::touch::voxel_delay(request.delay as u64);',
+      """    let preferences = if benchmark {
+        String::new()
+    } else {
+        std::fs::read_to_string("pe-touch.txt").unwrap_or_default()
+    };
+    super::pe_touch::configure(&preferences);
+    horizon_client_input::touch::voxel_delay(request.delay as u64);""")
+touch = src/'game/touch.rs'
+patch(touch, 'join("touch-controls.txt")', 'join(super::pe_touch::layout_file())')
+patch(touch, 'icons::icon(button)', 'super::pe_touch::glyph(button)')
+for axis in (0, 1):
+    patch(touch, f'f64::from(frame.look.{axis}) * LOOK_SPEED',
+          f'f64::from(frame.look.{axis}) * super::pe_touch::speed(LOOK_SPEED)')
+
 # Phone inventory gestures and the independent touch HUD setting.
 touch = src/'game/touch.rs'
 patch(touch, '    /// Once per loop iteration, before the pads are read:',

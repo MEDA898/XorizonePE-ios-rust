@@ -38,9 +38,7 @@ enum PersonalResources {
     static let maxDownload:Int64 = 1_073_741_824
 
     static var isInstalled: Bool {
-        [root,backup].contains {
-            FileManager.default.fileExists(atPath:$0.appendingPathComponent("horizon-resources.json").path)
-        }
+        ResourcePackageRemoval.canLaunch(from:Resources.docs)
     }
 
     fileprivate static func install(_ archive:URL, accessFiles:Bool, transfer:ResourceTransfer) throws {
@@ -68,12 +66,13 @@ enum PersonalResources {
         guard result == 1 else {
             throw Resources.Problem(detail:transfer.explanation ?? "Не удалось установить ZIP.")
         }
+        try ResourcePackageRemoval.recordOwnedFiles(in:staging)
         try transfer.beginCommit()
         transfer.report(3,0,0)
         if !fm.fileExists(atPath:root.path), fm.fileExists(atPath:backup.path) {
             try fm.moveItem(at:backup,to:root)
         }
-        if fm.fileExists(atPath:backup.path) { try fm.removeItem(at:backup) }
+        try ResourcePackageRemoval.retireRecovery(in:Resources.docs)
         let hadOld = fm.fileExists(atPath:root.path)
         if hadOld { try fm.moveItem(at:root,to:backup) }
         do { try fm.moveItem(at:staging,to:root) }
@@ -81,7 +80,7 @@ enum PersonalResources {
             if hadOld && !fm.fileExists(atPath:root.path) { try? fm.moveItem(at:backup,to:root) }
             throw error
         }
-        if hadOld { try? fm.removeItem(at:backup) }
+        if hadOld { try? ResourcePackageRemoval.retireRecovery(in:Resources.docs) }
     }
 
     static func releaseLink(_ input:String) -> URL? {
@@ -171,6 +170,7 @@ private final class ResourceTransferModel: ObservableObject {
     @Published private(set) var issue: String? = nil
     @Published private(set) var notice: String? = nil
     @Published private(set) var installed = PersonalResources.isInstalled
+    @Published private(set) var removable = ResourcePackageRemoval.hasRemovablePackage(in:Resources.docs)
     @Published private(set) var source: Source? = nil
     private var request: URLSessionDownloadTask?
     private var transfer: ResourceTransfer?
@@ -247,7 +247,7 @@ private final class ResourceTransferModel: ObservableObject {
     }
 
     func removePackage(finished: @escaping () -> Void) {
-        guard !busy, installed, !Feedback.shared.starting else { return }
+        guard !busy, removable, !Feedback.shared.starting else { return }
         phase = .removing
         source = .removal
         issue = nil; notice = nil; fraction = nil; detail = ""
@@ -255,14 +255,17 @@ private final class ResourceTransferModel: ObservableObject {
         Task {
             defer {
                 installed = PersonalResources.isInstalled
+                removable = ResourcePackageRemoval.hasRemovablePackage(in:documents)
                 phase = .idle
                 finished()
             }
             do {
-                try await Task.detached(priority:.userInitiated) {
+                let keptOtherFiles = try await Task.detached(priority:.userInitiated) {
                     try ResourcePackageRemoval.remove(in:documents)
                 }.value
-                notice = "Пакет удалён. Сохранения и настройки на месте."
+                notice = keptOtherFiles
+                    ? "Пакет отключён, подтверждённые файлы пакета удалены. Остальные файлы оставлены на месте."
+                    : "Пакет удалён. Сохранения и настройки на месте."
             } catch {
                 issue = error.localizedDescription
             }
@@ -320,15 +323,16 @@ private final class ResourceTransferModel: ObservableObject {
         phase = .idle; identity = nil; transfer = nil; request = nil
         fraction = nil; detail = ""
         installed = PersonalResources.isInstalled
+        removable = ResourcePackageRemoval.hasRemovablePackage(in:Resources.docs)
         let completion = finished
         finished = nil
+        defer { completion?() }
         if cancelled {
             notice = "Операция отменена. Данные игры не изменились."
         } else if let error {
             issue = (error as? Resources.Problem)?.detail ?? error.localizedDescription
         } else {
             notice = "Ресурсы игры загружены."
-            completion?()
         }
     }
 
@@ -384,7 +388,7 @@ struct GameResourcesView:View {
                 operation.removePackage(finished:didInstall)
             }
         } message: {
-            Text("Удалится только загруженный пакет текстур, звуков и данных мира. Миры, настройки и моды останутся. Игру можно запустить со встроенным тестовым пакетом.")
+            Text("Удалятся только файлы, которые принадлежат пакету. Если в папке есть другие файлы или пакет из старой версии, неподтверждённые файлы останутся. Миры, настройки и моды не затрагиваются. Чтобы играть снова, установи ресурсы.")
         }
         .fileImporter(isPresented:$choosing,allowedContentTypes:[.zip]) { result in
             switch result {
@@ -413,11 +417,11 @@ struct GameResourcesView:View {
                 VStack(alignment:.leading,spacing:8) { contentLabels }
             }
             Divider()
-            Label(operation.installed ? "Ресурсы игры загружены" : "Используется встроенный тестовый пакет",
+            Label(operation.installed ? "Ресурсы игры загружены" : "Сначала установите ресурсы игры",
                   systemImage:operation.installed ? "checkmark.circle.fill" : "info.circle")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(operation.installed ? accent : PanelLook.dim)
-            if operation.installed, !operation.busy {
+            if operation.removable, !operation.busy {
                 Button {
                     confirmingRemoval = true
                 } label: {
@@ -435,10 +439,10 @@ struct GameResourcesView:View {
         }
         .padding(16).frame(maxWidth:.infinity,alignment:.leading)
         .background {
-            RoundedRectangle(cornerRadius:16)
+            PixelFrame()
                 .fill(LinearGradient(colors:[accent.opacity(0.14),PanelLook.canvas],startPoint:.topLeading,endPoint:.bottomTrailing))
         }
-        .overlay(RoundedRectangle(cornerRadius:16).strokeBorder(PanelLook.stroke))
+        .pixelFrame(edge: accent.opacity(0.4))
     }
 
     @ViewBuilder private var contentLabels:some View {

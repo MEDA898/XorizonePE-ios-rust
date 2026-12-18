@@ -289,6 +289,9 @@ fn load(request: Launch) -> Result<App> {
         personal = std::path::Path::new(".java-resources-26.3-old");
     }
     let has_personal = personal.join("horizon-resources.json").is_file();
+    if request.mode >= 2 && !has_personal {
+        return Err("Сначала загрузи ресурсы игры.".into());
+    }
     let mut args = vec![
         "--resources".to_owned(),
         if has_personal { personal.to_string_lossy().into_owned() } else { "lab-resources-v2".to_owned() },
@@ -309,9 +312,6 @@ fn load(request: Launch) -> Result<App> {
     }
     let benchmark = request.mode == 3;
     if benchmark {
-        if !has_personal {
-            return Err("Для бенчмарка сначала загрузи ресурсы игры.".into());
-        }
         args.extend(["--benchmark", "forest", "--world", "horizon-benchmark", "--seed", "1234", "--creative"].into_iter().map(str::to_owned));
     }
     let mut options = Options::parse(args.into_iter())?.ok_or("Missing launch options")?;
@@ -324,7 +324,9 @@ fn load(request: Launch) -> Result<App> {
     }
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("horizon-resources.json"))?)?;
-    if json["schema"].as_i64() != Some(7) || json["minecraft"].as_str() != Some("26.3") {
+    if json["schema"].as_i64() != Some(7) || json["minecraft"].as_str() != Some("26.3")
+        || (request.mode >= 2 && (json["data_version"].as_i64() != Some(5023) || !json["voxel_fixture"].is_null()))
+    {
         return Err("Нужны ресурсы Horizon 26.3, схема 7".into());
     }
     load_local_skin(&root);

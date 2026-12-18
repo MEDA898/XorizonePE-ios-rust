@@ -18,14 +18,17 @@ struct Card<Content:View>:View {
     var body:some View {
         VStack(alignment:.leading,spacing:15){content}
             .frame(maxWidth:.infinity,alignment:.leading).padding(17)
-            .background(panel,in:RoundedRectangle(cornerRadius:13))
-            .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(PanelLook.stroke))
+            .pixelFrame(panel)
     }
 }
 struct Launcher:View {
     private static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     @ObservedObject var feedback = Feedback.shared
     @Environment(\.accessibilityReduceMotion) var reduce
+    @AppStorage("releaseNotice.cachedJSON") private var cachedReleaseJSON = ""
+    @AppStorage("releaseNotice.highestPresentedVersion") private var presentedReleaseVersion = ""
+    @State private var announcedRelease: ReleaseAnnouncement?
+    @State private var releaseSheet: ReleaseAnnouncement?
     @AppStorage("ambientStyle") var ambientStyle: AmbientStyle = .fireflies
     @AppStorage("panoramaMotion") var panoramaEnabled = true
     @StateObject private var panorama = PanoramaMotion()
@@ -41,6 +44,15 @@ struct Launcher:View {
     @AppStorage("opacity") var opacity = 80.0
     @AppStorage("button") var button = 100.0
     @AppStorage("stick") var stick = 100.0
+    @AppStorage("peTouchProfile") private var touchProfile: TouchProfile = .horizon
+    @AppStorage("peSwipeSpeed") private var swipeSpeed = 100.0
+    private struct EditorInput: Identifiable {
+        let id = UUID()
+        let profile: TouchProfile
+        let text: String
+    }
+    @State private var editingLayout: EditorInput?
+    @State private var layoutError = ""
     @AppStorage("touchDirty") var touchDirty = false
     @AppStorage("inventoryMode") var inventoryMode = 0
     @AppStorage("touchHUD") var showTouchHUD = true
@@ -89,16 +101,8 @@ struct Launcher:View {
            let setting = text.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix("toggleCrouch:") }) {
             tap = setting == "toggleCrouch:true"
         }
-        do {
-            if PersonalResources.isInstalled {
-                report = "Java 26.3  •  Ресурсы игры загружены"
-            } else {
-                try Resources.installBundledLab()
-                try Resources.verify(Resources.root)
-                report = "Java 26.3  •  Тестовый пакет"
-            }
-            available = true
-        } catch { available=false; report=error.localizedDescription }
+        available = PersonalResources.isInstalled
+        report = available ? "Java 26.3  •  Ресурсы игры загружены" : "Сначала загрузите ресурсы игры."
     }
     func save(_ op:Int) throws {
         let file=Resources.docs.appendingPathComponent(op==3 ? "options.txt":"touch-controls.txt")
@@ -114,6 +118,15 @@ struct Launcher:View {
         }
         try new.write(to:file,atomically:true,encoding:.utf8)
     }
+    // Keep individual in-game edits unless the classic sliders changed.
+    private func flushHorizonSliders() throws {
+        guard touchProfile == .horizon else { return }
+        if touchDirty || !FileManager.default.fileExists(atPath: touchProfile.file(in: Resources.docs).path) {
+            try save(2)
+            touchDirty = false
+        }
+    }
+
     func launch() { launchGame(benchmark: false) }
 
     private func launchGame(benchmark: Bool) {
@@ -121,10 +134,9 @@ struct Launcher:View {
         guard available else {message=report;return}
         guard rust(nick) != nil else {message="Проверь ник в разделе «Профиль»";return}
         do {
-            // Preserve individual in-game edits unless these sliders changed.
-            if !benchmark && (touchDirty || !FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("touch-controls.txt").path)) {
-                try save(2)
-                touchDirty = false
+            if !benchmark {
+                try flushHorizonSliders()
+                try touchProfile.prepare(in: Resources.docs, sensitivity: swipeSpeed)
             }
             let marker=Resources.docs.appendingPathComponent("voxel-frame.txt")
             if !benchmark && FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
@@ -151,7 +163,10 @@ struct Launcher:View {
                     AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true)
                 }.ignoresSafeArea()
             }
-            .overlay { if feedback.splash { splash(wide) } }
+            .overlay {
+                if feedback.splash { splash(wide).transition(reduce ? .identity : .opacity) }
+            }
+            .animation(reduce ? nil : .easeOut(duration: 0.16), value: feedback.splash)
         }
         .font(.system(.body,design:.rounded,weight:.semibold)).tint(green)
         .onAppear {
@@ -190,12 +205,35 @@ struct Launcher:View {
         }
         .environmentObject(panorama)
         .environment(\.launcherEffectsActive,canAnimate)
+        .task { await checkReleaseAnnouncement() }
+        .sheet(item: $releaseSheet) { ReleaseAnnouncementSheet(release: $0) }
         .sheet(item: $feedback.benchmarkResult) { result in
             benchmarkResults(result)
         }
         .alert("Horizon PE",isPresented:Binding(get:{!message.isEmpty},set:{if !$0 {message="";feedback.problem=""}})){
             Button("OK"){message="";feedback.problem=""}
         } message:{Text(message)}
+    }
+
+    @MainActor private func checkReleaseAnnouncement() async {
+        let version = PanelLook.version
+        announcedRelease = ReleaseAnnouncement.decode(Data(cachedReleaseJSON.utf8), currentVersion: version)
+        let result = await ReleaseAnnouncement.fetch(currentVersion: version)
+        guard !Task.isCancelled else { return }
+        switch result {
+        case let .available(release, json):
+            cachedReleaseJSON = json
+            announcedRelease = release
+            guard page == nil, !feedback.starting, feedback.benchmarkResult == nil,
+                  message.isEmpty, release.isNewer(than: presentedReleaseVersion) else { return }
+            presentedReleaseVersion = release.version
+            releaseSheet = release
+        case .absent:
+            cachedReleaseJSON = ""
+            announcedRelease = nil
+        case .unavailable:
+            break
+        }
     }
 
     // A compact iPhone adaptation of Horizon's dark, violet-accented launcher.
@@ -219,14 +257,14 @@ struct Launcher:View {
                     .overlay(RoundedRectangle(cornerRadius:10)
                         .strokeBorder(Color(red:0.44,green:0.72,blue:1).opacity(0.53)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PixelPress())
             .accessibilityLabel("Telegram Horizon PE")
             .accessibilityHint("Открыть канал")
             .accessibilityIdentifier("telegram-channel")
             Button { page = .settings } label: {
                 Image(systemName: "gearshape").frame(width: 44, height: 44)
                     .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
-            }.buttonStyle(.plain)
+            }.buttonStyle(PixelPress())
             .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
             .accessibilityLabel("Настройки")
         }.foregroundStyle(.white)
@@ -240,14 +278,14 @@ struct Launcher:View {
                     HStack(alignment: .top, spacing: 14) {
                         VStack(spacing: 10) {
                             playPanel
-                            ReleaseNotesCard()
+                            ReleaseNotesCard(announcement: announcedRelease)
                         }.frame(maxWidth:.infinity)
                         libraryPanel
                     }
                 } else {
                     playPanel
-                    ReleaseNotesCard()
                     libraryPanel
+                    ReleaseNotesCard(announcement: announcedRelease)
                 }
                 HStack {
                     Text("HORIZON PE")
@@ -289,7 +327,7 @@ struct Launcher:View {
                         .padding(.horizontal, 9).padding(.vertical, 6)
                         .background(.black.opacity(0.56), in: RoundedRectangle(cornerRadius: 5))
                     Text("Horizon")
-                        .font(.system(size: wide ? 38 : 52, weight: .semibold))
+                        .font(.system(size: wide ? 38 : 48, weight: .heavy, design: .monospaced))
                         .tracking(-2)
                         .accessibilityAddTraits(.isHeader)
                     Text("Миры Java Edition на iPhone")
@@ -298,9 +336,8 @@ struct Launcher:View {
                 }.padding(wide ? 20 : 23)
             }
         }
-        .frame(height: wide ? 162 : 262)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.13)))
+        .frame(height: wide ? 146 : 206)
+        .pixelFrame(edge: green.opacity(0.34))
     }
 
     private var playPanel: some View {
@@ -313,8 +350,7 @@ struct Launcher:View {
                     .background(green.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Java 26.3").font(.headline)
-                    Text(!available ? "Проверь ресурсы игры" :
-                           PersonalResources.isInstalled ? "Ресурсы игры загружены" : "Встроенный тестовый пакет")
+                    Text(available ? "Ресурсы игры загружены" : "Сначала загрузите ресурсы игры")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -331,13 +367,20 @@ struct Launcher:View {
                 }
                 .font(.system(.headline, weight: .bold))
                 .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 56)
-                .background(green, in: RoundedRectangle(cornerRadius: 9))
-                .foregroundStyle(Self.canvas)
-            }.buttonStyle(.plain).accessibilityIdentifier("play")
+                .pixelFrame(available ? green : Color.gray.opacity(0.35), edge: .white.opacity(0.28))
+                .foregroundStyle(available ? Self.canvas : Color.white.opacity(0.62))
+            }.buttonStyle(PixelPress())
+             .disabled(!available)
+             .accessibilityIdentifier("play")
+            if !available {
+                Button { page = .resources } label: {
+                    Label("Открыть ресурсы игры", systemImage: "square.and.arrow.down")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }.buttonStyle(PixelPress()).foregroundStyle(green)
+            }
         }
         .padding(15).frame(maxWidth: .infinity, alignment: .leading)
-        .background(panel, in: RoundedRectangle(cornerRadius: 13))
-        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.08)))
+        .pixelFrame(panel, edge: green.opacity(0.28))
     }
 
     private var libraryPanel: some View {
@@ -348,7 +391,7 @@ struct Launcher:View {
                 .padding(.horizontal, 4).padding(.bottom, 4)
             Button { page = .resources } label: {
                 utilityRow("Ресурсы игры", "Импорт или загрузка ZIP", "shippingbox")
-            }.buttonStyle(.plain).accessibilityIdentifier("resources")
+            }.buttonStyle(PixelPress()).accessibilityIdentifier("resources")
             HStack(spacing: 8) {
                 utilityTile(.profile, "person.crop.circle")
                 utilityTile(.controls, "gamecontroller")
@@ -370,7 +413,7 @@ struct Launcher:View {
             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12).frame(minHeight: 62)
-        .background(panel, in: RoundedRectangle(cornerRadius: 10)).contentShape(Rectangle())
+        .pixelFrame(panel).contentShape(Rectangle())
     }
 
     private func utilityTile(_ item: Page, _ icon: String) -> some View {
@@ -380,8 +423,8 @@ struct Launcher:View {
                 Text(item.rawValue).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
             }
             .frame(maxWidth: .infinity, minHeight: 67)
-            .background(panel, in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+            .pixelFrame(panel).contentShape(Rectangle())
+        }.buttonStyle(PixelPress())
     }
 
     private func splash(_ wide:Bool) -> some View {
@@ -398,6 +441,7 @@ struct Launcher:View {
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }
             VStack(alignment:.leading,spacing:3) {
+                PixelTrack(loading: true).padding(.bottom, 4)
                 ForEach(Array(feedback.lines.suffix(wide ? 3 : 5).enumerated()),id:\.offset) { _,line in
                     Text(verbatim:line).lineLimit(1).truncationMode(.middle)
                 }
@@ -413,6 +457,26 @@ struct Launcher:View {
             Slider(value:value,in:range,step:5)}
     }
     @ViewBuilder var controls:some View {
+        Card {
+            PanelHeading(title:"Камера и раскладка",icon:"move.3d")
+            slider("Скорость свайпа",$swipeSpeed,10...300)
+            Picker("Раскладка",selection:$touchProfile) {
+                ForEach(TouchProfile.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            Text("Blocks — в стиле Bedrock, со своими значками. У каждой раскладки отдельный файл. Выбор применится при запуске.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
+            Button {
+                do {
+                    try flushHorizonSliders()
+                    layoutError = ""
+                    editingLayout = EditorInput(profile: touchProfile, text: try touchProfile.read(in: Resources.docs))
+                } catch { layoutError = error.localizedDescription }
+            } label: {
+                Label("Настроить кнопки",systemImage:"slider.horizontal.3")
+            }.buttonStyle(.borderedProminent)
+            .sheet(item:$editingLayout) { TouchEditor(profile:$0.profile,text:$0.text) }
+            if !layoutError.isEmpty { Text(layoutError).foregroundStyle(.red) }
+        }
         Card {
             PanelHeading(title:"Управление в инвентаре",icon:"square.grid.3x3")
             Text((InventoryMode(rawValue:inventoryMode) ?? .classic).description)
@@ -441,9 +505,15 @@ struct Launcher:View {
         }
         Card {
             PanelHeading(title:"Сенсорные кнопки",icon:"hand.tap.fill")
-            slider("Размер кнопок",$button,50...250)
-            slider("Джойстик",$stick,50...250)
-            slider("Непрозрачность",$opacity,20...100)
+            if touchProfile == .horizon {
+                DisclosureGroup("Быстрая настройка Horizon") {
+                    Text("Меняет прыжок, приседание, инвентарь и джойстик.")
+                        .font(.footnote).foregroundStyle(PanelLook.dim)
+                    slider("Размер кнопок",$button,50...250)
+                    slider("Джойстик",$stick,50...250)
+                    slider("Непрозрачность",$opacity,20...100)
+                }
+            }
             Toggle("Ломание удержанием",isOn:$hold)
             if hold {
                 Text("Задержка • \(Int(delay)) мс")
@@ -515,7 +585,7 @@ struct Launcher:View {
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Button { launchGame(benchmark: true) } label: {
                 Label("Запустить бенчмарк", systemImage: "play.fill")
-            }.buttonStyle(.borderedProminent).accessibilityIdentifier("benchmark.start")
+            }.buttonStyle(.borderedProminent).disabled(!available).accessibilityIdentifier("benchmark.start")
         }
         Card {
             PanelHeading(title:"Оформление",icon:"paintpalette")

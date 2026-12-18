@@ -163,6 +163,26 @@ final class SimHost: UIResponder, UIApplicationDelegate {
         screenshot("Launcher.png", view)
     }
     trace("launcher \(view.bounds.width)x\(view.bounds.height)")
+    // The production launcher now requires installed personal resources. Supply
+    // synthetic shapes for the mocked launcher test; no game code reads them.
+    let docs = URL.documentsDirectory
+    let package = PersonalResources.root
+    let fm = FileManager.default
+    do {
+        if !ResourcePackageRemoval.canLaunch(from:docs) {
+            let paths = ["facts.json","block-tags.json","items.json","registries.json","cached-collision.nbt",
+                         "assets/minecraft/textures/block/stone.png","assets/minecraft/font/default.json",
+                         "assets/minecraft/sounds.json","data/minecraft/dimension_type/overworld.json","worldgen/test.json"]
+            for name in paths {
+                let file = package.appendingPathComponent(name)
+                try fm.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                try Data("fixture".utf8).write(to:file)
+            }
+            try Data(#"{"schema":7,"minecraft":"26.3","data_version":5023}"#.utf8)
+                .write(to:package.appendingPathComponent("horizon-resources.json"))
+        }
+        guard ResourcePackageRemoval.canLaunch(from:docs) else { trace("FAIL resource gate fixture"); return }
+    } catch { trace("FAIL resource gate fixture: \(error)"); return }
     NotificationCenter.default.post(name:Notification.Name("checkPlay"),object:nil)
 }
 
@@ -175,7 +195,7 @@ public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<C
         guard Feedback.shared.starting, Feedback.shared.splash,
               mode == 2, name == "Player67023", landscape == (index == 1 ? 1 : 0),
               let window = UIApplication.shared.windows.first(where: { $0.isKeyWindow }),
-              FileManager.default.fileExists(atPath:Resources.root.appendingPathComponent("horizon-resources.json").path),
+              ResourcePackageRemoval.canLaunch(from:Resources.docs),
               FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("options.txt").path),
               FileManager.default.fileExists(atPath:Resources.docs.appendingPathComponent("touch-controls.txt").path)
         else { trace("FAIL state at Play"); return }
