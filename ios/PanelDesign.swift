@@ -4,7 +4,9 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.22.2"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.23.0"
+    static let isAlpha = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String) == "alpha"
+    static let approvedReleaseNotes = Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseNotesApproved") as? Bool ?? false
 }
 
 struct HorizonPanel<Content: View>: View {
@@ -141,11 +143,33 @@ struct PanelOption: View {
 struct ReleaseNotesCard: View {
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduced
-    private let lines = [
-        ("square.grid.3x1.below.line.grid.1x2", "Новая витрина текстур, шейдеров и модов"),
-        ("photo.on.rectangle.angled", "Обложки авторов в карточках, когда они доступны"),
-        ("tray.and.arrow.down", "Компактный импорт и отдельная библиотека пакетов"),
-    ]
+    private var lines: [(String, String)] {
+        switch PanelLook.version {
+        case "0.22.2":
+            return [
+                ("square.grid.3x1.below.line.grid.1x2", "Новая витрина текстур, шейдеров и модов"),
+                ("photo.on.rectangle.angled", "Обложки авторов в карточках, когда они доступны"),
+                ("tray.and.arrow.down", "Компактный импорт и отдельная библиотека пакетов"),
+            ]
+        case "0.23.0" where PanelLook.approvedReleaseNotes:
+            return [
+                ("smallcircle.filled.circle", "Orbital Laser устанавливается из «Популярного» одним нажатием; пакет мода скачивается отдельно."),
+                ("puzzlepiece", "Несовместимые пакеты больше не блокируют установку поддерживаемых модов."),
+                ("tray.and.arrow.down", "В обновлённых «Ресурсах» видны состояние пакета и прогресс скачивания или импорта ZIP. Операцию можно отменить."),
+                ("memorychip", "Добавлены настройки памяти игровых кэшей и масштаба рендера."),
+                ("bubble.left", "Служебные ответы Orbital больше не засоряют игровой чат."),
+            ]
+        default:
+            return [("hammer", "Список изменений появится после проверки сборки.")]
+        }
+    }
+    private var summary: String {
+        if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
+        if PanelLook.version == "0.23.0" && PanelLook.approvedReleaseNotes {
+            return "Orbital Laser, ресурсы и настройки"
+        }
+        return PanelLook.isAlpha ? "Предварительная сборка" : "Список изменений"
+    }
 
     var body: some View {
         VStack(alignment:.leading,spacing:9) {
@@ -159,10 +183,10 @@ struct ReleaseNotesCard: View {
                         .background(green.opacity(0.13),in:RoundedRectangle(cornerRadius:8))
                     VStack(alignment:.leading,spacing:3) {
                         ViewThatFits(in:.horizontal) {
-                            HStack(spacing:6) { label; badge }
-                            VStack(alignment:.leading,spacing:4) { label; badge }
+                            HStack(spacing:6) { label; if PanelLook.isAlpha { badge } }
+                            VStack(alignment:.leading,spacing:4) { label; if PanelLook.isAlpha { badge } }
                         }
-                        Text("Новая витрина дополнений")
+                        Text(summary)
                             .font(.caption).foregroundStyle(PanelLook.dim)
                     }
                     Spacer(minLength:4)
