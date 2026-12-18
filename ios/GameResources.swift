@@ -33,8 +33,8 @@ private final class ResourceTransfer: @unchecked Sendable {
 }
 
 enum PersonalResources {
-    static let root = Resources.docs.appendingPathComponent("java-resources-26.3",isDirectory:true)
-    static let backup = Resources.docs.appendingPathComponent(".java-resources-26.3-old",isDirectory:true)
+    static let root = Resources.docs.appendingPathComponent(ResourcePackageRemoval.installedName,isDirectory:true)
+    static let backup = Resources.docs.appendingPathComponent(undefined)
     static let maxDownload:Int64 = 1_073_741_824
 
     static var isInstalled: Bool {
@@ -156,8 +156,8 @@ private final class ResourceDownload: NSObject, URLSessionDownloadDelegate, @unc
 
 @MainActor
 private final class ResourceTransferModel: ObservableObject {
-    enum Phase: Int { case idle, downloading, checking, unpacking, installing, cancelling }
-    enum Source { case download, files }
+    enum Phase: Int { case idle, downloading, checking, unpacking, installing, cancelling, removing }
+    enum Source { case download, files, removal }
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var fraction: Double? = nil
     @Published private(set) var detail = ""
@@ -171,7 +171,7 @@ private final class ResourceTransferModel: ObservableObject {
     private var finished: (() -> Void)?
 
     var busy: Bool { phase != .idle }
-    var canCancel: Bool { busy && phase != .installing && phase != .cancelling }
+    var canCancel: Bool { busy && phase != .installing && phase != .cancelling && phase != .removing }
     var progressTitle: String {
         switch phase {
         case .idle: return ""
@@ -180,6 +180,7 @@ private final class ResourceTransferModel: ObservableObject {
         case .unpacking: return "Распаковка файлов"
         case .installing: return "Подключение пакета"
         case .cancelling: return "Отмена и очистка временных файлов"
+        case .removing: return "Удаление пакета"
         }
     }
 
@@ -229,6 +230,29 @@ private final class ResourceTransferModel: ObservableObject {
         guard !busy else { return }
         let id = start(.files,finished:finished)
         extract(id,file,downloaded:false)
+    }
+
+    func removePackage(finished: @escaping () -> Void) {
+        guard !busy, installed, !Feedback.shared.starting else { return }
+        phase = .removing
+        source = .removal
+        issue = nil; notice = nil; fraction = nil; detail = ""
+        let documents = Resources.docs
+        Task {
+            defer {
+                installed = PersonalResources.isInstalled
+                phase = .idle
+                finished()
+            }
+            do {
+                try await Task.detached(priority:.userInitiated) {
+                    try ResourcePackageRemoval.remove(in:documents)
+                }.value
+                notice = "Пакет удалён. Сохранения и настройки на месте."
+            } catch {
+                issue = error.localizedDescription
+            }
+        }
     }
 
     func pickingFailed(_ error: Error) {
@@ -304,6 +328,8 @@ private final class ResourceTransferModel: ObservableObject {
 struct GameResourcesView:View {
     @Environment(\.dismiss) private var dismiss
     @State private var choosing = false
+    @State private var confirmingRemoval = false
+    @ObservedObject private var feedback = Feedback.shared
     @StateObject private var operation = ResourceTransferModel()
     private let bundledRelease = "https://github.com/MEDA898/voxel-resources-check/releases/download/resources/resources.zip"
     private let accent = Color.mint
@@ -333,6 +359,15 @@ struct GameResourcesView:View {
             if !operation.busy { sourceCard }
         }
         .interactiveDismissDisabled(operation.busy)
+        .alert("Удалить ресурсы игры?",isPresented:$confirmingRemoval) {
+            Button("Отмена",role:.cancel) {}
+            Button("Удалить пакет",role:.destructive) {
+                guard !choosing, !feedback.starting else { return }
+                operation.removePackage(finished:didInstall)
+            }
+        } message: {
+            Text("Удалится только загруженный пакет текстур, звуков и данных мира. Миры, настройки и моды останутся. Игру можно запустить со встроенным тестовым пакетом.")
+        }
         .fileImporter(isPresented:$choosing,allowedContentTypes:[.zip]) { result in
             switch result {
             case .success(let file): operation.importZIP(file,finished:didInstall)
@@ -364,6 +399,21 @@ struct GameResourcesView:View {
                   systemImage:operation.installed ? "checkmark.circle.fill" : "info.circle")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(operation.installed ? accent : PanelLook.dim)
+            if operation.installed, !operation.busy {
+                Button {
+                    confirmingRemoval = true
+                } label: {
+                    Label("Удалить пакет",systemImage:"trash")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(PanelLook.dim)
+                        .padding(.horizontal,12)
+                        .frame(minHeight:44)
+                        .background(Color.white.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
+                }
+                .buttonStyle(.plain)
+                .disabled(choosing || feedback.starting)
+                .accessibilityLabel("Удалить ресурсы игры")
+            }
         }
         .padding(16).frame(maxWidth:.infinity,alignment:.leading)
         .background {
@@ -417,11 +467,11 @@ struct GameResourcesView:View {
 
     private func failureCard(_ issue: String) -> some View {
         Card {
-            PanelHeading(title:"Пакет не установлен",icon:"exclamationmark.triangle")
+            PanelHeading(title:operation.source == .removal ? "Не удалось удалить пакет" : "Пакет не установлен",icon:"exclamationmark.triangle")
             Text(issue).font(.subheadline).foregroundStyle(PanelLook.dim).textSelection(.enabled)
             if operation.source == .download {
                 Button("Повторить загрузку",action:download).buttonStyle(.bordered)
-            } else {
+            } else if operation.source != .removal {
                 Button("Выбрать другой ZIP") { choosing = true }.buttonStyle(.bordered)
             }
         }.tint(accent)
