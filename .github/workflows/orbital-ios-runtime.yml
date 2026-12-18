@@ -1,4 +1,4 @@
-name: Horizon PE Orbital Laser world effects check
+name: Horizon PE Orbital Laser shader backend check
 on:
   push:
     branches: [horizon-pe-orbital-ios-runtime-probe]
@@ -25,7 +25,7 @@ jobs:
           repository: meehandaniel4/horizon-iOS
           ref: 69462f01ee04c2d1040eb553fdbfc70217f71ff3
           persist-credentials: false
-      - name: Compile Orbital world edits and terrain queries through the integrated game server
+      - name: Compile the original Orbital shader backend and frame payload on iOS
         shell: bash
         env:
           GH_PROBE_TOKEN: ${{ github.token }}
@@ -666,4 +666,51 @@ jobs:
           }
           WORLD_SOURCE
           python3 "$RUNNER_TEMP/apply_world_gate.py" "$PWD"
+          python3 - <<'PY'
+          from pathlib import Path
+          render = Path("crates/horizon-client-render")
+          upstream = Path("../orbital-engine")
+          def patch(path, before, after):
+              text=path.read_text()
+              assert text.count(before)==1, str(path)
+              path.write_text(text.replace(before, after, 1))
+          patch(render/"Cargo.toml", "[features]\n", "[features]\npe-orbital-preview = []\n")
+          patch(Path("crates/horizon-client/Cargo.toml"), 'pe-orbital-preview = ["dep:orbital_runtime"]', 'pe-orbital-preview = ["dep:orbital_runtime", "horizon-client-render/pe-orbital-preview"]')
+          patch(render/"src/gfx.rs", "mod entity_batch;\n", 'mod entity_batch;\n#[cfg(feature = "pe-orbital-preview")]\npub mod orbital_post;\n')
+          original = upstream/"crates/horizon-client/src/gfx"
+          notice = "".join("// " + line + "\n" for line in (upstream/"LICENSE").read_text().splitlines())+"\n"
+          for src,dst in [("mod_post.rs","orbital_post.rs"),("mod_post.wgsl","mod_post.wgsl")]:
+              (render/"src/gfx"/dst).write_text(notice+(original/src).read_text())
+          PY
+          cat >> crates/horizon-client-render/src/gfx/orbital_post.rs <<'RUST'
+
+          /// Owned parameters from the trusted component for one world frame.
+          pub struct OrbitalPicture {
+              pub source: std::sync::Arc<str>,
+              pub version: u64,
+              pub settings: [f32; 16],
+              pub data: Option<(std::sync::Arc<[u32]>, u64)>,
+              pub atlas: bool,
+              pub history: bool,
+          }
+          RUST
+          cat >> crates/horizon-client/src/game/orbital_preview.rs <<'RUST'
+
+          impl Game<'_> {
+              pub(super) fn pe_orbital_picture(&self) -> Option<horizon_client_render::gfx::orbital_post::OrbitalPicture> {
+                  if self.title.is_some() || !self.integrated.as_ref().is_some_and(|s| s.published().is_none()) {
+                      return None;
+                  }
+                  let post = self.mods.orbital.session.as_ref()?.runtime_ref().post()?;
+                  Some(horizon_client_render::gfx::orbital_post::OrbitalPicture {
+                      source: post.source,
+                      version: post.version,
+                      settings: post.params,
+                      data: post.data,
+                      atlas: post.atlas,
+                      history: post.history,
+                  })
+              }
+          }
+          RUST
           cargo check --target aarch64-apple-ios -p horizon-client --lib --no-default-features --features pe-orbital-preview
