@@ -135,4 +135,19 @@ jobs:
           cmp "$RUNNER_TEMP/orbital-pe/runtime/orbital.hmod" "$RUNNER_TEMP/orbital-pe-repeat/runtime/orbital.hmod"
           cmp "$RUNNER_TEMP/orbital-pe/content/orbital.hmod" "$RUNNER_TEMP/orbital-pe-repeat/content/orbital.hmod"
           cd pe-engine
-          cargo run --locked -p cargo-horizon-mod -- check "$RUNNER_TEMP/orbital-pe/content/orbital.hmod" --kind mod --json
+          mkdir -p crates/horizon-mods/examples
+          cat > crates/horizon-mods/examples/pe_orbital_content_gate.rs <<'RUST'
+          fn main() {
+              let arg = std::env::args_os().nth(1).expect("verified bundled content path");
+              let path = std::path::Path::new(&arg);
+              let pkg = horizon_mods::Package::read(path).expect("read content-only manifest");
+              assert_eq!(pkg.manifest.id, "orbital");
+              assert!(pkg.wasm.is_none(), "stock content package must not contain executable components");
+              let content = horizon_mods::Content::read(path, &pkg.manifest)
+                  .expect("pinned PE game content loader accepted package");
+              assert!(content.items.iter().any(|item| item.id == "orbital:laser_designator"));
+              assert!(content.creative_tabs.iter().any(|tab| tab.items.iter().any(|id| id == "orbital:laser_designator")));
+              println!("Verified bundled content: PE loader found the original Designator and its Creative tab");
+          }
+          RUST
+          cargo run --locked -p horizon-mods --example pe_orbital_content_gate -- "$RUNNER_TEMP/orbital-pe/content/orbital.hmod"
