@@ -73,7 +73,7 @@ struct Catalog:View {
             url.queryItems=[URLQueryItem(name:"query",value:query),URLQueryItem(name:"facets",value:String(decoding:data,as:UTF8.self))]
             guard let endpoint=url.url else {throw URLError(.badURL)}
             var request=URLRequest(url:endpoint)
-            request.setValue("HorizonPE/0.21.0 (github.com/MEDA898/voxel-ios-rust)",forHTTPHeaderField:"User-Agent")
+            request.setValue("HorizonPE/0.21.1 (github.com/MEDA898/voxel-ios-rust)",forHTTPHeaderField:"User-Agent")
             let (response,meta)=try await URLSession.shared.data(for:request)
             guard (meta as? HTTPURLResponse)?.statusCode==200 else {throw URLError(.badServerResponse)}
             hits=try JSONDecoder().decode(Results.self,from:response).hits

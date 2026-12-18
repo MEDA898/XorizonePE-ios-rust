@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.21.0"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.21.1"
 }
 
 struct HorizonPanel<Content: View>: View {
@@ -15,6 +15,21 @@ struct HorizonPanel<Content: View>: View {
     var closeEnabled = true
     let close: () -> Void
     @ViewBuilder var content: Content
+    @AppStorage("ambientStyle") private var ambientStyle: AmbientStyle = .fireflies
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.launcherEffectsActive) private var effectsActive
+
+    init(title:String, subtitle:String, icon:String, section:String,
+         closeEnabled:Bool = true, close:@escaping () -> Void,
+         @ViewBuilder content:() -> Content) {
+        self.title = title
+        self.subtitle = subtitle
+        self.icon = icon
+        self.section = section
+        self.closeEnabled = closeEnabled
+        self.close = close
+        self.content = content()
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -54,14 +69,13 @@ struct HorizonPanel<Content: View>: View {
     }
 
     private var header: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .bottomLeading) {
                 panel
                 if let banner=Artwork.image("Valley") {
-                    Image(uiImage: banner).resizable().interpolation(.none).scaledToFill()
-                        .frame(width:geo.size.width,height:geo.size.height)
-                        .clipped().opacity(0.48)
+                    MovingPanorama(artwork: banner,strength:0.7)
+                        .opacity(0.54)
                 }
+                AmbientParticles(style:ambientStyle,animate:effectsActive && !reduced,soft:true)
                 LinearGradient(colors:[PanelLook.canvas.opacity(0.02),PanelLook.canvas.opacity(0.94)],
                                startPoint:.topTrailing,endPoint:.bottomLeading)
                 VStack(alignment:.leading,spacing:7) {
@@ -72,7 +86,6 @@ struct HorizonPanel<Content: View>: View {
                     Text(subtitle).font(.subheadline).foregroundStyle(PanelLook.dim)
                         .fixedSize(horizontal:false,vertical:true)
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
-            }
         }
         .frame(height: 148)
         .clipShape(RoundedRectangle(cornerRadius: 13))
@@ -124,38 +137,63 @@ struct PanelOption: View {
 }
 
 struct ReleaseNotesCard: View {
-    private struct Note: Identifiable {
-        let id: String
-        let text: String
-        init(_ icon: String, _ text: String) { id = icon; self.text = text }
-    }
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
     private let lines = [
-        Note("hand.tap", "Четыре режима управления инвентарём"),
-        Note("viewfinder", "Экранные кнопки HUD и гироскоп"),
-        Note("square.grid.2x2", "Новый дизайн вкладок лаунчера"),
+        ("sparkles", "Частицы на фоне и выбор эффекта в настройках"),
+        ("gyroscope", "Панорамы на главной и во вкладках реагируют на наклон"),
+        ("text.below.photo", "Карточка релиза теперь под кнопкой «Играть»"),
     ]
+
     var body: some View {
-        Card {
-            HStack(alignment:.firstTextBaseline,spacing:8) {
-                Text("Что нового").font(.headline)
-                Spacer(minLength:4)
-                Text("Альфа-релиз")
-                    .font(.caption2.weight(.semibold)).lineLimit(1)
-                    .padding(.horizontal,7).padding(.vertical,4)
-                    .foregroundStyle(green)
-                    .background(green.opacity(0.12),in:Capsule())
+        VStack(alignment:.leading,spacing:9) {
+            Button {
+                withAnimation(reduced ? nil : .easeInOut(duration:0.22)) { expanded.toggle() }
+            } label: {
+                HStack(spacing:10) {
+                    Image(systemName:"sparkles")
+                        .foregroundStyle(green)
+                        .frame(width:34,height:34)
+                        .background(green.opacity(0.13),in:RoundedRectangle(cornerRadius:8))
+                    VStack(alignment:.leading,spacing:3) {
+                        ViewThatFits(in:.horizontal) {
+                            HStack(spacing:6) { label; badge }
+                            VStack(alignment:.leading,spacing:4) { label; badge }
+                        }
+                        Text("Частицы и живые панорамы")
+                            .font(.caption).foregroundStyle(PanelLook.dim)
+                    }
+                    Spacer(minLength:4)
+                    Image(systemName:expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold)).foregroundStyle(PanelLook.dim)
+                }
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                .contentShape(Rectangle())
             }
-            Text("Версия \(PanelLook.version)")
-                .font(.system(.caption,design:.monospaced).weight(.medium))
-                .foregroundStyle(PanelLook.dim)
-            ForEach(lines) { item in
-                Label {
-                    Text(item.text).font(.subheadline).foregroundStyle(.white)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("release-notes")
+            .accessibilityHint(expanded ? "Свернуть список изменений" : "Показать список изменений")
+            if expanded {
+                Divider()
+                ForEach(lines.indices,id:\.self) { index in
+                    Label(lines[index].1,systemImage:lines[index].0)
+                        .font(.caption).foregroundStyle(PanelLook.dim)
                         .fixedSize(horizontal:false,vertical:true)
-                } icon: {
-                    Image(systemName:item.id).foregroundStyle(green).frame(width:22)
                 }
             }
-        }.accessibilityElement(children:.contain)
+        }
+        .padding(.horizontal,12).padding(.vertical,7)
+        .background(panel,in:RoundedRectangle(cornerRadius:12))
+        .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(PanelLook.stroke))
+        .accessibilityElement(children:.contain)
+    }
+    private var label: some View {
+        Text("Что нового · \(PanelLook.version)").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+    }
+    private var badge: some View {
+        Text("Альфа-релиз")
+            .font(.caption2.weight(.semibold)).lineLimit(1)
+            .padding(.horizontal,6).padding(.vertical,3).foregroundStyle(green)
+            .background(green.opacity(0.13),in:Capsule())
     }
 }

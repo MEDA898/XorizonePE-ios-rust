@@ -23,26 +23,16 @@ struct Card<Content:View>:View {
             .overlay(RoundedRectangle(cornerRadius:13).strokeBorder(PanelLook.stroke))
     }
 }
-struct Snow:View {
-    var body:some View {
-        TimelineView(.animation(minimumInterval:1/30)){time in
-            Canvas {ctx,size in
-                for i in 1...58 {
-                    let t = time.date.timeIntervalSinceReferenceDate
-                    let x = size.width * CGFloat(i*37%101)/101 + CGFloat(sin(t+Double(i))*9)
-                    let y = CGFloat(t * Double(i%18+8)+Double(i*133)).truncatingRemainder(dividingBy:max(1,size.height))
-                    let d = CGFloat(2+i%5)
-                    ctx.fill(Path(ellipseIn:CGRect(x:x,y:y,width:d,height:d)),with:.color(.cyan.opacity(0.24)))
-                }
-            }
-        }.allowsHitTesting(false)
-    }
-}
 struct Launcher:View {
     private static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     @ObservedObject var feedback = Feedback.shared
     @Environment(\.accessibilityReduceMotion) var reduce
-    @AppStorage("snow") var winter = false
+    @AppStorage("ambientStyle") var ambientStyle: AmbientStyle = .fireflies
+    @AppStorage("panoramaMotion") var panoramaEnabled = true
+    @StateObject private var panorama = PanoramaMotion()
+    @State private var appIsActive = false
+    private var canAnimate: Bool { appIsActive && !reduce && !feedback.starting }
+    private var canTilt: Bool { canAnimate && panoramaEnabled }
     @AppStorage("nick") var nick = "Player67023"
     @AppStorage("hz") var fast = false
     @State var tap = true
@@ -151,13 +141,27 @@ struct Launcher:View {
                 home(wide)
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background(Self.canvas.ignoresSafeArea())
+            .background {
+                ZStack {
+                    Self.canvas
+                    AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true)
+                }.ignoresSafeArea()
+            }
             .overlay { if feedback.splash { splash(wide) } }
         }
         .font(.system(.body,design:.rounded,weight:.semibold)).tint(green)
-        .onAppear {refresh()}
+        .onAppear {
+            appIsActive = UIApplication.shared.applicationState == .active
+            refresh()
+        }
+        .onChange(of:canTilt) { _, enabled in panorama.setActive(enabled) }
+        .onDisappear { panorama.setActive(false) }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)){_ in
+            appIsActive = true
             if !feedback.starting { refresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)){_ in
+            appIsActive = false
         }
         .onReceive(feedback.$problem){error in if !error.isEmpty {message=error}}
         .onChange(of:button){ _,_ in touchDirty = true }
@@ -180,6 +184,8 @@ struct Launcher:View {
                 }
             }
         }
+        .environmentObject(panorama)
+        .environment(\.launcherEffectsActive,canAnimate)
         .alert("Horizon PE",isPresented:Binding(get:{!message.isEmpty},set:{if !$0 {message="";feedback.problem=""}})){
             Button("OK"){message="";feedback.problem=""}
         } message:{Text(message)}
@@ -213,14 +219,17 @@ struct Launcher:View {
                 hero(wide)
                 if wide {
                     HStack(alignment: .top, spacing: 14) {
-                        playPanel
+                        VStack(spacing: 10) {
+                            playPanel
+                            ReleaseNotesCard()
+                        }.frame(maxWidth:.infinity)
                         libraryPanel
                     }
                 } else {
                     playPanel
+                    ReleaseNotesCard()
                     libraryPanel
                 }
-                ReleaseNotesCard()
                 HStack {
                     Text("HORIZON PE")
                     Spacer()
@@ -247,11 +256,9 @@ struct Launcher:View {
                 LinearGradient(colors: [Color(red: 0.22, green: 0.17, blue: 0.36), Self.canvas],
                                startPoint: .topTrailing, endPoint: .bottomLeading)
                 if let art = Artwork.image("Valley") {
-                    Image(uiImage: art).resizable().interpolation(.none).scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
+                    MovingPanorama(artwork: art)
                 }
-                if winter && !reduce { Snow() }
+                AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil)
                 LinearGradient(stops: [.init(color: .clear, location: 0.10),
                     .init(color: .black.opacity(0.18), location: 0.36),
                     .init(color: Self.canvas.opacity(0.96), location: 1)],
@@ -452,12 +459,20 @@ struct Launcher:View {
         }
         Card {
             PanelHeading(title:"Оформление",icon:"paintpalette")
-            Toggle("Снег в лаунчере",isOn:$winter).disabled(reduce)
+            Picker("Частицы фона",selection:$ambientStyle) {
+                ForEach(AmbientStyle.allCases,id:\.self) { style in
+                    Text(style.title).tag(style)
+                }
+            }.pickerStyle(.menu)
+            Toggle("Движение панорам",isOn:$panoramaEnabled)
+            Text(reduce ? "Анимация приостановлена: включено «Уменьшение движения»." :
+                 "Частицы и наклон панорам действуют только в лаунчере.")
+                .font(.footnote).foregroundStyle(PanelLook.dim)
         }
         Card {
             PanelHeading(title:"О приложении",icon:"info.circle")
             Link("Horizon PE  •  \(PanelLook.version)",
-                 destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-0210")!)
+                 destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-0211")!)
             Text("Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
         }
     }

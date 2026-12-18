@@ -13,10 +13,15 @@ from pathlib import Path
 import sys
 p=Path(sys.argv[1])
 s=p.read_text()
-anchor='.onAppear {refresh()}'
+anchor='.onChange(of:canTilt) { _, enabled in panorama.setActive(enabled) }'
 assert s.count(anchor)==1
 addition = """
         .onReceive(NotificationCenter.default.publisher(for:Notification.Name("checkPlay"))) { _ in launch() }
+        .onReceive(NotificationCenter.default.publisher(for:Notification.Name("checkAmbient"))) { event in
+            if let raw = event.object as? String, let style = AmbientStyle(rawValue:raw) {
+                ambientStyle = style
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for:Notification.Name("checkPane"))) { event in
             switch event.object as? String {
             case "controls": page = .controls
@@ -56,7 +61,7 @@ done
 cat "$trace"
 grep -q '^PASS' "$trace"
 mkdir -p simulator-proof
-for proof in Launcher.png Landscape-splash.png Controls.png Settings.png Resources.png Profile.png Catalog.png; do
+for proof in Launcher.png Particles-off.png Particles-stardust.png Landscape-splash.png Controls.png Settings.png Resources.png Profile.png Catalog.png; do
   file="$(dirname "$trace")/$proof"
   test -s "$file"
   cp "$file" simulator-proof/

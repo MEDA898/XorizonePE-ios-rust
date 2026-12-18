@@ -17,15 +17,28 @@ final class SimHost: UIResponder, UIApplicationDelegate {
         presentHorizon()
         Task { @MainActor in
             try? await Task.sleep(nanoseconds:1_500_000_000)
+            if let visible = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) {
+                screenshot("Launcher.png",visible)
+                for (value, file) in [("off","Particles-off.png"),("stardust","Particles-stardust.png"),("fireflies","")] {
+                    NotificationCenter.default.post(name:Notification.Name("checkAmbient"),object:value)
+                    try? await Task.sleep(nanoseconds:500_000_000)
+                    guard UserDefaults.standard.string(forKey:"ambientStyle") == value else {
+                        trace("FAIL ambient selection was not persisted")
+                        return
+                    }
+                    if !file.isEmpty { screenshot(file,visible) }
+                }
+            }
+            trace("OK saved particle modes: off, stardust, fireflies")
             for (page, name) in [("controls","Controls.png"),("settings","Settings.png"),
                                  ("resources","Resources.png"),("profile","Profile.png"),("catalog","Catalog.png")] {
                 NotificationCenter.default.post(name:Notification.Name("checkPane"),object:page)
-                try? await Task.sleep(nanoseconds:480_000_000)
+                try? await Task.sleep(nanoseconds:1_100_000_000)
                 if let visible = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) {
                     screenshot(name,visible)
                 }
                 NotificationCenter.default.post(name:Notification.Name("checkPane"),object:"none")
-                try? await Task.sleep(nanoseconds:320_000_000)
+                try? await Task.sleep(nanoseconds:850_000_000)
             }
             checkLauncher()
         }
