@@ -149,31 +149,56 @@ struct TouchEditor: View {
         }
     }
 
+    private func moveTile(_ id: String, from placement: TouchPlacement, to point: CGPoint, in size: CGSize) {
+        guard size.width > 0, size.height > 0, var draft = drafts[profile] else { return }
+        var moved = placement
+        moved.custom = true
+        let normalizedX = Double(point.x / size.width)
+        let normalizedY = Double(point.y / size.height)
+        moved.x = min(1.0, max(0.0, normalizedX))
+        moved.y = min(1.0, max(0.0, normalizedY))
+        draft[id] = moved
+        drafts[profile] = draft
+        selected = id
+    }
+
+    private func tileDrag(_ id: String, placement: TouchPlacement, size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .named("hud"))
+            .onChanged { event in
+                moveTile(id, from: placement, to: event.location, in: size)
+            }
+    }
+
     private func tile(_ item: HUDItem, _ size: CGSize) -> some View {
-        let p = drafts[profile]?[item.id] ?? TouchPlacement(item.id, in:"")
-        let h = item.side * p.size * size.height / 290
-        let w = item.id == "hotbar" ? size.width * 182 / 550 : h
-        let x = (p.custom ? p.x : item.x) * size.width
-        let y = (p.custom ? p.y : item.y) * size.height
+        let p = drafts[profile]?[item.id] ?? TouchPlacement(item.id, in: "")
+        let h: CGFloat = CGFloat(item.side * p.size) * size.height / 290.0
+        let w: CGFloat = item.id == "hotbar" ? size.width * 182.0 / 550.0 : h
+        let x: CGFloat = CGFloat(p.custom ? p.x : item.x) * size.width
+        let y: CGFloat = CGFloat(p.custom ? p.y : item.y) * size.height
+        let centerX: CGFloat = min(size.width - w / 2.0, max(w / 2.0, x))
+        let centerY: CGFloat = min(size.height - h / 2.0, max(h / 2.0, y))
         let light = profile == .bedrock
-        return Text(item.symbol).font(.system(size: h * 0.58, weight:.bold, design:.monospaced))
-            .lineLimit(1).minimumScaleFactor(0.2).foregroundStyle(light ? Color.black : .white)
-            .frame(width:w, height:h).background(light ? Color.white.opacity(0.75) : Color.black.opacity(0.7))
+        let active = selected == item.id
+        let foreground: Color = light ? .black : .white
+        let background: Color = light ? Color.white.opacity(0.75) : Color.black.opacity(0.7)
+        let border: Color = active ? .yellow : .gray
+        let borderWidth: CGFloat = active ? 2 : 1
+        let depth: Double = active ? 2 : (item.id == "stick" ? 0.1 : 1)
+        let label = Text(item.symbol)
+            .font(.system(size: h * 0.58, weight: .bold, design: .monospaced))
+            .lineLimit(1)
+            .minimumScaleFactor(0.2)
+            .foregroundStyle(foreground)
+        let face = label.frame(width: w, height: h)
+            .background(background)
             .opacity(p.hidden ? 0.22 : p.opacity)
-            .overlay(Rectangle().stroke(selected == item.id ? Color.yellow : .gray, lineWidth:selected == item.id ? 2 : 1))
-            .contentShape(Rectangle()).accessibilityLabel(item.title)
+            .overlay(Rectangle().stroke(border, lineWidth: borderWidth))
+            .contentShape(Rectangle())
+        return face.accessibilityLabel(item.title)
             .onTapGesture { selected = item.id }
-            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("hud")).onChanged { event in
-                guard size.width > 0, size.height > 0 else { return }
-                selected = item.id
-                var moved = p
-                moved.custom = true
-                moved.x = min(1, max(0, event.location.x / size.width))
-                moved.y = min(1, max(0, event.location.y / size.height))
-                drafts[profile]?[item.id] = moved
-            })
-            .position(x:min(size.width-w/2,max(w/2,x)), y:min(size.height-h/2,max(h/2,y)))
-            .zIndex(selected == item.id ? 2 : item.id == "stick" ? 0.1 : 1)
+            .gesture(tileDrag(item.id, placement: p, size: size))
+            .position(x: centerX, y: centerY)
+            .zIndex(depth)
     }
 
     private func load() {
