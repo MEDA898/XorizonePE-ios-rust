@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.22.0"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.22.1"
 }
 
 struct HorizonPanel<Content: View>: View {
@@ -140,9 +140,9 @@ struct ReleaseNotesCard: View {
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     private let lines = [
-        ("person.crop.square", "Скины из пакета ресурсов и импорт PNG"),
-        ("square.grid.2x2", "Установка дополнений и список установленных файлов"),
-        ("sparkles", "Превью частиц, обновлённые карточки и кнопка Telegram"),
+        ("sparkles", "Каталог открывается сразу с подборкой"),
+        ("magnifyingglass", "Поиск обновляет результаты по мере ввода"),
+        ("trash", "Установленные пакеты можно удалять из лаунчера"),
     ]
 
     var body: some View {
@@ -160,7 +160,7 @@ struct ReleaseNotesCard: View {
                             HStack(spacing:6) { label; badge }
                             VStack(alignment:.leading,spacing:4) { label; badge }
                         }
-                        Text("Скины, дополнения и оформление")
+                        Text("Новый каталог дополнений")
                             .font(.caption).foregroundStyle(PanelLook.dim)
                     }
                     Spacer(minLength:4)

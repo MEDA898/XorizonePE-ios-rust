@@ -41,7 +41,7 @@ if [ "$arch" = arm64 ]; then target=aarch64-apple-ios-sim; else target=x86_64-ap
 rustup target add "$target"
 cargo build --locked --target "$target"
 xcrun --sdk iphonesimulator clang -target "$triple" -c tests/ios/shim.c -o "$scratch/shim.o"
-xcrun --sdk iphonesimulator swiftc -target "$triple" -swift-version 5 -parse-as-library \
+xcrun --sdk iphonesimulator swiftc -target "$triple" -swift-version 5 -D HORIZON_CATALOG_TEST -parse-as-library \
     "$scratch"/*.swift tests/ios/SimHost.swift "$scratch/shim.o" \
     "target/$target/debug/libhorizon_pe_bridge.a" -o "$app/HorizonPE"
 codesign -s - --force "$app"
@@ -61,7 +61,7 @@ done
 cat "$trace"
 grep -q '^PASS' "$trace"
 mkdir -p simulator-proof
-for proof in Launcher.png Particles-off.png Particles-stardust.png Landscape-splash.png Controls.png Settings.png Resources.png Profile.png Catalog.png; do
+for proof in Catalog-search.png Catalog-installed.png Catalog-removed.png Launcher.png Particles-off.png Particles-stardust.png Landscape-splash.png Controls.png Settings.png Resources.png Profile.png Catalog.png; do
   file="$(dirname "$trace")/$proof"
   test -s "$file"
   cp "$file" simulator-proof/

@@ -111,6 +111,7 @@ pub unsafe extern "C" fn horizon_addon_action(
 fn addon_action(op:i32,a:&str,b:&str) -> Result<(),String> {
     use std::{fs,io::Read,path::Path};
     match op {
+        4..=6 => remove_addon(Path::new(b),op,a),
         // The text is a path to the exact HTTPS index fetched by the launcher.
         3 => {
             let path=Path::new(a);
@@ -167,4 +168,86 @@ fn addon_action(op:i32,a:&str,b:&str) -> Result<(),String> {
         }
         _ => Err("Неизвестный тип дополнения".into()),
     }
+}
+
+
+/// Moves only a chosen ordinary file in the three add-on directories; never
+/// follows symlinks or touches an existing world. A settings write failure
+/// restores the file so the launcher does not claim it was removed.
+fn remove_addon(root:&std::path::Path,op:i32,name:&str) -> Result<(),String> {
+    use std::{fs,path::Path,sync::atomic::{AtomicU64,Ordering}};
+    let (sub, suffixes):(&str,&[&str])=match op {
+        4 => ("resourcepacks",&["zip"]),
+        5 => ("shaderpacks",&["zip","hshader"]),
+        6 => ("horizon-mods",&["hmod"]),
+        _ => return Err("Неизвестный тип дополнения".into()),
+    };
+    if name.is_empty() || name.len()>160 || name.starts_with('.') ||
+       name.chars().any(|c| c=='/' || c=='\\' || c.is_control()) ||
+       !Path::new(name).extension().and_then(|v|v.to_str())
+        .is_some_and(|ext| suffixes.iter().any(|allowed|ext.eq_ignore_ascii_case(allowed))) {
+        return Err("Не удалось определить установленный файл.".into());
+    }
+    let folder=root.join(sub);
+    let canonical=root.canonicalize().map_err(|e|e.to_string())?;
+    if folder.canonicalize().ok().as_deref()!=Some(canonical.join(sub).as_path()) {
+        return Err("Небезопасный путь к дополнению.".into());
+    }
+    let file=folder.join(name);
+    if !fs::symlink_metadata(&file).map_err(|e|e.to_string())?.is_file() {
+        return Err("Выбрано не обычное дополнение.".into());
+    }
+    static COUNT:AtomicU64=AtomicU64::new(0);
+    let key=COUNT.fetch_add(1,Ordering::Relaxed);
+    let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_nanos();
+    let staged=folder.join(format!(".removed-{stamp}-{key}.tmp"));
+    let setting_file = match op {
+        4 => root.join("options.txt"),
+        5 => root.join("horizon-graphics.txt"),
+        _ => root.join("horizon-mods.txt"),
+    };
+    let old_text=if setting_file.exists() {
+        Some(fs::read_to_string(&setting_file).map_err(|e|e.to_string())?)
+    } else {None};
+    let text=match op {
+        4 => {
+            let mut s=horizon_client::settings::Settings::load(&setting_file);
+            let pack=format!("file/{name}");
+            let before=s.resource_packs.len();
+            s.resource_packs.retain(|p|p!=&pack);
+            (before!=s.resource_packs.len()).then(||s.serialize())
+        }
+        5 => {
+            let mut s=horizon_client::graphics::Graphics::load(root);
+            if s.shader_pack == name { s.shader_pack.clear(); Some(s.serialize()) } else {None}
+        }
+        _ => {
+            let mut s=horizon_client::mod_list::ModList::load(root);
+            let id=horizon_mods::Package::read(&file).ok().map(|p|p.manifest.id);
+            id.filter(|id|s.enabled.remove(id)).map(|_|s.serialize())
+        }
+    };
+    let write_settings=|content:&str| -> std::io::Result<()> {
+        let temp=root.join(format!(".catalog-settings-{stamp}-{key}.tmp"));
+        let result=fs::write(&temp,content).and_then(|()|fs::rename(&temp,&setting_file));
+        if result.is_err() {let _=fs::remove_file(temp);}
+        result
+    };
+    fs::rename(&file,&staged).map_err(|e|e.to_string())?;
+    if let Some(text)=text.as_deref() {
+        if let Err(e)=write_settings(text) {
+            let _=fs::rename(&staged,&file);
+            return Err(e.to_string());
+        }
+    }
+    if let Err(e)=fs::remove_file(&staged) {
+        let _=fs::rename(&staged,&file);
+        if text.is_some() {
+            if let Some(old)=old_text {let _=write_settings(&old);}
+            else {let _=fs::remove_file(setting_file);}
+        }
+        return Err(e.to_string());
+    }
+    Ok(())
 }

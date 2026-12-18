@@ -478,7 +478,7 @@ struct Launcher:View {
         Card {
             PanelHeading(title:"О приложении",icon:"info.circle")
             Link("Horizon PE  •  \(PanelLook.version)",
-                 destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-0220")!)
+                 destination:URL(string:"https://github.com/MEDA898/voxel-ios-rust/tree/horizon-pe-0221-alpha")!)
             Text("Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
         }
     }

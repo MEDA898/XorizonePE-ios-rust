@@ -68,6 +68,41 @@ final class SimHost: UIResponder, UIApplicationDelegate {
                 if let visible = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) {
                     screenshot(name,visible)
                 }
+                if page == "catalog" {
+                    let addonDir=docs.appendingPathComponent("shaderpacks")
+                    let selectorFile=addonDir.appendingPathComponent("Test-Shader-0221.zip")
+                    try? FileManager.default.createDirectory(at:addonDir,withIntermediateDirectories:true)
+                    try? Data("UI-only fixture".utf8).write(to:selectorFile)
+                    var eventText=""
+                    let token=NotificationCenter.default.addObserver(forName:Notification.Name("catalogTestResult"),object:nil,queue:.main) { result in
+                        eventText += (result.object as? String ?? "") + "\n"
+                    }
+                    defer {NotificationCenter.default.removeObserver(token)}
+                    let send: (String) -> Void = { command in
+                        NotificationCenter.default.post(name:Notification.Name("catalogTest"),object:command)
+                    }
+                    send("shaders")
+                    try? await Task.sleep(nanoseconds:1_300_000_000)
+                    if let visible = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) { screenshot("Catalog.png",visible) }
+                    send("query:Crystal")
+                    try? await Task.sleep(nanoseconds:1_100_000_000)
+                    if let visible = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) { screenshot("Catalog-search.png",visible) }
+                    send("installed")
+                    try? await Task.sleep(nanoseconds:650_000_000)
+                    if let visible = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) { screenshot("Catalog-installed.png",visible) }
+                    send("remove")
+                    try? await Task.sleep(nanoseconds:350_000_000)
+                    send("confirm")
+                    try? await Task.sleep(nanoseconds:1_100_000_000)
+                    if let visible = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) { screenshot("Catalog-removed.png",visible) }
+                    guard eventText.contains("1::3"),eventText.contains("1:Crystal:1"),
+                          eventText.contains("removed:Test-Shader-0221.zip:0"),
+                          !FileManager.default.fileExists(atPath:selectorFile.path) else {
+                        trace("FAIL catalog flow: \(eventText)")
+                        return
+                    }
+                    trace("OK shader autoload without search button, live query 3→1 and confirmed fixture deletion")
+                }
                 NotificationCenter.default.post(name:Notification.Name("checkPane"),object:"none")
                 try? await Task.sleep(nanoseconds:850_000_000)
             }

@@ -41,7 +41,13 @@ private struct CatalogEntry: Identifiable {
     let description:String
     let author:String?
     let icon:URL?
+    var preview:URL? = nil
+    var downloads:Int? = nil
     let page:URL?
+}
+private struct CatalogPage {
+    let entries:[CatalogEntry]
+    let next:Int?
 }
 private struct ModrinthResponse:Decodable {
     struct Hit:Decodable {
@@ -50,8 +56,11 @@ private struct ModrinthResponse:Decodable {
         let description:String
         let author:String?
         let icon_url:URL?
+        let featured_gallery:URL?
+        let downloads:Int?
     }
     let hits:[Hit]
+    let total_hits:Int
 }
 private struct ModrinthVersion:Decodable {
     struct File:Decodable {
@@ -109,7 +118,7 @@ private enum AddonStore {
     }
     static func request(_ url:URL) -> URLRequest {
         var request=URLRequest(url:url,timeoutInterval:45)
-        request.setValue("HorizonPE/0.22.0 (github.com/MEDA898/voxel-ios-rust)",forHTTPHeaderField:"User-Agent")
+        request.setValue("HorizonPE/0.22.1 (github.com/MEDA898/voxel-ios-rust)",forHTTPHeaderField:"User-Agent")
         return request
     }
     static func fetchSmall(_ url:URL,maxBytes:Int) async throws -> Data {
@@ -118,30 +127,60 @@ private enum AddonStore {
         guard data.count <= maxBytes else { throw CatalogError("Ответ каталога слишком большой.") }
         return data
     }
-    static func fromModrinth(_ tab:AddonTab,_ query:String) async throws -> [CatalogEntry] {
+    static func fromModrinth(_ tab:AddonTab,_ query:String,offset:Int) async throws -> CatalogPage {
+        #if HORIZON_CATALOG_TEST
+        return try await CatalogTestFixture.page(tab,query,offset:offset)
+        #else
         var target=URLComponents(url:api.appendingPathComponent("search"),resolvingAgainstBaseURL:false)!
         let filters=[["project_type:"+tab.projectType],["versions:"+gameVersion]]
         let json=String(decoding:try JSONEncoder().encode(filters),as:UTF8.self)
         target.queryItems=[.init(name:"query",value:query),.init(name:"facets",value:json),
-                           .init(name:"limit",value:"24"),.init(name:"index",value:query.isEmpty ? "downloads":"relevance")]
+                           .init(name:"limit",value:"24"),.init(name:"offset",value:String(offset)),
+                           .init(name:"index",value:query.isEmpty ? "downloads":"relevance")]
         guard let url=target.url else { throw URLError(.badURL) }
         let payload=try await fetchSmall(url,maxBytes:2*1024*1024)
-        return try JSONDecoder().decode(ModrinthResponse.self,from:payload).hits.map { hit in
+        let result=try JSONDecoder().decode(ModrinthResponse.self,from:payload)
+        let entries=result.hits.map { hit in
             CatalogEntry(id:hit.project_id,title:hit.title,description:hit.description,author:hit.author,
-                         icon:hit.icon_url?.scheme == "https" ? hit.icon_url:nil,
-                         page:URL(string:"https://modrinth.com/project/"+hit.project_id))
+                         icon:previewURL(hit.icon_url),preview:previewURL(hit.featured_gallery),
+                         downloads:hit.downloads,page:URL(string:"https://modrinth.com/project/"+hit.project_id))
         }
+        let end=offset+result.hits.count
+        return CatalogPage(entries:entries,next:!result.hits.isEmpty && end < result.total_hits ? end:nil)
+        #endif
     }
 
-    static func getRegistry(_ query:String) async throws -> (Data,[CatalogEntry]) {
-        let payload=try await fetchSmall(indexURL,maxBytes:16*1024*1024)
-        let result=try JSONDecoder().decode(HorizonRegistry.self,from:payload).projects
+    private static func previewURL(_ url:URL?) -> URL? {
+        guard let url,url.scheme == "https",url.host == "cdn.modrinth.com" else {return nil}
+        return url
+    }
+
+    static func registryMatches(_ payload:Data,_ query:String) throws -> [CatalogEntry] {
+        try JSONDecoder().decode(HorizonRegistry.self,from:payload).projects
             .filter { $0.kind=="mod" && ($0.versions ?? []).contains(where:{$0.game==gameVersion}) }
             .filter { query.isEmpty || ($0.name+" "+$0.id).localizedCaseInsensitiveContains(query) }
             .map { CatalogEntry(id:$0.id,title:$0.name,description:$0.summary ?? "Мод Horizon (.hmod)",
                          author:$0.authors?.joined(separator:", "),icon:nil,
                          page:URL(string:"https://horizon-rust.github.io/horizon-mods/")) }
-        return (payload,result)
+    }
+
+    static func remove(_ entry:InstalledAddon) throws {
+        guard nameIsSafe(entry.name),entry.tab != .installed else { throw CatalogError("Некорректное имя файла.") }
+        #if HORIZON_CATALOG_TEST
+        try FileManager.default.removeItem(at:directory(entry.tab).appendingPathComponent(entry.name))
+        #else
+        let dict=Thread.current.threadDictionary
+        dict.removeObject(forKey:addonFailureKey)
+        defer { dict.removeObject(forKey:addonFailureKey) }
+        let success=entry.name.withCString { name in
+            Resources.docs.path.withCString { root in
+                nativeAddonAction(Int32(4+entry.tab.rawValue),name,root,nativeAddonError)
+            }
+        }
+        guard success == 1 else {
+            throw CatalogError(dict[addonFailureKey] as? String ?? "Не удалось удалить дополнение.")
+        }
+        #endif
     }
 
     static func checked(_ op:Int32,_ url:URL,_ argument:String="") throws {
@@ -228,68 +267,38 @@ struct Catalog:View {
     @State private var entries:[CatalogEntry]=[]
     @State private var installed:[InstalledAddon]=[]
     @State private var status=""
-    @State private var loading=false
+    @State private var fetching=true
+    @State private var pageLoading=false
     @State private var working: String?
     @State private var registry:Data?
     @State private var importing=false
+    @State private var pendingRemoval:InstalledAddon?
+    @State private var nextOffset:Int?
+    @State private var revision=0
+
+    private struct SearchKey:Equatable {
+        let tab:AddonTab
+        let query:String
+        let revision:Int
+    }
+    private var key:SearchKey { SearchKey(tab:tab,query:query.trimmingCharacters(in:.whitespacesAndNewlines),revision:revision) }
+    private var visibleInstalled:[InstalledAddon] {
+        let text=key.query
+        return installed.filter { text.isEmpty || $0.name.localizedCaseInsensitiveContains(text) }
+    }
 
     var body: some View {
-        VStack(spacing:14) {
-            Card {
-                PanelHeading(title:"Каталог Java 26.3",icon:"square.grid.2x2")
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:112),spacing:8)],spacing:8) {
-                    ForEach(AddonTab.allCases) { choice in
-                        Button { tab=choice } label: {
-                            Label(choice.title,systemImage:choice.icon)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1).minimumScaleFactor(0.8)
-                                .frame(maxWidth:.infinity,minHeight:44)
-                                .foregroundStyle(tab == choice ? green:.white)
-                                .background(tab == choice ? green.opacity(0.16):PanelLook.canvas,
-                                            in:RoundedRectangle(cornerRadius:8))
-                        }.buttonStyle(.plain)
-                         .accessibilityAddTraits(tab == choice ? .isSelected : [])
-                    }
-                }
-                if tab != .installed {
-                    HStack(spacing:8) {
-                        TextField(tab == .mods ? "Поиск по Horizon" : "Поиск по Modrinth",text:$query)
-                            .padding(10).background(PanelLook.canvas,in:RoundedRectangle(cornerRadius:8))
-                            .submitLabel(.search).onSubmit { requestSearch() }
-                        Button("Найти"){ requestSearch() }.buttonStyle(.borderedProminent)
-                    }
-                    if tab == .textures || tab == .shaders {
-                        Button { importing=true } label: {
-                            Label(tab == .textures ? "Импорт ZIP" : "Импорт ZIP / .hshader",systemImage:"square.and.arrow.down")
-                        }.buttonStyle(.bordered)
-                    }
-                }
-                Text(tab == .mods ? "Моды Horizon (.hmod). Моды Fabric и Forge сюда не подходят." :
-                     tab == .shaders ? "Шейдеры ZIP и .hshader. Итоговая совместимость зависит от движка и GPU." :
-                     tab == .installed ? "Установленные файлы доступны в соответствующих настройках игры." :
-                     "Текстуры для Java 26.3. Пакеты с обязательными зависимостями не устанавливаются автоматически.")
-                    .font(.footnote).foregroundStyle(PanelLook.dim)
-            }.disabled(working != nil || loading)
-            if let working { ProgressView(working) }
-            if loading { ProgressView("Загрузка каталога…") }
-            if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(PanelLook.dim) }
+        VStack(spacing:16) {
+            selector
+            if let working { ProgressView(working).font(.footnote) }
             if tab == .installed {
-                if installed.isEmpty {
-                    Card { Label("Пока ничего не установлено",systemImage:"tray").foregroundStyle(PanelLook.dim) }
-                }
-                ForEach(installed) { file in
-                    Card {
-                        Label(file.name,systemImage:file.tab.icon).font(.subheadline)
-                        Text(file.tab.title).font(.caption).foregroundStyle(green)
-                    }
-                }
+                installedList
             } else {
-                ForEach(entries) { item in entryCard(item) }
-                if entries.isEmpty && !loading && status.isEmpty { Text("Нажми «Найти», чтобы открыть список.").font(.footnote) }
+                results
             }
         }
         .onAppear { installed=AddonStore.installed() }
-        .onChange(of:tab){ _,_ in entries=[];status="";query="";installed=AddonStore.installed() }
+        .task(id:key) { await reload(key) }
         .fileImporter(isPresented:$importing,allowedContentTypes:tab == .shaders ? [.zip,UTType(filenameExtension:"hshader") ?? .data]:[.zip]) { result in
             let category=tab
             do {
@@ -310,56 +319,257 @@ struct Catalog:View {
                 if (error as NSError).code != NSUserCancelledError { status=error.localizedDescription }
             }
         }
+        .confirmationDialog("Удалить дополнение?",isPresented:Binding(
+            get:{pendingRemoval != nil},set:{if !$0 { pendingRemoval=nil }}),
+            titleVisibility:.visible,presenting:pendingRemoval) { item in
+                Button("Удалить",role:.destructive) { delete(item) }
+                Button("Отмена",role:.cancel) { pendingRemoval=nil }
+            } message: { item in
+                Text("«\(item.name)» будет удалён с устройства. Сохранения миров не изменятся.")
+            }
+        #if HORIZON_CATALOG_TEST
+        .onReceive(NotificationCenter.default.publisher(for:Notification.Name("catalogTest"))) { note in
+            guard let command=note.object as? String else { return }
+            if command.hasPrefix("query:") { query=String(command.dropFirst(6));return }
+            switch command {
+            case "shaders": changeTab(.shaders)
+            case "installed": changeTab(.installed)
+            case "remove": pendingRemoval=visibleInstalled.first
+            case "confirm": if let item=pendingRemoval {delete(item)}
+            default: break
+            }
+        }
+        #endif
+    }
+
+    private var selector:some View {
+        Card {
+            HStack {
+                PanelHeading(title:"Библиотека дополнений",icon:"square.grid.2x2")
+                Spacer(minLength:4)
+                Text("Java 26.3").font(.caption2.weight(.semibold))
+                    .padding(.horizontal,7).padding(.vertical,4)
+                    .foregroundStyle(green).background(green.opacity(0.13),in:Capsule())
+            }
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:112),spacing:8)],spacing:8) {
+                ForEach(AddonTab.allCases) { choice in
+                    Button { changeTab(choice) } label: {
+                        Label(choice.title,systemImage:choice.icon)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .frame(maxWidth:.infinity,minHeight:44)
+                            .foregroundStyle(tab == choice ? green:.white)
+                            .background(tab == choice ? green.opacity(0.17):PanelLook.canvas,
+                                        in:RoundedRectangle(cornerRadius:9))
+                            .overlay(RoundedRectangle(cornerRadius:9)
+                                .strokeBorder(tab == choice ? green.opacity(0.6):PanelLook.stroke))
+                    }.buttonStyle(.plain)
+                     .accessibilityAddTraits(tab == choice ? .isSelected : [])
+                }
+            }
+            HStack(spacing:8) {
+                Image(systemName:"magnifyingglass").foregroundStyle(green)
+                TextField(tab == .installed ? "Поиск в установленных" : "Поиск по названию",text:$query)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
+                    .accessibilityIdentifier("catalog-search")
+                if !query.isEmpty {
+                    Button { query="" } label:{Image(systemName:"xmark.circle.fill")}
+                        .buttonStyle(.plain).foregroundStyle(PanelLook.dim).accessibilityLabel("Очистить поиск")
+                }
+            }.padding(.horizontal,12).frame(minHeight:46)
+                .background(PanelLook.canvas,in:RoundedRectangle(cornerRadius:9))
+            if tab == .textures || tab == .shaders {
+                Button { importing=true } label: {
+                    Label(tab == .textures ? "Импорт ZIP" : "Импорт ZIP / .hshader",systemImage:"square.and.arrow.down")
+                }.buttonStyle(.bordered)
+            }
+        }.disabled(working != nil)
+    }
+
+    @ViewBuilder private var results:some View {
+        HStack {
+            Text(key.query.isEmpty ? "Популярное" : "Результаты").font(.headline)
+            Spacer()
+            Text(tab == .mods ? "HORIZON REGISTRY" : "MODRINTH").font(.caption2.monospaced())
+                .foregroundStyle(PanelLook.dim)
+        }.padding(.horizontal,3)
+        if fetching && entries.isEmpty {
+            Card { ProgressView("Загружаю \(tab.title.lowercased())…") }
+        }
+        if !status.isEmpty {
+            Card {
+                Text(status).font(.footnote)
+                Button("Повторить") { revision += 1 }.buttonStyle(.bordered)
+            }
+        } else if entries.isEmpty && !fetching {
+            Card {
+                Label(key.query.isEmpty ? "Нет пакетов для Java 26.3" : "Ничего не найдено",
+                      systemImage:"magnifyingglass").font(.subheadline)
+                Text(key.query.isEmpty ? "Список появится, когда каталог добавит совместимые пакеты." :
+                     "Попробуй другое название.").font(.caption).foregroundStyle(PanelLook.dim)
+            }
+        }
+        ForEach(entries) { item in entryCard(item) }
+        if let more=nextOffset {
+            Button { Task { await loadMore(more,for:key) } } label: {
+                if pageLoading { ProgressView() }
+                else { Label("Показать ещё",systemImage:"arrow.down.circle") }
+            }.buttonStyle(.bordered).disabled(pageLoading || fetching || working != nil)
+        }
+    }
+
+    @ViewBuilder private var installedList:some View {
+        if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.orange) }
+        if visibleInstalled.isEmpty {
+            Card {
+                Label(installed.isEmpty ? "Пока ничего не установлено" : "Ничего не найдено",
+                      systemImage:installed.isEmpty ? "tray" : "magnifyingglass")
+                Text(installed.isEmpty ? "Установленные текстуры, шейдеры и моды появятся здесь." : "Попробуй другое имя файла.")
+                    .font(.caption).foregroundStyle(PanelLook.dim)
+            }
+        }
+        ForEach([AddonTab.textures,.shaders,.mods]) { category in
+            let group=visibleInstalled.filter{$0.tab==category}
+            if !group.isEmpty {
+                Card {
+                    PanelHeading(title:category.title,icon:category.icon)
+                    ForEach(group) { file in
+                        HStack(alignment:.center,spacing:10) {
+                            VStack(alignment:.leading,spacing:3) {
+                                Text((file.name as NSString).deletingPathExtension)
+                                    .font(.subheadline.weight(.semibold)).lineLimit(2)
+                                Text((file.name as NSString).pathExtension.uppercased())
+                                    .font(.caption2.monospaced()).foregroundStyle(green)
+                            }
+                            Spacer(minLength:4)
+                            Button(role:.destructive) {pendingRemoval=file} label: {
+                                Image(systemName:"trash").font(.body)
+                                    .frame(width:44,height:44)
+                                    .foregroundStyle(.red)
+                                    .background(.red.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
+                            }.buttonStyle(.plain).accessibilityLabel("Удалить \(file.name)").disabled(working != nil)
+                        }
+                        if file.id != group.last?.id { Divider() }
+                    }
+                }
+            }
+        }
     }
 
     private func entryCard(_ item:CatalogEntry) -> some View {
         Card {
-            HStack(alignment:.top,spacing:10) {
+            if let hero=item.preview {
+                GeometryReader { geo in
+                    AsyncImage(url:hero) { image in
+                        image.resizable().scaledToFill()
+                            .frame(width:geo.size.width,height:geo.size.height)
+                    } placeholder: {
+                        LinearGradient(colors:[green.opacity(0.25),PanelLook.canvas],startPoint:.topTrailing,endPoint:.bottomLeading)
+                            .overlay { Image(systemName:tab.icon).foregroundStyle(green) }
+                    }
+                }.frame(height:116).clipShape(RoundedRectangle(cornerRadius:9)).accessibilityHidden(true)
+            }
+            HStack(alignment:.center,spacing:10) {
                 AsyncImage(url:item.icon) { image in image.resizable().scaledToFill() }
                    placeholder:{ Image(systemName:tab.icon).foregroundStyle(green) }
-                   .frame(width:40,height:40).background(PanelLook.canvas,in:RoundedRectangle(cornerRadius:8))
-                   .clipShape(RoundedRectangle(cornerRadius:8))
+                   .frame(width:42,height:42).background(PanelLook.canvas,in:RoundedRectangle(cornerRadius:8))
+                   .clipShape(RoundedRectangle(cornerRadius:8)).accessibilityHidden(true)
                 VStack(alignment:.leading,spacing:4) {
                     Text(item.title).font(.headline)
                     if let author=item.author { Text(author).font(.caption).foregroundStyle(green) }
                 }
-                Spacer(minLength:0)
+                Spacer(minLength:4)
+                if let downloads=item.downloads {
+                    Label(downloads.formatted(.number.notation(.compactName)),systemImage:"arrow.down.circle")
+                        .font(.caption2).foregroundStyle(PanelLook.dim)
+                }
             }
             Text(item.description).font(.footnote).foregroundStyle(PanelLook.dim)
+                .lineLimit(3)
             HStack {
-                Button("Установить") { install(item) }.buttonStyle(.borderedProminent).disabled(working != nil || loading)
+                Button { install(item) } label:{ Label("Установить",systemImage:"arrow.down") }
+                    .buttonStyle(.borderedProminent).disabled(working != nil || fetching)
                 if let url=item.page { Link("О проекте",destination:url).font(.footnote) }
             }
         }
     }
 
-    private func requestSearch() {
-        guard !loading,working == nil,tab != .installed else { return }
-        let category=tab
-        let text=query.trimmingCharacters(in:.whitespacesAndNewlines)
-        loading=true
+    private func changeTab(_ choice:AddonTab) {
+        guard choice != tab else {return}
+        entries=[];status="";query="";nextOffset=nil;tab=choice
+        fetching=choice != .installed
+        if choice == .installed { installed=AddonStore.installed() }
+    }
+
+    @MainActor private func reload(_ request:SearchKey) async {
+        if request.tab == .installed { installed=AddonStore.installed();fetching=false;return }
+        fetching=true
         status=""
-        Task { @MainActor in
-            defer { loading=false }
-            do {
-                if category == .mods {
-                    let output=try await AddonStore.getRegistry(text)
-                    registry=output.0
-                    entries=output.1
-                } else {
-                    entries=try await AddonStore.fromModrinth(category,text)
-                }
-                if entries.isEmpty { status="Для Java 26.3 ничего не найдено." }
-            } catch { entries=[];status=error.localizedDescription }
+        nextOffset=nil
+        do {
+            if !request.query.isEmpty {try await Task.sleep(nanoseconds:320_000_000)}
+            try Task.checkCancellation()
+            if request.tab == .mods {
+                let payload:Data
+                if let registry {payload=registry}
+                else {payload=try await AddonStore.fetchSmall(AddonStore.indexURL,maxBytes:16*1024*1024)}
+                let hits=try AddonStore.registryMatches(payload,request.query)
+                guard !Task.isCancelled,key==request else {return}
+                registry=payload
+                entries=hits
+            } else {
+                let page=try await AddonStore.fromModrinth(request.tab,request.query,offset:0)
+                guard !Task.isCancelled,key==request else {return}
+                entries=page.entries;nextOffset=page.next
+            }
+            fetching=false
+            #if HORIZON_CATALOG_TEST
+            NotificationCenter.default.post(name:Notification.Name("catalogTestResult"),
+                object:"\(request.tab.rawValue):\(request.query):\(entries.count)")
+            #endif
+        } catch {
+            guard !Task.isCancelled,key==request else {return}
+            entries=[];fetching=false;status=error.localizedDescription
         }
     }
+
+    @MainActor private func loadMore(_ offset:Int,for request:SearchKey) async {
+        guard !pageLoading,request.tab == .textures || request.tab == .shaders else {return}
+        pageLoading=true
+        defer {pageLoading=false}
+        do {
+            let page=try await AddonStore.fromModrinth(request.tab,request.query,offset:offset)
+            guard key==request else {return}
+            let known=Set(entries.map(\.id))
+            entries.append(contentsOf:page.entries.filter{!known.contains($0.id)})
+            nextOffset=page.next
+        } catch { if key==request {status=error.localizedDescription} }
+    }
+
+    private func delete(_ item:InstalledAddon) {
+        pendingRemoval=nil
+        working="Удаляю дополнение…"
+        Task { @MainActor in
+            defer {working=nil}
+            do {
+                try await Task.detached(priority:.userInitiated) { try AddonStore.remove(item) }.value
+                installed=AddonStore.installed()
+                status=""
+                #if HORIZON_CATALOG_TEST
+                NotificationCenter.default.post(name:Notification.Name("catalogTestResult"),
+                    object:"removed:\(item.name):\(installed.count)")
+                #endif
+            } catch { status=error.localizedDescription }
+        }
+    }
+
     private func install(_ entry:CatalogEntry) {
         guard working == nil else { return }
         let category=tab, bytes=registry, id=entry.id
         working="Скачиваю и проверяю пакет…"
         status=""
         Task { @MainActor in
-            defer { working=nil }
+            defer {working=nil}
             do {
                 if category == .mods {
                     guard let bytes else { throw CatalogError("Сначала загрузи каталог Horizon.") }
@@ -368,11 +578,26 @@ struct Catalog:View {
                     try await AddonStore.downloadProject(id,tab:category)
                 }
                 finishInstall()
-            } catch { status=error.localizedDescription }
+            } catch {status=error.localizedDescription}
         }
     }
-    private func finishInstall() {
-        installed=AddonStore.installed()
-        tab = .installed
+    private func finishInstall() { changeTab(.installed) }
+}
+
+#if HORIZON_CATALOG_TEST
+private enum CatalogTestFixture {
+    static func page(_ tab:AddonTab,_ query:String,offset:Int) async throws -> CatalogPage {
+        let samples = tab == .shaders
+            ? [("dusk","Dusk Lighting","Мягкие тени и тёплый вечерний свет."),
+               ("crystal","Crystal Water","Прозрачная вода и холодные блики."),
+               ("moon","Moonlight","Синие сумерки и ночное освещение.")]
+            : [("forest","Forest Blocks","Мягкая гамма для леса и травы."),
+               ("stone","Stonecraft","Текстуры для камня, руды и деревень.")]
+        let matches=samples.filter {query.isEmpty || $0.1.localizedCaseInsensitiveContains(query)}
+        return CatalogPage(entries:offset == 0 ? matches.map {sample in
+            CatalogEntry(id:sample.0,title:sample.1,description:sample.2,author:"Тестовые данные",icon:nil,
+                         downloads:nil,page:nil)
+        } : [],next:nil)
     }
 }
+#endif
