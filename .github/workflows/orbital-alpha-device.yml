@@ -1468,9 +1468,10 @@ jobs:
           import hashlib,json,os,sys
           from pathlib import Path
           repository=os.environ["GITHUB_REPOSITORY"]
-          assert repository.lower() in {"meda898/voxel-ios-rust","meda898/xorizonepe-ios-rust"}, repository
-          slug=repository.rsplit("/",1)[1].lower()
+          canonical_slugs={"meda898/voxel-ios-rust":"voxel-ios-rust","meda898/xorizonepe-ios-rust":"XorizonePE-ios-rust"}
+          slug=canonical_slugs[repository.lower()]
           p=Path(sys.argv[1]); values={"version":"0.5.20", "content_url":f"https://github.com/MEDA898/{slug}/releases/download/orbital-pe-content-0.5.20.1/orbital-pe-content-0.5.20.1.hmod", "content_bytes":(p/"content/orbital.hmod").stat().st_size}
+          assert f'"{values["content_url"]}"' in Path("ios/OrbitalPreview.swift").read_text(), "Orbital URL must match the iOS installer allowlist exactly"
           for name in ("runtime","content"):
               with (p/name/"orbital.hmod").open("rb") as f:
                   values[name+"_sha256"]=hashlib.file_digest(f,"sha256").hexdigest()
@@ -1678,7 +1679,9 @@ jobs:
               assert not any(name.startswith(root+"content/") for name in z.namelist())
               assert content.stat().st_size==m["content_bytes"]
               assert m["content_sha256"]=="e5abf3b09c05c9a5b3313719a6cf785c3e3aae711f1b6e0eb92500b6b12fd8bf", "This alpha must match the published Orbital package"
-              assert m["content_url"].endswith("/orbital-pe-content-0.5.20.1.hmod")
+              source_manifest=json.loads((content.parent.parent/"package.json").read_text())
+              assert m["content_url"]==source_manifest["content_url"], "IPA must contain the verified canonical Orbital URL"
+              assert f'"{m["content_url"]}"' in Path("ios/OrbitalPreview.swift").read_text(), "Packaged Orbital URL rejected by installer"
               with content.open("rb") as f:
                   assert hashlib.file_digest(f,"sha256").hexdigest()==m["content_sha256"]
               with zipfile.ZipFile(content) as data:
@@ -1686,12 +1689,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.23.0-Alpha.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.23.0-Alpha-OrbitalFix.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.23.0-Alpha-iPhone
-          path: dist/Horizon-PE-0.23.0-Alpha.ipa
+          name: Horizon-PE-0.23.0-Alpha-OrbitalFix-iPhone
+          path: dist/Horizon-PE-0.23.0-Alpha-OrbitalFix.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
