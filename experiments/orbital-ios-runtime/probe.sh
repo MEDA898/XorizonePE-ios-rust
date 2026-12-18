@@ -5,7 +5,37 @@ work="$(mktemp -d)"
 arch="$(uname -m)"
 case "$arch" in arm64) sim=aarch64-apple-ios-sim;; x86_64) sim=x86_64-apple-ios;; *) exit 2;; esac
 rustup target add "$sim" aarch64-apple-ios
-cargo run --features compiler --bin precompile -- "$work/immutable.component.cwasm"
+python3 - "$work/mod.wasm" <<'PY'
+import hashlib, io, json, sys, urllib.request, zipfile
+name = "orbital-laser-v0.5.20.zip"
+url = "https://api.github.com/repos/Stink-O/orbital-laser/releases/tags/v0.5.20"
+def fetch(url, limit):
+    req = urllib.request.Request(url, headers={"User-Agent":"Horizon-PE-compatibility-probe"})
+    with urllib.request.urlopen(req, timeout=90) as r:
+        data = r.read(limit+1)
+    if len(data)>limit: raise SystemExit("Verified upstream asset exceeded the probe size limit")
+    return data
+data=json.loads(fetch(url,2_000_000))
+assets=[a for a in data["assets"] if a["name"]==name]
+assert len(assets)==1
+a=assets[0]
+expected_url="https://github.com/Stink-O/orbital-laser/releases/download/v0.5.20/" + name
+assert a["browser_download_url"]==expected_url
+payload=fetch(expected_url,150_000_000)
+digest="sha256:"+hashlib.sha256(payload).hexdigest()
+assert len(payload)==a["size"]
+assert a.get("digest") and digest==a["digest"], "Missing or mismatched GitHub release digest"
+with zipfile.ZipFile(io.BytesIO(payload)) as z:
+    files=[f for f in z.infolist() if f.filename.rstrip("/").endswith("orbital/mod.wasm")]
+    assert len(files)==1 and 0<files[0].file_size<25_000_000
+    component=z.read(files[0])
+    assert component.startswith(b"\x00asm\x0d\x00\x01\x00"), "Asset is not a WebAssembly component"
+with open(sys.argv[1],"wb") as target:
+    target.write(component)
+print("Validated official v0.5.20 asset against GitHub SHA-256; reading component only.")
+PY
+cargo run --features compiler --bin precompile -- "$work/immutable.component.cwasm" "$work/mod.wasm" "$work/original.component.cwasm"
+export HORIZON_ORIGINAL_COMPONENT="$work/original.component.cwasm"
 export HORIZON_PULLEY_COMPONENT="$work/immutable.component.cwasm"
 IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --lib --target aarch64-apple-ios
 IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --lib --target "$sim"
@@ -52,5 +82,5 @@ xcrun simctl launch "$phone" dev.horizonpe.runtimeprobe
 data="$(xcrun simctl get_app_container "$phone" dev.horizonpe.runtimeprobe data)"
 for _ in {1..25}; do test ! -s "$data/Documents/result.txt" || break; sleep 1; done
 result="$(cat "$data/Documents/result.txt")"
-printf 'iOS Simulator Pulley component returned %s (expected 42)\n' "$result"
+printf 'iOS Simulator loaded the original component without JIT; synthetic function returned %s (expected 42)\n' "$result"
 test "$result" = 42
