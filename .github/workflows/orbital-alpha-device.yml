@@ -1,7 +1,7 @@
-name: Horizon PE Orbital Alpha device candidate
+name: Orbital exact iOS startup diagnostic
 on:
   push:
-    branches: [horizon-pe-orbital-alpha]
+    branches: [horizon-pe-orbital-startup-probe]
   workflow_dispatch:
 permissions:
   contents: read
@@ -1040,43 +1040,40 @@ jobs:
           PY
           read -r HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256 < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["runtime_sha256"],p["content_sha256"])' "$HORIZON_ORBITAL_PACKAGES/package.json")
           export HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256
-          python3 scripts/integrate.py engine
-          python3 - <<'PY'
-          from pathlib import Path
-          def edit(path, a, b):
-              p=Path(path); s=p.read_text()
-              assert s.count(a)==1,(path,a)
-              p.write_text(s.replace(a,b,1))
-          game="engine/crates/horizon-client/src/game/orbital_preview.rs"
-          edit(game, 'use horizon_client::{mod_list, text::{self, Text}};', 'use horizon_client::text::{self, Text};')
-          edit(game, 'Self::game_dir().join(mod_list::DIR).join("orbital.hmod")', 'Self::game_dir().join(".orbital-pe").join("orbital.hmod")')
-          edit(game, '            if path.is_file() {', '            if path.is_file() && super::voxel::verified_orbital_packages(&Self::game_dir()) {')
-          edit("scripts/verify_ipa.py",'CFBundleIdentifier="dev.horizonpe.ios"','CFBundleIdentifier="dev.horizonpe.ios.orbitalalpha"')
-          edit("scripts/package.sh",'cp ios/Info.plist "$app/"','''cp ios/Info.plist "$app/"
-          plutil -replace CFBundleIdentifier -string dev.horizonpe.ios.orbitalalpha "$app/Info.plist"
-          mkdir -p "$app/OrbitalPreview"
-          cp -R "$HORIZON_ORBITAL_PACKAGES/runtime" "$HORIZON_ORBITAL_PACKAGES/content" "$app/OrbitalPreview/"
-          cp "$HORIZON_ORBITAL_PACKAGES/package.json" "$app/OrbitalPreview/"
-          ''')
-          edit("scripts/package.sh",'-p horizon-client --bin horizon-client --','--features pe-orbital-preview -p horizon-client --bin horizon-client --')
-          PY
-          bash scripts/package.sh
-          python3 - <<'PY'
-          import hashlib,json,zipfile
-          with zipfile.ZipFile("dist/Horizon-PE.ipa") as z:
-              root="Payload/HorizonPE.app/OrbitalPreview/"
-              m=json.loads(z.read(root+"package.json"))
-              assert m["version"]=="0.5.20"
-              for name in ("runtime","content"):
-                  assert hashlib.sha256(z.read(root+name+"/orbital.hmod")).hexdigest()==m[name+"_sha256"]
-              assert not any("orbital-smoke-control" in p for p in z.namelist())
-          print("Early tester candidate verified structurally; not a gameplay test")
-          PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-Orbital-Preview.ipa
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Horizon-PE-Orbital-Preview-iOS
-          path: dist/Horizon-PE-Orbital-Preview.ipa
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+          mkdir -p orbital-engine/crates/horizon-mods/examples
+          cat > orbital-engine/crates/horizon-mods/examples/pe_startup.rs <<'RUST'
+          use horizon_orbital_runtime::{Mods, Status};
+          use std::path::PathBuf;
+          fn main() {
+              let path = PathBuf::from(std::env::args_os().nth(1).expect("package argument"));
+              let mut mods = Mods::load(&[path], |id| id == "orbital", |c| c != "orbital");
+              let mut passed = false;
+              for item in mods.entries() {
+                  match &item.status {
+                      Status::Running => { eprintln!("PE_ORBITAL_STATUS RUNNING"); passed = true; }
+                      Status::Off => eprintln!("PE_ORBITAL_STATUS OFF"),
+                      Status::Failed(error) => eprintln!("PE_ORBITAL_STATUS FAILED {error}"),
+                  }
+              }
+              assert!(passed && mods.is_running(), "Orbital component did not initialize");
+              assert!(mods.command("orbital give"), "The component did not register the command");
+              eprintln!("PE_ORBITAL_COMMAND registered");
+          }
+          RUST
+          package="$HORIZON_ORBITAL_PACKAGES/runtime/orbital.hmod"
+          rustup target add aarch64-apple-ios-sim
+          pushd orbital-engine
+          set +e
+          cargo run -p horizon-orbital-runtime --features runtime --example pe_startup -- "$package"
+          host_result=$?
+          set -e
+          echo "PE_ORBITAL_MAC_EXIT=$host_result"
+          export CARGO_TARGET_AARCH64_APPLE_IOS_SIM_LINKER="$(xcrun --find clang)"
+          cargo build --target aarch64-apple-ios-sim -p horizon-orbital-runtime --features runtime --example pe_startup
+          exe="$PWD/target/aarch64-apple-ios-sim/debug/examples/pe_startup"
+          popd
+          codesign --force --sign - "$exe"
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for ds in json.load(sys.stdin)["devices"].values() for d in ds if "iPhone" in d["name"]))')"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl spawn "$device" "$exe" "$package"
