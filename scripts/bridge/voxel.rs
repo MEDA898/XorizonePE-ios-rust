@@ -292,7 +292,7 @@ fn load(request: Launch) -> Result<App> {
         if !has_personal {
             return Err("Для бенчмарка сначала загрузи ресурсы игры.".into());
         }
-        args.extend(["--benchmark".to_owned(), "forest".to_owned()]);
+        args.extend(["--benchmark", "forest", "--world", "horizon-benchmark", "--seed", "1234", "--creative"].into_iter().map(str::to_owned));
     }
     let mut options = Options::parse(args.into_iter())?.ok_or("Missing launch options")?;
     if benchmark {
@@ -353,12 +353,14 @@ struct BenchmarkSession {
     previous: std::path::PathBuf,
     temporary: std::path::PathBuf,
     deadline: Instant,
+    route: Option<BenchmarkRoute>,
+    report: Option<String>,
 }
 thread_local! {
     static BENCHMARK: RefCell<Option<BenchmarkSession>> = const { RefCell::new(None) };
     static BENCH_INTERRUPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-fn benchmark_running() -> bool { BENCHMARK.with_borrow(Option::is_some) }
+pub(super) fn benchmark_running() -> bool { BENCHMARK.with_borrow(Option::is_some) }
 
 fn enter_benchmark() -> Result<()> {
     use std::{fs, time::{SystemTime, UNIX_EPOCH}};
@@ -375,23 +377,99 @@ fn enter_benchmark() -> Result<()> {
     }
     BENCH_INTERRUPTED.with(|flag| flag.set(false));
     BENCHMARK.with_borrow_mut(|slot| {
-        *slot = Some(BenchmarkSession { previous, temporary, deadline: Instant::now() + Duration::from_secs(180) });
+        *slot = Some(BenchmarkSession { previous, temporary, deadline: Instant::now() + Duration::from_secs(90), route: None, report: None });
     });
     Ok(())
 }
 
+
+const BENCHMARK_WARMUP: Duration = Duration::from_secs(3);
+const BENCHMARK_DURATION: Duration = Duration::from_secs(12);
+
+struct BenchmarkRoute {
+    began: Instant,
+    origin: Vec3,
+    last_frame: Option<Instant>,
+    frame_ms: Vec<f32>,
+}
+impl BenchmarkRoute {
+    fn new(now: Instant, spawn: Vec3) -> Self {
+        Self {
+            began: now,
+            origin: Vec3::new(spawn.x, spawn.y + 35.0, spawn.z),
+            last_frame: None,
+            frame_ms: Vec::with_capacity(1500),
+        }
+    }
+
+    fn elapsed(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.began).saturating_sub(BENCHMARK_WARMUP)
+    }
+}
+
+/// Run immediately before rendering and after input/simulation. Never wait for
+/// the entire streaming radius; the moving camera drives streaming naturally.
+pub(super) fn benchmark_motion(game: &mut Game<'_>) {
+    if !benchmark_running() || game.title.is_some() || game.screen != Screen::Playing
+        || game.world_frames == 0 || game.world.chunks.len() == 0 { return; }
+    let Some(player) = game.player.as_mut() else { return; };
+    let now = Instant::now();
+    BENCHMARK.with_borrow_mut(|slot| {
+        let Some(session) = slot.as_mut() else { return; };
+        let route = session.route.get_or_insert_with(|| BenchmarkRoute::new(now, player.position));
+        // A 144-block flight along +Z from the fixed-seed spawn; warm up in
+        // place to orient the camera and draw the first chunks before timing.
+        let t = (route.elapsed(now).as_secs_f64() / BENCHMARK_DURATION.as_secs_f64()).clamp(0.0, 1.0);
+        let at = Vec3::new(route.origin.x, route.origin.y, route.origin.z + 144.0 * t);
+        game.yaw = 0.0;
+        game.pitch = 28.0;
+        player.position = at;
+        player.velocity = Vec3::new(0.0, 0.0, 0.0);
+        player.fall_distance = 0.0;
+        player.flying = true;
+        game.previous_position = at;
+    });
+}
+
+/// Feed actual elapsed time between rendered gameplay frames only.
+pub(super) fn benchmark_rendered(game: &Game<'_>) {
+    if !benchmark_running() || game.title.is_some() || game.screen != Screen::Playing || game.player.is_none() {
+        return;
+    }
+    let now = Instant::now();
+    BENCHMARK.with_borrow_mut(|slot| {
+        let Some(session) = slot.as_mut() else { return; };
+        if session.report.is_some() { return; }
+        let Some(route) = session.route.as_mut() else { return; };
+        if now.duration_since(route.began) < BENCHMARK_WARMUP { return; }
+        if let Some(previous) = route.last_frame.replace(now) {
+            route.frame_ms.push(now.duration_since(previous).as_secs_f32() * 1000.0);
+        }
+        if route.elapsed(now) >= BENCHMARK_DURATION {
+            let frame = horizon_bench::Frames::of("spawn-flight", 0, &route.frame_ms, &[], &[]);
+            session.report = Some(serde_json::json!({"frames": frame.into_iter().collect::<Vec<_>>()}).to_string());
+        }
+    });
+}
+
+pub fn cancel_benchmark() {
+    if benchmark_running() {
+        BENCH_INTERRUPTED.with(|flag| flag.set(true));
+        display_tick();
+    }
+}
+
 fn benchmark_result() -> Option<Result<String>> {
     if BENCH_INTERRUPTED.with(|flag| flag.get()) {
-        return Some(Err("Бенчмарк прерван: приложение потеряло активность.".into()));
+        return Some(Err("Бенчмарк остановлен.".into()));
     }
-    BENCHMARK.with_borrow(|slot| {
-        let session = slot.as_ref()?;
-        let path = session.temporary.join(".horizon-pe-benchmark-result");
-        match std::fs::read_to_string(path) {
-            Ok(payload) => Some(Ok(payload)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && Instant::now() < session.deadline => None,
-            Err(_) => Some(Err("Бенчмарк не завершился. Проверь ресурсы игры и повтори.".into())),
+    BENCHMARK.with_borrow_mut(|slot| {
+        let session = slot.as_mut()?;
+        if let Some(report) = session.report.take() { return Some(Ok(report)); }
+        if Instant::now() >= session.deadline {
+            return Some(Err("Не удалось загрузить тестовый мир или закончить полёт.".into()));
         }
+        None
     })
 }
 

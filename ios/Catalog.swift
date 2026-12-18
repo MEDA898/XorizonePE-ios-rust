@@ -297,7 +297,14 @@ struct Catalog:View {
     @State private var pendingRemoval:InstalledAddon?
     @State private var nextOffset:Int?
     @State private var revision=0
-    @State private var showingOrbitalDetails=false
+    @State private var orbitalState: OrbitalPreview.State?
+    private var orbitalInstalled:Bool {
+        orbitalState == .installed || orbitalState == .enabled
+    }
+    private var visibleInstalledOrbital:Bool {
+        orbitalInstalled && (key.query.isEmpty ||
+            "Orbital Laser orbital.hmod".localizedCaseInsensitiveContains(key.query))
+    }
 
     private static let orbitalEntry = CatalogEntry(
         id:"built-in:orbital",title:"Orbital Laser",
@@ -330,11 +337,10 @@ struct Catalog:View {
         }
         .onAppear { installed=AddonStore.installed() }
         .task(id:key) { await reload(key) }
-        .sheet(isPresented:$showingOrbitalDetails) {
-            HorizonPanel(title:"Orbital Laser",subtitle:"Поддерживается Horizon PE · не из Modrinth",
-                         icon:"puzzlepiece",section:"МОДЫ",close:{showingOrbitalDetails=false}) {
-                OrbitalPreviewCard { installed = AddonStore.installed() }
-            }
+        .task {
+            guard OrbitalPreview.available else { return }
+            let snapshot = try? await Task.detached(priority:.utility) { try OrbitalPreview.state() }.value
+            if !Task.isCancelled && working == nil && orbitalState == nil { orbitalState = snapshot }
         }
         .fileImporter(isPresented:$importing,allowedContentTypes:importTypes) { result in
             let category=importTab
@@ -445,7 +451,7 @@ struct Catalog:View {
                 HStack(spacing:9) {
                     Image(systemName:"tray.full").foregroundStyle(green)
                     Text("Установлено").font(.caption.weight(.semibold))
-                    Text(String(installed.count))
+                    Text(String(installed.count + (orbitalInstalled ? 1 : 0)))
                         .font(.caption2.monospaced()).foregroundStyle(green)
                         .padding(.horizontal,6).padding(.vertical,3)
                         .background(green.opacity(0.12),in:Capsule())
@@ -482,12 +488,9 @@ struct Catalog:View {
                 .foregroundStyle(PanelLook.dim)
         }.padding(.horizontal,3)
         if showsPinnedOrbital {
-            Button { showingOrbitalDetails=true } label: {
-                entryCard(Self.orbitalEntry,builtIn:true)
-                    .contentShape(RoundedRectangle(cornerRadius:12))
-            }.buttonStyle(.plain)
-             .accessibilityElement(children:.combine)
-             .accessibilityIdentifier("orbital-catalog-card")
+            entryCard(Self.orbitalEntry,orbital:true)
+                .accessibilityElement(children:.contain)
+                .accessibilityIdentifier("orbital-catalog-card")
         }
         if fetching && entries.isEmpty {
             Card { ProgressView("Загружаю \(tab.title.lowercased())…") }
@@ -516,14 +519,18 @@ struct Catalog:View {
 
     @ViewBuilder private var installedList:some View {
         if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.orange) }
-        if visibleInstalled.isEmpty {
+        if visibleInstalled.isEmpty && !visibleInstalledOrbital {
             Card {
-                Label(installed.isEmpty
-                          ? (OrbitalPreview.hasReceipt ? "Другие дополнения не установлены" : "Пока ничего не установлено")
-                          : "Ничего не найдено",
-                      systemImage:installed.isEmpty ? "tray" : "magnifyingglass")
-                Text(installed.isEmpty ? "Установленные текстуры, шейдеры и моды появятся здесь." : "Попробуй другое имя файла.")
+                Label(installed.isEmpty && !orbitalInstalled ? "Пока ничего не установлено" : "Ничего не найдено",
+                      systemImage:installed.isEmpty && !orbitalInstalled ? "tray" : "magnifyingglass")
+                Text(installed.isEmpty && !orbitalInstalled ? "Установленные текстуры, шейдеры и моды появятся здесь." : "Попробуй другое имя файла.")
                     .font(.caption).foregroundStyle(PanelLook.dim)
+            }
+        }
+        if visibleInstalledOrbital {
+            OrbitalPreviewCard { updated in
+                orbitalState=updated
+                installed=AddonStore.installed()
             }
         }
         ForEach([AddonTab.textures,.shaders,.mods]) { category in
@@ -554,7 +561,7 @@ struct Catalog:View {
         }
     }
 
-    private func entryCard(_ item:CatalogEntry,builtIn:Bool=false) -> some View {
+    private func entryCard(_ item:CatalogEntry,orbital:Bool=false) -> some View {
         VStack(alignment:.leading,spacing:0) {
             if item.preview != nil || item.fixtureArtwork {
                 GeometryReader { geo in
@@ -582,28 +589,27 @@ struct Catalog:View {
                         if let author=item.author { Text(author).font(.caption).foregroundStyle(PanelLook.dim) }
                     }
                     Spacer(minLength:2)
-                    if builtIn {
-                        Image(systemName:"chevron.right").font(.caption.weight(.semibold))
-                            .foregroundStyle(PanelLook.dim).accessibilityHidden(true)
-                    }
                     if let downloads=item.downloads {
                         Label(downloads.formatted(.number.notation(.compactName)),systemImage:"arrow.down.circle")
                             .font(.caption2).foregroundStyle(PanelLook.dim)
                     }
                 }
                 Text(item.description).font(.caption).foregroundStyle(PanelLook.dim).lineLimit(2)
-                if !builtIn {
-                    HStack {
+                HStack {
                         if let url=item.page { Link(destination:url) {
                             Label("О проекте",systemImage:"arrow.up.right").font(.caption)
                         }.foregroundStyle(PanelLook.dim) }
                         Spacer(minLength:4)
-                        Button { install(item) } label:{
-                            Label("Установить",systemImage:"plus.circle")
+                        Button {
+                            if orbital && orbitalInstalled { changeTab(.installed) }
+                            else { install(item) }
+                        } label:{
+                            Label(orbital && orbitalInstalled ? "Установлено" : "Установить",
+                                  systemImage:orbital && orbitalInstalled ? "checkmark.circle" : "plus.circle")
                                 .font(.caption.weight(.semibold)).padding(.horizontal,10).frame(minHeight:38)
                                 .foregroundStyle(green).background(green.opacity(0.15),in:Capsule())
-                        }.buttonStyle(.plain).disabled(working != nil || fetching)
-                    }
+                        }.buttonStyle(.plain).disabled(working != nil || (!orbital && fetching))
+                            .accessibilityIdentifier(orbital ? "orbital-install" : "catalog-install-\(item.id)")
                 }
             }.padding(11)
         }.background(panel,in:RoundedRectangle(cornerRadius:12))
@@ -700,7 +706,11 @@ struct Catalog:View {
         Task { @MainActor in
             defer {working=nil}
             do {
-                if category == .mods {
+                if id == Self.orbitalEntry.id {
+                    orbitalState = try await Task.detached(priority:.userInitiated) {
+                        try await OrbitalPreview.apply(.install)
+                    }.value
+                } else if category == .mods {
                     guard let bytes else { throw CatalogError("Сначала загрузи каталог Horizon.") }
                     try await Task.detached(priority:.userInitiated) { try AddonStore.installRegistry(bytes,id:id) }.value
                 } else {
