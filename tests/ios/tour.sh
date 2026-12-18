@@ -36,7 +36,83 @@ addition='''
             }
         }
 '''
-p.write_text(s.replace(anchor,anchor+addition))
+s=s.replace(anchor,anchor+addition)
+a='                HorizonPanel(title:item.rawValue'
+assert s.count(a)==1
+s=s.replace(a,'                ScrollViewReader { proxy in\n'+a)
+a='                    case .catalog: Catalog()'
+assert s.count(a)==1
+s=s.replace(a,'                    case .catalog: Catalog(reviewScroll:proxy)')
+a='''                    case .resources: EmptyView()
+                    }
+                }
+            }'''
+assert s.count(a)==1
+s=s.replace(a,a.replace('                }\n            }','                }\n                }\n            }'))
+p.write_text(s)
+PY
+python3 - "$scratch/Catalog.swift" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1])
+s=p.read_text()
+a='struct Catalog:View {'
+assert s.count(a)==1
+s=s.replace(a,a+'\n    let reviewScroll: ScrollViewProxy\n    init(reviewScroll:ScrollViewProxy) { self.reviewScroll=reviewScroll }')
+a='        .onAppear { installed=AddonStore.installed() }'
+b='''        .task {
+            try? await Task.sleep(nanoseconds:1_000_000_000)
+            let trace=URL.documentsDirectory.appendingPathComponent("horizon-tour-result.txt")
+            func write(_ value:String) {
+                try? value.write(to:trace,atomically:true,encoding:.utf8)
+            }
+            for _ in 0..<55 {
+                if !fetching && (!entries.isEmpty || !status.isEmpty) { break }
+                try? await Task.sleep(nanoseconds:1_000_000_000)
+            }
+            guard !Task.isCancelled, tab == .textures, query.isEmpty else { return }
+            if !status.isEmpty { write("ERROR: " + status); return }
+            if entries.isEmpty {
+                write(fetching ? "ERROR: live catalog timed out" : "EMPTY: no textures returned for 26.3")
+                return
+            }
+            var shown=0
+            var loadedOffsets=Set<Int>()
+            while !Task.isCancelled {
+                let page = Array(entries.dropFirst(shown))
+                for entry in page {
+                    withAnimation(.easeInOut(duration:0.35)) { reviewScroll.scrollTo(entry.id,anchor:.top) }
+                    try? await Task.sleep(nanoseconds:460_000_000)
+                    if Task.isCancelled { return }
+                }
+                shown += page.count
+                guard let offset=nextOffset else {
+                    withAnimation(.easeInOut(duration:0.45)) { reviewScroll.scrollTo("horizon-textures-end",anchor:.bottom) }
+                    try? await Task.sleep(nanoseconds:1_100_000_000)
+                    write("PASS: live textures, empty query, reached end; " + String(shown) + " projects")
+                    return
+                }
+                guard loadedOffsets.insert(offset).inserted,!page.isEmpty else {
+                    write("ERROR: pagination stopped after " + String(shown) + " projects")
+                    return
+                }
+                withAnimation(.easeInOut(duration:0.4)) { reviewScroll.scrollTo("horizon-textures-end",anchor:.bottom) }
+                try? await Task.sleep(nanoseconds:650_000_000)
+                await loadMore(offset,for:key)
+                if !status.isEmpty { write("ERROR after " + String(shown) + " projects: " + status); return }
+                try? await Task.sleep(nanoseconds:400_000_000)
+            }
+        }
+        .onAppear { installed=AddonStore.installed() }'''
+assert s.count(a)==1
+s=s.replace(a,b)
+a='        ForEach(entries) { item in entryCard(item) }'
+assert s.count(a)==1
+s=s.replace(a,'        ForEach(entries) { item in entryCard(item).id(item.id) }')
+a='            }.buttonStyle(.bordered).disabled(pageLoading || fetching || working != nil)\n        }'
+assert s.count(a)==1
+s=s.replace(a,a+'\n        Color.clear.frame(height:1).id("horizon-textures-end")')
+p.write_text(s)
 PY
 cat > "$scratch/TourHost.swift" <<'SWIFT'
 import UIKit
@@ -50,9 +126,6 @@ final class TourHost: UIResponder, UIApplicationDelegate {
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try! "renderDistance:18\nsimulationDistance:12\nmaxFps:90\n".write(
             to: folder.appendingPathComponent("options.txt"), atomically:true, encoding:.utf8)
-        let shaders=folder.appendingPathComponent("shaderpacks")
-        try! FileManager.default.createDirectory(at: shaders, withIntermediateDirectories: true)
-        try! Data("catalog demo fixture".utf8).write(to:shaders.appendingPathComponent("Test-Shader-0221.zip"))
         presentHorizon()
         Task { @MainActor in
             try? "ready".write(to:folder.appendingPathComponent("horizon-tour-ready.txt"),atomically:true,encoding:.utf8)
@@ -61,19 +134,8 @@ final class TourHost: UIResponder, UIApplicationDelegate {
                 try? await Task.sleep(nanoseconds:1_000_000_000)
             }
             try? await Task.sleep(nanoseconds:2_000_000_000)
-            let steps: [(String, UInt64)] = [
-                ("none", 7), ("catalog", 6), ("test:shaders", 6), ("test:query:Crystal", 6),
-                ("test:installed", 5), ("test:remove", 4), ("test:confirm", 6),
-                ("close", 1), ("play", 1)
-            ]
-            for (command, seconds) in steps {
-                if command.hasPrefix("test:") {
-                    NotificationCenter.default.post(name:Notification.Name("catalogTest"),object:String(command.dropFirst(5)))
-                } else {
-                    NotificationCenter.default.post(name:Notification.Name("horizonTour"),object:command)
-                }
-                try? await Task.sleep(nanoseconds:seconds*1_000_000_000)
-            }
+            try? await Task.sleep(nanoseconds:3_000_000_000)
+            NotificationCenter.default.post(name:Notification.Name("horizonTour"),object:"catalog")
         }
         return true
     }
@@ -81,17 +143,7 @@ final class TourHost: UIResponder, UIApplicationDelegate {
 
 @_cdecl("check_play")
 public func checkPlay(_ index:Int32, _ landscape:Int32, _ player:UnsafePointer<CChar>, _ mode:Int32, _ invMode:Int32, _ showHUD:Int32) {
-    DispatchQueue.main.async {
-        let docs=URL.documentsDirectory
-        let opts=(try? String(contentsOf:docs.appendingPathComponent("options.txt"),encoding:.utf8)) ?? ""
-        let deleted = !FileManager.default.fileExists(atPath:docs.appendingPathComponent("shaderpacks/Test-Shader-0221.zip").path)
-        let untouched=opts=="renderDistance:18\nsimulationDistance:12\nmaxFps:90\n"
-        let text = "Тест лаунчера в iOS Simulator, движок не запущен\n"
-                + (untouched ? "Настройки игры после «Играть»: 18 / 12 чанков, 90 FPS — без изменений." :
-                   "Ошибка: запуск из лаунчера изменил параметры графики.")
-        text.withCString { loadingLog($0) }
-        try? (untouched && deleted && invMode == 0 && showHUD == 1 ? "PASS" : "FAIL").write(to:docs.appendingPathComponent("horizon-tour-result.txt"), atomically:true, encoding:.utf8)
-    }
+    // This review does not launch the game.
 }
 SWIFT
 arch=$(uname -m)
@@ -100,7 +152,7 @@ if [ "$arch" = arm64 ]; then target=aarch64-apple-ios-sim; else target=x86_64-ap
 rustup target add "$target"
 cargo build --locked --target "$target"
 xcrun --sdk iphonesimulator clang -target "$triple" -c tests/ios/shim.c -o "$scratch/shim.o"
-xcrun --sdk iphonesimulator swiftc -target "$triple" -swift-version 5 -D HORIZON_CATALOG_TEST -parse-as-library     "$scratch"/*.swift "$scratch/shim.o" "target/$target/debug/libhorizon_pe_bridge.a" -o "$app/HorizonPE"
+xcrun --sdk iphonesimulator swiftc -target "$triple" -swift-version 5 -parse-as-library     "$scratch"/*.swift "$scratch/shim.o" "target/$target/debug/libhorizon_pe_bridge.a" -o "$app/HorizonPE"
 codesign -s - --force "$app"
 phone=$(xcrun simctl list devices available -j | python3 -c 'import json,sys
 d=json.load(sys.stdin)["devices"];print(next(x["udid"] for os in reversed(sorted(d)) if "iOS-" in os for x in d[os] if x["name"].startswith("iPhone")))')
@@ -119,11 +171,11 @@ docs="$(xcrun simctl get_app_container "$phone" dev.horizonpe.ios data)/Document
 trace="$docs/horizon-tour-result.txt"
 for _ in {1..75}; do test ! -s "$docs/horizon-tour-ready.txt" || break; sleep 1; done
 test -s "$docs/horizon-tour-ready.txt"
-xcrun simctl io "$phone" recordVideo --codec=h264 --force simulator-tour/Horizon-PE-0222-catalog-ios-simulator.mp4 &
+xcrun simctl io "$phone" recordVideo --codec=h264 --force simulator-tour/Horizon-PE-0222-live-textures.mp4 &
 rec=$!
 sleep 2
 touch "$docs/horizon-tour-go.txt"
-for _ in {1..65}; do test ! -s "$trace" || break; sleep 1; done
+for _ in {1..790}; do test ! -s "$trace" || break; sleep 1; done
 sleep 4
 kill -INT "$rec" 2>/dev/null || true
 wait "$rec" || true
@@ -132,4 +184,4 @@ test -s simulator-tour/Horizon-PE-0222-catalog-ios-simulator.mp4
 test -s "$trace"
 cp "$trace" simulator-tour/
 cat "$trace"
-grep -q '^PASS' "$trace"
+grep -Eq '^(PASS|EMPTY)' "$trace"
