@@ -8,6 +8,7 @@ unsafe extern "C" {
     fn voxel_present();
     fn voxel_close();
     fn voxel_failure(reason: *const c_char);
+    fn horizon_benchmark_complete(result: *const c_char);
 }
 
 pub fn install() {
@@ -20,6 +21,9 @@ pub fn install() {
         |reason| {
             let text = CString::new(reason.replace('\0', " ")).unwrap_or_default();
             unsafe { voxel_failure(text.as_ptr()) };
+        },
+        |payload| {
+            if let Ok(text) = CString::new(payload) { unsafe { horizon_benchmark_complete(text.as_ptr()) }; }
         },
     );
 }
