@@ -297,6 +297,12 @@ struct Catalog:View {
     @State private var pendingRemoval:InstalledAddon?
     @State private var nextOffset:Int?
     @State private var revision=0
+    @State private var showingOrbitalDetails=false
+
+    private static let orbitalEntry = CatalogEntry(
+        id:"built-in:orbital",title:"Orbital Laser",
+        description:"Оригинальный мод v0.5.20 для одиночной игры.",
+        author:"Встроенный мод · не Modrinth",icon:nil,page:nil)
 
     private struct SearchKey:Equatable {
         let tab:AddonTab
@@ -304,6 +310,9 @@ struct Catalog:View {
         let revision:Int
     }
     private var key:SearchKey { SearchKey(tab:tab,query:query.trimmingCharacters(in:.whitespacesAndNewlines),revision:revision) }
+    private var showsPinnedOrbital:Bool {
+        tab == .mods && key.query.isEmpty && OrbitalPreview.available
+    }
     private var visibleInstalled:[InstalledAddon] {
         let text=key.query
         return installed.filter { text.isEmpty || $0.name.localizedCaseInsensitiveContains(text) }
@@ -312,11 +321,6 @@ struct Catalog:View {
     var body: some View {
         VStack(spacing:16) {
             selector
-            if OrbitalPreview.available,
-               (tab == .mods || (tab == .installed && OrbitalPreview.hasReceipt)),
-               key.query.isEmpty || "Orbital Laser".localizedCaseInsensitiveContains(key.query) {
-                OrbitalPreviewCard { installed = AddonStore.installed() }
-            }
             if let working { ProgressView(working).font(.footnote) }
             if tab == .installed {
                 installedList
@@ -326,6 +330,12 @@ struct Catalog:View {
         }
         .onAppear { installed=AddonStore.installed() }
         .task(id:key) { await reload(key) }
+        .sheet(isPresented:$showingOrbitalDetails) {
+            HorizonPanel(title:"Orbital Laser",subtitle:"Встроенный мод · не Modrinth",
+                         icon:"puzzlepiece",section:"МОДЫ",close:{showingOrbitalDetails=false}) {
+                OrbitalPreviewCard { installed = AddonStore.installed() }
+            }
+        }
         .fileImporter(isPresented:$importing,allowedContentTypes:importTypes) { result in
             let category=importTab
             do {
@@ -471,6 +481,14 @@ struct Catalog:View {
             Text(tab == .mods ? "HORIZON REGISTRY" : "MODRINTH").font(.caption2.monospaced())
                 .foregroundStyle(PanelLook.dim)
         }.padding(.horizontal,3)
+        if showsPinnedOrbital {
+            Button { showingOrbitalDetails=true } label: {
+                entryCard(Self.orbitalEntry,builtIn:true)
+                    .contentShape(RoundedRectangle(cornerRadius:12))
+            }.buttonStyle(.plain)
+             .accessibilityElement(children:.combine)
+             .accessibilityIdentifier("orbital-catalog-card")
+        }
         if fetching && entries.isEmpty {
             Card { ProgressView("Загружаю \(tab.title.lowercased())…") }
         }
@@ -479,7 +497,7 @@ struct Catalog:View {
                 Text(status).font(.footnote)
                 Button("Повторить") { revision += 1 }.buttonStyle(.bordered)
             }
-        } else if entries.isEmpty && !fetching {
+        } else if entries.isEmpty && !fetching && !showsPinnedOrbital {
             Card {
                 Label(key.query.isEmpty ? "Нет пакетов для Java 26.3" : "Ничего не найдено",
                       systemImage:"magnifyingglass").font(.subheadline)
@@ -498,9 +516,11 @@ struct Catalog:View {
 
     @ViewBuilder private var installedList:some View {
         if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.orange) }
-        if visibleInstalled.isEmpty && !OrbitalPreview.hasReceipt {
+        if visibleInstalled.isEmpty {
             Card {
-                Label(installed.isEmpty ? "Пока ничего не установлено" : "Ничего не найдено",
+                Label(installed.isEmpty
+                          ? (OrbitalPreview.hasReceipt ? "Другие дополнения не установлены" : "Пока ничего не установлено")
+                          : "Ничего не найдено",
                       systemImage:installed.isEmpty ? "tray" : "magnifyingglass")
                 Text(installed.isEmpty ? "Установленные текстуры, шейдеры и моды появятся здесь." : "Попробуй другое имя файла.")
                     .font(.caption).foregroundStyle(PanelLook.dim)
@@ -534,7 +554,7 @@ struct Catalog:View {
         }
     }
 
-    private func entryCard(_ item:CatalogEntry) -> some View {
+    private func entryCard(_ item:CatalogEntry,builtIn:Bool=false) -> some View {
         VStack(alignment:.leading,spacing:0) {
             if item.preview != nil || item.fixtureArtwork {
                 GeometryReader { geo in
@@ -562,22 +582,28 @@ struct Catalog:View {
                         if let author=item.author { Text(author).font(.caption).foregroundStyle(PanelLook.dim) }
                     }
                     Spacer(minLength:2)
+                    if builtIn {
+                        Image(systemName:"chevron.right").font(.caption.weight(.semibold))
+                            .foregroundStyle(PanelLook.dim).accessibilityHidden(true)
+                    }
                     if let downloads=item.downloads {
                         Label(downloads.formatted(.number.notation(.compactName)),systemImage:"arrow.down.circle")
                             .font(.caption2).foregroundStyle(PanelLook.dim)
                     }
                 }
                 Text(item.description).font(.caption).foregroundStyle(PanelLook.dim).lineLimit(2)
-                HStack {
-                    if let url=item.page { Link(destination:url) {
-                        Label("О проекте",systemImage:"arrow.up.right").font(.caption)
-                    }.foregroundStyle(PanelLook.dim) }
-                    Spacer(minLength:4)
-                    Button { install(item) } label:{
-                        Label("Установить",systemImage:"plus.circle")
-                            .font(.caption.weight(.semibold)).padding(.horizontal,10).frame(minHeight:38)
-                            .foregroundStyle(green).background(green.opacity(0.15),in:Capsule())
-                    }.buttonStyle(.plain).disabled(working != nil || fetching)
+                if !builtIn {
+                    HStack {
+                        if let url=item.page { Link(destination:url) {
+                            Label("О проекте",systemImage:"arrow.up.right").font(.caption)
+                        }.foregroundStyle(PanelLook.dim) }
+                        Spacer(minLength:4)
+                        Button { install(item) } label:{
+                            Label("Установить",systemImage:"plus.circle")
+                                .font(.caption.weight(.semibold)).padding(.horizontal,10).frame(minHeight:38)
+                                .foregroundStyle(green).background(green.opacity(0.15),in:Capsule())
+                        }.buttonStyle(.plain).disabled(working != nil || fetching)
+                    }
                 }
             }.padding(11)
         }.background(panel,in:RoundedRectangle(cornerRadius:12))
