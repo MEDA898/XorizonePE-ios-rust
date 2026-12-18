@@ -9,6 +9,9 @@ func playWorld(_ name:UnsafePointer<CChar>, _ mode:Int32, _ delay:Int32) -> Int3
 @_silgen_name("horizon_prepare")
 private func prepareGame(_ language: UnsafePointer<CChar>, _ landscape: Int32, _ fps: Int32)
 
+@_silgen_name("horizon_benchmark_cancel")
+private func cancelHorizonBenchmark()
+
 @_silgen_name("horizon_display_tick")
 private func pulseHorizon()
 
@@ -120,6 +123,42 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
 }
 
 @MainActor private var launcherWindow: UIWindow?
+@MainActor private var benchmarkWindow: UIWindow?
+@MainActor private var benchmarkSuspendObserver: NSObjectProtocol?
+
+@MainActor private func showBenchmarkCancel(from source: UIWindow) {
+    guard benchmarkWindow == nil else { return }
+    // A small independent window, not a key window. It neither steals the
+    // renderer's focus nor catches touches across the gameplay surface.
+    let overlay: UIWindow
+    if let scene = source.windowScene { overlay = UIWindow(windowScene: scene) }
+    else { overlay = UIWindow(frame: .zero) }
+    let insets = source.safeAreaInsets
+    overlay.frame = CGRect(x: max(12, insets.left + 8), y: max(12, insets.top + 8), width: 184, height: 44)
+    overlay.windowLevel = .normal + 2
+    overlay.backgroundColor = .clear
+    let controller = LauncherController(rootView: AnyView(
+        Button {
+            cancelHorizonBenchmark()
+        } label: {
+            Label("Остановить тест", systemImage: "xmark.circle")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .foregroundStyle(.white)
+                .background(.black.opacity(0.78), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("benchmark.cancel")
+        .ignoresSafeArea()
+    ))
+    controller.view.backgroundColor = .clear
+    overlay.rootViewController = controller
+    benchmarkWindow = overlay
+    overlay.isHidden = false
+    benchmarkSuspendObserver = NotificationCenter.default.addObserver(
+        forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+    ) { _ in cancelHorizonBenchmark() }
+}
 @MainActor private var restoreMask: UIInterfaceOrientationMask?
 @MainActor private final class LauncherController: UIHostingController<AnyView> {
     var mask: UIInterfaceOrientationMask = .allButUpsideDown
@@ -190,7 +229,7 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
             tag.withCString { prepareGame($0, landscape ? 1 : 0, fps) }
             gamePreferences(Int32(renderScale.rawValue), Double(screen.scale),
                             memoryProfile.audioCacheMiB(physicalBytes: ProcessInfo.processInfo.physicalMemory))
-            inputPreferences(inventoryMode, showHUD ? 1 : 0)
+            inputPreferences(inventoryMode, showHUD && !benchmark ? 1 : 0)
             MotionInput.shared.start(gyroscope && !benchmark)
             if nickname.withCString({ playWorld($0, benchmark ? 3 : 2, delay) }) == 0 {
                 showLauncher("Horizon не принял запрос запуска.")
@@ -206,6 +245,14 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
     feedback.starting = false
     feedback.splash = false
     feedback.problem = error
+    benchmarkWindow?.isHidden = true
+    benchmarkWindow?.rootViewController = nil
+    benchmarkWindow = nil
+    if let observer = benchmarkSuspendObserver {
+        NotificationCenter.default.removeObserver(observer)
+        benchmarkSuspendObserver = nil
+    }
+    if !error.isEmpty { feedback.benchmarkThermalStart = nil }
     // Do not install a second app/scene delegate. The existing loop owns UIKit.
     let window = launcherWindow ?? UIWindow(frame: UIScreen.main.bounds)
     if window.rootViewController == nil {
@@ -241,6 +288,9 @@ public func dismissLauncher() {
             try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
         }
         guard launcherWindow === window, Feedback.shared.starting else { return }
+        if Feedback.shared.benchmarkThermalStart != nil {
+            showBenchmarkCancel(from: window)
+        }
         window.isHidden = true
         window.rootViewController = nil
         launcherWindow = nil
