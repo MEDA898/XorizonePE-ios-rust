@@ -203,6 +203,36 @@ pub(super) fn selected_local_skin(game:&mut Game<'_>) -> Option<(&'static str,bo
     game.gui.atlas.sprites.contains_key(LOCAL_SKIN_TEXTURE).then_some((LOCAL_SKIN_TEXTURE,slim))
 }
 
+#[cfg(feature = "pe-orbital-preview")]
+pub(super) fn verified_orbital_packages(root: &std::path::Path) -> bool {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    fn sha_file(path: &std::path::Path, expected: Option<&str>) -> bool {
+        let Some(expected) = expected.filter(|h| h.len() == 64) else { return false };
+        let Ok(meta) = path.symlink_metadata() else { return false };
+        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > 225 * 1024 * 1024 { return false; }
+        let Ok(mut file) = std::fs::File::open(path) else { return false };
+        let mut digest = Sha256::new();
+        let mut buf = [0; 64 * 1024];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => digest.update(&buf[..n]),
+                Err(_) => return false,
+            }
+        }
+        format!("{:x}", digest.finalize()) == expected
+    }
+    let private = root.join(".orbital-pe");
+    let mods = root.join("horizon-mods");
+    if [&private, &mods].into_iter().any(|d| !d.symlink_metadata().is_ok_and(|m| m.is_dir())) { return false; }
+    let marker = private.join("ready-0.5.20");
+    if !marker.symlink_metadata().is_ok_and(|m| m.file_type().is_file() && m.len() == 7) { return false; }
+    std::fs::read(marker).is_ok_and(|m| m == b"0.5.20\n")
+        && sha_file(&private.join("orbital.hmod"), option_env!("HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256"))
+        && sha_file(&mods.join("orbital.hmod"), option_env!("HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256"))
+}
+
 fn load(request: Launch) -> Result<App> {
     let started = Instant::now();
     let mut personal = std::path::Path::new("java-resources-26.3");
@@ -263,6 +293,15 @@ fn load(request: Launch) -> Result<App> {
         Ok(selected) => { options.resources=selected; None }
         Err(error) => { log::warn!("Horizon PE: {error}"); Some(error.to_string()) }
     };
+    #[cfg(feature = "pe-orbital-preview")]
+    if settings.mods.enabled.contains("orbital") {
+        if verified_orbital_packages(&Game::game_dir()) {
+            options.resources = mods::content_root(&options.resources, &settings.mods.enabled, &options.dev_mods);
+        } else {
+            settings.mods.enabled.remove("orbital");
+            log::warn!("Horizon PE: Orbital package verification failed; not starting it");
+        }
+    }
     make_loading(options, settings, root, pack_error, started)
 }
 impl Host {
