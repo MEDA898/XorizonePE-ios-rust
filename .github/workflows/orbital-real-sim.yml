@@ -1,0 +1,157 @@
+name: Horizon PE real Simulator world control smoke
+on:
+  push:
+    branches: [horizon-pe-orbital-real-sim-probe]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-world:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: meehandaniel4/horizon-iOS
+          ref: 69462f01ee04c2d1040eb553fdbfc70217f71ff3
+          path: engine
+          persist-credentials: false
+      - name: Build and verify the actual iOS Simulator client
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          python3 scripts/integrate.py engine
+          python3 - <<'PY'
+          from pathlib import Path
+          def insert(path,key,value):
+              p=Path(path); source=p.read_text()
+              assert source.count(key)==1, path
+              p.write_text(source.replace(key,key+value,1))
+          insert("ios/App.swift", ".onChange(of:canTilt) { _, enabled in panorama.setActive(enabled) }", """
+                  .task {
+                      #if targetEnvironment(simulator)
+                      guard ProcessInfo.processInfo.environment["HORIZON_PE_SMOKE"] == "1" else { return }
+                      try? await Task.sleep(nanoseconds: 600_000_000)
+                      if !Task.isCancelled { launch() }
+                      #endif
+                  }
+          """)
+          insert("engine/crates/horizon-client/src/game/voxel.rs", '    let mut options = Options::parse(args.into_iter())?.ok_or("Missing launch options")?;', '''
+              #[cfg(all(target_os = "ios", target_abi = "sim"))]
+              if std::env::var("HORIZON_PE_SMOKE").as_deref() == Ok("1") {
+                  options.control = Some("orbital-smoke-control.json".into());
+              }
+          ''')
+          PY
+          app="$RUNNER_TEMP/HorizonPE.app"
+          mkdir -p "$app"
+          cp Artwork/*.png ios/Info.plist "$app/"
+          cp Assets.xcassets/AppIcon.appiconset/Icon.png "$app/Icon.png"
+          plutil -replace CFBundleSupportedPlatforms.0 -string iPhoneSimulator "$app/Info.plist"
+          bundle=dev.horizonpe.ios.smoke
+          plutil -replace CFBundleIdentifier -string "$bundle" "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          python3 experiments/horizon-original/make_assets.py "$app/LabResources"
+          test -s "$app/LabResources/horizon-resources.json"
+          rustup target add aarch64-apple-ios-sim
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/iphonesimulator"
+          host="$RUNNER_TEMP/HorizonPEUI.o"
+          xcrun --sdk iphonesimulator swiftc -parse-as-library -module-name HorizonPEUI \
+            -target arm64-apple-ios17.0-simulator -swift-version 5 -O -whole-module-optimization \
+            -emit-object ios/*.swift -o "$host"
+          (
+            cd engine
+            SDKROOT="$sdk" IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo rustc --profile fast --locked \
+              --target aarch64-apple-ios-sim -p horizon-client --bin horizon-client -- \
+              -C strip=none -C link-arg="$host" -C link-arg="-L$swift_lib" \
+              -C link-arg="-L$sdk/usr/lib/swift" -C link-arg=-Wl,-rpath,/usr/lib/swift \
+              -C link-arg=-Wl,-u,_voxel_unpack_resources -C link-arg=-Wl,-u,_voxel_play \
+              -C link-arg=-Wl,-u,_voxel_transform -C link-arg=-Wl,-u,_voxel_free \
+              -C link-arg=-Wl,-u,_horizon_prepare
+          )
+          cp engine/target/aarch64-apple-ios-sim/fast/horizon-client "$app/HorizonPE"
+          chmod 755 "$app/HorizonPE"
+          xcrun vtool -show-build "$app/HorizonPE" | grep -Ei 'platform[[:space:]]+IOSSIMULATOR'
+          codesign --force --sign - "$app"
+          codesign --verify "$app"
+          pair="$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["devices"]
+          for r in sorted((r for r in d if ".iOS-" in r),key=lambda r:tuple(map(int,r.split(".iOS-")[1].split("-"))),reverse=True):
+              phones=[x for x in d[r] if x["name"].startswith("iPhone") and x.get("deviceTypeIdentifier")]
+              if phones:
+                  print(phones[0]["deviceTypeIdentifier"],r)
+                  break
+          else: raise SystemExit("No usable iPhone simulator runtime")
+          ')"
+          read -r device_type runtime <<< "$pair"
+          udid="$(xcrun simctl create "PE-Orbital-Smoke-$$" "$device_type" "$runtime")"
+          cleanup() {
+            xcrun simctl terminate "$udid" "$bundle" >/dev/null 2>&1 || true
+            xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+            xcrun simctl delete "$udid" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app"
+          SIMCTL_CHILD_HORIZON_PE_SMOKE=1 xcrun simctl launch "$udid" "$bundle"
+          data="$(xcrun simctl get_app_container "$udid" "$bundle" data)"
+          mkdir -p proof
+          python3 - "$data/Documents" proof <<'PY'
+          import json, re, socket, sys, time
+          from pathlib import Path
+          docs, proof=map(Path,sys.argv[1:])
+          def poll(timeout, name, test):
+              end=time.monotonic()+timeout
+              while time.monotonic()<end:
+                  ret=test()
+                  if ret is not None: return ret
+                  time.sleep(.25)
+              raise RuntimeError(f"Timed out: {name}")
+          def endpoint():
+              try: e=json.loads((docs/"orbital-smoke-control.json").read_text())
+              except (OSError,ValueError): return None
+              assert e.get("transport")=="tcp" and 1<=e["port"]<=65535 and re.fullmatch(r"[a-f0-9]{32}",e["token"])
+              return e
+          e=poll(180,"game control after real Swift launch",endpoint)
+          with socket.create_connection(("127.0.0.1",e["port"]),timeout=10) as sock, sock.makefile("rwb") as stream:
+              def ask(line,label):
+                  stream.write(line.encode()+b"\n")
+                  stream.flush()
+                  raw=stream.readline(2<<20)
+                  try: response=json.loads(raw)
+                  except ValueError: raise RuntimeError(f"Invalid control reply during {label}") from None
+                  if not isinstance(response,dict) or "error" in response:
+                      raise RuntimeError(f"Control action failed: {label}")
+                  return response
+              assert ask("auth "+e["token"],"auth").get("ok") is True
+              assert "game" in ask("hello","hello").get("features",[])
+              before=ask("status","status before open")
+              assert before.get("screen")=="title" and before.get("player") is None
+              assert ask("open OrbitalSmoke 42 creative","open fresh test world").get("ok") is True
+              def ready():
+                  st=ask("status","status checking Metal world"); ren=st.get("renderer") or {}
+                  try: marker=(docs/"voxel-frame.txt").read_text()
+                  except OSError: return None
+                  if st.get("screen")=="playing" and st.get("creative") is True and st.get("player") is not None and st.get("chunks",0)>0 and ren.get("backend")=="Metal" and ren.get("drawn_sections",0)>0 and re.search(r"world frame=\d+ chunks=[1-9]\d*",marker):
+                      return st
+                  return None
+              st=poll(180,"Metal drawn disposable world",ready)
+              summary={"scope":"Real PE game smoke; Orbital Laser not tested in this run","world":"OrbitalSmoke","creative":st["creative"],"chunks":st["chunks"],"renderer":"Metal","drawn_sections":st["renderer"]["drawn_sections"]}
+              (proof/"PE-Real-World.json").write_text(json.dumps(summary,indent=2,sort_keys=True)+"\n")
+          PY
+          xcrun simctl io "$udid" screenshot proof/PE-Real-World.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PE-Real-World-Smoke-Not-Orbital
+          path: proof/
+          if-no-files-found: error
