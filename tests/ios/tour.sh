@@ -61,8 +61,13 @@ assert s.count(a)==1
 s=s.replace(a,a+'\n    let reviewScroll: ScrollViewProxy\n    init(reviewScroll:ScrollViewProxy) { self.reviewScroll=reviewScroll }')
 a='        .onAppear { installed=AddonStore.installed() }'
 b='''        .task {
-            try? await Task.sleep(nanoseconds:1_000_000_000)
             let trace=URL.documentsDirectory.appendingPathComponent("horizon-tour-result.txt")
+            let progress=URL.documentsDirectory.appendingPathComponent("horizon-tour-progress.txt")
+            func stage(_ value:String) {
+                try? value.write(to:progress,atomically:true,encoding:.utf8)
+            }
+            stage("catalog task entered")
+            try? await Task.sleep(nanoseconds:1_000_000_000)
             func write(_ value:String) {
                 try? value.write(to:trace,atomically:true,encoding:.utf8)
             }
@@ -70,7 +75,11 @@ b='''        .task {
                 if !fetching && (!entries.isEmpty || !status.isEmpty) { break }
                 try? await Task.sleep(nanoseconds:1_000_000_000)
             }
-            guard !Task.isCancelled, tab == .textures, query.isEmpty else { return }
+            guard !Task.isCancelled, tab == .textures, query.isEmpty else {
+                write("ERROR: texture view cancelled or no longer active")
+                return
+            }
+            stage("initial page: " + String(entries.count) + " textures")
             if !status.isEmpty { write("ERROR: " + status); return }
             if entries.isEmpty {
                 write(fetching ? "ERROR: live catalog timed out" : "EMPTY: no textures returned for 26.3")
@@ -80,12 +89,15 @@ b='''        .task {
             var loadedOffsets=Set<Int>()
             while !Task.isCancelled {
                 let page = Array(entries.dropFirst(shown))
-                for entry in page {
-                    withAnimation(.easeInOut(duration:0.35)) { reviewScroll.scrollTo(entry.id,anchor:.top) }
-                    try? await Task.sleep(nanoseconds:460_000_000)
-                    if Task.isCancelled { return }
+                if let last=page.last {
+                    withAnimation(.linear(duration:Double(page.count) * 0.21)) {
+                        reviewScroll.scrollTo(last.id,anchor:.top)
+                    }
+                    try? await Task.sleep(nanoseconds:UInt64(page.count) * 220_000_000)
+                    if Task.isCancelled { write("ERROR: scrolling task cancelled"); return }
                 }
                 shown += page.count
+                stage("shown " + String(shown) + " textures; next offset " + String(nextOffset ?? -1))
                 guard let offset=nextOffset else {
                     withAnimation(.easeInOut(duration:0.45)) { reviewScroll.scrollTo("horizon-textures-end",anchor:.bottom) }
                     try? await Task.sleep(nanoseconds:1_100_000_000)
@@ -135,6 +147,7 @@ final class TourHost: UIResponder, UIApplicationDelegate {
             }
             try? await Task.sleep(nanoseconds:2_000_000_000)
             try? await Task.sleep(nanoseconds:3_000_000_000)
+            try? "requested catalog sheet".write(to:folder.appendingPathComponent("horizon-tour-host.txt"),atomically:true,encoding:.utf8)
             NotificationCenter.default.post(name:Notification.Name("horizonTour"),object:"catalog")
         }
         return true
@@ -175,13 +188,24 @@ xcrun simctl io "$phone" recordVideo --codec=h264 --force simulator-tour/Horizon
 rec=$!
 sleep 2
 touch "$docs/horizon-tour-go.txt"
-for _ in {1..790}; do test ! -s "$trace" || break; sleep 1; done
+progress="$docs/horizon-tour-progress.txt"
+host="$docs/horizon-tour-host.txt"
+last=''
+for _ in {1..155}; do
+  test ! -s "$trace" || break
+  current="$(cat "$host" "$progress" 2>/dev/null || true)"
+  if [ "$current" != "$last" ]; then printf '%s\n' "$current"; last="$current"; fi
+  sleep 1
+done
 sleep 4
 kill -INT "$rec" 2>/dev/null || true
 wait "$rec" || true
 rec=''
 test -s simulator-tour/Horizon-PE-0222-catalog-ios-simulator.mp4
-test -s "$trace"
+if [ ! -s "$trace" ]; then
+  printf 'ERROR: recording timed out. Last state: %s\n' "$last" > "$trace"
+fi
 cp "$trace" simulator-tour/
+if [ -s "$progress" ]; then cp "$progress" simulator-tour/; fi
 cat "$trace"
 grep -Eq '^(PASS|EMPTY)' "$trace"
