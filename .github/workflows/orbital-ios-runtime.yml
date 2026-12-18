@@ -1,4 +1,4 @@
-name: Horizon PE Orbital Laser host API compatibility
+name: Horizon PE Orbital Laser interpreter-only host
 on:
   push:
     branches: [horizon-pe-orbital-ios-runtime-probe]
@@ -12,10 +12,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: orbital-engine
           repository: Stink-O/horizon
           ref: 89b6c6720bf7cfa7eea402fa401ebb297a299f5e
           persist-credentials: false
-      - name: Run authentic Orbital Laser against the authors headless host without JIT
+      - name: Run pinned Orbital Laser with an interpreter-only host and check its iPhone SDK target
         shell: bash
         run: |
           set -euo pipefail
@@ -51,23 +55,47 @@ jobs:
                   target.write_bytes(z.read(f))
           print("Verified original package; running the author's headless test harness only.")
           PY
+          runtime_root="$PWD/experiments/orbital-ios-runtime"
+          cargo run --manifest-path "$runtime_root/Cargo.toml" --features compiler --bin precompile -- \
+              "$RUNNER_TEMP/synthetic.cwasm" "$moddir/mod.wasm" "$RUNNER_TEMP/orbital.cwasm"
+          export HORIZON_ORBITAL_PRECOMPILED="$RUNNER_TEMP/orbital.cwasm"
+          export HORIZON_ORBITAL_SHA256="$(shasum -a 256 "$moddir/mod.wasm" | cut -d' ' -f1)"
+          cd orbital-engine
           python3 - <<'PY'
           from pathlib import Path
           p=Path("crates/horizon-mods/Cargo.toml")
           s=p.read_text()
           a='"runtime", "cranelift", "component-model", "std"'
           assert s.count(a)==1
-          p.write_text(s.replace(a,a+', "pulley"'))
+          s=s.replace(a,'"runtime", "pulley", "component-model", "std"')
+          a='runtime = ["dep:wasmtime"]'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,'runtime = ["dep:wasmtime", "dep:sha2"]'))
           p=Path("crates/horizon-mods/src/runtime.rs")
           s=p.read_text()
           a="            let mut config = Config::new();"
           assert s.count(a)==1
-          p.write_text(s.replace(a,a+'''
+          s=s.replace(a,a+'''
                       config.target("pulley64").map_err(|e| e.to_string())?;
                       config.signals_based_traps(false)
                           .memory_guard_size(0)
                           .memory_reservation(0)
                           .memory_reservation_for_growth(0);
-          '''))
+          ''')
+          a='''        let component =
+                      Component::new(engine, wasm).map_err(|e| format!("not a component: {e}"))?;'''
+          assert s.count(a)==1
+          s=s.replace(a,'''        use sha2::{Digest, Sha256};
+                  let digest = format!("{:x}", Sha256::digest(wasm.as_slice()));
+                  if m.id != "orbital" || digest != env!("HORIZON_ORBITAL_SHA256") {
+                      return Err("only the exact built-in Orbital Laser preview can run here".into());
+                  }
+                  // Only our immutable, build-time artifact reaches the unsafe deserializer.
+                  let built_in = include_bytes!(env!("HORIZON_ORBITAL_PRECOMPILED"));
+                  let component = unsafe { Component::deserialize(engine, built_in) }
+                      .map_err(|e| format!("built-in went stale: {e}"))?;''')
+          p.write_text(s)
           PY
-          SOAK_LOG=1 SOAK_REPORT=1 cargo run --release -p horizon-mods --features runtime --example mod_soak -- "$moddir" 3 19
+          rustup target add aarch64-apple-ios
+          cargo check --target aarch64-apple-ios -p horizon-mods --features runtime
+          SOAK_LOG=1 SOAK_REPORT=1 SOAK_FULL=1 cargo run --release -p horizon-mods --features runtime --example mod_soak -- "$moddir" 2 19
