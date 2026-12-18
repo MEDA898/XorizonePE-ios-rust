@@ -82,10 +82,11 @@ enum OrbitalPreview {
         config.timeoutIntervalForResource = 600
         let session = URLSession(configuration: config, delegate: ContentDownload(limit: count), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let (file, reply): (URL, URLResponse)
+        let downloaded: (URL, URLResponse)
         do {
-            (file, reply) = try await session.download(from: url)
+            downloaded = try await session.download(from: url)
         } catch { throw Failure.download }
+        let (file, reply) = downloaded
         let host = reply.url?.host ?? ""
         guard let http = reply as? HTTPURLResponse, http.statusCode == 200,
               reply.url?.scheme == "https",
