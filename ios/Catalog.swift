@@ -115,7 +115,8 @@ private enum AddonStore {
         [AddonTab.textures,.shaders,.mods].flatMap { tab in
             ((try? FileManager.default.contentsOfDirectory(at:directory(tab),includingPropertiesForKeys:[.isRegularFileKey],
                     options:[.skipsHiddenFiles])) ?? [])
-                .filter { tab.extensions.contains($0.pathExtension.lowercased()) &&
+                .filter { !(tab == .mods && $0.lastPathComponent.lowercased() == "orbital.hmod" && OrbitalPreview.hasReceipt) &&
+                          tab.extensions.contains($0.pathExtension.lowercased()) &&
                           ((try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) ?? false) }
                 .map { InstalledAddon(name:$0.lastPathComponent,tab:tab) }
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -162,6 +163,7 @@ private enum AddonStore {
     static func registryMatches(_ payload:Data,_ query:String) throws -> [CatalogEntry] {
         try JSONDecoder().decode(HorizonRegistry.self,from:payload).projects
             .filter { $0.kind=="mod" && ($0.versions ?? []).contains(where:{$0.game==gameVersion}) }
+            .filter { !(OrbitalPreview.available && $0.id.lowercased() == "orbital") }
             .filter { query.isEmpty || ($0.name+" "+$0.id).localizedCaseInsensitiveContains(query) }
             .map { CatalogEntry(id:$0.id,title:$0.name,description:$0.summary ?? "Мод Horizon (.hmod)",
                          author:$0.authors?.joined(separator:", "),icon:registryImage($0.icon),
@@ -310,6 +312,11 @@ struct Catalog:View {
     var body: some View {
         VStack(spacing:16) {
             selector
+            if OrbitalPreview.available,
+               (tab == .mods || (tab == .installed && OrbitalPreview.hasReceipt)),
+               key.query.isEmpty || "Orbital Laser".localizedCaseInsensitiveContains(key.query) {
+                OrbitalPreviewCard { installed = AddonStore.installed() }
+            }
             if let working { ProgressView(working).font(.footnote) }
             if tab == .installed {
                 installedList
@@ -491,7 +498,7 @@ struct Catalog:View {
 
     @ViewBuilder private var installedList:some View {
         if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.orange) }
-        if visibleInstalled.isEmpty {
+        if visibleInstalled.isEmpty && !OrbitalPreview.hasReceipt {
             Card {
                 Label(installed.isEmpty ? "Пока ничего не установлено" : "Ничего не найдено",
                       systemImage:installed.isEmpty ? "tray" : "magnifyingglass")
