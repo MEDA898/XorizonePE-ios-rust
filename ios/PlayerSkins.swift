@@ -374,7 +374,7 @@ struct PanoramaQuickProfile<Header: View>: View {
                         }) { preset in
                             Button { saveSkin(preset) } label: {
                                 HStack {
-                                    Text(preset.title).lineLimit(1)
+                                    Text(preset.title).lineLimit(1).foregroundStyle(.white)
                                     Spacer(minLength:4)
                                     if active == preset {
                                         Image(systemName:"checkmark").font(.caption.bold())
