@@ -217,21 +217,13 @@ struct Launcher:View {
             } else if look == .panorama && item == .catalog {
                 Catalog()
             } else {
-                HorizonPanel(title:item.rawValue,subtitle:item.detail.subtitle,icon:item.detail.icon,
-                             section:item.detail.section,showsBanner:item != .catalog,chapters:item.chapters,close:{page=nil}) {
-                    switch item {
-                    case .controls: controls
-                    case .profile: profile
-                    case .catalog: Catalog()
-                    case .settings: settings
-                    case .news:
-                        ReleaseNotesCard(announcement:announcedRelease,initiallyExpanded:true)
-                        Link(destination:URL(string:"https://t.me/HorizonePE")!) {
-                            Label("Канал Horizon PE",systemImage:"paperplane.fill")
-                                .frame(maxWidth:.infinity,minHeight:48)
-                        }.background(Frost()).accessibilityIdentifier("telegram-channel")
-                    case .resources: EmptyView()
+                if item == .settings && look == .panorama {
+                    WallpaperImportHost { decoding, issue, importing in
+                        launcherPanel(item,decoding:decoding,wallpaperIssue:issue,
+                                      chooseWallpaper:{ importing.wrappedValue = true })
                     }
+                } else {
+                    launcherPanel(item)
                 }
             }
         }
@@ -550,6 +542,19 @@ struct Launcher:View {
             Text("Выбор сохранится и применится при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }.id(PanelChapter.inventory)
+        cameraHUDCard
+        touchButtonsCard
+        Card {
+            PanelHeading(title:"Режим приседания",icon:"figure.walk")
+            Picker("Sneak",selection:Binding(get:{ tap },set:{ value in
+                let old = tap
+                tap = value
+                do { try save(3) } catch { tap = old; message = error.localizedDescription }
+            })) { Text("Удержание").tag(false); Text("Нажатие").tag(true) }.launcherPicker(look)
+            Text("Другие параметры графики меняются в меню игры.").font(.footnote).foregroundStyle(.secondary)
+        }.id(PanelChapter.sneak)
+    }
+    private var cameraHUDCard: some View {
         Card {
             PanelHeading(title:"Экран и камера",icon:"viewfinder")
             Toggle("Наэкранные кнопки HUD",isOn:$showTouchHUD)
@@ -561,6 +566,9 @@ struct Launcher:View {
                  : "На этом устройстве гироскоп недоступен.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }.id(PanelChapter.camera)
+    }
+
+    private var touchButtonsCard: some View {
         Card {
             PanelHeading(title:"Сенсорные кнопки",icon:"hand.tap.fill")
             if touchProfile == .horizon {
@@ -578,20 +586,33 @@ struct Launcher:View {
                 Slider(value:$delay,in:150...1200,step:10)
             }
         }.id(PanelChapter.touch)
-        Card {
-            PanelHeading(title:"Режим приседания",icon:"figure.walk")
-            Picker("Sneak",selection:Binding(get:{ tap },set:{ value in
-                let old = tap
-                tap = value
-                do { try save(3) } catch { tap = old; message = error.localizedDescription }
-            })) { Text("Удержание").tag(false); Text("Нажатие").tag(true) }.launcherPicker(look)
-            Text("Другие параметры графики меняются в меню игры.").font(.footnote).foregroundStyle(.secondary)
-        }.id(PanelChapter.sneak)
     }
+
     private var lookOptions: some View {
         ForEach(LauncherLook.allCases,id:\.self) { Text($0.title).tag($0) }
     }
-    @ViewBuilder var settings:some View {
+    private func launcherPanel(_ item: Page, decoding: Bool = false,
+                               wallpaperIssue: String? = nil, chooseWallpaper: @escaping () -> Void = {}) -> some View {
+        HorizonPanel(title:item.rawValue,subtitle:item.detail.subtitle,icon:item.detail.icon,
+                     section:item.detail.section,showsBanner:item != .catalog,chapters:item.chapters,
+                     switchesChapters:item == .settings,close:{page=nil}) {
+            switch item {
+            case .controls: controls
+            case .profile: profile
+            case .catalog: Catalog()
+            case .settings: settings(decoding:decoding,wallpaperIssue:wallpaperIssue,chooseWallpaper:chooseWallpaper)
+            case .news:
+                ReleaseNotesCard(announcement:announcedRelease,initiallyExpanded:true)
+                Link(destination:URL(string:"https://t.me/HorizonePE")!) {
+                    Label("Канал Horizon PE",systemImage:"paperplane.fill")
+                        .frame(maxWidth:.infinity,minHeight:48)
+                }.background(Frost()).accessibilityIdentifier("telegram-channel")
+            case .resources: EmptyView()
+            }
+        }
+    }
+
+    private var launcherViewCard: some View {
         Card {
             PanelHeading(title:"Вид лаунчера",icon:"rectangle.2.swap")
             if look == .panorama {
@@ -603,24 +624,41 @@ struct Launcher:View {
                 Picker("Вид лаунчера",selection:lookSelection) { lookOptions }
                     .pickerStyle(.segmented).accessibilityIdentifier("launcher-look")
             }
-        }.id(PanelChapter.theme)
+        }
+    }
+
+    @ViewBuilder private func settings(decoding: Bool, wallpaperIssue: String?,
+                                       chooseWallpaper: @escaping () -> Void) -> some View {
         if look == .panorama {
-            appearance
-            layoutCard
-            PanoramaSection(title:"Запуск и экран").id(PanelChapter.display)
-            gameDisplay
-            smoothness
-            PanoramaSection(title:"Память и производительность").id(PanelChapter.memory)
-            gameMemory
-            benchmarkCard.id(PanelChapter.benchmark)
+            PanoramaChapterContent(chapter:.theme) {
+                launcherViewCard
+                appearance(decoding:decoding,wallpaperIssue:wallpaperIssue,chooseWallpaper:chooseWallpaper)
+            }
+            PanoramaChapterContent(chapter:.layout) {
+                layoutCard
+                cameraHUDCard
+                touchButtonsCard
+            }
+            PanoramaChapterContent(chapter:.display) {
+                PanoramaSection(title:"Запуск и экран")
+                gameDisplay
+                smoothness
+            }
+            PanoramaChapterContent(chapter:.memory) {
+                PanoramaSection(title:"Память и производительность")
+                gameMemory
+            }
+            PanoramaChapterContent(chapter:.benchmark) { benchmarkCard }
+            PanoramaChapterContent(chapter:.about) { about }
         } else {
+            launcherViewCard
             gameDisplay
             gameMemory
             smoothness
             benchmarkCard
-            appearance
+            appearance()
+            about
         }
-        about.id(PanelChapter.about)
     }
 
     @ViewBuilder private var gameDisplay: some View {
@@ -691,11 +729,12 @@ struct Launcher:View {
         }
     }
 
-    @ViewBuilder private var appearance: some View {
+    @ViewBuilder private func appearance(decoding: Bool = false, wallpaperIssue: String? = nil,
+                                         chooseWallpaper: @escaping () -> Void = {}) -> some View {
         Card {
             PanelHeading(title:"Оформление",icon:"paintpalette")
             if look == .panorama {
-                WallpaperPicker()
+                WallpaperPicker(decoding:decoding,issue:wallpaperIssue,chooseFile:chooseWallpaper)
                 Divider()
             }
             AmbientStylePicker(selection:$ambientStyle)

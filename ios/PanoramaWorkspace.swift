@@ -1,7 +1,6 @@
 import SwiftUI
 
-// Destinations are anchors in a single scroll view, so using the rail never
-// recreates a form, restarts its tasks or drops the current editor draft.
+// Settings use selection; other workspaces keep their existing scroll anchors.
 enum PanelChapter: String {
     case theme = "Вид и фон", display = "Запуск и экран", memory = "Память"
     case benchmark = "Бенчмарк", about = "О приложении"
@@ -42,11 +41,36 @@ extension Launcher.Page {
     }
 }
 
+private struct SelectedPanoramaChapterKey: EnvironmentKey {
+    static let defaultValue: PanelChapter? = nil
+}
+
+private extension EnvironmentValues {
+    var selectedPanoramaChapter: PanelChapter? {
+        get { self[SelectedPanoramaChapterKey.self] }
+        set { self[SelectedPanoramaChapterKey.self] = newValue }
+    }
+}
+
+struct PanoramaChapterContent<Content: View>: View {
+    let chapter: PanelChapter
+    @ViewBuilder var content: Content
+    @Environment(\.selectedPanoramaChapter) private var selection
+
+    var body: some View {
+        if selection == nil || selection == chapter {
+            content
+        }
+    }
+}
+
 struct PanoramaWorkspace<Rail: View, Content: View>: View {
     let title: String
     let subtitle: String
     var chapters: [PanelChapter] = []
+    var switchesChapters = false
     var closeEnabled = true
+    @State private var selectedChapter: PanelChapter? = nil
     let close: () -> Void
     @ViewBuilder var rail: Rail
     @ViewBuilder var content: Content
@@ -57,6 +81,7 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
         GeometryReader { geo in
             let sizes = LauncherLayout(size:geo.size, accessible:type.isAccessibilitySize)
             let split = sizes.split
+            let activeChapter: PanelChapter? = split && switchesChapters ? (selectedChapter ?? chapters.first) : nil
             let layout = split ? AnyLayout(HStackLayout(alignment:.top,spacing:16))
                                : AnyLayout(VStackLayout(alignment:.leading,spacing:8))
             ScrollViewReader { scroll in
@@ -79,9 +104,14 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
                                     if !chapters.isEmpty {
                                         VStack(spacing:0) {
                                             ForEach(chapters,id:\.self) { chapter in
+                                                let active = activeChapter == chapter
                                                 Button {
-                                                    withAnimation(reduced ? nil : .easeInOut(duration:0.22)) {
-                                                        scroll.scrollTo(chapter,anchor:.top)
+                                                    if switchesChapters {
+                                                        selectedChapter = chapter
+                                                    } else {
+                                                        withAnimation(reduced ? nil : .easeInOut(duration:0.22)) {
+                                                            scroll.scrollTo(chapter,anchor:.top)
+                                                        }
                                                     }
                                                 } label: {
                                                     HStack(spacing:9) {
@@ -90,10 +120,21 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
                                                         Text(chapter.rawValue).font(.subheadline.weight(.medium))
                                                             .multilineTextAlignment(.leading)
                                                         Spacer(minLength:0)
+                                                        if active {
+                                                            Image(systemName:"chevron.right")
+                                                                .font(.caption.bold()).foregroundStyle(Lagoon.ice)
+                                                        }
                                                     }
-                                                    .padding(.horizontal,12).frame(minHeight:46)
+                                                    .padding(.horizontal,12)
+                                                    .frame(maxWidth:.infinity,minHeight:46,alignment:.leading)
+                                                    .background {
+                                                        if active { Frost(radius:10,selected:true) }
+                                                    }
                                                     .contentShape(Rectangle())
-                                                }.buttonStyle(FloatPress())
+                                                }
+                                                .buttonStyle(FloatPress())
+                                                .accessibilityAddTraits(active ? .isSelected : [])
+                                                .accessibilityIdentifier("panorama.chapter.\(chapter.symbol)")
                                             }
                                         }.padding(.vertical,4).background(Frost())
                                     }
@@ -103,7 +144,9 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
                                             .shadow(color:.black,radius:4).padding(.horizontal,6)
                                     }
                                 }
-                            }.scrollBounceBehavior(.basedOnSize)
+                            }
+                            .frame(maxWidth:.infinity)
+                            .scrollBounceBehavior(.basedOnSize)
                         }
                     }.frame(width:split ? sizes.railWidth : nil,alignment:.leading)
                     ScrollView {
@@ -112,11 +155,13 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
                                 if !subtitle.isEmpty { Text(subtitle).font(.subheadline) }
                                 rail
                             }
-                            content
+                            content.environment(\.selectedPanoramaChapter, activeChapter)
                         }
                         .frame(maxWidth:.infinity,alignment:.leading)
                         .padding(.bottom,16)
                     }
+                    .frame(maxWidth:.infinity)
+                    .id(activeChapter)
                     .scrollBounceBehavior(.basedOnSize)
                     .scrollDismissesKeyboard(.interactively)
                 }

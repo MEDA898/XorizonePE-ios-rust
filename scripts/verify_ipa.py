@@ -19,7 +19,7 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
     info = plistlib.loads(read("Info.plist"))
     expected = dict(CFBundleIdentifier="dev.horizonpe.ios", CFBundleDisplayName="Horizon PE",
                     CFBundleName="Horizon PE", CFBundleExecutable="HorizonPE",
-                    CFBundleShortVersionString="0.24.1", CFBundleVersion="18",
+                    CFBundleShortVersionString="0.24.2", CFBundleVersion="19",
                     HorizonReleaseChannel="alpha")
     for key, value in expected.items():
         assert info[key] == value, key
@@ -36,6 +36,16 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
         assert image == (root/"Artwork"/name).read_bytes()
         w,h,_,_ = png(image)
         assert (w > h) == (name == "SplashLandscape.png")
+    # Each tile must have its own packaged artwork, without a fallback to another preset.
+    wallpapers = ["Orchard.png", "Twilight.png", "Blossom.png", "Valley.png"]
+    digests = set()
+    for name in wallpapers:
+        art = read(name)
+        assert art == (root/"Artwork"/name).read_bytes(), name
+        w, h, _, _ = png(art)
+        assert w > 0 and h > 0, name
+        digests.add(hashlib.sha256(art).digest())
+    assert len(digests) == len(wallpapers), "Duplicate wallpaper presets"
     assert json.loads(read("LabResources/horizon-resources.json"))["voxel_fixture"] == "render-loader-v1"
     assert not any(n.lower().endswith(".zip") or "/java-resources-" in n or "/saves/" in n for n in names)
     assert read("Horizon-LICENSE.txt") and read("THIRD_PARTY_NOTICES.md") and read("HorizonPE-LICENSE.txt") and read("self_cell-LICENSE.txt")

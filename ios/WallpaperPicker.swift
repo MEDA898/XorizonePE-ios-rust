@@ -58,12 +58,13 @@ struct ScenicImage: View {
     }
 }
 
-struct WallpaperPicker: View {
+struct WallpaperImportHost<Content: View>: View {
     private struct Candidate: Identifiable {
         let id = UUID()
         let bytes: Data
         let preview: UIImage
     }
+    @ViewBuilder var content: (Bool, String?, Binding<Bool>) -> Content
     @AppStorage(Scenery.key) private var scenery: Scenery = .orchard
     @Environment(\.dynamicTypeSize) private var type
     @ObservedObject private var library = WallpaperLibrary.shared
@@ -73,29 +74,8 @@ struct WallpaperPicker: View {
     @State private var issue: String?
 
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            Text("Фон главной и запуска").font(.headline)
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:type.isAccessibilitySize ? 180 : 150),spacing:10)],spacing:10) {
-                ForEach(Scenery.allCases,id:\.self) { scene in
-                    if scene != .personal || library.personal != nil {
-                        preview(scene)
-                    }
-                }
-            }
-            Button { importing = true } label: {
-                Label("Выбрать из «Файлов»",systemImage:"photo.badge.plus")
-                    .frame(maxWidth:.infinity,minHeight:44)
-            }.buttonStyle(FloatPress()).background(Frost(radius:16))
-                .disabled(decoding)
-            if decoding { ProgressView("Подготовка фото…") }
-            if scenery != .orchard {
-                Button("Вернуть встроенный фон") { scenery = .orchard }
-                    .frame(minHeight:44)
-            }
-            if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
-        }
-        .task { await library.load() }
-        .fileImporter(isPresented:$importing,allowedContentTypes:[.jpeg,.png,.heic,.heif]) { result in
+        content(decoding, issue, $importing)
+        .fileImporter(isPresented:$importing,allowedContentTypes:[.image]) { result in
             Task { @MainActor in
                 do {
                     let url = try result.get()
@@ -144,6 +124,41 @@ struct WallpaperPicker: View {
             .preferredColorScheme(.dark)
         }
     }
+}
+
+struct WallpaperPicker: View {
+    let decoding: Bool
+    let issue: String?
+    let chooseFile: () -> Void
+    @AppStorage(Scenery.key) private var scenery: Scenery = .orchard
+    @Environment(\.dynamicTypeSize) private var type
+    @ObservedObject private var library = WallpaperLibrary.shared
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("Фон главной и запуска").font(.headline)
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:type.isAccessibilitySize ? 180 : 150),spacing:10)],spacing:10) {
+                ForEach(Scenery.allCases,id:\.self) { scene in
+                    if scene != .personal || library.personal != nil {
+                        preview(scene)
+                    }
+                }
+            }
+            Button(action: chooseFile) {
+                Label("Выбрать из «Файлов»",systemImage:"photo.badge.plus")
+                    .frame(maxWidth:.infinity,minHeight:44)
+                    .contentShape(Rectangle())
+            }.buttonStyle(FloatPress()).background(Frost(radius:16))
+                .disabled(decoding)
+            if decoding { ProgressView("Подготовка фото…") }
+            if scenery != .orchard {
+                Button("Вернуть встроенный фон") { scenery = .orchard }
+                    .frame(minHeight:44)
+            }
+            if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
+        }
+        .task { await library.load() }
+    }
 
     private func preview(_ scene: Scenery) -> some View {
         let chosen = scene == scenery
@@ -162,8 +177,14 @@ struct WallpaperPicker: View {
                                 .foregroundStyle(.white,Lagoon.blue).font(.title2).padding(7)
                         }
                     }
+                .allowsHitTesting(false)
                 Text(scene.title).font(.caption.bold()).foregroundStyle(.white)
             }
-        }.buttonStyle(FloatPress()).accessibilityAddTraits(chosen ? .isSelected : [])
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(FloatPress())
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityIdentifier("wallpaper.tile.\(scene.rawValue)")
     }
 }

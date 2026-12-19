@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.1"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.2"
     static let isAlpha = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String) == "alpha"
     static let approvedReleaseNotes = Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseNotesApproved") as? Bool ?? false
 }
@@ -16,6 +16,7 @@ struct HorizonPanel<Content: View>: View {
     let section: String
     var showsBanner: Bool
     var chapters: [PanelChapter]
+    var switchesChapters: Bool
     var closeEnabled = true
     let close: () -> Void
     @ViewBuilder var content: Content
@@ -25,7 +26,8 @@ struct HorizonPanel<Content: View>: View {
     @Environment(\.launcherEffectsActive) private var effectsActive
 
     init(title:String, subtitle:String, icon:String, section:String,
-         closeEnabled:Bool = true, showsBanner:Bool = true, chapters:[PanelChapter] = [], close:@escaping () -> Void,
+         closeEnabled:Bool = true, showsBanner:Bool = true, chapters:[PanelChapter] = [],
+         switchesChapters:Bool = false, close:@escaping () -> Void,
          @ViewBuilder content:() -> Content) {
         self.title = title
         self.subtitle = subtitle
@@ -34,6 +36,7 @@ struct HorizonPanel<Content: View>: View {
         self.closeEnabled = closeEnabled
         self.showsBanner = showsBanner
         self.chapters = chapters
+        self.switchesChapters = switchesChapters
         self.close = close
         self.content = content()
     }
@@ -41,7 +44,7 @@ struct HorizonPanel<Content: View>: View {
     var body: some View {
         if look == .panorama {
             PanoramaWorkspace(title:title,subtitle:subtitle,chapters:chapters,
-                              closeEnabled:closeEnabled,close:close) {
+                              switchesChapters:switchesChapters,closeEnabled:closeEnabled,close:close) {
                 EmptyView()
             } content: {
                 content
