@@ -289,6 +289,9 @@ private enum AddonStore {
 }
 
 struct Catalog:View {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
+    @Environment(\.dynamicTypeSize) private var textSize
+    private var accent: Color { look == .panorama ? Lagoon.ice : green }
     @State private var tab:AddonTab = .textures
     @State private var query=""
     @State private var entries:[CatalogEntry]=[]
@@ -409,26 +412,28 @@ struct Catalog:View {
 
     private var selector:some View {
         VStack(alignment:.leading,spacing:10) {
-            ZStack(alignment:.bottomLeading) {
-                if let background=Artwork.image("Valley") {
-                    MovingPanorama(artwork:background,strength:0.65)
-                } else { PanelLook.canvas }
-                LinearGradient(colors:[.black.opacity(0.20),PanelLook.canvas.opacity(0.96)],
-                               startPoint:.topTrailing,endPoint:.bottomLeading)
-                VStack(alignment:.leading,spacing:4) {
-                    Text("ВИТРИНА  /  JAVA 26.3")
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .tracking(1.05).foregroundStyle(green)
-                    Text("Дополнения").font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
-                    Text("Найди пакеты для своего мира.")
-                        .font(.caption).foregroundStyle(.white.opacity(0.78))
-                }.padding(.horizontal,13).padding(.bottom,11)
+            if look == .classic {
+                ZStack(alignment:.bottomLeading) {
+                    if let background=Artwork.image("Valley") {
+                        MovingPanorama(artwork:background,strength:0.65)
+                    } else { PanelLook.canvas }
+                    LinearGradient(colors:[.black.opacity(0.20),PanelLook.canvas.opacity(0.96)],
+                                   startPoint:.topTrailing,endPoint:.bottomLeading)
+                    VStack(alignment:.leading,spacing:4) {
+                        Text("ВИТРИНА  /  JAVA 26.3")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .tracking(1.05).foregroundStyle(green)
+                        Text("Дополнения").font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
+                        Text("Найди пакеты для своего мира.")
+                            .font(.caption).foregroundStyle(.white.opacity(0.78))
+                    }.padding(.horizontal,13).padding(.bottom,11)
+                }
+                .frame(height:104)
+                .pixelFrame(edge: green.opacity(0.34))
             }
-            .frame(height:104)
-            .pixelFrame(edge: green.opacity(0.34))
             HStack(spacing:8) {
                 HStack(spacing:7) {
-                    Image(systemName:"magnifyingglass").foregroundStyle(green)
+                    Image(systemName:"magnifyingglass").foregroundStyle(accent)
                     TextField(tab == .installed ? "Поиск в установленных" : "Поиск дополнений",text:$query)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
                         .accessibilityIdentifier("catalog-search")
@@ -438,8 +443,7 @@ struct Catalog:View {
                     }
                 }
                 .padding(.horizontal,11).frame(minHeight:44)
-                .background(panel,in:RoundedRectangle(cornerRadius:10))
-                .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
+                .modifier(ThemeTile(selected:false,fill:panel,edge:PanelLook.stroke,radius:10))
                 Menu {
                     Button {importFile(.textures)} label:{Label("Текстуры (.zip)",systemImage:AddonTab.textures.icon)}
                     Button {importFile(.shaders)} label:{Label("Шейдеры (.zip или .hshader)",systemImage:AddonTab.shaders.icon)}
@@ -448,28 +452,29 @@ struct Catalog:View {
                     Image(systemName:"square.and.arrow.down")
                         .font(.body.weight(.medium)).foregroundStyle(PanelLook.dim)
                         .frame(width:44,height:44)
-                        .background(panel,in:RoundedRectangle(cornerRadius:10))
-                        .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
+                        .modifier(ThemeTile(selected:false,fill:panel,edge:PanelLook.stroke,radius:10))
                 }.accessibilityLabel("Импорт из «Файлов»")
             }
-            HStack(spacing:6) {
+            let tabs = look == .panorama && textSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing:6)) : AnyLayout(HStackLayout(spacing:6))
+            tabs {
                 ForEach([AddonTab.textures,.shaders,.mods]) { tabTile($0) }
             }
             Button { changeTab(.installed) } label: {
                 HStack(spacing:9) {
-                    Image(systemName:"tray.full").foregroundStyle(green)
+                    Image(systemName:"tray.full").foregroundStyle(accent)
                     Text("Установлено").font(.caption.weight(.semibold))
                     Text(String(allInstalled.count))
-                        .font(.caption2.monospaced()).foregroundStyle(green)
+                        .font(.caption2.monospaced()).foregroundStyle(accent)
                         .padding(.horizontal,6).padding(.vertical,3)
-                        .background(green.opacity(0.12),in:Capsule())
+                        .background(accent.opacity(0.12),in:Capsule())
                     Spacer(minLength:2)
                     Image(systemName:tab == .installed ? "checkmark" : "chevron.right")
-                        .font(.caption.weight(.semibold)).foregroundStyle(tab == .installed ? green:PanelLook.dim)
+                        .font(.caption.weight(.semibold)).foregroundStyle(tab == .installed ? accent:PanelLook.dim)
                 }.padding(.horizontal,12).frame(minHeight:44)
-                    .background(tab == .installed ? green.opacity(0.14):panel,in:RoundedRectangle(cornerRadius:10))
-                    .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(tab == .installed ? green.opacity(0.6):PanelLook.stroke))
-            }.buttonStyle(.plain).accessibilityAddTraits(tab == .installed ? .isSelected : [])
+                    .modifier(ThemeTile(selected:tab == .installed,fill:tab == .installed ? green.opacity(0.14):panel,
+                                        edge:tab == .installed ? green.opacity(0.6):PanelLook.stroke,radius:10))
+            }.buttonStyle(ChoicePress()).accessibilityAddTraits(tab == .installed ? .isSelected : [])
         }.disabled(working != nil)
     }
 
@@ -478,13 +483,13 @@ struct Catalog:View {
         return Button { changeTab(choice) } label: {
             VStack(spacing:5) {
                 Image(systemName:choice.icon)
-                    .font(.system(size:15,weight:.semibold)).foregroundStyle(green)
+                    .font(.system(size:15,weight:.semibold)).foregroundStyle(look == .panorama ? Lagoon.ice : green)
                 Text(choice.title).font(.caption2.weight(.semibold))
                     .foregroundStyle(active ? .white:PanelLook.dim)
-                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .lineLimit(look == .panorama ? nil : 1).minimumScaleFactor(0.75)
             }.frame(maxWidth:.infinity,minHeight:52)
-              .background(active ? green.opacity(0.19):panel,in:RoundedRectangle(cornerRadius:10))
-              .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(active ? green.opacity(0.72):PanelLook.stroke))
+              .modifier(ThemeTile(selected:active,fill:active ? green.opacity(0.19):panel,
+                                  edge:active ? green.opacity(0.72):PanelLook.stroke,radius:10))
         }.buttonStyle(PixelPress()).accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -506,7 +511,7 @@ struct Catalog:View {
         if !status.isEmpty {
             Card {
                 Text(status).font(.footnote)
-                Button("Повторить") { revision += 1 }.buttonStyle(.bordered)
+                Button("Повторить") { revision += 1 }.launcherAction(look)
             }
         } else if entries.isEmpty && !fetching && !showsPinnedOrbital {
             Card {
@@ -521,7 +526,7 @@ struct Catalog:View {
             Button { Task { await loadMore(more,for:key) } } label: {
                 if pageLoading { ProgressView() }
                 else { Label("Показать ещё",systemImage:"arrow.down.circle") }
-            }.buttonStyle(.bordered).disabled(pageLoading || fetching || working != nil)
+            }.launcherAction(look).disabled(pageLoading || fetching || working != nil)
         }
     }
 
@@ -546,7 +551,7 @@ struct Catalog:View {
                                 Text((file.name as NSString).deletingPathExtension)
                                     .font(.subheadline.weight(.semibold)).lineLimit(2)
                                 Text((file.name as NSString).pathExtension.uppercased())
-                                    .font(.caption2.monospaced()).foregroundStyle(green)
+                                    .font(.caption2.monospaced()).foregroundStyle(accent)
                                 if file.managedOrbital && orbitalState == .installed {
                                     Text("Выключен в прежней версии. Чтобы включить, удали и установи снова.")
                                         .font(.caption).foregroundStyle(PanelLook.dim)
@@ -586,7 +591,7 @@ struct Catalog:View {
             VStack(alignment:.leading,spacing:8) {
                 HStack(alignment:.center,spacing:9) {
                     AsyncImage(url:item.icon) { image in image.resizable().scaledToFill() }
-                        placeholder:{ Image(systemName:tab.icon).foregroundStyle(green) }
+                        placeholder:{ Image(systemName:tab.icon).foregroundStyle(accent) }
                         .frame(width:38,height:38)
                         .background(PanelLook.canvas,in:RoundedRectangle(cornerRadius:8))
                         .clipShape(RoundedRectangle(cornerRadius:8)).accessibilityHidden(true)
@@ -612,9 +617,10 @@ struct Catalog:View {
                         } label:{
                             Label(orbital && orbitalInstalled ? "Установлено" : "Установить",
                                   systemImage:orbital && orbitalInstalled ? "checkmark.circle" : "plus.circle")
-                                .font(.caption.weight(.semibold)).padding(.horizontal,10).frame(minHeight:38)
-                                .foregroundStyle(green).background(green.opacity(0.15),in:Capsule())
-                        }.buttonStyle(.plain).disabled(working != nil || (!orbital && fetching))
+                                .font(.caption.weight(.semibold)).padding(.horizontal,10).frame(minHeight:look == .panorama ? 44 : 38)
+                                .foregroundStyle(look == .panorama ? Color.white : green)
+                                .background(look == .panorama ? Lagoon.blue : green.opacity(0.15),in:Capsule())
+                        }.buttonStyle(ChoicePress()).disabled(working != nil || (!orbital && fetching))
                             .accessibilityIdentifier(orbital ? "orbital-install" : "catalog-install-\(item.id)")
                 }
             }.padding(11)
@@ -628,7 +634,7 @@ struct Catalog:View {
             default:
                 LinearGradient(colors:[green.opacity(0.25),PanelLook.canvas],
                                startPoint:.topTrailing,endPoint:.bottomLeading)
-                    .overlay { Image(systemName:tab.icon).foregroundStyle(green) }
+                    .overlay { Image(systemName:tab.icon).foregroundStyle(accent) }
             }
         }
     }

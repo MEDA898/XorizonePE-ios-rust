@@ -20,8 +20,21 @@ struct PixelFrame: Shape {
 
 extension View {
     func pixelFrame(_ fill: Color = .clear, edge: Color = PanelLook.stroke) -> some View {
-        background(fill).clipShape(PixelFrame())
+        modifier(LauncherFrame(fill:fill,edge:edge))
+    }
+}
+
+private struct LauncherFrame: ViewModifier {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
+    let fill: Color
+    let edge: Color
+    @ViewBuilder func body(content: Content) -> some View {
+        if look == .panorama {
+            content.background(Frost()).clipShape(RoundedRectangle(cornerRadius:22,style:.continuous))
+        } else {
+            content.background(fill).clipShape(PixelFrame())
             .overlay(PixelFrame().stroke(edge, lineWidth: 1).allowsHitTesting(false))
+        }
     }
 }
 

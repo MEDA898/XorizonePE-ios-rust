@@ -23,6 +23,8 @@ struct Card<Content:View>:View {
 }
 struct Launcher:View {
     private static let canvas = Color(red:0.051,green:0.055,blue:0.075)
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
+    @Environment(\.dynamicTypeSize) private var type
     @ObservedObject var feedback = Feedback.shared
     @Environment(\.accessibilityReduceMotion) var reduce
     @AppStorage("releaseNotice.cachedJSON") private var cachedReleaseJSON = ""
@@ -62,13 +64,14 @@ struct Launcher:View {
     @AppStorage("delay") var delay = 420.0
     enum Page: String, Identifiable {
         case controls = "Управление", catalog = "Дополнения", profile = "Профиль"
-        case settings = "Настройки", resources = "Ресурсы игры"
+        case settings = "Настройки", resources = "Ресурсы игры", news = "Что нового"
         var id: String { rawValue }
         var detail: (section:String,subtitle:String,icon:String) {
             switch self {
             case .controls: return ("УПРАВЛЕНИЕ","Настрой инвентарь, кнопки и движение камеры.","gamecontroller")
             case .catalog: return ("КАТАЛОГ","Найди дополнения для своей версии игры.","square.grid.2x2")
             case .profile: return ("ИГРОК","Офлайн-профиль и вид персонажа.","person.crop.circle")
+            case .news: return ("HORIZON PE","Версия " + PanelLook.version,"info.circle")
             case .settings: return ("ЛАУНЧЕР","Экран и запуск игры.","gearshape")
             case .resources: return ("ПАКЕТ РЕСУРСОВ","Подключи звуки и текстуры Java Edition.","shippingbox")
             }
@@ -145,20 +148,16 @@ struct Launcher:View {
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width > geo.size.height
-            VStack(spacing: 10) {
-                header
-                    .frame(maxWidth: 850)
-                    .padding(.horizontal, wide ? 25 : 18)
-                    .padding(.top, 7)
-                home(wide)
+            Group {
+                if look == .panorama {
+                    PanoramaHome(nick:nick,currentPage:page,ready:available,starting:feedback.starting,
+                                 particles:ambientStyle,animate:canAnimate && page == nil,
+                                 open:{ page = $0 },play:launch)
+                } else {
+                    classicLauncher(wide)
+                }
             }
-            .frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background {
-                ZStack {
-                    Self.canvas
-                    AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true)
-                }.ignoresSafeArea()
-            }
+            .animation(reduce ? nil : .easeOut(duration:0.18),value:look)
             .overlay {
                 if feedback.splash { splash(wide).transition(reduce ? .identity : .opacity) }
             }
@@ -194,6 +193,12 @@ struct Launcher:View {
                     case .profile: profile
                     case .catalog: Catalog()
                     case .settings: settings
+                    case .news:
+                        ReleaseNotesCard(announcement:announcedRelease,initiallyExpanded:true)
+                        Link(destination:URL(string:"https://t.me/HorizonePE")!) {
+                            Label("Канал Horizon PE",systemImage:"paperplane.fill")
+                                .frame(maxWidth:.infinity,minHeight:48)
+                        }.background(Frost()).accessibilityIdentifier("telegram-channel")
                     case .resources: EmptyView()
                     }
                 }
@@ -236,6 +241,23 @@ struct Launcher:View {
             break
         }
 #endif
+    }
+
+    private func classicLauncher(_ wide: Bool) -> some View {
+        VStack(spacing: 10) {
+            header
+                .frame(maxWidth: 850)
+                .padding(.horizontal, wide ? 25 : 18)
+                .padding(.top, 7)
+            home(wide)
+        }
+        .frame(maxWidth:.infinity,maxHeight:.infinity)
+        .background {
+            ZStack {
+                Self.canvas
+                AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true)
+            }.ignoresSafeArea()
+        }
     }
 
     // A compact iPhone adaptation of Horizon's dark, violet-accented launcher.
@@ -432,7 +454,13 @@ struct Launcher:View {
     private func splash(_ wide:Bool) -> some View {
         ZStack(alignment:.bottomLeading) {
             Color(red:0.014,green:0.034,blue:0.113).ignoresSafeArea()
-            if let backdrop = Artwork.image(wide ? "SplashLandscape" : "SplashPortrait") {
+            if look == .panorama {
+                ScenicPanel()
+                VStack(spacing:12) {
+                    Text("Horizon PE").font(.largeTitle.bold())
+                    Text("Запуск игры…").font(.headline).foregroundStyle(Lagoon.ice)
+                }.padding(22).background(Frost()).frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else if let backdrop = Artwork.image(wide ? "SplashLandscape" : "SplashPortrait") {
                 Image(uiImage: backdrop)
                     .resizable().interpolation(.none).scaledToFit()
                     .frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()
@@ -449,13 +477,16 @@ struct Launcher:View {
                 }
             }.font(.system(size:wide ? 12 : 13,design:.monospaced))
                 .foregroundStyle(.white).padding(10).frame(maxWidth:.infinity,alignment:.leading)
-                .background(.black.opacity(0.65),in:RoundedRectangle(cornerRadius:10))
+                .background {
+                    if look == .panorama { Frost(radius:16) }
+                    else { RoundedRectangle(cornerRadius:10).fill(.black.opacity(0.65)) }
+                }
                 .padding(.horizontal,16).padding(.bottom,5)
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
 
     func slider(_ label:String,_ value:Binding<Double>,_ range:ClosedRange<Double>)->some View {
-        VStack{HStack{Text(label);Spacer();Text("\(Int(value.wrappedValue)) %").foregroundStyle(green)}
+        VStack{HStack{Text(label);Spacer();Text("\(Int(value.wrappedValue)) %").foregroundStyle(look == .panorama ? Lagoon.ice : green)}
             Slider(value:value,in:range,step:5)}
     }
     @ViewBuilder var controls:some View {
@@ -471,7 +502,7 @@ struct Launcher:View {
                 } catch { layoutError = error.localizedDescription }
             } label: {
                 Label("Редактор HUD",systemImage:"slider.horizontal.3")
-            }.buttonStyle(.borderedProminent)
+            }.launcherAction(look,primary:true)
             .fullScreenCover(isPresented:$editingLayout) {
                 TouchEditor(finish: { _ in editingLayout = false })
             }
@@ -481,12 +512,13 @@ struct Launcher:View {
             PanelHeading(title:"Управление в инвентаре",icon:"square.grid.3x3")
             Text((InventoryMode(rawValue:inventoryMode) ?? .classic).description)
                 .font(.subheadline).foregroundStyle(PanelLook.dim)
-            LazyVGrid(columns:[GridItem(.flexible(),spacing:8),GridItem(.flexible(),spacing:8)],spacing:8) {
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),
+                                    count:look == .panorama && type.isAccessibilitySize ? 1 : 2),spacing:8) {
                 ForEach([InventoryMode.twoTaps,.classic,.cursor,.pad],id:\.rawValue) { mode in
                     Button { inventoryMode=mode.rawValue } label:{
                         PanelOption(title:mode.title,subtitle:"",icon:mode.icon,
                                     selected:inventoryMode==mode.rawValue,compact:true)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(ChoicePress())
                 }
             }
             Text("Выбор сохранится и применится при следующем запуске игры.")
@@ -526,17 +558,49 @@ struct Launcher:View {
                 let old = tap
                 tap = value
                 do { try save(3) } catch { tap = old; message = error.localizedDescription }
-            })) { Text("Удержание").tag(false); Text("Нажатие").tag(true) }.pickerStyle(.segmented)
+            })) { Text("Удержание").tag(false); Text("Нажатие").tag(true) }.launcherPicker(look)
             Text("Другие параметры графики меняются в меню игры.").font(.footnote).foregroundStyle(.secondary)
         }
     }
+    private var lookOptions: some View {
+        ForEach(LauncherLook.allCases,id:\.self) { Text($0.title).tag($0) }
+    }
     @ViewBuilder var settings:some View {
+        Card {
+            PanelHeading(title:"Вид лаунчера",icon:"rectangle.2.swap")
+            if type.isAccessibilitySize {
+                Picker("Вид лаунчера",selection:$look) { lookOptions }
+                    .pickerStyle(.inline).accessibilityIdentifier("launcher-look")
+            } else {
+                Picker("Вид лаунчера",selection:$look) { lookOptions }
+                    .pickerStyle(.segmented).accessibilityIdentifier("launcher-look")
+            }
+        }
+        if look == .panorama {
+            appearance
+            PanoramaSection(title:"Запуск и экран")
+            gameDisplay
+            smoothness
+            PanoramaSection(title:"Память и производительность")
+            gameMemory
+            benchmarkCard
+        } else {
+            gameDisplay
+            gameMemory
+            smoothness
+            benchmarkCard
+            appearance
+        }
+        about
+    }
+
+    @ViewBuilder private var gameDisplay: some View {
         Card {
             PanelHeading(title:"Ориентация игры",icon:"iphone.gen3.landscape")
             Picker("Ориентация игры",selection:$landscape) {
                 Text("Горизонтальная").tag(true)
                 Text("Как на iPhone").tag(false)
-            }.pickerStyle(.segmented)
+            }.launcherPicker(look)
             Text("Определяет, повернётся ли экран сразу после «Играть».")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
@@ -546,17 +610,20 @@ struct Launcher:View {
                 ForEach(GameRenderScale.allCases,id:\.self) { preset in
                     Text(preset.title).tag(preset)
                 }
-            }.pickerStyle(.segmented)
+            }.launcherPicker(look)
             Text("75% — по умолчанию. 100% — полное разрешение. Меняется только разрешение окна игры, не лаунчера. Применяется при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
+    }
+
+    @ViewBuilder private var gameMemory: some View {
         Card {
             PanelHeading(title:"Память игры",icon:"memorychip")
             Picker("Память атласа текстур",selection:$atlasBudget) {
                 ForEach(GameAtlasBudget.allCases,id:\.self) { preset in
                     Text(preset.title).tag(preset)
                 }
-            }.pickerStyle(.segmented)
+            }.launcherPicker(look)
             Text(atlasBudget.detail)
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Text("Меньший бюджет может снизить чёткость крупных текстур. Это не лимит всей памяти игры. Применяется при следующем запуске.")
@@ -568,33 +635,49 @@ struct Launcher:View {
                 ForEach(GameMemoryProfile.allCases,id:\.self) { preset in
                     Text(preset.title).tag(preset)
                 }
-            }.pickerStyle(.segmented)
+            }.launcherPicker(look)
             let budget = memoryProfile.audioCacheMiB(physicalBytes:ProcessInfo.processInfo.physicalMemory)
             Text("Декодированные звуки: до \(budget) МБ. При меньшем лимите звуки чаще загружаются заново. Применяется при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
+    }
+
+    @ViewBuilder private var smoothness: some View {
         Card {
             PanelHeading(title:"Плавность",icon:"speedometer")
             Toggle("ProMotion 120 Hz",isOn:$fast)
             Text("Лимит \(fast ? 120:60) FPS. Фактическая частота зависит от устройства и мира.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
+    }
+
+    @ViewBuilder private var benchmarkCard: some View {
         Card {
             PanelHeading(title:"Бенчмарк",icon:"gauge.with.dots.needle.67percent")
             Text("Одинаковый полёт от точки появления: 12 секунд после прогрева. Временный мир без модов; твои сохранения не затрагиваются.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Button { launchGame(benchmark: true) } label: {
                 Label("Запустить бенчмарк", systemImage: "play.fill")
-            }.buttonStyle(.borderedProminent).disabled(!available).accessibilityIdentifier("benchmark.start")
+            }.launcherAction(look,primary:true).disabled(!available).accessibilityIdentifier("benchmark.start")
         }
+    }
+
+    @ViewBuilder private var appearance: some View {
         Card {
             PanelHeading(title:"Оформление",icon:"paintpalette")
+            if look == .panorama {
+                WallpaperPicker()
+                Divider()
+            }
             AmbientStylePicker(selection:$ambientStyle)
             Toggle("Движение панорам",isOn:$panoramaEnabled)
             Text(reduce ? "Анимация приостановлена: включено «Уменьшение движения»." :
                  "Частицы и наклон панорам действуют только в лаунчере.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
+    }
+
+    @ViewBuilder private var about: some View {
         Card {
             PanelHeading(title:"О приложении",icon:"info.circle")
             Link("Horizon PE  •  \(PanelLook.version)",
@@ -602,6 +685,7 @@ struct Launcher:View {
             Text("Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
         }
     }
+
     private func benchmarkResults(_ result: GameBenchmarkResult) -> some View {
         NavigationStack {
             List {
@@ -625,6 +709,8 @@ struct Launcher:View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .scrollContentBackground(look == .panorama ? .hidden : .automatic)
+            .background { if look == .panorama { ScenicPanel() } }
             .navigationTitle("Результаты")
             .toolbar { ToolbarItem(placement: .confirmationAction) {
                 Button("Готово") { feedback.benchmarkResult = nil }
@@ -636,7 +722,8 @@ struct Launcher:View {
     @ViewBuilder var profile:some View {
         Card {
             PanelHeading(title:"Офлайн-профиль",icon:"person.text.rectangle")
-            TextField("Player67023",text:$nick).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).foregroundStyle(green)
+            TextField("Player67023",text:$nick).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                .foregroundStyle(look == .panorama ? Lagoon.ice : green)
             Text(rust(nick) ?? "3–24 символа • A–Z, a–z, 0–9 и _").font(.caption.monospaced()).textSelection(.enabled)
             Text("Ник передаётся в Horizon при запуске. Офлайн-UUID зависит от имени.").font(.footnote).foregroundStyle(.secondary)
         }

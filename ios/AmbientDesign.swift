@@ -160,6 +160,7 @@ struct AmbientParticles: View {
 }
 
 struct AmbientStylePicker: View {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     @Binding var selection: AmbientStyle
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -172,7 +173,7 @@ struct AmbientStylePicker: View {
                                      count:dynamicType.isAccessibilitySize ? 1 : 2),spacing:8) {
                 ForEach(AmbientStyle.allCases,id:\.self) { style in
                     Button { selection = style } label: { tile(style) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ChoicePress())
                         .accessibilityLabel(style.title)
                         .accessibilityAddTraits(selection == style ? .isSelected : [])
                 }
@@ -195,7 +196,7 @@ struct AmbientStylePicker: View {
                 }
                 if active {
                     Image(systemName:"checkmark.circle.fill")
-                        .foregroundStyle(green)
+                        .foregroundStyle(look == .panorama ? Lagoon.ice : green)
                         .padding(6)
                 }
             }.frame(height:34).clipShape(RoundedRectangle(cornerRadius:7)).accessibilityHidden(true)
@@ -205,8 +206,8 @@ struct AmbientStylePicker: View {
         }
         .frame(maxWidth:.infinity,alignment:.leading)
         .padding(7)
-        .background(active ? green.opacity(0.13) : PanelLook.canvas,in:RoundedRectangle(cornerRadius:9))
-        .overlay(RoundedRectangle(cornerRadius:9).strokeBorder(active ? green.opacity(0.75) : PanelLook.stroke))
+        .modifier(ThemeTile(selected:active,fill:active ? green.opacity(0.13) : PanelLook.canvas,
+                            edge:active ? green.opacity(0.75) : PanelLook.stroke,radius:9))
         .contentShape(RoundedRectangle(cornerRadius:9))
     }
 

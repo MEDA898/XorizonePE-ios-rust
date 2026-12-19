@@ -82,6 +82,7 @@ struct SkinSelection: Codable {
 }
 
 struct PlayerSkinPanel: View {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     @State private var selection = SkinSelection.load()
     @State private var importing = false
     @State private var issue: String?
@@ -97,7 +98,7 @@ struct PlayerSkinPanel: View {
                     Text(active.title).font(.headline)
                     Text(selection.slim ? "Тонкие руки · 3 px" : "Обычные руки · 4 px")
                         .font(.caption).foregroundStyle(PanelLook.dim)
-                    Text("Выбран для следующего запуска").font(.caption2).foregroundStyle(green)
+                    Text("Выбран для следующего запуска").font(.caption2).foregroundStyle(look == .panorama ? Lagoon.ice : green)
                 }
                 Spacer(minLength:0)
             }.frame(maxWidth:.infinity,alignment:.leading)
@@ -105,24 +106,22 @@ struct PlayerSkinPanel: View {
                 ForEach(SkinPreset.allCases.filter { $0 != .custom || SkinSelection.url(.custom,slim:selection.slim) != nil }) { preset in
                     Button { choose(preset,slim:preset == .custom ? selection.slim : preset.slim) } label: {
                         Text(preset.title).font(.caption.weight(.semibold))
-                            .foregroundStyle(active == preset ? green : .white)
+                            .foregroundStyle(active == preset && look == .classic ? green : .white)
                             .frame(maxWidth:.infinity,minHeight:44)
-                            .background(active == preset ? green.opacity(0.15) : PanelLook.canvas,
-                                        in:RoundedRectangle(cornerRadius:8))
-                            .overlay(RoundedRectangle(cornerRadius:8)
-                                .strokeBorder(active == preset ? green.opacity(0.7) : PanelLook.stroke))
-                    }.buttonStyle(.plain).accessibilityAddTraits(active == preset ? .isSelected : [])
+                            .modifier(ThemeTile(selected:active == preset,fill:active == preset ? green.opacity(0.15) : PanelLook.canvas,
+                                                edge:active == preset ? green.opacity(0.7) : PanelLook.stroke,radius:8))
+                    }.buttonStyle(ChoicePress()).accessibilityAddTraits(active == preset ? .isSelected : [])
                 }
             }
             if active == .custom {
                 Picker("Модель скина",selection:Binding(get:{selection.slim},set:{choose(.custom,slim:$0)})) {
                     Text("Обычные руки").tag(false)
                     Text("Тонкие руки").tag(true)
-                }.pickerStyle(.segmented)
+                }.launcherPicker(look)
             }
             Button { importing = true } label: {
                 Label("Импорт PNG из «Файлов»",systemImage:"square.and.arrow.down")
-            }.buttonStyle(.bordered)
+            }.launcherAction(look)
             if let issue { Text(issue).font(.caption).foregroundStyle(.orange) }
             Text("Пресеты берутся из подключённого пакета. В сетевой игре другие игроки видят скин, предоставленный аккаунтом или сервером.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)

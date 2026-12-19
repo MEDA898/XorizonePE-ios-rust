@@ -89,6 +89,7 @@ struct ReleaseAnnouncement: Identifiable, Sendable {
 }
 
 struct ReleaseAnnouncementSheet: View {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     let release: ReleaseAnnouncement
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -98,7 +99,7 @@ struct ReleaseAnnouncementSheet: View {
             VStack(alignment: .leading, spacing: 16) {
                 Label("Доступно обновление", systemImage: "arrow.down.circle.fill")
                     .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text(release.version).font(.headline).foregroundStyle(green)
+                Text(release.version).font(.headline).foregroundStyle(look == .panorama ? Lagoon.ice : green)
                 ForEach(release.changes.indices, id: \.self) { index in
                     Label(release.changes[index], systemImage: "checkmark")
                         .fixedSize(horizontal: false, vertical: true)
@@ -109,16 +110,20 @@ struct ReleaseAnnouncementSheet: View {
                 } label: {
                     Label("Открыть пост", systemImage: "paperplane.fill").frame(maxWidth: .infinity, minHeight: 34)
                 }
-                .buttonStyle(.borderedProminent)
+                .launcherAction(look,primary:true)
                 Button("Позже") { dismiss() }
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .padding(24)
+            .background { if look == .panorama { Frost() } }
+            .padding(look == .panorama ? 14 : 0)
         }
         .foregroundStyle(.white)
-        .tint(green)
+        .tint(look == .panorama ? Lagoon.ice : green)
         .presentationDetents([.medium, .large])
-        .presentationBackground(panel)
+        .presentationBackground {
+            if look == .panorama { ScenicPanel() } else { panel }
+        }
         .preferredColorScheme(.dark)
     }
 }

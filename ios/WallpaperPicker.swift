@@ -1,0 +1,162 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor final class WallpaperLibrary: ObservableObject {
+    static let shared = WallpaperLibrary()
+    private let disk = LocalWallpaper(directory: URL.applicationSupportDirectory.appendingPathComponent("Scenery"))
+    @Published private(set) var personal: UIImage?
+    private var requested = false
+
+    func load() async {
+        guard !requested else { return }
+        requested = true
+        let url = disk.file
+        let jpeg = await Task.detached(priority:.utility) {
+            try? WallpaperDecoder.prepare(url)
+        }.value
+        if personal == nil, let jpeg { personal = UIImage(data:jpeg) }
+    }
+
+    func image(_ item: Scenery) -> UIImage? {
+        switch item {
+        case .blossom: Artwork.image("Blossom") ?? Artwork.image("Valley")
+        case .valley: Artwork.image("Valley")
+        case .personal: personal ?? image(.blossom)
+        }
+    }
+
+    func confirm(_ data: Data) throws {
+        guard let image = UIImage(data:data) else { throw WallpaperDecoder.Problem.damaged }
+        try disk.commit(data)
+        personal = image
+    }
+}
+
+struct ScenicImage: View {
+    var moving = false
+    @AppStorage(Scenery.key) private var scenery: Scenery = .blossom
+    @ObservedObject private var library = WallpaperLibrary.shared
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        GeometryReader { geo in
+            if let image = library.image(scenery) {
+                if moving {
+                    MovingPanorama(artwork:image, strength:0.6)
+                } else {
+                    Image(uiImage:image).resizable().scaledToFill()
+                        .frame(width:geo.size.width,height:geo.size.height).clipped()
+                }
+            }
+        }
+        .background(Lagoon.night)
+        .task { if scenery == .personal { await library.load() } }
+        .animation(reduced ? nil : .easeOut(duration:0.2),value:scenery)
+        .accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
+struct WallpaperPicker: View {
+    private struct Candidate: Identifiable {
+        let id = UUID()
+        let bytes: Data
+        let preview: UIImage
+    }
+    @AppStorage(Scenery.key) private var scenery: Scenery = .blossom
+    @Environment(\.dynamicTypeSize) private var type
+    @ObservedObject private var library = WallpaperLibrary.shared
+    @State private var importing = false
+    @State private var decoding = false
+    @State private var candidate: Candidate?
+    @State private var issue: String?
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("Фон главной").font(.headline)
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:type.isAccessibilitySize ? 180 : 104),spacing:10)],spacing:10) {
+                ForEach(Scenery.allCases,id:\.self) { scene in
+                    if scene != .personal || library.personal != nil {
+                        preview(scene)
+                    }
+                }
+            }
+            Button { importing = true } label: {
+                Label("Выбрать из «Файлов»",systemImage:"photo.badge.plus")
+                    .frame(maxWidth:.infinity,minHeight:44)
+            }.buttonStyle(FloatPress()).background(Frost(radius:16))
+                .disabled(decoding)
+            if decoding { ProgressView("Подготовка фото…") }
+            if scenery != .blossom {
+                Button("Вернуть встроенный фон") { scenery = .blossom }
+                    .frame(minHeight:44)
+            }
+            if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
+        }
+        .task { await library.load() }
+        .fileImporter(isPresented:$importing,allowedContentTypes:[.jpeg,.png,.heic,.heif]) { result in
+            Task { @MainActor in
+                do {
+                    let url = try result.get()
+                    issue = nil
+                    decoding = true
+                    defer { decoding = false }
+                    let data = try await Task.detached(priority:.userInitiated) {
+                        try WallpaperDecoder.prepare(url)
+                    }.value
+                    guard let image = UIImage(data:data) else { throw WallpaperDecoder.Problem.damaged }
+                    candidate = Candidate(bytes:data,preview:image)
+                } catch {
+                    if (error as NSError).code != NSUserCancelledError { issue = error.localizedDescription }
+                }
+            }
+        }
+        .sheet(item:$candidate) { item in
+            VStack {
+                Spacer()
+                VStack(spacing:10) {
+                    Text("Новый фон").font(.headline)
+                    Button {
+                        do {
+                            try library.confirm(item.bytes)
+                            scenery = .personal
+                        } catch { issue = error.localizedDescription }
+                        candidate = nil
+                    } label: {
+                        Text("Применить").frame(maxWidth:.infinity,minHeight:34)
+                    }.launcherAction(.panorama,primary:true)
+                    Button("Отмена",role:.cancel) { candidate = nil }.frame(minHeight:44)
+                }
+                .frame(maxWidth:.infinity).padding(16).background(Frost()).padding()
+            }
+            .background {
+                GeometryReader { geo in
+                    Image(uiImage:item.preview).resizable().scaledToFill()
+                        .frame(width:geo.size.width,height:geo.size.height).clipped()
+                }.ignoresSafeArea()
+            }
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    private func preview(_ scene: Scenery) -> some View {
+        let chosen = scene == scenery
+        return Button { scenery = scene } label: {
+            VStack(alignment:.leading,spacing:6) {
+                GeometryReader { geo in
+                    if let image = library.image(scene) {
+                        Image(uiImage:image).resizable().scaledToFill()
+                            .frame(width:geo.size.width,height:geo.size.height)
+                    }
+                }.frame(height:136).clipShape(RoundedRectangle(cornerRadius:14))
+                    .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(chosen ? Lagoon.ice : Lagoon.edge,lineWidth:chosen ? 3 : 1))
+                    .overlay(alignment:.topTrailing) {
+                        if chosen {
+                            Image(systemName:"checkmark.circle.fill").symbolRenderingMode(.palette)
+                                .foregroundStyle(.white,Lagoon.blue).font(.title2).padding(7)
+                        }
+                    }
+                Text(scene.title).font(.caption.bold()).foregroundStyle(.white)
+            }
+        }.buttonStyle(FloatPress()).accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}

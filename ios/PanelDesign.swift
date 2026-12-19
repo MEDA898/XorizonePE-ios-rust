@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.23.3"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.0"
     static let isAlpha = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String) == "alpha"
     static let approvedReleaseNotes = Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseNotesApproved") as? Bool ?? false
 }
@@ -18,6 +18,7 @@ struct HorizonPanel<Content: View>: View {
     var closeEnabled = true
     let close: () -> Void
     @ViewBuilder var content: Content
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     @AppStorage("ambientStyle") private var ambientStyle: AmbientStyle = .fireflies
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.launcherEffectsActive) private var effectsActive
@@ -38,17 +39,21 @@ struct HorizonPanel<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .center) {
-                PixelTrack()
-                Text(section)
-                    .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                    .tracking(1.7)
-                    .foregroundStyle(PanelLook.dim)
+                if look == .classic { PixelTrack() }
+                else { Image(systemName:icon).foregroundStyle(Lagoon.ice) }
+                Text(look == .panorama ? title : section)
+                    .font(look == .classic ? .system(.caption2, design: .monospaced).weight(.semibold) : .headline)
+                    .tracking(look == .classic ? 1.7 : 0.2)
+                    .foregroundStyle(look == .classic ? PanelLook.dim : Color.white)
                 Spacer()
                 Button(action: close) {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
                         .frame(width: 44, height: 44)
-                        .background(panel,in:RoundedRectangle(cornerRadius: 10))
+                        .background {
+                            if look == .panorama { Color.clear.floatingBar() }
+                            else { RoundedRectangle(cornerRadius:10).fill(panel) }
+                        }
                 }
                 .buttonStyle(PixelPress())
                 .accessibilityLabel("Закрыть")
@@ -58,7 +63,11 @@ struct HorizonPanel<Content: View>: View {
             .padding(.vertical, 9)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if showsBanner { header }
+                    if showsBanner && look == .classic { header }
+                    if look == .panorama && showsBanner {
+                        Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.86))
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
                     content
                 }
                 .frame(maxWidth: 650)
@@ -67,9 +76,12 @@ struct HorizonPanel<Content: View>: View {
                 .frame(maxWidth: .infinity)
             }.scrollBounceBehavior(.basedOnSize)
         }
-        .background(PanelLook.canvas.ignoresSafeArea())
+        .background {
+            if look == .panorama { ScenicPanel() }
+            else { PanelLook.canvas.ignoresSafeArea() }
+        }
         .foregroundStyle(.white)
-        .tint(green)
+        .tint(look == .panorama ? Lagoon.ice : green)
         .presentationDragIndicator(.visible)
     }
 
@@ -99,17 +111,20 @@ struct HorizonPanel<Content: View>: View {
 }
 
 struct PanelHeading: View {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     let title: String
     let icon: String
     var body: some View {
         Label(title, systemImage: icon)
-            .font(.system(.headline, design: .monospaced).weight(.bold))
+            .font(look == .panorama ? .headline : .system(.headline, design: .monospaced).weight(.bold))
             .symbolRenderingMode(.hierarchical)
             .accessibilityAddTraits(.isHeader)
     }
 }
 
 struct PanelOption: View {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
+    private var accent: Color { look == .panorama ? Lagoon.ice : green }
     let title: String
     let subtitle: String
     let icon: String
@@ -118,9 +133,9 @@ struct PanelOption: View {
     var body: some View {
         VStack(alignment:.leading,spacing:7) {
             HStack(spacing:9) {
-                Image(systemName:icon).foregroundStyle(green)
+                Image(systemName:icon).foregroundStyle(accent)
                 if !compact { Spacer(minLength:0) }
-                if selected { Image(systemName:"checkmark.circle.fill").foregroundStyle(green) }
+                if selected { Image(systemName:"checkmark.circle.fill").foregroundStyle(accent) }
             }.font(.subheadline.weight(.semibold))
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
             if !subtitle.isEmpty {
@@ -131,9 +146,8 @@ struct PanelOption: View {
         }
         .frame(maxWidth:.infinity,minHeight:compact ? 50 : 108,alignment:.topLeading)
         .padding(11)
-        .background(selected ? green.opacity(0.13) : PanelLook.canvas.opacity(0.6),
-                    in:RoundedRectangle(cornerRadius:10))
-        .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(selected ? green.opacity(0.8) : PanelLook.stroke))
+        .modifier(ThemeTile(selected:selected,fill:selected ? green.opacity(0.13) : PanelLook.canvas.opacity(0.6),
+                            edge:selected ? green.opacity(0.8) : PanelLook.stroke,radius:10))
         .contentShape(RoundedRectangle(cornerRadius:10))
         .accessibilityElement(children:.combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -141,8 +155,14 @@ struct PanelOption: View {
 }
 
 struct ReleaseNotesCard: View {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
+    private var accent: Color { look == .panorama ? Lagoon.ice : green }
     var announcement: ReleaseAnnouncement? = nil
-    @State private var expanded = false
+    @State private var expanded: Bool
+    init(announcement: ReleaseAnnouncement? = nil, initiallyExpanded: Bool = false) {
+        self.announcement = announcement
+        _expanded = State(initialValue:initiallyExpanded)
+    }
     @Environment(\.accessibilityReduceMotion) private var reduced
     private var lines: [(String, String)] {
         switch PanelLook.version {
@@ -151,6 +171,13 @@ struct ReleaseNotesCard: View {
                 ("square.grid.3x1.below.line.grid.1x2", "Новая витрина текстур, шейдеров и модов"),
                 ("photo.on.rectangle.angled", "Обложки авторов в карточках, когда они доступны"),
                 ("tray.and.arrow.down", "Компактный импорт и отдельная библиотека пакетов"),
+            ]
+        case "0.24.0" where PanelLook.approvedReleaseNotes:
+            return [
+                ("mountain.2", "«Панорама»: полноэкранный фон и плавающая стеклянная навигация."),
+                ("photo.on.rectangle.angled", "Выбор фона по превью и импорт своих картинок из «Файлов»."),
+                ("hand.tap", "Настройки, каталог и редактор управления оформлены в одном стиле."),
+                ("rectangle.2.swap", "Классический вид можно вернуть в настройках без потери данных."),
             ]
         case "0.23.3" where PanelLook.approvedReleaseNotes:
             return [
@@ -189,6 +216,7 @@ struct ReleaseNotesCard: View {
     }
     private var summary: String {
         if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
+        if PanelLook.version == "0.24.0" && PanelLook.approvedReleaseNotes { return "Панорама и свои фоны" }
         if PanelLook.version == "0.23.3" && PanelLook.approvedReleaseNotes { return "Доработка редактора управления" }
         if PanelLook.version == "0.23.2" && PanelLook.approvedReleaseNotes { return "Визуальный редактор и свои кнопки" }
         if PanelLook.version == "0.23.1" && PanelLook.approvedReleaseNotes { return "Новое меню и управление" }
@@ -205,9 +233,9 @@ struct ReleaseNotesCard: View {
             } label: {
                 HStack(spacing:10) {
                     Image(systemName:"square.stack.3d.up.fill")
-                        .foregroundStyle(green)
+                        .foregroundStyle(accent)
                         .frame(width:34,height:34)
-                        .background(green.opacity(0.13),in:RoundedRectangle(cornerRadius:8))
+                        .background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:8))
                     VStack(alignment:.leading,spacing:3) {
                         ViewThatFits(in:.horizontal) {
                             HStack(spacing:6) { label; if PanelLook.isAlpha { badge } }
@@ -236,7 +264,7 @@ struct ReleaseNotesCard: View {
                 if let announcement {
                     Link(destination: announcement.postURL) {
                         Label("Обновление \(announcement.version) в Telegram", systemImage: "arrow.up.right.square")
-                    }.font(.caption.weight(.semibold)).foregroundStyle(green)
+                    }.font(.caption.weight(.semibold)).foregroundStyle(accent)
                 }
             }
         }
@@ -250,7 +278,7 @@ struct ReleaseNotesCard: View {
     private var badge: some View {
         Text("Альфа-релиз")
             .font(.caption2.weight(.semibold)).lineLimit(1)
-            .padding(.horizontal,6).padding(.vertical,3).foregroundStyle(green)
-            .background(green.opacity(0.13),in:Capsule())
+            .padding(.horizontal,6).padding(.vertical,3).foregroundStyle(accent)
+            .background(accent.opacity(0.13),in:Capsule())
     }
 }

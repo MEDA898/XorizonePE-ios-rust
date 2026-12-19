@@ -32,6 +32,7 @@ private struct HUDItem: Identifiable {
 }
 
 struct TouchEditor: View {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     let previewSpeed: (Double) -> Void
     let finish: (Bool) -> Void
     @State private var drafts: [TouchProfile: HUDDraft] = [:]
@@ -61,6 +62,7 @@ struct TouchEditor: View {
     var body: some View {
         VStack(spacing: 6) {
             editorHeader
+                .background { if look == .panorama { Frost(radius:18) } }
             profileSelector
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
@@ -68,7 +70,7 @@ struct TouchEditor: View {
                     Button("− Сенса") { adjust(false) }
                     Text(speed.formatted(.number.precision(.significantDigits(1...8))) + " %").monospacedDigit()
                     Button("+ Сенса") { adjust(true) }
-                }.buttonStyle(.bordered)
+                }.launcherAction(look)
             }
             GeometryReader { geo in
                 // Give the editor all remaining safe-area space. Keep the
@@ -90,7 +92,10 @@ struct TouchEditor: View {
             }
         }
         .padding(8).font(.subheadline.weight(.semibold))
-        .background(PanelLook.canvas.ignoresSafeArea()).preferredColorScheme(.dark).tint(green)
+        .background {
+            if look == .panorama { ScenicPanel() }
+            else { PanelLook.canvas.ignoresSafeArea() }
+        }.preferredColorScheme(.dark).tint(look == .panorama ? Lagoon.ice : green)
         .interactiveDismissDisabled()
         .onAppear { if drafts.isEmpty { load() } }
         .sheet(item: $editing) { button in
@@ -124,7 +129,7 @@ struct TouchEditor: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             Button("Применить", action: apply)
-                .buttonStyle(.borderedProminent)
+                .launcherAction(look,primary:true)
                 .frame(minHeight: 44)
                 .disabled(drafts.count != TouchProfile.allCases.count)
         }
@@ -136,6 +141,7 @@ struct TouchEditor: View {
                 profileButton(option)
             }
         }
+        .background { if look == .panorama { Frost(radius:18) } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Раскладка управления")
     }
@@ -154,11 +160,11 @@ struct TouchEditor: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .foregroundStyle(ink)
-                .background(fill, in: RoundedRectangle(cornerRadius: 8))
+                .foregroundStyle(look == .panorama ? Color.white : ink)
+                .modifier(ThemeTile(selected:active, fill:fill, edge:.clear, radius:8))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChoicePress())
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -166,7 +172,9 @@ struct TouchEditor: View {
         GeometryReader { geo in
             let size = geo.size
             ZStack {
-                Color(red:0.10, green:0.19, blue:0.22)
+                if look == .panorama {
+                    HUDGlassGrid()
+                } else { Color(red:0.10, green:0.19, blue:0.22) }
                 Text("+").foregroundStyle(.white.opacity(0.6))
                     .accessibilityHidden(true)
                 if size.width > 0 && size.height > 0 {
@@ -176,7 +184,7 @@ struct TouchEditor: View {
             .frame(width: size.width, height: size.height)
             .coordinateSpace(name: "hud")
             .clipped()
-            .overlay(Rectangle().strokeBorder(PanelLook.stroke).allowsHitTesting(false))
+            .overlay(Rectangle().strokeBorder(look == .panorama ? Lagoon.edge : PanelLook.stroke).allowsHitTesting(false))
         }
     }
 
@@ -200,7 +208,7 @@ struct TouchEditor: View {
                     } else {
                         Button("Автопозиция") { placement.wrappedValue.custom = false }
                     }
-                }.buttonStyle(.bordered)
+                }.launcherAction(look)
             }
             if selected != "hotbar" {
                 let layout = stacked ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 10))
@@ -216,6 +224,7 @@ struct TouchEditor: View {
                 }.font(.caption.monospacedDigit())
             }
         }
+        .background { if look == .panorama { Frost(radius:16) } }
     }
 
     private func moveTile(_ id: String, from placement: TouchPlacement, to point: CGPoint, in size: CGSize) {
@@ -303,7 +312,9 @@ struct TouchEditor: View {
 }
 
 private struct KeyPicker: View {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo:.body) private var keyWidth: CGFloat = 46
     @State var button: HUDKey
     let done: (HUDKey) -> Void
     init(button: HUDKey, done: @escaping (HUDKey) -> Void) {
@@ -317,26 +328,67 @@ private struct KeyPicker: View {
                 Button("Отмена") { dismiss() }
                 Spacer()
                 Text(button.key).font(.title.monospaced())
+                    .foregroundStyle(look == .panorama ? Lagoon.ice : Color.white)
                 Spacer()
-                Button("Готово") { done(button) }.buttonStyle(.borderedProminent)
+                Button("Готово") { done(button) }.launcherAction(look,primary:true)
+            }
+            if look == .panorama {
+                Text("Клавиша и подпись").font(.headline).frame(maxWidth:.infinity,alignment:.leading)
             }
             TextField("Значок или надпись до 5 знаков", text: $button.label)
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                .padding(look == .panorama ? 8 : 0)
+                .background { if look == .panorama { Frost(radius:14) } }
                 .onChange(of:button.label) { _, text in
                     button.label = String(text.filter { !$0.isWhitespace && !$0.isNewline }.prefix(5))
                 }
             ScrollView {
                 ForEach(HUDKey.rows.indices, id:\.self) { index in
-                    HStack(spacing: 3) {
-                        ForEach(HUDKey.rows[index], id:\.self) { key in
-                            Button { button.key = key } label: {
-                                Text(key).frame(maxWidth:.infinity, minHeight:44)
-                                    .background(key == button.key ? green : panel)
-                            }.buttonStyle(.plain)
+                    if look == .panorama {
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:max(44,keyWidth)),spacing:5)],spacing:5) {
+                            ForEach(HUDKey.rows[index], id:\.self) { key in
+                                Button { button.key = key } label: {
+                                    Text(key).font(.body.monospaced().bold()).lineLimit(1).minimumScaleFactor(0.7)
+                                        .frame(maxWidth:.infinity,minHeight:44)
+                                        .modifier(ThemeTile(selected:key == button.key,fill:panel,edge:.clear,radius:10))
+                                }.buttonStyle(FloatPress())
+                                    .accessibilityAddTraits(key == button.key ? .isSelected : [])
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 3) {
+                            ForEach(HUDKey.rows[index], id:\.self) { key in
+                                Button { button.key = key } label: {
+                                    Text(key).frame(maxWidth:.infinity, minHeight:44)
+                                        .background(key == button.key ? green : panel)
+                                }.buttonStyle(.plain)
+                            }
                         }
                     }
                 }
             }
+            .scrollDismissesKeyboard(look == .panorama ? .immediately : .automatic)
         }.padding(12).preferredColorScheme(.dark)
+        .background { if look == .panorama { ScenicPanel() } }
+        .tint(look == .panorama ? Lagoon.ice : nil)
+    }
+}
+
+private struct HUDGlassGrid: View {
+    var body: some View {
+        Canvas { context, size in
+            var lines = Path()
+            for x in stride(from: CGFloat(0), through: size.width, by: 24) {
+                lines.move(to: CGPoint(x:x,y:0))
+                lines.addLine(to: CGPoint(x:x,y:size.height))
+            }
+            for y in stride(from: CGFloat(0), through: size.height, by: 24) {
+                lines.move(to: CGPoint(x:0,y:y))
+                lines.addLine(to: CGPoint(x:size.width,y:y))
+            }
+            context.stroke(lines, with:.color(.white.opacity(0.085)), lineWidth:0.6)
+        }
+        .background(Lagoon.night.opacity(0.56))
+        .allowsHitTesting(false).accessibilityHidden(true)
     }
 }

@@ -344,6 +344,7 @@ private final class ResourceTransferModel: ObservableObject {
 }
 
 struct GameResourcesView:View {
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     @Environment(\.dismiss) private var dismiss
     @State private var choosing = false
     @State private var confirmingRemoval = false
@@ -432,15 +433,17 @@ struct GameResourcesView:View {
                         .frame(minHeight:44)
                         .background(Color.white.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ChoicePress())
                 .disabled(choosing || feedback.starting)
                 .accessibilityLabel("Удалить ресурсы игры")
             }
         }
         .padding(16).frame(maxWidth:.infinity,alignment:.leading)
         .background {
-            PixelFrame()
-                .fill(LinearGradient(colors:[accent.opacity(0.14),PanelLook.canvas],startPoint:.topLeading,endPoint:.bottomTrailing))
+            if look == .classic {
+                PixelFrame()
+                    .fill(LinearGradient(colors:[accent.opacity(0.14),PanelLook.canvas],startPoint:.topLeading,endPoint:.bottomTrailing))
+            }
         }
         .pixelFrame(edge: accent.opacity(0.4))
     }
@@ -457,11 +460,11 @@ struct GameResourcesView:View {
             Button(action:download) {
                 PanelOption(title:"Загрузить",subtitle:"Скачать пакет из релиза Horizon PE.",icon:"arrow.down.circle.fill",
                             selected:false,compact:true)
-            }.buttonStyle(.plain)
+            }.buttonStyle(ChoicePress())
             Button { choosing = true } label:{
                 PanelOption(title:"Импорт ZIP",subtitle:"Выбрать совместимый архив в приложении «Файлы».",
                             icon:"folder",selected:false,compact:true)
-            }.buttonStyle(.plain)
+            }.buttonStyle(ChoicePress())
             Text("При отмене или ошибке прежний пакет останется на месте. Сохранения миров не меняются.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
@@ -482,7 +485,7 @@ struct GameResourcesView:View {
             }
             if operation.canCancel {
                 Button("Отменить",action:operation.cancel)
-                    .buttonStyle(.bordered)
+                    .launcherAction(look)
             }
         }.tint(accent)
     }
@@ -492,9 +495,9 @@ struct GameResourcesView:View {
             PanelHeading(title:operation.source == .removal ? "Не удалось удалить пакет" : "Пакет не установлен",icon:"exclamationmark.triangle")
             Text(issue).font(.subheadline).foregroundStyle(PanelLook.dim).textSelection(.enabled)
             if operation.source == .download {
-                Button("Повторить загрузку",action:download).buttonStyle(.bordered)
+                Button("Повторить загрузку",action:download).launcherAction(look)
             } else if operation.source != .removal {
-                Button("Выбрать другой ZIP") { choosing = true }.buttonStyle(.bordered)
+                Button("Выбрать другой ZIP") { choosing = true }.launcherAction(look)
             }
         }.tint(accent)
     }
