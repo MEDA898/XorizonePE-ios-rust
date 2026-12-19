@@ -64,7 +64,6 @@ struct PanoramaHome: View {
             // Keep the same surface under the loading overlay, including custom images.
             ZStack {
                 ScenicImage(moving:true)
-                AmbientParticles(style:particles,animate:animate,soft:true)
                 LinearGradient(stops:[
                     .init(color:.black.opacity(0.18),location:0),
                     .init(color:.clear,location:0.30),
@@ -73,6 +72,7 @@ struct PanoramaHome: View {
                 ],startPoint:.top,endPoint:.bottom)
                 LinearGradient(colors:[.black.opacity(0.55),.clear],
                                startPoint:.bottomLeading,endPoint:UnitPoint(x:0.55,y:0.45))
+                AmbientParticles(style:particles,animate:animate,soft:true,vivid:true)
             }.ignoresSafeArea().allowsHitTesting(false)
         }
         .buttonStyle(FloatPress())

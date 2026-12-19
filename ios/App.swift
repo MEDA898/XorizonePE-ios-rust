@@ -281,7 +281,7 @@ struct Launcher:View {
         .background {
             ZStack {
                 Self.canvas
-                AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true)
+                AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true,vivid:true)
             }.ignoresSafeArea()
         }
     }
@@ -365,11 +365,11 @@ struct Launcher:View {
                 if let art = Artwork.image("Valley") {
                     MovingPanorama(artwork: art)
                 }
-                AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil)
                 LinearGradient(stops: [.init(color: .clear, location: 0.10),
                     .init(color: .black.opacity(0.18), location: 0.36),
                     .init(color: Self.canvas.opacity(0.96), location: 1)],
                     startPoint: .top, endPoint: .bottom)
+                AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,vivid:true)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("JAVA EDITION   /   26.3")
                         .font(.system(.caption2, design: .monospaced).weight(.semibold))

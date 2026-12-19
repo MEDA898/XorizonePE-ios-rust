@@ -23,7 +23,7 @@ import UniformTypeIdentifiers
         case .twilight: Artwork.image("Twilight") ?? image(.valley)
         case .blossom: Artwork.image("Blossom") ?? Artwork.image("Valley")
         case .valley: Artwork.image("Valley")
-        case .personal: personal ?? image(.orchard)
+        case .personal: personal ?? image(.defaultScene)
         }
     }
 
@@ -36,7 +36,7 @@ import UniformTypeIdentifiers
 
 struct ScenicImage: View {
     var moving = false
-    @AppStorage(Scenery.key) private var scenery: Scenery = .orchard
+    @AppStorage(Scenery.key) private var scenery: Scenery = .defaultScene
     @ObservedObject private var library = WallpaperLibrary.shared
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -65,7 +65,7 @@ struct WallpaperImportHost<Content: View>: View {
         let preview: UIImage
     }
     @ViewBuilder var content: (Bool, String?, Binding<Bool>) -> Content
-    @AppStorage(Scenery.key) private var scenery: Scenery = .orchard
+    @AppStorage(Scenery.key) private var scenery: Scenery = .defaultScene
     @Environment(\.dynamicTypeSize) private var type
     @ObservedObject private var library = WallpaperLibrary.shared
     @State private var importing = false
@@ -130,7 +130,7 @@ struct WallpaperPicker: View {
     let decoding: Bool
     let issue: String?
     let chooseFile: () -> Void
-    @AppStorage(Scenery.key) private var scenery: Scenery = .orchard
+    @AppStorage(Scenery.key) private var scenery: Scenery = .defaultScene
     @Environment(\.dynamicTypeSize) private var type
     @ObservedObject private var library = WallpaperLibrary.shared
 
@@ -151,8 +151,8 @@ struct WallpaperPicker: View {
             }.buttonStyle(FloatPress()).background(Frost(radius:16))
                 .disabled(decoding)
             if decoding { ProgressView("Подготовка фото…") }
-            if scenery != .orchard {
-                Button("Вернуть встроенный фон") { scenery = .orchard }
+            if scenery != .defaultScene {
+                Button("Вернуть встроенный фон") { scenery = .defaultScene }
                     .frame(minHeight:44)
             }
             if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
