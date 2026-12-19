@@ -1,7 +1,8 @@
 import SwiftUI
 
 struct PanoramaHome: View {
-    let nick: String
+    @Binding var nick: String
+    let validateNick: (String) -> String?
     let currentPage: Launcher.Page?
     let ready: Bool
     let starting: Bool
@@ -15,13 +16,18 @@ struct PanoramaHome: View {
     @ScaledMetric(relativeTo:.largeTitle) private var titleSize: CGFloat = 43
     @State private var skin: CGImage?
     @State private var slim = false
+    @State private var profileExpanded = false
+    @State private var selection = SkinSelection.load()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
             let layout = LauncherLayout(size:proxy.size, accessible:type.isAccessibilitySize)
             ScrollView {
                 VStack(alignment:.leading, spacing:0) {
-                    profile
+                    profile(width:min(350,max(0,proxy.size.width - layout.inset * 2)),
+                            wide:proxy.size.width > proxy.size.height)
+                        .zIndex(1)
                     Spacer(minLength:16)
                     HStack(alignment:.bottom, spacing:12) {
                         version(layout)
@@ -70,43 +76,74 @@ struct PanoramaHome: View {
         }
         .buttonStyle(FloatPress())
         .task(id:currentPage) {
-            guard currentPage == nil else { return }
-            let selection = SkinSelection.load()
-            guard let preset = SkinPreset(rawValue:selection.preset),
-                  let url = SkinSelection.url(preset,slim:selection.slim),
-                  let source = UIImage(contentsOfFile:url.path)?.cgImage,
-                  source.width == 64, source.height == 64 || source.height == 32 else {
-                skin = nil
-                return
-            }
-            slim = selection.slim
-            skin = source
+            guard currentPage == nil else { profileExpanded = false; return }
+            refreshSkin()
         }
     }
 
-    private var profile: some View {
+    private func profile(width: CGFloat, wide: Bool) -> some View {
         HStack(spacing:10) {
-            Button { open(.profile) } label: {
-                HStack(spacing:9) {
-                    Group {
-                        if let face = skin?.cropping(to:CGRect(x:8,y:8,width:8,height:8)) {
-                            Image(uiImage:UIImage(cgImage:face)).resizable().interpolation(.none)
-                        } else {
-                            Image(systemName:"person.fill").font(.body)
-                        }
-                    }.frame(width:32,height:32).background(.white.opacity(0.16),in:Circle())
-                        .clipShape(Circle()).accessibilityHidden(true)
-                    Text(nick.isEmpty ? "Профиль" : nick).font(.subheadline.bold()).lineLimit(1)
-                    Image(systemName:"chevron.down").font(.caption.bold())
-                }.padding(.leading,6).padding(.trailing,15).frame(minHeight:44)
-                    .floatingBar()
-            }.accessibilityHint("Открыть профиль")
+            profileButton(expanded:false)
+                .opacity(profileExpanded ? 0 : 1)
+                .accessibilityHidden(profileExpanded)
+                .allowsHitTesting(!profileExpanded)
+                .overlay(alignment:.topLeading) {
+                    if profileExpanded {
+                        PanoramaQuickProfile(nick:$nick, validateNick:validateNick, selection:selection,
+                            toggle:{ profileButton(expanded:true) },
+                            didChangeSkin:{ refreshSkin() }, more:{
+                                expandProfile(false)
+                                open(.profile)
+                            })
+                            .frame(width:width,alignment:.leading)
+                            .transition(reduceMotion ? .identity : .opacity.combined(with:.scale(scale:0.97,anchor:.topLeading)))
+                    }
+                }
+                .zIndex(1)
             Spacer(minLength:0)
+            if wide {
+                Link(destination:URL(string:"https://t.me/HorizonePE")!) {
+                    Image(systemName:"paperplane.fill").font(.title3.weight(.medium))
+                        .frame(width:44,height:44).floatingBar()
+                }.accessibilityLabel("Telegram-канал Horizon PE")
+            }
             Button { open(.news) } label: {
                 Image(systemName:"info.circle").font(.title3.weight(.medium))
                     .frame(width:44,height:44).floatingBar()
-            }.accessibilityLabel("Что нового и канал Horizon PE")
+            }.accessibilityLabel("Что нового")
         }
+    }
+
+    private func profileButton(expanded: Bool) -> some View {
+        Button { expandProfile(!expanded) } label: {
+            HStack(spacing:9) {
+                Group {
+                    if let face = skin?.cropping(to:CGRect(x:8,y:8,width:8,height:8)) {
+                        Image(uiImage:UIImage(cgImage:face)).resizable().interpolation(.none)
+                    } else {
+                        Image(systemName:"person.fill").font(.body)
+                    }
+                }.frame(width:32,height:32).background(.white.opacity(0.16),in:Circle())
+                    .clipShape(Circle()).accessibilityHidden(true)
+                Text(nick.isEmpty ? "Профиль" : nick).font(.subheadline.bold()).lineLimit(1)
+                Image(systemName:"chevron.down").font(.caption.bold())
+                    .rotationEffect(.degrees(expanded ? 180 : 0))
+                    .accessibilityHidden(true)
+            }.padding(.leading,6).padding(.trailing,15).frame(minHeight:44)
+                .contentShape(Capsule())
+                .background { if !expanded { Color.clear.floatingBar() } }
+        }.accessibilityHint(expanded ? "Свернуть быстрый профиль" : "Раскрыть быстрый профиль")
+    }
+
+    private func expandProfile(_ expanded: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.18)) { profileExpanded = expanded }
+    }
+
+    private func refreshSkin() {
+        selection = SkinSelection.load()
+        let preset = SkinPreset(rawValue:selection.preset) ?? .steve
+        slim = selection.slim
+        skin = SkinSelection.pixels(preset,slim:slim)
     }
 
     private func version(_ layout: LauncherLayout) -> some View {

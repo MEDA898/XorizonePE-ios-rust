@@ -87,44 +87,18 @@ struct PlayerSkinPanel: View {
     @State private var importing = false
     @State private var issue: String?
     @State private var nonce = 0
+    @Environment(\.accessibilityReduceTransparency) private var opaqueGlass
     private var active: SkinPreset { SkinPreset(rawValue:selection.preset) ?? .steve }
 
     var body: some View {
-        Card {
-            PanelHeading(title:"Скин игрока",icon:"person.crop.square")
-            HStack(spacing:15) {
-                skinPreview
-                VStack(alignment:.leading,spacing:6) {
-                    Text(active.title).font(.headline)
-                    Text(selection.slim ? "Тонкие руки · 3 px" : "Обычные руки · 4 px")
-                        .font(.caption).foregroundStyle(PanelLook.dim)
-                    Text("Выбран для следующего запуска").font(.caption2).foregroundStyle(look == .panorama ? Lagoon.ice : green)
-                }
-                Spacer(minLength:0)
-            }.frame(maxWidth:.infinity,alignment:.leading)
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:84),spacing:8)],spacing:8) {
-                ForEach(SkinPreset.allCases.filter { $0 != .custom || SkinSelection.url(.custom,slim:selection.slim) != nil }) { preset in
-                    Button { choose(preset,slim:preset == .custom ? selection.slim : preset.slim) } label: {
-                        Text(preset.title).font(.caption.weight(.semibold))
-                            .foregroundStyle(active == preset && look == .classic ? green : .white)
-                            .frame(maxWidth:.infinity,minHeight:44)
-                            .modifier(ThemeTile(selected:active == preset,fill:active == preset ? green.opacity(0.15) : PanelLook.canvas,
-                                                edge:active == preset ? green.opacity(0.7) : PanelLook.stroke,radius:8))
-                    }.buttonStyle(ChoicePress()).accessibilityAddTraits(active == preset ? .isSelected : [])
-                }
+        Group {
+            if look == .panorama {
+                VStack(alignment:.leading,spacing:14) { skinContents }
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(16)
+                    .modifier(PanoramaProfileGlass(opaque:opaqueGlass))
+            } else {
+                Card { skinContents }
             }
-            if active == .custom {
-                Picker("Модель скина",selection:Binding(get:{selection.slim},set:{choose(.custom,slim:$0)})) {
-                    Text("Обычные руки").tag(false)
-                    Text("Тонкие руки").tag(true)
-                }.launcherPicker(look)
-            }
-            Button { importing = true } label: {
-                Label("Импорт PNG из «Файлов»",systemImage:"square.and.arrow.down")
-            }.launcherAction(look)
-            if let issue { Text(issue).font(.caption).foregroundStyle(.orange) }
-            Text("Пресеты берутся из подключённого пакета. В сетевой игре другие игроки видят скин, предоставленный аккаунтом или сервером.")
-                .font(.footnote).foregroundStyle(PanelLook.dim)
         }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.png]) { result in
             do {
@@ -136,6 +110,47 @@ struct PlayerSkinPanel: View {
                 if (error as NSError).code != NSUserCancelledError { issue = error.localizedDescription }
             }
         }
+    }
+
+    @ViewBuilder private var skinContents: some View {
+        if look == .panorama {
+            Text("Скин игрока").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+        } else {
+            PanelHeading(title:"Скин игрока",icon:"person.crop.square")
+        }
+        HStack(spacing:15) {
+            skinPreview
+            VStack(alignment:.leading,spacing:6) {
+                Text(active.title).font(.headline)
+                Text(selection.slim ? "Тонкие руки · 3 px" : "Обычные руки · 4 px")
+                    .font(.caption).foregroundStyle(PanelLook.dim)
+                Text("Выбран для следующего запуска").font(.caption2).foregroundStyle(look == .panorama ? Lagoon.ice : green)
+            }
+            Spacer(minLength:0)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:84),spacing:8)],spacing:8) {
+            ForEach(SkinPreset.allCases.filter { $0 != .custom || SkinSelection.url(.custom,slim:selection.slim) != nil }) { preset in
+                Button { choose(preset,slim:preset == .custom ? selection.slim : preset.slim) } label: {
+                    Text(preset.title).font(.caption.weight(.semibold))
+                        .foregroundStyle(active == preset && look == .classic ? green : .white)
+                        .frame(maxWidth:.infinity,minHeight:44)
+                        .modifier(ThemeTile(selected:active == preset,fill:active == preset ? green.opacity(0.15) : PanelLook.canvas,
+                                            edge:active == preset ? green.opacity(0.7) : PanelLook.stroke,radius:8))
+                }.buttonStyle(ChoicePress()).accessibilityAddTraits(active == preset ? .isSelected : [])
+            }
+        }
+        if active == .custom {
+            Picker("Модель скина",selection:Binding(get:{selection.slim},set:{choose(.custom,slim:$0)})) {
+                Text("Обычные руки").tag(false)
+                Text("Тонкие руки").tag(true)
+            }.launcherPicker(look)
+        }
+        Button { importing = true } label: {
+            Label("Импорт PNG из «Файлов»",systemImage:"square.and.arrow.down")
+        }.launcherAction(look)
+        if let issue { Text(issue).font(.caption).foregroundStyle(.orange) }
+        Text("Пресеты берутся из подключённого пакета. В сетевой игре другие игроки видят скин, предоставленный аккаунтом или сервером.")
+            .font(.footnote).foregroundStyle(PanelLook.dim)
     }
 
     @ViewBuilder private var skinPreview: some View {
@@ -201,5 +216,150 @@ struct PixelSkinPreview: View {
                 face(4,52,4,12,8,20)
             }
         }
+    }
+}
+
+extension SkinSelection {
+    static func pixels(_ preset: SkinPreset, slim: Bool) -> CGImage? {
+        guard let url = url(preset,slim:slim),
+              let image = UIImage(contentsOfFile:url.path)?.cgImage,
+              image.width == 64, image.height == 64 || image.height == 32 else { return nil }
+        return image
+    }
+}
+
+struct PanoramaQuickProfile<Header: View>: View {
+    @Binding var nick: String
+    let validateNick: (String) -> String?
+    let selection: SkinSelection
+    @ViewBuilder var toggle: () -> Header
+    let didChangeSkin: () -> Void
+    let more: () -> Void
+    @State private var draft = ""
+    @State private var issue: String?
+    @FocusState private var editing: Bool
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    private var active: SkinPreset { SkinPreset(rawValue:selection.preset) ?? .steve }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:4) {
+            toggle()
+            HStack(spacing:6) {
+                TextField("Ник игрока",text:$draft)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .submitLabel(.done).focused($editing).onSubmit(saveNick)
+                    .padding(.horizontal,10).frame(minHeight:44)
+                    .background(.black.opacity(0.23),in:RoundedRectangle(cornerRadius:12))
+                    .accessibilityLabel("Ник игрока")
+                Button(action:saveNick) {
+                    Image(systemName:"checkmark").font(.body.bold())
+                        .frame(width:44,height:44)
+                        .background(Lagoon.blue.opacity(0.30),in:RoundedRectangle(cornerRadius:12))
+                        .contentShape(Rectangle())
+                }.accessibilityLabel("Сохранить ник").disabled(draft == nick)
+            }
+            HStack(spacing:6) {
+                Menu {
+                    ForEach(SkinPreset.allCases.filter { preset in
+                        preset == .steve || SkinSelection.url(preset,slim:preset == .custom ? selection.slim : preset.slim) != nil
+                    }) { preset in
+                        Button { saveSkin(preset) } label: {
+                            if active == preset { Label(preset.title,systemImage:"checkmark") }
+                            else { Text(preset.title) }
+                        }
+                    }
+                } label: {
+                    Label(active.title,systemImage:"tshirt").lineLimit(1)
+                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                        .contentShape(Rectangle())
+                }.accessibilityLabel("Скин: \(active.title)").accessibilityHint("Выбрать другой скин")
+                Button { editing = false; more() } label: {
+                    Label("Больше",systemImage:"chevron.right").lineLimit(1)
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }.accessibilityHint("Открыть полный профиль")
+            }.font(.subheadline.bold()).padding(.horizontal,4)
+            if let issue {
+                Text(issue).font(.caption).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+            }
+        }
+        .padding(.horizontal,10).padding(.bottom,5)
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .onAppear { draft = nick }
+        .onChange(of:nick) { previous, next in if draft == previous { draft = next } }
+        .modifier(PanoramaProfileGlass(opaque:opaque))
+    }
+
+    private func saveNick() {
+        guard validateNick(draft) != nil else {
+            issue = "3–24 символа: латинские буквы, цифры и _"
+            return
+        }
+        nick = draft
+        issue = nil
+        editing = false
+    }
+
+    private func saveSkin(_ preset: SkinPreset) {
+        do {
+            try SkinSelection(preset:preset.rawValue,slim:preset == .custom ? selection.slim : preset.slim).write()
+            issue = nil
+            didChangeSkin()
+        } catch { issue = error.localizedDescription }
+    }
+}
+
+private struct PanoramaProfileGlass: ViewModifier {
+    let opaque: Bool
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius:24,style:.continuous) }
+    @ViewBuilder func body(content: Content) -> some View {
+        if opaque {
+            content.background(Lagoon.night,in:shape).overlay { shape.strokeBorder(Lagoon.edge).allowsHitTesting(false) }
+        } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content.glassEffect(.regular.tint(Lagoon.night.opacity(0.45)),in:shape)
+            } else { fallback(content) }
+            #else
+            fallback(content)
+            #endif
+        }
+    }
+    private func fallback(_ content: Content) -> some View {
+        content.background { Frost(radius:24) }
+    }
+}
+
+struct PanoramaProfileIdentity: View {
+    @Binding var nick: String
+    let validateNick: (String) -> String?
+    @Environment(\.accessibilityReduceTransparency) private var opaqueGlass
+    private var valid: Bool { validateNick(nick) != nil }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack(spacing:11) {
+                Image(systemName:"person.crop.circle.fill").font(.title2).foregroundStyle(Lagoon.ice)
+                    .frame(width:44,height:44)
+                    .background(Lagoon.blue.opacity(0.24),in:RoundedRectangle(cornerRadius:13))
+                    .accessibilityHidden(true)
+                VStack(alignment:.leading,spacing:3) {
+                    Text("Имя игрока").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    Text("ОФЛАЙН-ПРОФИЛЬ").font(.caption2.weight(.bold)).tracking(1.3).foregroundStyle(Lagoon.ice)
+                }
+            }
+            TextField("Ник игрока",text:$nick).textInputAutocapitalization(.never)
+                .autocorrectionDisabled().font(.body.monospaced().weight(.semibold))
+                .padding(.horizontal,13).frame(minHeight:48)
+                .background(.black.opacity(0.22),in:RoundedRectangle(cornerRadius:12))
+                .overlay {
+                    RoundedRectangle(cornerRadius:12).strokeBorder(valid ? Lagoon.edge : Color.orange.opacity(0.75))
+                        .allowsHitTesting(false)
+                }
+                .accessibilityLabel("Ник игрока")
+            Text(valid ? "Это имя используется при запуске игры. Офлайн-UUID зависит от ника." : "3–24 символа: латинские буквы, цифры и _")
+                .font(.footnote).foregroundStyle(valid ? PanelLook.dim : Color.orange)
+                .fixedSize(horizontal:false,vertical:true)
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
+            .modifier(PanoramaProfileGlass(opaque:opaqueGlass))
     }
 }

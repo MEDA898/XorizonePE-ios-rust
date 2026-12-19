@@ -171,7 +171,7 @@ struct Launcher:View {
             let wide = geo.size.width > geo.size.height
             Group {
                 if look == .panorama {
-                    PanoramaHome(nick:nick,currentPage:page,ready:available,starting:feedback.starting,
+                    PanoramaHome(nick:$nick,validateNick:{ rust($0) },currentPage:page,ready:available,starting:feedback.starting,
                                  loading:feedback.splash,particles:ambientStyle,animate:canAnimate && page == nil,
                                  open:{ page = $0 },play:launch)
                 } else {
@@ -595,7 +595,7 @@ struct Launcher:View {
                                wallpaperIssue: String? = nil, chooseWallpaper: @escaping () -> Void = {}) -> some View {
         HorizonPanel(title:item.rawValue,subtitle:item.detail.subtitle,icon:item.detail.icon,
                      section:item.detail.section,showsBanner:item != .catalog,chapters:item.chapters,
-                     switchesChapters:item == .settings,close:{page=nil}) {
+                     switchesChapters:item == .settings || item == .profile,close:{page=nil}) {
             switch item {
             case .controls: controls
             case .profile: profile
@@ -814,14 +814,25 @@ struct Launcher:View {
         }
     }
 
-    @ViewBuilder var profile:some View {
+    @ViewBuilder var profile: some View {
+        if look == .panorama {
+            PanoramaChapterContent(chapter:.player) {
+                PanoramaProfileIdentity(nick:$nick,validateNick:{ rust($0) })
+            }
+            PanoramaChapterContent(chapter:.skin) { PlayerSkinPanel() }
+        } else {
+            profileIdentityCard
+            PlayerSkinPanel()
+        }
+    }
+
+    private var profileIdentityCard: some View {
         Card {
             PanelHeading(title:"Офлайн-профиль",icon:"person.text.rectangle")
             TextField("Player67023",text:$nick).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
                 .foregroundStyle(look == .panorama ? Lagoon.ice : green)
             Text(rust(nick) ?? "3–24 символа • A–Z, a–z, 0–9 и _").font(.caption.monospaced()).textSelection(.enabled)
             Text("Ник передаётся в Horizon при запуске. Офлайн-UUID зависит от имени.").font(.footnote).foregroundStyle(.secondary)
-        }.id(PanelChapter.player)
-        PlayerSkinPanel().id(PanelChapter.skin)
+        }
     }
 }

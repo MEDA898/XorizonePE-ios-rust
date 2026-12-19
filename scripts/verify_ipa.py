@@ -19,7 +19,7 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
     info = plistlib.loads(read("Info.plist"))
     expected = dict(CFBundleIdentifier="dev.horizonpe.ios", CFBundleDisplayName="Horizon PE",
                     CFBundleName="Horizon PE", CFBundleExecutable="HorizonPE",
-                    CFBundleShortVersionString="0.24.2", CFBundleVersion="19",
+                    CFBundleShortVersionString="0.24.3", CFBundleVersion="20",
                     HorizonReleaseChannel="alpha")
     for key, value in expected.items():
         assert info[key] == value, key
