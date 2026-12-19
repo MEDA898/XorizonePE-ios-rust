@@ -27,7 +27,20 @@ struct LauncherChatProfile: Decodable, Equatable, Sendable {
     let nickname: String
 }
 
-struct LauncherChatMessage: Decodable, Identifiable, Sendable {
+protocol LauncherChatReadable: Identifiable where ID == Int64 {
+    var nickname: String { get }
+    var body: String { get }
+    var created_at: Date { get }
+}
+
+struct LauncherChatPublicMessage: Decodable, LauncherChatReadable, Sendable {
+    let id: Int64
+    let nickname: String
+    let body: String
+    let created_at: Date
+}
+
+struct LauncherChatMessage: Decodable, LauncherChatReadable, Sendable {
     let id: Int64
     let user_id: UUID
     let nickname: String
@@ -87,6 +100,13 @@ private enum ChatFailure: LocalizedError {
             "Не удалось прочитать ответ чата."
         case .keychain:
             "Не удалось сохранить вход на устройстве."
+        }
+    }
+
+    var guestFeedUnavailable: Bool {
+        switch self {
+        case .response(401,_), .response(403,_), .response(404,_): return true
+        default: return false
         }
     }
 
@@ -154,7 +174,13 @@ private struct ChatTransport: Sendable {
 
     func decode<T:Decodable>(_ type:T.Type, from data:Data) throws -> T {
         let decoder=JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .custom { input in
+            let field = try input.singleValueContainer()
+            let raw = try field.decode(String.self)
+            if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds:true).parse(raw) { return date }
+            if let date = try? Date.ISO8601FormatStyle().parse(raw) { return date }
+            throw DecodingError.dataCorruptedError(in:field,debugDescription:"Expected an ISO 8601 timestamp.")
+        }
         do { return try decoder.decode(type,from:data) }
         catch { throw ChatFailure.signature }
     }
@@ -193,6 +219,8 @@ private enum ChatKeychain {
     @Published private(set) var signedIn = false
     @Published private(set) var profile: LauncherChatProfile?
     @Published private(set) var messages: [LauncherChatMessage] = []
+    enum GuestFeed { case loading, ready([LauncherChatPublicMessage]), retry, unavailable }
+    @Published private(set) var guestFeed: GuestFeed = .loading
     @Published private(set) var working = false
     @Published private(set) var lastBlocked: UUID?
     @Published var note: String?
@@ -240,6 +268,7 @@ private enum ChatKeychain {
         guard let transport else { throw ChatFailure.signature }
         try ChatKeychain.write(value,service:transport.config.service)
         session=value
+        if !signedIn { guestFeed = .loading }
         signedIn=true
     }
 
@@ -264,7 +293,7 @@ private enum ChatKeychain {
             try keep(next)
             return next.accessToken
         } catch let failure as ChatFailure where failure.isUnauthorized {
-            if generation == epoch { signOut() }
+            if generation == epoch { signOut(); problem="Сеанс закончился. Войди снова." }
             throw failure
         }
     }
@@ -275,12 +304,15 @@ private enum ChatKeychain {
         refresh=nil
         if let transport { ChatKeychain.clear(transport.config.service) }
         session=nil; signedIn=false; profile=nil; messages=[]; lastBlocked=nil; problem=nil; note=nil
+        guestFeed = .loading
     }
 
     private func rpc<T:Decodable, B:Encodable>(_ name:String, body:B, as type:T.Type) async throws -> T {
         guard let transport else { throw ChatFailure.signature }
         let epoch=generation
         let key=try await access()
+        try Task.checkCancellation()
+        guard epoch == generation else { throw CancellationError() }
         let bytes=try await transport.request(["rest","v1","rpc",name],body:JSONEncoder().encode(body),bearer:key)
         try Task.checkCancellation()
         guard epoch == generation else { throw CancellationError() }
@@ -315,20 +347,60 @@ private enum ChatKeychain {
         var failed = false
         while !Task.isCancelled {
             if signedIn && !working {
+                let epoch = generation
                 do {
                     if profile == nil { try await loadProfile() }
                     if profile != nil { try await fetchMessages() }
                     failed=false
-                } catch is CancellationError { return }
-                catch let e as ChatFailure where e.isUnauthorized {
-                    signOut(); problem="Сеанс закончился. Войди снова."
+                } catch is CancellationError {
+                    if Task.isCancelled { return }
+                } catch let e as ChatFailure where e.isUnauthorized {
+                    if epoch == generation && signedIn {
+                        signOut(); problem="Сеанс закончился. Войди снова."
+                    }
                 } catch {
-                    problem=error.localizedDescription
+                    if epoch == generation && signedIn {
+                        problem=error.localizedDescription
+                        failed=true
+                    }
+                }
+            }
+            if !signedIn && !working {
+                let epoch = generation
+                do {
+                    if case .unavailable = guestFeed {} else { try await fetchGuestMessages() }
+                    failed=false
+                } catch is CancellationError {
+                    if Task.isCancelled { return }
+                } catch let e as ChatFailure where e.guestFeedUnavailable {
+                    if epoch == generation && !signedIn { guestFeed = .unavailable }
+                    failed=false
+                } catch {
+                    if epoch == generation && !signedIn, case .loading = guestFeed { guestFeed = .retry }
                     failed=true
                 }
             }
-            do { try await Task.sleep(nanoseconds:failed ? 12_000_000_000 : 5_000_000_000) } catch { return }
+            let delay: UInt64 = failed ? 12_000_000_000 : (signedIn ? 5_000_000_000 : 8_000_000_000)
+            do { try await Task.sleep(nanoseconds:delay) } catch { return }
         }
+    }
+
+    private func fetchGuestMessages() async throws {
+        guard let transport else { return }
+        let epoch = generation
+        let request = try JSONEncoder().encode(["p_limit":40])
+        let data: Data
+        do {
+            data = try await transport.request(["rest","v1","rpc","chat_list_public_messages"],body:request)
+        } catch {
+            try Task.checkCancellation()
+            guard epoch == generation, !signedIn else { return }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard epoch == generation, !signedIn else { return }
+        let page = try transport.decode([LauncherChatPublicMessage].self,from:data)
+        guestFeed = .ready(Array(page.sorted { $0.id < $1.id }.suffix(40)))
     }
 
     private func fetchMessages() async throws {
