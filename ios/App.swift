@@ -272,24 +272,23 @@ struct Launcher:View {
         }.foregroundStyle(.white)
     }
 
-    @Environment(\.dynamicTypeSize) private var launcherTypeSize
-    @ScaledMetric(relativeTo: .title) private var launcherHeroScale: CGFloat = 1
-
     private func home(_ wide: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if wide && !launcherTypeSize.isAccessibilitySize {
-                    hero(true)
+                hero(wide)
+                if wide {
                     HStack(alignment: .top, spacing: 14) {
-                        playPanel
+                        VStack(spacing: 10) {
+                            playPanel
+                            ReleaseNotesCard(announcement: announcedRelease)
+                        }.frame(maxWidth:.infinity)
                         libraryPanel
                     }
                 } else {
                     playPanel
                     libraryPanel
-                    hero(false)
+                    ReleaseNotesCard(announcement: announcedRelease)
                 }
-                ReleaseNotesCard(announcement: announcedRelease)
                 HStack {
                     Text("HORIZON PE")
                     Spacer()
@@ -330,7 +329,7 @@ struct Launcher:View {
                         .padding(.horizontal, 9).padding(.vertical, 6)
                         .background(.black.opacity(0.56), in: RoundedRectangle(cornerRadius: 5))
                     Text("Horizon")
-                        .font(.system(size: (wide ? 36 : 42) * min(launcherHeroScale, 1.45), weight: .heavy, design: .monospaced))
+                        .font(.system(size: wide ? 38 : 48, weight: .heavy, design: .monospaced))
                         .tracking(-2)
                         .accessibilityAddTraits(.isHeader)
                     Text("Миры Java Edition на iPhone")
@@ -339,7 +338,7 @@ struct Launcher:View {
                 }.padding(wide ? 20 : 23)
             }
         }
-        .frame(height: (wide ? 134 : 156) * min(launcherHeroScale, 2))
+        .frame(height: wide ? 146 : 206)
         .pixelFrame(edge: green.opacity(0.34))
     }
 
@@ -362,105 +361,70 @@ struct Launcher:View {
                         .accessibilityLabel("Ресурсы готовы")
                 }
             }
+            Button(action: launch) {
+                HStack {
+                    Label(feedback.starting ? "Запуск…" : "Играть", systemImage: "play.fill")
+                    Spacer()
+                    Image(systemName: "arrow.up.right").font(.subheadline.weight(.semibold))
+                }
+                .font(.system(.headline, weight: .bold))
+                .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 56)
+                .pixelFrame(available ? green : Color.gray.opacity(0.35), edge: .white.opacity(0.28))
+                .foregroundStyle(available ? Self.canvas : Color.white.opacity(0.62))
+            }.buttonStyle(PixelPress())
+             .disabled(!available)
+             .accessibilityIdentifier("play")
             if !available {
                 Button { page = .resources } label: {
-                    launcherAction("Установить ресурсы", icon: "square.and.arrow.down", primary: true)
-                }
-                .buttonStyle(PixelPress())
-                .accessibilityIdentifier("resources")
-                .accessibilityHint("Загрузить пакет или выбрать ZIP")
+                    Label("Открыть ресурсы игры", systemImage: "square.and.arrow.down")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }.buttonStyle(PixelPress()).foregroundStyle(green)
             }
-            Button(action: launch) {
-                launcherAction(feedback.starting ? "Запуск…" : "Играть", icon: "play.fill", primary: available)
-            }
-            .buttonStyle(PixelPress())
-            .disabled(!available)
-            .accessibilityIdentifier("play")
         }
         .padding(15).frame(maxWidth: .infinity, alignment: .leading)
         .pixelFrame(panel, edge: green.opacity(0.28))
     }
 
-    private func launcherAction(_ title: String, icon: String, primary: Bool) -> some View {
-        HStack(spacing: 10) {
-            Label(title, systemImage: icon)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            if primary {
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                    .accessibilityHidden(true)
-            }
-        }
-        .font(.headline.weight(.bold))
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: primary ? 54 : 44, alignment: .leading)
-        .pixelFrame(primary ? green : Color.gray.opacity(0.25), edge: .white.opacity(0.20))
-        .foregroundStyle(primary ? Self.canvas : Color.white.opacity(0.62))
-        .contentShape(Rectangle())
-    }
-
     private var libraryPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 5) {
             Text("БИБЛИОТЕКА")
                 .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                .tracking(1.45).foregroundStyle(PanelLook.dim)
-                .accessibilityAddTraits(.isHeader)
-            if available {
-                Button { page = .resources } label: {
-                    utilityRow("Ресурсы игры", "Пакет установлен", "shippingbox")
-                }.buttonStyle(PixelPress()).accessibilityIdentifier("resources")
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    utilityTile(.catalog, "square.grid.2x2")
-                    utilityTile(.controls, "gamecontroller")
-                    utilityTile(.profile, "person.crop.circle")
-                }
-                VStack(spacing: 6) {
-                    utilityLink(.catalog, "square.grid.2x2")
-                    utilityLink(.controls, "gamecontroller")
-                    utilityLink(.profile, "person.crop.circle")
-                }
+                .tracking(1.45).foregroundStyle(.secondary)
+                .padding(.horizontal, 4).padding(.bottom, 4)
+            Button { page = .resources } label: {
+                utilityRow("Ресурсы игры", "Импорт или загрузка ZIP", "shippingbox")
+            }.buttonStyle(PixelPress()).accessibilityIdentifier("resources")
+            HStack(spacing: 8) {
+                utilityTile(.profile, "person.crop.circle")
+                utilityTile(.controls, "gamecontroller")
+                utilityTile(.catalog, "square.grid.2x2")
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func utilityRow(_ title: String, _ detail: String, _ icon: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).foregroundStyle(green)
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 18)).foregroundStyle(green)
                 .frame(width: 38, height: 38)
                 .background(green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold))
-                if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(PanelLook.dim) }
+                Text(detail).font(.caption).foregroundStyle(.secondary)
             }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                .foregroundStyle(PanelLook.dim)
-                .accessibilityHidden(true)
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 52)
+        .padding(.horizontal, 12).frame(minHeight: 62)
         .pixelFrame(panel).contentShape(Rectangle())
-    }
-
-    private func utilityLink(_ item: Page, _ icon: String) -> some View {
-        Button { page = item } label: { utilityRow(item.rawValue, "", icon) }
-            .buttonStyle(PixelPress())
     }
 
     private func utilityTile(_ item: Page, _ icon: String) -> some View {
         Button { page = item } label: {
-            VStack(spacing: 7) {
-                Image(systemName: icon).font(.body).foregroundStyle(green)
-                    .accessibilityHidden(true)
-                Text(item.rawValue).font(.caption.weight(.semibold))
-                    .fixedSize(horizontal: true, vertical: true)
+            VStack(spacing: 8) {
+                Image(systemName: icon).font(.system(size: 20, weight: .regular)).foregroundStyle(green)
+                Text(item.rawValue).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
             }
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 65)
+            .frame(maxWidth: .infinity, minHeight: 67)
             .pixelFrame(panel).contentShape(Rectangle())
         }.buttonStyle(PixelPress())
     }
@@ -567,13 +531,12 @@ struct Launcher:View {
         }
     }
     @ViewBuilder var settings:some View {
-        settingsCaption("ИГРА", icon: "gamecontroller")
         Card {
             PanelHeading(title:"Ориентация игры",icon:"iphone.gen3.landscape")
             Picker("Ориентация игры",selection:$landscape) {
                 Text("Горизонтальная").tag(true)
                 Text("Как на iPhone").tag(false)
-            }.pickerStyle(.menu)
+            }.pickerStyle(.segmented)
             Text("Определяет, повернётся ли экран сразу после «Играть».")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
@@ -583,7 +546,7 @@ struct Launcher:View {
                 ForEach(GameRenderScale.allCases,id:\.self) { preset in
                     Text(preset.title).tag(preset)
                 }
-            }.pickerStyle(.menu)
+            }.pickerStyle(.segmented)
             Text("75% — по умолчанию. 100% — полное разрешение. Меняется только разрешение окна игры, не лаунчера. Применяется при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
@@ -593,7 +556,7 @@ struct Launcher:View {
                 ForEach(GameAtlasBudget.allCases,id:\.self) { preset in
                     Text(preset.title).tag(preset)
                 }
-            }.pickerStyle(.menu)
+            }.pickerStyle(.segmented)
             Text(atlasBudget.detail)
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Text("Меньший бюджет может снизить чёткость крупных текстур. Это не лимит всей памяти игры. Применяется при следующем запуске.")
@@ -605,7 +568,7 @@ struct Launcher:View {
                 ForEach(GameMemoryProfile.allCases,id:\.self) { preset in
                     Text(preset.title).tag(preset)
                 }
-            }.pickerStyle(.menu)
+            }.pickerStyle(.segmented)
             let budget = memoryProfile.audioCacheMiB(physicalBytes:ProcessInfo.processInfo.physicalMemory)
             Text("Декодированные звуки: до \(budget) МБ. При меньшем лимите звуки чаще загружаются заново. Применяется при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
@@ -616,20 +579,14 @@ struct Launcher:View {
             Text("Лимит \(fast ? 120:60) FPS. Фактическая частота зависит от устройства и мира.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
-        settingsCaption("ДИАГНОСТИКА", icon: "gauge.with.dots.needle.67percent")
         Card {
             PanelHeading(title:"Бенчмарк",icon:"gauge.with.dots.needle.67percent")
             Text("Одинаковый полёт от точки появления: 12 секунд после прогрева. Временный мир без модов; твои сохранения не затрагиваются.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Button { launchGame(benchmark: true) } label: {
-                Label("Запустить бенчмарк", systemImage: "play.fill").frame(minHeight: 44)
+                Label("Запустить бенчмарк", systemImage: "play.fill")
             }.buttonStyle(.borderedProminent).disabled(!available).accessibilityIdentifier("benchmark.start")
-            if !available {
-                Text("Для бенчмарка сначала установи ресурсы игры.")
-                    .font(.footnote).foregroundStyle(PanelLook.dim)
-            }
         }
-        settingsCaption("ЛАУНЧЕР", icon: "sparkles")
         Card {
             PanelHeading(title:"Оформление",icon:"paintpalette")
             AmbientStylePicker(selection:$ambientStyle)
@@ -645,15 +602,6 @@ struct Launcher:View {
             Text("Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
         }
     }
-    private func settingsCaption(_ title: String, icon: String) -> some View {
-        Label(title, systemImage: icon)
-            .font(.system(.caption, design: .monospaced).weight(.semibold))
-            .tracking(0.9)
-            .foregroundStyle(green)
-            .padding(.top, 5)
-            .accessibilityAddTraits(.isHeader)
-    }
-
     private func benchmarkResults(_ result: GameBenchmarkResult) -> some View {
         NavigationStack {
             List {
@@ -688,12 +636,7 @@ struct Launcher:View {
     @ViewBuilder var profile:some View {
         Card {
             PanelHeading(title:"Офлайн-профиль",icon:"person.text.rectangle")
-            Text("Имя игрока").font(.subheadline.weight(.semibold))
-            TextField("Player67023",text:$nick)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .textFieldStyle(.roundedBorder).foregroundStyle(green)
-                .frame(minHeight: 44)
-                .accessibilityLabel("Имя игрока")
+            TextField("Player67023",text:$nick).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).foregroundStyle(green)
             Text(rust(nick) ?? "3–24 символа • A–Z, a–z, 0–9 и _").font(.caption.monospaced()).textSelection(.enabled)
             Text("Ник передаётся в Horizon при запуске. Офлайн-UUID зависит от имени.").font(.footnote).foregroundStyle(.secondary)
         }

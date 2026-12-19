@@ -41,11 +41,9 @@ struct HorizonPanel<Content: View>: View {
                 PixelTrack()
                 Text(section)
                     .font(.system(.caption2, design: .monospaced).weight(.semibold))
-                    .tracking(1.25)
+                    .tracking(1.7)
                     .foregroundStyle(PanelLook.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-                Spacer(minLength: 4)
+                Spacer()
                 Button(action: close) {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
@@ -55,7 +53,6 @@ struct HorizonPanel<Content: View>: View {
                 .buttonStyle(PixelPress())
                 .accessibilityLabel("Закрыть")
                 .disabled(!closeEnabled)
-                .opacity(closeEnabled ? 1 : 0.45)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 9)
@@ -91,10 +88,8 @@ struct HorizonPanel<Content: View>: View {
                         .font(.system(.caption2,design:.monospaced).weight(.semibold))
                         .tracking(1.5).foregroundStyle(green)
                     Text(title).font(.system(.title,weight:.semibold)).accessibilityAddTraits(.isHeader)
-                    if !subtitle.isEmpty {
-                        Text(subtitle).font(.subheadline).foregroundStyle(PanelLook.dim)
-                            .fixedSize(horizontal:false,vertical:true)
-                    }
+                    Text(subtitle).font(.subheadline).foregroundStyle(PanelLook.dim)
+                        .fixedSize(horizontal:false,vertical:true)
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
         }
         .frame(minHeight: 128)
@@ -159,6 +154,7 @@ struct ReleaseNotesCard: View {
             ]
         case "0.23.3" where PanelLook.approvedReleaseNotes:
             return [
+                ("square.grid.3x1.below.line.grid.1x2", "Возвращено оформление лаунчера 0.23.1."),
                 ("hand.tap", "Доработано открытие редактора управления из игры."),
                 ("arrow.up.left.and.arrow.down.right", "Увеличен предпросмотр раскладки в редакторе."),
             ]
@@ -223,7 +219,6 @@ struct ReleaseNotesCard: View {
                     Spacer(minLength:4)
                     Image(systemName:expanded ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.semibold)).foregroundStyle(PanelLook.dim)
-                        .accessibilityHidden(true)
                 }
                 .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
                 .contentShape(Rectangle())
@@ -241,8 +236,6 @@ struct ReleaseNotesCard: View {
                 if let announcement {
                     Link(destination: announcement.postURL) {
                         Label("Обновление \(announcement.version) в Telegram", systemImage: "arrow.up.right.square")
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
                     }.font(.caption.weight(.semibold)).foregroundStyle(green)
                 }
             }
