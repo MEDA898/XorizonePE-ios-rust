@@ -43,14 +43,17 @@ def install_live_hud(src, patch):
     }
 
     pub fn editing(&self) -> bool {''')
-    patch(c, '''                if let Some((button, _)) = EditorButton::toolbar(layout)
-                    .into_iter()
-                    .find(|(_, area)| area.contains(at))
-                {
-                    self.editor_button(button);
-                    return;
-                }
-''','')
+    patch(c, '            self.edit_touch(layout, id, phase, at);',
+             '            self.edit_touch(layout, id, phase, at, true);')
+    patch(c, '''    fn edit_touch(&mut self, layout: &Layout, id: u64, phase: TouchPhase, at: (f32, f32)) {''',
+             '''    /// Forward only control drags; Horizon PE supplies its own toolbar.
+    pub fn edit_touch_only(&mut self, layout: &Layout, id: u64, phase: TouchPhase, at: (f32, f32)) {
+        self.edit_touch(layout, id, phase, at, false);
+    }
+
+    fn edit_touch(&mut self, layout: &Layout, id: u64, phase: TouchPhase, at: (f32, f32), native_toolbar: bool) {''')
+    patch(c, '                if let Some((button, _)) = EditorButton::toolbar(layout)',
+             '                if native_toolbar && let Some((button, _)) = EditorButton::toolbar(layout)')
     patch(g, '''            if self.pad.pe_keys.editor && event.state == ElementState::Pressed {
                 return;
             }''', '''            if self.pad.pe_keys.editor {

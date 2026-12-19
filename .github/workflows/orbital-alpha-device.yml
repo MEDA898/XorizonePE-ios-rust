@@ -1578,11 +1578,11 @@ jobs:
                           s.runtime_mut().push_event("orbital", orbital_runtime::InputEvent::KeyDown("wheel".into()));
                       }
                       self.last_input''')
-          edit(g,'                let name = horizon_client::lang::get(control.label());','''                let name = if control == Control::Button(TouchButton::OrbitalWheel) {
-                              "R".into()
-                          } else {
-                              horizon_client::lang::get(control.label())
-                          };''')
+          edit(g,'            name: horizon_client::lang::get(control.label()).to_string(),','''            name: if control == Control::Button(TouchButton::OrbitalWheel) {
+                          "R".into()
+                      } else {
+                          horizon_client::lang::get(control.label()).to_string()
+                      },''')
           with (root/"horizon-client-input/src/touch/controls/tests.rs").open("a") as out:
               out.write('''
           #[test]

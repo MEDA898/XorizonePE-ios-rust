@@ -69,7 +69,7 @@ impl Game<'_> {
     fn pe_forward_editor_touch(&mut self, layout: &Layout, touch: &Touch, at: (f32,f32)) {
         if let Some((id,_)) = self.pad.pe_keys.live_drag_undo.as_ref()
             && *id != touch.id { return; }
-        self.pad.touch.touch(layout,touch.id,touch.phase,at,Instant::now());
+        self.pad.touch.edit_touch_only(layout,touch.id,touch.phase,at);
         match touch.phase {
             TouchPhase::Started if self.pad.touch.editor_dragging() => {
                 self.pad.pe_keys.live_drag_undo = self.pe_capture_undo().map(|before| (touch.id,before));
