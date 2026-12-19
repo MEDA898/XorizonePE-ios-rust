@@ -1,17 +1,19 @@
 //! A touch keeps its target until release/cancel, even outside its rectangle.
 //! Physical keyboard and HUD sources share a single logical key transition.
-use horizon_client_input::touch::Area;
+use horizon_client_input::touch::{Area, Control, TouchSettings};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Button<K> {
     pub id: String,
     pub key: K,
     pub label: String,
     x: f32,
     y: f32,
-    size: f32,
+    pub size: f32,
     pub opacity: f32,
+    pub hidden: bool,
 }
 
 impl<K> Button<K> {
@@ -39,9 +41,10 @@ pub(super) fn parse<K>(text: &str, lookup: impl Fn(&str) -> Option<K>) -> Vec<Bu
     text.lines()
         .filter_map(|line| {
             let fields: Vec<_> = line.split('\t').collect();
-            let [id, token, title, x, y, size, opacity, "0"] = fields.as_slice() else {
+            let [id, token, title, x, y, size, opacity, hidden] = fields.as_slice() else {
                 return None;
             };
+            let hidden = match *hidden { "0" => false, "1" => true, _ => return None };
             let allowed = (token.len() == 1 && token.as_bytes()[0].is_ascii_alphanumeric())
                 || matches!(*token, "left" | "right" | "up" | "down" | "left.control")
                 || token
@@ -77,19 +80,36 @@ pub(super) fn parse<K>(text: &str, lookup: impl Fn(&str) -> Option<K>) -> Vec<Bu
         .collect()
 }
 
-pub(super) fn with_moved_positions(text: &str, moves: &HashMap<String, (f32, f32)>) -> String {
+pub(super) fn with_edited_buttons<K>(text: &str, buttons: &[Button<K>], dirty: &HashSet<String>) -> String {
+    let changes: HashMap<_, _> = buttons.iter().filter(|b| dirty.contains(&b.id))
+        .map(|b| (b.id.as_str(), b)).collect();
     text.split_inclusive('\n').map(|line| {
         let data = line.strip_suffix('\n').unwrap_or(line);
         let body = data.strip_suffix('\r').unwrap_or(data);
         let fields: Vec<_> = body.split('\t').collect();
-        if let [id,key,label,_,_,size,opacity,hidden] = fields.as_slice()
-            && let Some(&(x,y)) = moves.get(*id)
+        if let [id,key,label,_,_,_,_,_] = fields.as_slice()
+            && let Some(b) = changes.get(*id)
         {
-            format!("{id}\t{key}\t{label}\t{x}\t{y}\t{size}\t{opacity}\t{hidden}{}", &line[body.len()..])
+            format!("{id}\t{key}\t{label}\t{}\t{}\t{}\t{}\t{}{}",
+                b.x, b.y, b.size, b.opacity, if b.hidden { 1 } else { 0 }, &line[body.len()..])
         } else {
             line.to_owned()
         }
     }).collect()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LiveSnapshot<K> {
+    pub native: TouchSettings,
+    pub custom: Vec<Button<K>>,
+    pub sensitivity: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResetScope {
+    Native(Control),
+    Custom(usize),
+    All,
 }
 
 // Native touch identifiers occupy only the lower 64 bits.
@@ -102,8 +122,11 @@ pub(super) struct Keys<K> {
     pub editor: bool,
     pub live_drag: Option<(u64, usize, f32, f32)>,
     pub live_look: Option<(u64, f32, f32)>,
-    pub live_moves: HashMap<String, (f32, f32)>,
-    pub live_speed_dirty: bool,
+    pub live_selected: Option<usize>,
+    pub live_origin: Option<LiveSnapshot<K>>,
+    pub live_undo: Vec<LiveSnapshot<K>>,
+    pub live_drag_undo: Option<(u64, LiveSnapshot<K>)>,
+    pub live_reset: Option<ResetScope>,
 }
 
 impl<K> Default for Keys<K> {
@@ -115,8 +138,11 @@ impl<K> Default for Keys<K> {
             editor: false,
             live_drag: None,
             live_look: None,
-            live_moves: HashMap::new(),
-            live_speed_dirty: false,
+            live_selected: None,
+            live_origin: None,
+            live_undo: Vec::new(),
+            live_drag_undo: None,
+            live_reset: None,
         }
     }
 }
@@ -168,11 +194,18 @@ impl<K: Copy + Hash + Eq> Keys<K> {
 mod tests {
     use super::*;
     #[test]
-    fn move_only_changes_coordinates() {
-        let input = "id-1\tr\tЛазер\t0.5\t0.8\t1\t0.8\t0\r\n# untouched\nid-2\tf5\tКам\t0.3\t0.6\t1\t0.78\t1";
-        let moved = HashMap::from([("id-1".to_owned(), (0., 1.))]);
-        let expected = "id-1\tr\tЛазер\t0\t1\t1\t0.8\t0\r\n# untouched\nid-2\tf5\tКам\t0.3\t0.6\t1\t0.78\t1";
-        assert_eq!(with_moved_positions(input, &moved), expected);
+    fn edited_custom_button_keeps_identity_and_other_lines() {
+        let input = "id-1\tr\tКнопка\t0.5\t0.8\t1\t0.8\t0\r\n# untouched\nid-2\tf5\tКам\t0.3\t0.6\t1\t0.78\t1";
+        let mut buttons = parse(input, |token| Some(token.to_owned()));
+        assert!(!buttons[0].hidden);
+        assert!(buttons[1].hidden);
+        buttons[0].x = 0.25;
+        buttons[0].size = 1.5;
+        buttons[0].hidden = true;
+        let dirty = HashSet::from(["id-1".to_owned()]);
+        let output = with_edited_buttons(input, &buttons, &dirty);
+        assert_eq!(output, "id-1\tr\tКнопка\t0.25\t0.8\t1.5\t0.8\t1\r\n# untouched\nid-2\tf5\tКам\t0.3\t0.6\t1\t0.78\t1");
+        assert_eq!(parse(&output, |token| Some(token.to_owned())), buttons);
     }
     #[test]
     fn two_fingers_and_physical_release_in_either_order() {

@@ -96,7 +96,7 @@ impl Game<'_> {
             .buttons
             .iter()
             .rev()
-            .find(|b| b.area(safe).contains(at))
+            .find(|b| !b.hidden && b.area(safe).contains(at))
             .map(|b| b.key)
         else {
             return false;
@@ -114,10 +114,11 @@ impl Game<'_> {
 
     fn pe_draw_keys(&self, batch: &mut HudBatch, safe: Area) {
         let atlas = &self.gui.atlas;
-        for b in &self.pad.pe_keys.buttons {
+        for b in self.pad.pe_keys.buttons.iter().filter(|b| !b.hidden || self.pad.pe_keys.editor) {
             let a = b.area(safe);
             let pressed = self.pad.pe_keys.held(b.key);
-            let ink = pe_face(batch, atlas, a, b.opacity, pressed);
+            let ink = pe_face(batch, atlas, a, if b.hidden { 0.35 } else { b.opacity }, pressed);
+            if b.hidden { outline(batch, atlas, a, HIDDEN_EDGE); }
             let text = fit(atlas, &b.label, a.w - 2.);
             let width = HudBatch::text_width(atlas, &text);
             let (x, y) = a.centre();

@@ -19,7 +19,38 @@ def install_live_hud(src, patch):
         }
     }
 
+    pub fn editor_draft(&self) -> Option<&TouchSettings> {
+        self.editor.as_ref().map(|editor| &editor.draft)
+    }
+
+    pub fn replace_editor_draft(&mut self, draft: TouchSettings) {
+        if let Some(editor) = self.editor.as_mut() { editor.draft = draft; editor.drag = None; }
+    }
+
+    pub fn clear_editor_selection(&mut self) {
+        if let Some(editor) = self.editor.as_mut() { editor.selected = None; editor.drag = None; }
+    }
+
+    pub fn editor_dragging(&self) -> bool {
+        self.editor.as_ref().is_some_and(|editor| editor.drag.is_some())
+    }
+
+    // Only the bridge resolves and confirms an explicitly global reset.
+    pub fn apply_editor_action(&mut self, button: EditorButton) {
+        if button == EditorButton::Done || self.editor.as_ref().is_some_and(|editor| editor.selected.is_some()) {
+            self.editor_button(button);
+        }
+    }
+
     pub fn editing(&self) -> bool {''')
+    patch(c, '''                if let Some((button, _)) = EditorButton::toolbar(layout)
+                    .into_iter()
+                    .find(|(_, area)| area.contains(at))
+                {
+                    self.editor_button(button);
+                    return;
+                }
+''','')
     patch(g, '''            if self.pad.pe_keys.editor && event.state == ElementState::Pressed {
                 return;
             }''', '''            if self.pad.pe_keys.editor {
@@ -50,7 +81,7 @@ def install_live_hud(src, patch):
             if let Some((layout, scale)) = self.touch_layout() {
                 let at = (touch.location.x as f32 / scale, touch.location.y as f32 / scale);
                 if !self.pe_live_touch(&layout, &touch, at) {
-                    self.pad.touch.touch(&layout, touch.id, touch.phase, at, Instant::now());
+                    self.pe_forward_editor_touch(&layout, &touch, at);
                 }
                 if !self.pad.touch.editing() { self.pe_finish_live_editor(); }
             }
@@ -73,9 +104,11 @@ def install_live_hud(src, patch):
             self.pad.touch_state = PadState::default();
             return;
         }''')
-    patch(t, '        let mut bottom = layout.safe.y;\n        for (button, a) in EditorButton::toolbar(layout) {',
-             '        self.pe_draw_keys(batch, layout.safe);\n        let mut bottom = layout.safe.y;\n        for (button, a) in EditorButton::toolbar(layout) {')
-    patch(t, '        let caption = match view.selected {', '        self.pe_draw_sense_bar(batch, layout);\n        let caption = match view.selected {')
+    original = t.read_text()
+    start = original.index('        let mut bottom = layout.safe.y;')
+    end = original.index('\n    }\n}',start)
+    patch(t, original[start:end], '''        self.pe_draw_keys(batch, layout.safe);
+        self.pe_draw_live_editor(batch, layout, view);''')
     old = t.read_text()
     start = old.index('    pub(super) fn pe_open_editor(')
     end = old.index('    pub(super) fn pe_release_keys(', start)
