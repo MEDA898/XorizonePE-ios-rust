@@ -1,7 +1,48 @@
 import SwiftUI
 
+private enum PanoramaChatMark: Hashable { case header, actions }
+private struct PanoramaChatBounds: PreferenceKey {
+    static var defaultValue: [PanoramaChatMark:Anchor<CGRect>] { [:] }
+    static func reduce(value:inout [PanoramaChatMark:Anchor<CGRect>],
+                       nextValue:()->[PanoramaChatMark:Anchor<CGRect>]) {
+        value.merge(nextValue(),uniquingKeysWith:{ _, latest in latest })
+    }
+}
+
+private struct ProfilePillWidth: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value:inout CGFloat,nextValue:()->CGFloat) { value=max(value,nextValue()) }
+}
+
+private struct ProfileGlassReveal: AnimatableModifier {
+    var progress: CGFloat
+    let collapsedWidth: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress=newValue }
+    }
+    func body(content:Content) -> some View {
+        content.clipShape(RevealMask(progress:progress,collapsedWidth:collapsedWidth))
+    }
+
+    private struct RevealMask: Shape {
+        let progress: CGFloat
+        let collapsedWidth: CGFloat
+        func path(in rect:CGRect) -> Path {
+            let t=min(1,max(0,progress))
+            let startW=min(rect.width,max(44,collapsedWidth))
+            let startH=min(rect.height,44)
+            let size=CGSize(width:startW+(rect.width-startW)*t,
+                            height:startH+(rect.height-startH)*t)
+            return RoundedRectangle(cornerRadius:22+2*t,style:.continuous)
+                .path(in:CGRect(origin:rect.origin,size:size))
+        }
+    }
+}
+
 struct PanoramaHome: View {
     @Binding var nick: String
+    @ObservedObject var chatModel: LauncherChatModel
     let validateNick: (String) -> String?
     let currentPage: Launcher.Page?
     let ready: Bool
@@ -20,6 +61,7 @@ struct PanoramaHome: View {
     @State private var skinYaw: Double = 0
     @GestureState private var skinYawPreview: Double = 0
     @State private var profileExpanded = false
+    @State private var profilePillWidth: CGFloat = 144
     @State private var chatExpanded = false
     @State private var selection = SkinSelection.load()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -27,10 +69,10 @@ struct PanoramaHome: View {
     var body: some View {
         GeometryReader { proxy in
             let layout = LauncherLayout(size:proxy.size, accessible:type.isAccessibilitySize)
-            ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment:.leading, spacing:0) {
                     header(wide:proxy.size.width > proxy.size.height)
+                        .anchorPreference(key:PanoramaChatBounds.self,value:.bounds) { [.header:$0] }
                     Spacer(minLength:16)
                     HStack(alignment:.bottom, spacing:12) {
                         version(layout)
@@ -38,36 +80,35 @@ struct PanoramaHome: View {
                         if layout.player, let skin, type <= .xLarge {
                             rotatableSkin(skin,width:layout.playWidth,
                                           height:min(194,proxy.size.height * 0.46))
+                                .opacity(chatExpanded ? 0 : 1)
+                                .allowsHitTesting(!chatExpanded)
+                                .accessibilityHidden(chatExpanded)
                         }
                     }
-                    if layout.split {
-                        HStack(spacing:0) {
-                            dock(layout).frame(width:layout.dockWidth)
-                            Spacer(minLength:16)
-                            playButton(layout).frame(width:layout.playWidth)
-                        }
-                    } else {
-                        playButton(layout)
-                        dock(layout).padding(.top,12)
-                    }
-                    if chatExpanded && !loading && currentPage == nil {
-                        LauncherChatPanel(look:.panorama,close:toggleChat)
-                            .padding(.top,9)
-                            .frame(maxWidth:620,alignment:.leading)
-                            .id("main-chat")
-                            .transition(.opacity.combined(with:.move(edge:.bottom)))
-                    }
+                    homeActions(layout)
+                        .anchorPreference(key:PanoramaChatBounds.self,value:.bounds) { [.actions:$0] }
                 }
                 .padding(.horizontal,layout.inset)
                 .padding(.vertical,layout.compact ? 8 : 12)
                 .frame(maxWidth:.infinity,minHeight:proxy.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .onChange(of:chatExpanded) { _, open in
-                guard open else { return }
-                if reduceMotion { reader.scrollTo("main-chat",anchor:.bottom) }
-                else { withAnimation(.easeOut(duration:0.23)) { reader.scrollTo("main-chat",anchor:.bottom) } }
-            }
+            .overlayPreferenceValue(PanoramaChatBounds.self) { bounds in
+                GeometryReader { geo in
+                    if chatExpanded && !profileExpanded && !loading && currentPage == nil,
+                       let header = bounds[.header], let actions = bounds[.actions] {
+                        let top = max(6,geo[header].maxY+7)
+                        let bottom = min(geo.size.height-6,geo[actions].minY-7)
+                        let width = max(1,min(450,geo.size.width-layout.inset*2))
+                        let height = max(0,min(250,bottom-top))
+                        LauncherChatPanel(look:.panorama,close:toggleChat,model:chatModel)
+                            .frame(width:width,height:height)
+                            .position(x:geo.size.width/2,y:top+height/2)
+                            .transition(reduceMotion ? .identity : .opacity.combined(with:.scale(scale:0.97,anchor:.top)))
+                            .accessibilityHidden(height < 44)
+                            .allowsHitTesting(height >= 44)
+                    }
+                }
             }
             .overlay(alignment:.topLeading) {
                 if profileExpanded && !loading {
@@ -95,8 +136,9 @@ struct PanoramaHome: View {
             }.ignoresSafeArea().allowsHitTesting(false)
         }
         .buttonStyle(FloatPress())
+        .onChange(of:loading) { _, value in if value { chatExpanded = false } }
         .task(id:currentPage) {
-            guard currentPage == nil else { profileExpanded = false; return }
+            guard currentPage == nil else { profileExpanded = false; chatExpanded = false; return }
             refreshSkin()
         }
     }
@@ -104,7 +146,16 @@ struct PanoramaHome: View {
     private func header(wide: Bool) -> some View {
         HStack(spacing:10) {
             profileButton(expanded:false)
+                .background {
+                    GeometryReader { geo in
+                        Color.clear.preference(key:ProfilePillWidth.self,value:geo.size.width)
+                    }
+                }
+                .onPreferenceChange(ProfilePillWidth.self) { width in
+                    if width > 0 { profilePillWidth=width }
+                }
                 .opacity(profileExpanded ? 0 : 1)
+                .animation(nil,value:profileExpanded)
                 .accessibilityHidden(profileExpanded)
                 .allowsHitTesting(!profileExpanded)
             Spacer(minLength:0)
@@ -140,13 +191,12 @@ struct PanoramaHome: View {
                     open(.profile)
                 })
             .frame(width:width,alignment:.leading)
+            .transition(reduceMotion ? .opacity : .modifier(
+                active:ProfileGlassReveal(progress:0,collapsedWidth:profilePillWidth),
+                identity:ProfileGlassReveal(progress:1,collapsedWidth:profilePillWidth)
+            ))
             .padding(.leading,leading)
             .padding(.top,top)
-            .transition(reduceMotion ? .opacity : .asymmetric(
-                insertion:.opacity.combined(with:.scale(scale:0.91,anchor:.topLeading))
-                    .combined(with:.offset(x:-4,y:-5)),
-                removal:.opacity.combined(with:.scale(scale:0.97,anchor:.topLeading))
-            ))
             .accessibilityAction(.escape) { expandProfile(false) }
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
@@ -164,6 +214,15 @@ struct PanoramaHome: View {
                 }.frame(width:32,height:32).background(.white.opacity(0.16),in:Circle())
                     .clipShape(Circle()).accessibilityHidden(true)
                 Text(nick.isEmpty ? "Профиль" : nick).font(.subheadline.bold()).lineLimit(1)
+                if chatModel.signedIn, let prefix=chatModel.profile?.prefix, !prefix.isEmpty {
+                    Text(verbatim:prefix)
+                        .font(.caption2.weight(.bold)).lineLimit(1)
+                        .foregroundStyle(Color(red:0.72,green:0.94,blue:1))
+                        .padding(.horizontal,6).padding(.vertical,2)
+                        .background(Color(red:0.12,green:0.34,blue:0.50).opacity(0.82),in:Capsule())
+                        .accessibilityLabel("Префикс чата: \(prefix)")
+                        .layoutPriority(1)
+                }
                 Image(systemName:"chevron.down").font(.caption.bold())
                     .rotationEffect(.degrees(expanded ? 180 : 0))
                     .accessibilityHidden(true)
@@ -176,7 +235,10 @@ struct PanoramaHome: View {
     private func expandProfile(_ expanded: Bool) {
         let motion: Animation = reduceMotion ? .easeOut(duration:0.12)
             : expanded ? .spring(response:0.34,dampingFraction:0.79) : .easeOut(duration:0.17)
-        withAnimation(motion) { profileExpanded = expanded }
+        withAnimation(motion) {
+            if expanded { chatExpanded = false }
+            profileExpanded = expanded
+        }
     }
 
     private func refreshSkin() {
@@ -276,6 +338,21 @@ struct PanoramaHome: View {
         }.disabled(!ready || starting).accessibilityIdentifier("play")
     }
 
+    @ViewBuilder private func homeActions(_ layout: LauncherLayout) -> some View {
+        if layout.split {
+            HStack(spacing:0) {
+                dock(layout).frame(width:layout.dockWidth)
+                Spacer(minLength:16)
+                playButton(layout).frame(width:layout.playWidth)
+            }
+        } else {
+            VStack(spacing:0) {
+                playButton(layout)
+                dock(layout).padding(.top,12)
+            }
+        }
+    }
+
     private func dock(_ layout: LauncherLayout) -> some View {
         let row = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing:6)) : AnyLayout(HStackLayout(spacing:2))
         return row {
@@ -317,7 +394,10 @@ struct PanoramaHome: View {
     }
 
     private func toggleChat() {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.23)) { chatExpanded.toggle() }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.22)) {
+            if !chatExpanded { profileExpanded = false }
+            chatExpanded.toggle()
+        }
     }
 
     private func destination(_ item: Launcher.Page) -> some View {

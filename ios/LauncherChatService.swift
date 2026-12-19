@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import SwiftUI
@@ -25,10 +26,22 @@ struct LauncherChatConfiguration: Equatable, Sendable {
 struct LauncherChatProfile: Decodable, Equatable, Sendable {
     let user_id: UUID
     let nickname: String
+    let skin_face: String?
+    let bio: String?
+    let prefix: String?
+}
+
+struct LauncherChatPlayerCardData: Decodable, Sendable {
+    let nickname: String
+    let prefix: String?
+    let skin_face: String?
+    let bio: String?
 }
 
 protocol LauncherChatReadable: Identifiable where ID == Int64 {
     var nickname: String { get }
+    var prefix: String? { get }
+    var skin_face: String? { get }
     var body: String { get }
     var created_at: Date { get }
 }
@@ -36,6 +49,8 @@ protocol LauncherChatReadable: Identifiable where ID == Int64 {
 struct LauncherChatPublicMessage: Decodable, LauncherChatReadable, Sendable {
     let id: Int64
     let nickname: String
+    let prefix: String?
+    let skin_face: String?
     let body: String
     let created_at: Date
 }
@@ -44,6 +59,8 @@ struct LauncherChatMessage: Decodable, LauncherChatReadable, Sendable {
     let id: Int64
     let user_id: UUID
     let nickname: String
+    let prefix: String?
+    let skin_face: String?
     let body: String
     let created_at: Date
 }
@@ -264,6 +281,70 @@ private enum ChatKeychain {
         } catch is CancellationError {} catch { problem=error.localizedDescription }
     }
 
+    static let googleCallback = "dev.horizonpe.chat://oauth/callback"
+    static let googleScheme = "dev.horizonpe.chat"
+
+    func authenticateGoogle(present: (URL, String) async throws -> URL) async {
+        guard let transport, !working, !signedIn else { return }
+        working = true; note = nil; problem = nil
+        defer { working = false }
+        let epoch = generation
+        do {
+            var bytes = Data(count:32)
+            let status = bytes.withUnsafeMutableBytes { raw -> OSStatus in
+                guard let address = raw.baseAddress else { return errSecParam }
+                return SecRandomCopyBytes(kSecRandomDefault,raw.count,address)
+            }
+            guard status == errSecSuccess else { throw ChatFailure.signature }
+            let verifier = Self.base64URL(bytes)
+            let challenge = Self.base64URL(Data(SHA256.hash(data:Data(verifier.utf8))))
+            guard var request = URLComponents(url:transport.config.project,resolvingAgainstBaseURL:false) else {
+                throw ChatFailure.signature
+            }
+            request.path = "/auth/v1/authorize"
+            request.queryItems = [URLQueryItem(name:"provider",value:"google"),
+                                  URLQueryItem(name:"redirect_to",value:Self.googleCallback),
+                                  URLQueryItem(name:"code_challenge",value:challenge),
+                                  URLQueryItem(name:"code_challenge_method",value:"s256")]
+            guard let url = request.url else { throw ChatFailure.signature }
+            let returned = try await present(url,Self.googleScheme)
+            try Task.checkCancellation()
+            guard epoch == generation, !signedIn else { return }
+            let code = try Self.googleCode(from:returned)
+            let payload = try JSONEncoder().encode(["auth_code":code,"code_verifier":verifier])
+            let data = try await transport.request(["auth","v1","token"],
+                query:[URLQueryItem(name:"grant_type",value:"pkce")],body:payload)
+            try Task.checkCancellation()
+            guard epoch == generation, !signedIn else { return }
+            guard let session = try transport.decode(ChatAuthReply.self,from:data).session else {
+                throw ChatFailure.signature
+            }
+            try keep(session)
+            try await loadProfile()
+        } catch is CancellationError {} catch {
+            if epoch == generation { problem="Не удалось войти через Google. Попробуй ещё раз." }
+        }
+    }
+
+    private static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of:"+",with:"-")
+            .replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
+    }
+
+    static func googleCode(from returned: URL) throws -> String {
+        guard returned.absoluteString.utf8.count <= 4096,
+              let callback = URLComponents(url:returned,resolvingAgainstBaseURL:false),
+              callback.scheme == googleScheme, callback.percentEncodedHost == "oauth",
+              callback.percentEncodedPath == "/callback", callback.user == nil,
+              callback.password == nil, callback.port == nil, callback.fragment == nil,
+              let items = callback.queryItems, items.count == 1, items[0].name == "code",
+              let code=items[0].value, !code.isEmpty, code.utf8.count <= 512,
+              code.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else {
+            throw ChatFailure.signature
+        }
+        return code
+    }
+
     private func keep(_ value:ChatSession) throws {
         guard let transport else { throw ChatFailure.signature }
         try ChatKeychain.write(value,service:transport.config.service)
@@ -320,7 +401,20 @@ private enum ChatKeychain {
     }
 
     private func loadProfile() async throws {
-        profile=try await rpc("chat_get_profile",body:[String:String](),as:LauncherChatProfile?.self)
+        let next=try await rpc("chat_get_profile",body:[String:String](),as:LauncherChatProfile?.self)
+        if profile != next { profile=next }
+    }
+
+    func keepHomeIdentityFresh() async {
+        while signedIn && !Task.isCancelled {
+            if !working {
+                // An unavailable refresh should not hide or interrupt the launcher.
+                do { try await loadProfile() }
+                catch is CancellationError { if Task.isCancelled { return } }
+                catch {}
+            }
+            do { try await Task.sleep(nanoseconds:60_000_000_000) } catch { return }
+        }
     }
 
     func setNickname(_ text:String) async {
@@ -341,6 +435,43 @@ private enum ChatKeychain {
             try keyed.encodeNil(forKey:.p_before_id)
             try keyed.encode(p_limit,forKey:.p_limit)
         }
+    }
+
+    func playerCard(_ id:Int64) async throws -> LauncherChatPlayerCardData? {
+        guard id > 0 else { return nil }
+        if signedIn {
+            return try await rpc("chat_get_player_card",body:["p_message_id":id],
+                                 as:LauncherChatPlayerCardData?.self)
+        }
+        guard let transport else { return nil }
+        let epoch = generation
+        let body = try JSONEncoder().encode(["p_message_id":id])
+        let data = try await transport.request(["rest","v1","rpc","chat_get_player_card"],body:body)
+        try Task.checkCancellation()
+        guard epoch == generation, !signedIn else { throw CancellationError() }
+        return try transport.decode(LauncherChatPlayerCardData?.self,from:data)
+    }
+
+    private func setProfileFacet(_ endpoint:String, field:String, value:String?) async {
+        guard signedIn, profile != nil, !working else { return }
+        let epoch = generation
+        working=true; note=nil; problem=nil
+        defer { working=false }
+        do {
+            // An explicit JSON null clears a facet; do not omit it.
+            let body: [String:String?] = [field:value]
+            profile = try await rpc(endpoint,body:body,as:LauncherChatProfile.self)
+        } catch is CancellationError {} catch {
+            if epoch == generation { problem="Не удалось сохранить профиль. Попробуй ещё раз." }
+        }
+    }
+
+    func setSkinFace(_ value:String?) async {
+        await setProfileFacet("chat_set_skin_face",field:"p_skin_face",value:value)
+    }
+
+    func setBio(_ value:String?) async {
+        await setProfileFacet("chat_set_bio",field:"p_bio",value:value)
     }
 
     func readWhileOpen() async {

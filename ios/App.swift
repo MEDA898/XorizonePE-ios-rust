@@ -38,6 +38,7 @@ struct Launcher:View {
     }
     @AppStorage("panoramaMotion") var panoramaEnabled = true
     @StateObject private var panorama = PanoramaMotion()
+    @StateObject private var chatModel = LauncherChatModel()
     @State private var appIsActive = false
     private var canAnimate: Bool { appIsActive && !reduce && !feedback.starting }
     private var canTilt: Bool { canAnimate && panoramaEnabled }
@@ -175,7 +176,7 @@ struct Launcher:View {
             let wide = geo.size.width > geo.size.height
             Group {
                 if look == .panorama {
-                    PanoramaHome(nick:$nick,validateNick:{ rust($0) },currentPage:page,ready:available,starting:feedback.starting,
+                    PanoramaHome(nick:$nick,chatModel:chatModel,validateNick:{ rust($0) },currentPage:page,ready:available,starting:feedback.starting,
                                  loading:feedback.splash,particles:ambientStyle,animate:canAnimate && page == nil,
                                  open:{ page = $0 },play:launch)
                 } else {
@@ -233,6 +234,11 @@ struct Launcher:View {
         }
         .environmentObject(panorama)
         .environment(\.launcherEffectsActive,canAnimate)
+        .task(id:appIsActive && page == nil && !feedback.starting && chatModel.signedIn) {
+            if appIsActive && page == nil && !feedback.starting && chatModel.signedIn {
+                await chatModel.keepHomeIdentityFresh()
+            }
+        }
         .task { await checkReleaseAnnouncement() }
         .sheet(item: $releaseSheet) { ReleaseAnnouncementSheet(release: $0) }
         .sheet(item: $feedback.benchmarkResult) { result in
@@ -271,20 +277,31 @@ struct Launcher:View {
     }
 
     private func classicLauncher(_ wide: Bool) -> some View {
-        VStack(spacing: 10) {
-            header
-                .frame(maxWidth: 850)
-                .padding(.horizontal, wide ? 25 : 18)
-                .padding(.top, 7)
-            home(wide)
+        GeometryReader { geometry in
+            VStack(spacing:10) {
+                header
+                    .frame(maxWidth:850)
+                    .padding(.horizontal,wide ? 25 : 18)
+                    .padding(.top,7)
+                if classicChatOpen && page == nil && !feedback.splash {
+                    LauncherChatPanel(look:.classic,close:toggleClassicChat,model:chatModel)
+                        .frame(maxWidth:440)
+                        .frame(height:max(1,min(238,geometry.size.height*0.52)))
+                        .padding(.horizontal,wide ? 25 : 18)
+                        .transition(reduce ? .identity : .opacity.combined(with:.scale(scale:0.97,anchor:.top)))
+                }
+                home(wide)
+            }
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
         }
-        .frame(maxWidth:.infinity,maxHeight:.infinity)
         .background {
             ZStack {
                 Self.canvas
                 AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true,vivid:true)
             }.ignoresSafeArea()
         }
+        .onChange(of:page) { _, next in if next != nil { classicChatOpen=false } }
+        .onChange(of:feedback.splash) { _, next in if next { classicChatOpen=false } }
     }
 
     // A compact iPhone adaptation of Horizon's dark, violet-accented launcher.
@@ -312,6 +329,14 @@ struct Launcher:View {
             .accessibilityLabel("Telegram Horizon PE")
             .accessibilityHint("Открыть канал")
             .accessibilityIdentifier("telegram-channel")
+            Button(action:toggleClassicChat) {
+                Image(systemName:classicChatOpen ? "chevron.up" : "bubble.left.and.bubble.right")
+                    .frame(width:44,height:44)
+                    .background(.white.opacity(0.065),in:RoundedRectangle(cornerRadius:10))
+            }.buttonStyle(PixelPress())
+            .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
+            .accessibilityLabel(classicChatOpen ? "Свернуть чат" : "Открыть общий чат")
+            .accessibilityIdentifier("launcher-chat-toggle")
             Button { page = .settings } label: {
                 Image(systemName: "gearshape").frame(width: 44, height: 44)
                     .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
@@ -329,14 +354,12 @@ struct Launcher:View {
                     HStack(alignment: .top, spacing: 14) {
                         VStack(spacing: 10) {
                             playPanel
-                            classicChat
                             ReleaseNotesCard(announcement: announcedRelease)
                         }.frame(maxWidth:.infinity)
                         libraryPanel
                     }
                 } else {
                     playPanel
-                    classicChat
                     libraryPanel
                     ReleaseNotesCard(announcement: announcedRelease)
                 }
@@ -358,28 +381,6 @@ struct Launcher:View {
             .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
-    }
-
-    private var classicChat: some View {
-        VStack(spacing:7) {
-            Button(action:toggleClassicChat) {
-                HStack {
-                    Label("Общий чат",systemImage:"bubble.left.and.bubble.right")
-                    Spacer()
-                    Image(systemName:classicChatOpen ? "chevron.up" : "chevron.down")
-                }
-                .padding(.horizontal,12)
-                .frame(minHeight:44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PixelPress())
-            .pixelFrame(panel)
-            .accessibilityIdentifier("launcher-chat-toggle")
-            if classicChatOpen && page == nil && !feedback.splash {
-                LauncherChatPanel(look:.classic,close:toggleClassicChat)
-                    .transition(.opacity.combined(with:.move(edge:.top)))
-            }
-        }
     }
 
     private func toggleClassicChat() {
