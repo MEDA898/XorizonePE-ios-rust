@@ -413,9 +413,21 @@ private enum ChatKeychain {
                 }
             }
         }
-        guard callback.percentEncodedFragment == nil, items.count == 1, items[0].name == "code",
-              let code=items[0].value, !code.isEmpty, code.utf8.count <= 512,
-              code.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 })
+        // OAuth codes are opaque. Ignore unknown response metadata, but never accept
+        // alternative credentials, mixed error responses, or conflicting codes.
+        let errorNames: Set<String> = ["error", "error_code", "error_description", "error_uri"]
+        let credentialNames: Set<String> = ["access_token", "refresh_token", "id_token",
+                                           "provider_token", "provider_refresh_token", "token"]
+        let codes=items.filter { $0.name == "code" }
+        let fragment=callback.percentEncodedFragment ?? ""
+        guard fragment.isEmpty || fragment == "sb=",
+              !items.contains(where: {
+                  let name=$0.name.lowercased()
+                  return errorNames.contains(name) || credentialNames.contains(name) ||
+                         (name == "code" && $0.name != "code")
+              }),
+              codes.count == 1, let code=codes[0].value, !code.isEmpty, code.utf8.count <= 1024,
+              code.utf8.allSatisfy({ (33...126).contains($0) })
         else { throw GoogleCallbackIssue.payload }
         return code
     }

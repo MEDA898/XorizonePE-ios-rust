@@ -1,7 +1,7 @@
 name: Horizon PE next feature alpha
 on:
   push:
-    branches: [horizon-pe-02410-chat-public]
+    branches: [horizon-pe-02411-chat-login]
   workflow_dispatch:
 permissions:
   contents: read
@@ -44,6 +44,8 @@ jobs:
           repository: Stink-O/orbital-laser
           ref: v0.5.20
           persist-credentials: false
+      - name: Test Google callback response parsing in Swift Foundation
+        run: python3 scripts/check_chat_google_callback.py
       - name: Check opt-in catalog installer on iPhone SDK
         run: xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI -target arm64-apple-ios17.0 -swift-version 5 -typecheck ios/*.swift
       - name: Build the complete alpha device integration with original terrain shaders
@@ -1693,12 +1695,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.10-Alpha.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.11-Alpha.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.10-Alpha-iPhone
-          path: dist/Horizon-PE-0.24.10-Alpha.ipa
+          name: Horizon-PE-0.24.11-Alpha-iPhone
+          path: dist/Horizon-PE-0.24.11-Alpha.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
