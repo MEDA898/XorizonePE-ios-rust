@@ -75,6 +75,7 @@ pub(super) fn parse<K>(text: &str, lookup: impl Fn(&str) -> Option<K>) -> Vec<Bu
                 y: number(y)?.clamp(0., 1.),
                 size: number(size)?.clamp(0.5, 2.5),
                 opacity: number(opacity)?.clamp(0.2, 1.),
+                hidden,
             })
         })
         .collect()
