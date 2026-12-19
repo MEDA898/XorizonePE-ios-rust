@@ -1,7 +1,7 @@
 name: Horizon PE next feature alpha
 on:
   push:
-    branches: [horizon-pe-0246-skin-controls]
+    branches: [horizon-pe-0247-chat-build]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,6 +10,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 100
     env:
+      HORIZON_CHAT_URL: ${{ vars.HORIZON_CHAT_URL }}
+      HORIZON_CHAT_PUBLISHABLE_KEY: ${{ vars.HORIZON_CHAT_PUBLISHABLE_KEY }}
       CARGO_BUILD_JOBS: '3'
       CARGO_INCREMENTAL: '0'
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
@@ -1657,6 +1659,7 @@ jobs:
           ''')
           edit("scripts/package.sh",'-p horizon-client --bin horizon-client --','--features pe-orbital-preview -p horizon-client --bin horizon-client --')
           PY
+          python3 scripts/configure_chat.py
           bash scripts/package.sh
           # Check the actual app lockfile as well as the producer and host test.
           python3 - "$runtime_root/Cargo.lock" orbital-engine/Cargo.lock engine/Cargo.lock <<'PY'
@@ -1689,12 +1692,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.6-Alpha.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.7-Alpha.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.6-Alpha-iPhone
-          path: dist/Horizon-PE-0.24.6-Alpha.ipa
+          name: Horizon-PE-0.24.7-Alpha-iPhone
+          path: dist/Horizon-PE-0.24.7-Alpha.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

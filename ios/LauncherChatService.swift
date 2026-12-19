@@ -1,0 +1,407 @@
+import Foundation
+import Security
+import SwiftUI
+
+struct LauncherChatConfiguration: Equatable, Sendable {
+    let project: URL
+    let publishableKey: String
+
+    static func load(bundle: Bundle = .main) -> Self? {
+        guard let address = bundle.object(forInfoDictionaryKey:"HorizonChatURL") as? String,
+              let key = bundle.object(forInfoDictionaryKey:"HorizonChatPublishableKey") as? String,
+              key.hasPrefix("sb_publishable_"), key.utf8.count < 150,
+              key.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0.value == 95 || $0.value == 45) }),
+              let parts = URLComponents(string:address), parts.scheme == "https",
+              let host = parts.host, host.split(separator:".").count == 3, host.hasSuffix(".supabase.co"),
+              parts.user == nil, parts.password == nil, parts.port == nil,
+              parts.query == nil, parts.fragment == nil, parts.path.isEmpty || parts.path == "/",
+              let project = parts.url else { return nil }
+        return Self(project:project,publishableKey:key)
+    }
+
+    var service: String { "dev.horizonpe.chat." + (project.host ?? "") }
+}
+
+struct LauncherChatProfile: Decodable, Equatable, Sendable {
+    let user_id: UUID
+    let nickname: String
+}
+
+struct LauncherChatMessage: Decodable, Identifiable, Sendable {
+    let id: Int64
+    let user_id: UUID
+    let nickname: String
+    let body: String
+    let created_at: Date
+}
+
+private struct ChatAuthReply: Decodable, Sendable {
+    let access_token: String?
+    let refresh_token: String?
+    let expires_in: TimeInterval?
+    let user: User?
+    struct User: Decodable, Sendable { let id: UUID }
+
+    var session: ChatSession? {
+        guard let id = user?.id, let access_token, !access_token.isEmpty,
+              let refresh_token, !refresh_token.isEmpty, let expires_in, expires_in > 0 else { return nil }
+        return ChatSession(user:id,accessToken:access_token,refreshToken:refresh_token,
+                           expires: Date().addingTimeInterval(expires_in))
+    }
+}
+
+private struct ChatSession: Codable, Sendable {
+    let user: UUID
+    let accessToken: String
+    let refreshToken: String
+    let expires: Date
+}
+
+private enum ChatFailure: LocalizedError {
+    case response(Int,String), transport, signature, keychain
+    var errorDescription: String? {
+        switch self {
+        case .response(401,_), .response(_,"invalid_credentials"):
+            "Не удалось войти. Проверь почту и пароль."
+        case .response(_,"email_not_confirmed"):
+            "Сначала подтверди почту по письму, затем войди."
+        case .response(_,"chat_nickname_cooldown"):
+            "Изменить ник можно раз в сутки."
+        case .response(_,"chat_send_rate_limited"):
+            "Отправляешь слишком быстро. Подожди немного."
+        case .response(429,_), .response(_,"54000"), .response(_,"P0002"):
+            "Слишком много попыток. Попробуй чуть позже."
+        case .response(_,"23505"), .response(_,"chat_nickname_taken"):
+            "Этот ник уже занят."
+        case .response(_,"22023"), .response(_,"chat_invalid_nickname"), .response(_,"chat_invalid_message"):
+            "Проверь формат ника или длину сообщения."
+        case .response(404,_):
+            "Сервис чата ещё не настроен."
+        case .response(403,_):
+            "Действие недоступно для этого аккаунта."
+        case .response:
+            "Чат не принял запрос. Попробуй ещё раз."
+        case .transport:
+            "Нет соединения с чатом. Проверь интернет."
+        case .signature:
+            "Не удалось прочитать ответ чата."
+        case .keychain:
+            "Не удалось сохранить вход на устройстве."
+        }
+    }
+
+    var isUnauthorized: Bool {
+        switch self {
+        case .response(401,_), .response(_,"refresh_token_not_found"),
+             .response(_,"refresh_token_already_used"), .response(_,"session_not_found"):
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+private final class ChatNoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static let shared = ChatNoRedirect()
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+private struct ChatTransport: Sendable {
+    let config: LauncherChatConfiguration
+    private static let network: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.urlCache = nil
+        c.timeoutIntervalForRequest = 18
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration:c,delegate:ChatNoRedirect.shared,delegateQueue:nil)
+    }()
+    private struct ServiceError: Decodable { let code: String?; let error_code: String?; let message: String? }
+
+    func request(_ segments: [String], query: [URLQueryItem] = [],
+                 body: Data, bearer: String? = nil) async throws -> Data {
+        guard var url = URLComponents(url:config.project,resolvingAgainstBaseURL:false) else {
+            throw ChatFailure.signature
+        }
+        url.path = "/" + segments.joined(separator:"/")
+        if !query.isEmpty { url.queryItems = query }
+        guard let address = url.url else { throw ChatFailure.signature }
+        var request = URLRequest(url:address)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.setValue(config.publishableKey,forHTTPHeaderField:"apikey")
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        request.setValue("application/json",forHTTPHeaderField:"Accept")
+        if let bearer { request.setValue("Bearer " + bearer,forHTTPHeaderField:"Authorization") }
+        let (bytes,response): (Data, URLResponse)
+        do { (bytes,response) = try await Self.network.data(for:request) }
+        catch is CancellationError { throw CancellationError() }
+        catch let e as URLError where e.code == .cancelled { throw CancellationError() }
+        catch { throw ChatFailure.transport }
+        guard let reply = response as? HTTPURLResponse, reply.url?.host == config.project.host,
+              bytes.count <= 512_000 else { throw ChatFailure.signature }
+        guard (200..<300).contains(reply.statusCode) else {
+            let code = try? JSONDecoder().decode(ServiceError.self,from:bytes)
+            let chatCode=code?.message.flatMap { $0.hasPrefix("chat_") ? $0 : nil }
+            throw ChatFailure.response(reply.statusCode,code?.error_code ?? chatCode ?? code?.code ?? "")
+        }
+        return bytes
+    }
+
+    func decode<T:Decodable>(_ type:T.Type, from data:Data) throws -> T {
+        let decoder=JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        do { return try decoder.decode(type,from:data) }
+        catch { throw ChatFailure.signature }
+    }
+}
+
+private enum ChatKeychain {
+    static func lookup(_ service:String) -> [String:Any] {
+        [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,
+         kSecAttrAccount as String:"session",kSecAttrSynchronizable as String:false]
+    }
+    static func read(_ service:String) -> ChatSession? {
+        var query=lookup(service)
+        query[kSecReturnData as String]=true
+        query[kSecMatchLimit as String]=kSecMatchLimitOne
+        var item:CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary,&item) == errSecSuccess,
+              let data=item as? Data else { return nil }
+        return try? JSONDecoder().decode(ChatSession.self,from:data)
+    }
+    static func write(_ value:ChatSession, service:String) throws {
+        let query=lookup(service), data=try JSONEncoder().encode(value)
+        let updated=SecItemUpdate(query as CFDictionary,[kSecValueData as String:data] as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw ChatFailure.keychain }
+        var item=query
+        item[kSecValueData as String]=data
+        item[kSecAttrAccessible as String]=kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        guard SecItemAdd(item as CFDictionary,nil) == errSecSuccess else { throw ChatFailure.keychain }
+    }
+    static func clear(_ service:String) {
+        SecItemDelete(lookup(service) as CFDictionary)
+    }
+}
+
+@MainActor final class LauncherChatModel: ObservableObject {
+    @Published private(set) var signedIn = false
+    @Published private(set) var profile: LauncherChatProfile?
+    @Published private(set) var messages: [LauncherChatMessage] = []
+    @Published private(set) var working = false
+    @Published private(set) var lastBlocked: UUID?
+    @Published var note: String?
+    @Published var problem: String?
+    private var session: ChatSession?
+    private var refresh: Task<ChatSession, Error>?
+    private var generation = UUID()
+    private let transport: ChatTransport?
+    var configured: Bool { transport != nil }
+    var myID: UUID? { session?.user }
+
+    init(config:LauncherChatConfiguration? = LauncherChatConfiguration.load()) {
+        self.transport=config.map { ChatTransport(config:$0) }
+        session=config.flatMap { ChatKeychain.read($0.service) }
+        signedIn=session != nil
+    }
+
+    func authenticate(email:String, password:String, registering:Bool) async {
+        guard let transport, !working else { return }
+        let address=email.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard address.contains("@"), address.utf8.count <= 254,
+              (registering ? password.count >= 8 : !password.isEmpty), password.utf8.count <= 1024 else {
+            problem="Проверь почту. Для регистрации нужно не меньше 8 символов в пароле."
+            return
+        }
+        working=true; note=nil; problem=nil
+        defer { working=false }
+        do {
+            let body=try JSONEncoder().encode(["email":address,"password":password])
+            let route=registering ? "signup" : "token"
+            let query=registering ? [] : [URLQueryItem(name:"grant_type",value:"password")]
+            let data=try await transport.request(["auth","v1",route],query:query,body:body)
+            try Task.checkCancellation()
+            let reply=try transport.decode(ChatAuthReply.self,from:data)
+            if let value=reply.session {
+                try keep(value)
+                try await loadProfile()
+            } else if registering {
+                note="Подтверди почту по письму и войди."
+            } else { throw ChatFailure.signature }
+        } catch is CancellationError {} catch { problem=error.localizedDescription }
+    }
+
+    private func keep(_ value:ChatSession) throws {
+        guard let transport else { throw ChatFailure.signature }
+        try ChatKeychain.write(value,service:transport.config.service)
+        session=value
+        signedIn=true
+    }
+
+    private func access() async throws -> String {
+        guard let transport, let value=session else { throw ChatFailure.response(401,"") }
+        if value.expires.timeIntervalSinceNow > 60 { return value.accessToken }
+        let epoch=generation
+        if let refresh { return try await refresh.value.accessToken }
+        let job=Task { () throws -> ChatSession in
+            let body=try JSONEncoder().encode(["refresh_token":value.refreshToken])
+            let data=try await transport.request(["auth","v1","token"],
+                query:[URLQueryItem(name:"grant_type",value:"refresh_token")],body:body)
+            guard let next=try transport.decode(ChatAuthReply.self,from:data).session,
+                  next.user == value.user else { throw ChatFailure.signature }
+            return next
+        }
+        refresh=job
+        defer { if generation == epoch { refresh=nil } }
+        do {
+            let next=try await job.value
+            guard generation == epoch else { throw CancellationError() }
+            try keep(next)
+            return next.accessToken
+        } catch let failure as ChatFailure where failure.isUnauthorized {
+            if generation == epoch { signOut() }
+            throw failure
+        }
+    }
+
+    func signOut() {
+        generation=UUID()
+        refresh?.cancel()
+        refresh=nil
+        if let transport { ChatKeychain.clear(transport.config.service) }
+        session=nil; signedIn=false; profile=nil; messages=[]; lastBlocked=nil; problem=nil; note=nil
+    }
+
+    private func rpc<T:Decodable, B:Encodable>(_ name:String, body:B, as type:T.Type) async throws -> T {
+        guard let transport else { throw ChatFailure.signature }
+        let epoch=generation
+        let key=try await access()
+        let bytes=try await transport.request(["rest","v1","rpc",name],body:JSONEncoder().encode(body),bearer:key)
+        try Task.checkCancellation()
+        guard epoch == generation else { throw CancellationError() }
+        return try transport.decode(type,from:bytes)
+    }
+
+    private func loadProfile() async throws {
+        profile=try await rpc("chat_get_profile",body:[String:String](),as:LauncherChatProfile?.self)
+    }
+
+    func setNickname(_ text:String) async {
+        let nick=text.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard (3...24).contains(nick.count), !working, signedIn else { return }
+        working=true; problem=nil; note=nil
+        defer { working=false }
+        do {
+            profile=try await rpc("chat_set_nickname",body:["p_nickname":nick],as:LauncherChatProfile.self)
+        } catch is CancellationError {} catch { problem=error.localizedDescription }
+    }
+
+    private struct Page:Encodable {
+        let p_limit: Int
+        func encode(to encoder:Encoder) throws {
+            enum Key:String,CodingKey { case p_before_id,p_limit }
+            var keyed=encoder.container(keyedBy:Key.self)
+            try keyed.encodeNil(forKey:.p_before_id)
+            try keyed.encode(p_limit,forKey:.p_limit)
+        }
+    }
+
+    func readWhileOpen() async {
+        var failed = false
+        while !Task.isCancelled {
+            if signedIn && !working {
+                do {
+                    if profile == nil { try await loadProfile() }
+                    if profile != nil { try await fetchMessages() }
+                    failed=false
+                } catch is CancellationError { return }
+                catch let e as ChatFailure where e.isUnauthorized {
+                    signOut(); problem="Сеанс закончился. Войди снова."
+                } catch {
+                    problem=error.localizedDescription
+                    failed=true
+                }
+            }
+            do { try await Task.sleep(nanoseconds:failed ? 12_000_000_000 : 5_000_000_000) } catch { return }
+        }
+    }
+
+    private func fetchMessages() async throws {
+        let page=try await rpc("chat_list_messages",body:Page(p_limit:40),as:[LauncherChatMessage].self)
+        messages=page.sorted { $0.id < $1.id }
+    }
+
+    func send(_ text:String) async -> Bool {
+        let body=text.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !working, signedIn, profile != nil, (1...500).contains(body.count) else { return false }
+        working=true; problem=nil; note=nil
+        defer { working=false }
+        do {
+            let message=try await rpc("chat_send_message",body:["p_body":body],as:LauncherChatMessage.self)
+            if !messages.contains(where:{$0.id == message.id}) {
+                messages=Array((messages + [message]).sorted { $0.id < $1.id }.suffix(40))
+            }
+            return true
+        } catch is CancellationError { return false }
+        catch { problem=error.localizedDescription; return false }
+    }
+
+    private struct Report: Encodable { let p_message_id:Int64; let p_reason:String }
+    private struct Hide: Encodable { let p_message_id:Int64 }
+    private struct Block: Encodable { let p_user_id:UUID; let p_blocked:Bool }
+
+    func report(_ entry:LauncherChatMessage) async {
+        guard !working, entry.user_id != myID else { return }
+        working=true;problem=nil;note=nil
+        defer {working=false}
+        do {
+            if try await rpc("chat_report_message",body:Report(p_message_id:entry.id,p_reason:"other"),as:Bool.self) {
+                note="Жалоба отправлена."
+            } else { note="Сообщение уже недоступно." }
+        } catch is CancellationError {} catch {problem=error.localizedDescription}
+    }
+
+    func block(_ entry:LauncherChatMessage) async {
+        guard !working, entry.user_id != myID else { return }
+        working=true;problem=nil;note=nil
+        defer {working=false}
+        do {
+            if try await rpc("chat_set_block",body:Block(p_user_id:entry.user_id,p_blocked:true),as:Bool.self) {
+                messages.removeAll { $0.user_id == entry.user_id }
+                lastBlocked=entry.user_id
+                note="Игрок заблокирован."
+            } else { note="Профиль больше недоступен." }
+        } catch is CancellationError {} catch {problem=error.localizedDescription}
+    }
+
+    func hide(_ entry:LauncherChatMessage) async {
+        guard !working, signedIn else { return }
+        working=true; problem=nil; note=nil
+        defer { working=false }
+        do {
+            if try await rpc("chat_hide_message",body:Hide(p_message_id:entry.id),as:Bool.self) {
+                messages.removeAll { $0.id == entry.id }
+                note="Сообщение скрыто для тебя."
+            }
+        } catch is CancellationError {} catch { problem=error.localizedDescription }
+    }
+
+    func undoLastBlock() async {
+        guard !working, signedIn, let lastBlocked else { return }
+        working=true; problem=nil; note=nil
+        defer { working=false }
+        do {
+            if try await rpc("chat_set_block",body:Block(p_user_id:lastBlocked,p_blocked:false),as:Bool.self) {
+                self.lastBlocked=nil
+                note="Последняя блокировка снята."
+                try await fetchMessages()
+            }
+        } catch is CancellationError {} catch { problem=error.localizedDescription }
+    }
+
+}

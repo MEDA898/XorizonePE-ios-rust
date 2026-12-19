@@ -60,6 +60,7 @@ struct Launcher:View {
     @AppStorage("gyroEnabled") var gyroscope = false
     @State var page: Page?
     @State private var nextLook: LauncherLook?
+    @State private var classicChatOpen = false
 
     // In compact height the settings sheet owns the screen. Hand orientation
     // back to the launcher before requesting geometry for the chosen theme.
@@ -328,12 +329,14 @@ struct Launcher:View {
                     HStack(alignment: .top, spacing: 14) {
                         VStack(spacing: 10) {
                             playPanel
+                            classicChat
                             ReleaseNotesCard(announcement: announcedRelease)
                         }.frame(maxWidth:.infinity)
                         libraryPanel
                     }
                 } else {
                     playPanel
+                    classicChat
                     libraryPanel
                     ReleaseNotesCard(announcement: announcedRelease)
                 }
@@ -355,6 +358,32 @@ struct Launcher:View {
             .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private var classicChat: some View {
+        VStack(spacing:7) {
+            Button(action:toggleClassicChat) {
+                HStack {
+                    Label("Общий чат",systemImage:"bubble.left.and.bubble.right")
+                    Spacer()
+                    Image(systemName:classicChatOpen ? "chevron.up" : "chevron.down")
+                }
+                .padding(.horizontal,12)
+                .frame(minHeight:44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PixelPress())
+            .pixelFrame(panel)
+            .accessibilityIdentifier("launcher-chat-toggle")
+            if classicChatOpen && page == nil && !feedback.splash {
+                LauncherChatPanel(look:.classic,close:toggleClassicChat)
+                    .transition(.opacity.combined(with:.move(edge:.top)))
+            }
+        }
+    }
+
+    private func toggleClassicChat() {
+        withAnimation(reduce ? nil : .easeInOut(duration:0.2)) { classicChatOpen.toggle() }
     }
 
     private func hero(_ wide: Bool) -> some View {

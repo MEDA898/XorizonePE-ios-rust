@@ -20,12 +20,14 @@ struct PanoramaHome: View {
     @State private var skinYaw: Double = 0
     @GestureState private var skinYawPreview: Double = 0
     @State private var profileExpanded = false
+    @State private var chatExpanded = false
     @State private var selection = SkinSelection.load()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
             let layout = LauncherLayout(size:proxy.size, accessible:type.isAccessibilitySize)
+            ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment:.leading, spacing:0) {
                     header(wide:proxy.size.width > proxy.size.height)
@@ -48,12 +50,25 @@ struct PanoramaHome: View {
                         playButton(layout)
                         dock(layout).padding(.top,12)
                     }
+                    if chatExpanded && !loading && currentPage == nil {
+                        LauncherChatPanel(look:.panorama,close:toggleChat)
+                            .padding(.top,9)
+                            .frame(maxWidth:620,alignment:.leading)
+                            .id("main-chat")
+                            .transition(.opacity.combined(with:.move(edge:.bottom)))
+                    }
                 }
                 .padding(.horizontal,layout.inset)
                 .padding(.vertical,layout.compact ? 8 : 12)
                 .frame(maxWidth:.infinity,minHeight:proxy.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .onChange(of:chatExpanded) { _, open in
+                guard open else { return }
+                if reduceMotion { reader.scrollTo("main-chat",anchor:.bottom) }
+                else { withAnimation(.easeOut(duration:0.23)) { reader.scrollTo("main-chat",anchor:.bottom) } }
+            }
+            }
             .overlay(alignment:.topLeading) {
                 if profileExpanded && !loading {
                     profileOverlay(width:min(350,max(0,proxy.size.width-layout.inset*2)),
@@ -267,6 +282,7 @@ struct PanoramaHome: View {
             destination(.catalog)
             destination(.controls)
             destination(.settings)
+            chatButton
         }
         .padding(.horizontal,9).padding(.vertical,4)
         .frame(minHeight:layout.buttonHeight)
@@ -283,6 +299,25 @@ struct PanoramaHome: View {
                 .allowsHitTesting(false)
             }
         }
+    }
+
+    private var chatButton: some View {
+        Button(action:toggleChat) {
+            VStack(spacing:3) {
+                Image(systemName:chatExpanded ? "chevron.up" : "bubble.left.and.bubble.right")
+                    .font(.headline)
+                Text("Чат").font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(chatExpanded ? Lagoon.ice : .white)
+            .frame(maxWidth:.infinity,minHeight:48)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(chatExpanded ? "Свернуть чат" : "Открыть общий чат")
+        .accessibilityIdentifier("launcher-chat-toggle")
+    }
+
+    private func toggleChat() {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.23)) { chatExpanded.toggle() }
     }
 
     private func destination(_ item: Launcher.Page) -> some View {
