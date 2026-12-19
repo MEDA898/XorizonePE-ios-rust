@@ -60,16 +60,8 @@ struct TouchEditor: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            HStack {
-                Button("Отмена") { finish(false) }
-                Spacer(minLength: 0)
-                Picker("Пресет", selection: $profile) {
-                    ForEach(TouchProfile.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.menu).onChange(of: profile) { _,_ in selected = "jump" }
-                Spacer(minLength: 0)
-                Button("Применить", action: apply).buttonStyle(.borderedProminent)
-                    .disabled(drafts.count != TouchProfile.allCases.count)
-            }
+            editorHeader
+            profileSelector
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
                     Button("+ Новая кнопка") { editing = HUDKey() }
@@ -119,6 +111,55 @@ struct TouchEditor: View {
                 selected = "jump"
             }
         }
+    }
+
+    private var editorHeader: some View {
+        HStack(spacing: 8) {
+            Button("Отмена") { finish(false) }
+                .frame(minHeight: 44)
+            Spacer(minLength: 0)
+            Text("Редактор")
+                .font(.headline)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            Button("Применить", action: apply)
+                .buttonStyle(.borderedProminent)
+                .frame(minHeight: 44)
+                .disabled(drafts.count != TouchProfile.allCases.count)
+        }
+    }
+
+    private var profileSelector: some View {
+        HStack(spacing: 6) {
+            ForEach(TouchProfile.allCases, id: \.self) { option in
+                profileButton(option)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Раскладка управления")
+    }
+
+    private func profileButton(_ option: TouchProfile) -> some View {
+        let active = profile == option
+        let fill: Color = active ? green : panel
+        let ink: Color = active ? PanelLook.canvas : .white
+        return Button {
+            guard profile != option else { return }
+            profile = option
+            selected = "jump"
+        } label: {
+            Text(option.rawValue)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(ink)
+                .background(fill, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var canvas: some View {
