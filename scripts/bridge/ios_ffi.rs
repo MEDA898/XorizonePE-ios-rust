@@ -177,7 +177,7 @@ fn addon_action(op:i32,a:&str,b:&str) -> Result<(),String> {
             if archive.len() == 0 || archive.len() > 24_000 { return Err("Неверное число файлов в архиве".into()); }
             let mut total=0_u64;
             let mut seen=std::collections::HashSet::new();
-            let mut texture_names=Vec::new();
+            let mut texture_names: Vec<String> = Vec::new();
             for i in 0..archive.len() {
                 let item=archive.by_index(i).map_err(|e|e.to_string())?;
                 let name=item.name().map_err(|e|e.to_string())?;
@@ -191,7 +191,7 @@ fn addon_action(op:i32,a:&str,b:&str) -> Result<(),String> {
                     return Err("Архив слишком большой после распаковки".into());
                 }
                 if op == 0 && !name.ends_with('/') {
-                    texture_names.push(name.to_owned());
+                    texture_names.push(name.into_owned());
                 }
             }
             match op {
