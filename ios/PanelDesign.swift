@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.9"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.10"
     static let isAlpha = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String) == "alpha"
     static let approvedReleaseNotes = Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseNotesApproved") as? Bool ?? false
 }

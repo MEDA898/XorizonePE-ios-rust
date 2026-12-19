@@ -99,10 +99,11 @@ struct LauncherChatPanel: View {
                     } else if showSettings {
                         settings
                     } else {
-                        transcript(model.messages,empty:"Пока сообщений нет. Напиши первым.",row:messageRow)
-                        composer
-                        Text("Сообщения в общем чате могут видеть гости.")
+                        transcript(model.messages,empty:"Пока сообщений нет. Напиши первым.",
+                                   pending:model.pendingMessage,row:messageRow)
+                        Text("Новые сообщения публичные: их видят и гости без аккаунта.")
                             .font(.footnote).foregroundStyle(PanelLook.dim)
+                        composer
                     }
                 }
                 .frame(maxWidth:.infinity,alignment:.leading)
@@ -267,12 +268,14 @@ struct LauncherChatPanel: View {
     }
 
     private func transcript<Message:LauncherChatReadable, Row:View>(
-        _ messages:[Message], empty:String, @ViewBuilder row:@escaping (Message)->Row
+        _ messages:[Message], empty:String, pending:String? = nil,
+        @ViewBuilder row:@escaping (Message)->Row
     ) -> some View {
-        ScrollViewReader { reader in
+        let pendingID="horizon-chat-pending"
+        return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:7) {
-                    if messages.isEmpty {
+                    if messages.isEmpty && pending == nil {
                         Text(empty)
                             .font(.subheadline).foregroundStyle(PanelLook.dim)
                             .padding(9).frame(maxWidth:.infinity,alignment:.leading)
@@ -280,14 +283,32 @@ struct LauncherChatPanel: View {
                     ForEach(messages) { message in
                         row(message).id(message.id)
                     }
+                    if let pending {
+                        VStack(alignment:.leading,spacing:2) {
+                            Text("Отправляется…").font(.caption.bold()).foregroundStyle(Lagoon.ice)
+                            Text(verbatim:pending).font(.subheadline)
+                        }
+                        .padding(5)
+                        .accessibilityElement(children:.combine)
+                        .accessibilityIdentifier("launcher-chat-pending")
+                        .id(pendingID)
+                    }
                 }
                 .padding(8)
             }
             .frame(height:132)
             .background(.black.opacity(0.19),in:RoundedRectangle(cornerRadius:12))
-            .onAppear { if let last=messages.last?.id { reader.scrollTo(last,anchor:.bottom) } }
+            .onAppear {
+                if pending != nil { reader.scrollTo(pendingID,anchor:.bottom) }
+                else if let last=messages.last?.id { reader.scrollTo(last,anchor:.bottom) }
+            }
             .onChange(of:messages.last?.id) { _, last in
-                if let last { reader.scrollTo(last,anchor:.bottom) }
+                if pending != nil { reader.scrollTo(pendingID,anchor:.bottom) }
+                else if let last { reader.scrollTo(last,anchor:.bottom) }
+            }
+            .onChange(of:pending) { _, next in
+                if next != nil { reader.scrollTo(pendingID,anchor:.bottom) }
+                else if let last=messages.last?.id { reader.scrollTo(last,anchor:.bottom) }
             }
         }
     }

@@ -1,7 +1,7 @@
 name: Horizon PE next feature alpha
 on:
   push:
-    branches: [horizon-pe-0249-chat-fix]
+    branches: [horizon-pe-02410-chat-public]
   workflow_dispatch:
 permissions:
   contents: read
@@ -1693,12 +1693,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.9-Alpha.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.10-Alpha.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.9-Alpha-iPhone
-          path: dist/Horizon-PE-0.24.9-Alpha.ipa
+          name: Horizon-PE-0.24.10-Alpha-iPhone
+          path: dist/Horizon-PE-0.24.10-Alpha.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

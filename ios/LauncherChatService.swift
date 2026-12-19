@@ -237,6 +237,8 @@ private enum ChatKeychain {
     @Published private(set) var profile: LauncherChatProfile?
     @Published private(set) var profileResolved = false
     @Published private(set) var messages: [LauncherChatMessage] = []
+    @Published private(set) var pendingMessage: String?
+    private var lastAcknowledgedWrite: UUID?
     enum GuestFeed { case loading, ready([LauncherChatPublicMessage]), retry, unavailable }
     @Published private(set) var guestFeed: GuestFeed = .loading
     @Published private(set) var working = false
@@ -292,18 +294,20 @@ private enum ChatKeychain {
         case preparation, browser, callback, exchange, response, storage
     }
 
-    private struct GoogleCallbackFailure: Error {
-        let knownCode: String?
+    private enum GoogleCallbackIssue: Error {
+        case url, payload, denied, verification, expired, service, rejected
     }
 
     private static func googleFailureMessage(_ error:Error, step:GoogleStep) -> String {
-        if let callback=error as? GoogleCallbackFailure {
-            switch callback.knownCode {
-            case "access_denied": return "Google не разрешил вход. Проверь выбранный аккаунт."
-            case "provider_email_needs_verification": return "Подтверди почту в своём аккаунте Google."
-            case "flow_state_expired", "flow_state_not_found", "bad_oauth_state":
-                return "Попытка входа истекла. Начни вход заново."
-            default: return "Сервис входа отклонил возврат. Попробуй ещё раз. (G2)"
+        if let callback=error as? GoogleCallbackIssue {
+            switch callback {
+            case .url: return "Ссылка входа вернула не тот адрес приложения. (G2-U)"
+            case .payload: return "Ответ входа не содержит корректного кода. (G2-P)"
+            case .denied: return "Google не разрешил вход. Проверь выбранный аккаунт. (G2-D)"
+            case .verification: return "Подтверди почту в аккаунте Google. (G2-V)"
+            case .expired: return "Попытка входа истекла. Начни вход заново. (G2-T)"
+            case .service: return "Сервис входа вернул ошибку. (G2-S)"
+            case .rejected: return "Сервис входа отклонил возврат. (G2-R)"
             }
         }
         if let failure=error as? ChatFailure {
@@ -385,22 +389,34 @@ private enum ChatKeychain {
               let callback = URLComponents(url:returned,resolvingAgainstBaseURL:false),
               callback.scheme == googleScheme, callback.percentEncodedHost == "oauth",
               callback.percentEncodedPath == "/callback", callback.user == nil,
-              callback.password == nil, callback.port == nil, callback.fragment == nil,
-              let items = callback.queryItems else {
-            throw ChatFailure.signature
-        }
+              callback.password == nil, callback.port == nil else { throw GoogleCallbackIssue.url }
+        guard let items=callback.queryItems, !items.isEmpty else { throw GoogleCallbackIssue.payload }
         if !items.contains(where:{$0.name == "code"}) {
-            let errorItems=items.filter { $0.name == "error_code" }
-            let basicItems=items.filter { $0.name == "error" }
-            if errorItems.count <= 1, basicItems.count <= 1, !errorItems.isEmpty || !basicItems.isEmpty {
-                throw GoogleCallbackFailure(knownCode:errorItems.first?.value ?? basicItems.first?.value)
+            let knownNames: Set<String> = ["error", "error_code", "error_description"]
+            guard items.allSatisfy({knownNames.contains($0.name)}),
+                  Set(items.map(\.name)).count == items.count,
+                  items.contains(where:{ ($0.name == "error" || $0.name == "error_code") && !($0.value ?? "").isEmpty })
+            else { throw GoogleCallbackIssue.payload }
+            // Supabase may repeat provider errors in the fragment (incl. sb=).
+            // Never use a fragment in successful login or expose its contents.
+            let errorCode=items.first(where:{$0.name == "error_code"})?.value
+            let basicError=items.first(where:{$0.name == "error"})?.value
+            switch errorCode {
+            case "provider_email_needs_verification": throw GoogleCallbackIssue.verification
+            case "flow_state_expired", "flow_state_not_found", "flow_state_already_used", "bad_oauth_state":
+                throw GoogleCallbackIssue.expired
+            default:
+                switch basicError {
+                case "access_denied": throw GoogleCallbackIssue.denied
+                case "server_error", "temporarily_unavailable": throw GoogleCallbackIssue.service
+                default: throw GoogleCallbackIssue.rejected
+                }
             }
         }
-        guard items.count == 1, items[0].name == "code",
+        guard callback.percentEncodedFragment == nil, items.count == 1, items[0].name == "code",
               let code=items[0].value, !code.isEmpty, code.utf8.count <= 512,
-              code.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else {
-            throw ChatFailure.signature
-        }
+              code.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 })
+        else { throw GoogleCallbackIssue.payload }
         return code
     }
 
@@ -446,6 +462,7 @@ private enum ChatKeychain {
         if let transport { ChatKeychain.clear(transport.config.service) }
         session=nil; signedIn=false; profile=nil; messages=[]; lastBlocked=nil; problem=nil; note=nil
         guestFeed = .loading; feedIssue=nil; feedRequest=nil; feedRefreshing=false; profileResolved=false
+        pendingMessage=nil; lastAcknowledgedWrite=nil
         if revoke, let oldSession, let transport {
             Task {
                 _ = try? await transport.request(["auth","v1","logout"],
@@ -543,6 +560,30 @@ private enum ChatKeychain {
     }
 
     func readWhileOpen() async {
+        guard let transport else { return }
+        let (signals, continuation)=AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
+        let realtime=LauncherChatRealtime(configuration:transport.config)
+        let socketJob=Task {
+            await realtime.watch { _=continuation.yield(()) }
+            continuation.finish()
+        }
+        let refreshJob=Task {
+            for await _ in signals {
+                do {
+                    try await Task.sleep(nanoseconds:350_000_000)
+                    while working || feedRequest != nil {
+                        try await Task.sleep(nanoseconds:100_000_000)
+                    }
+                    try Task.checkCancellation()
+                } catch { return }
+                await refreshVisibleFeed()
+            }
+        }
+        defer {
+            socketJob.cancel()
+            continuation.finish()
+            refreshJob.cancel()
+        }
         while !Task.isCancelled {
             if working {
                 do { try await Task.sleep(nanoseconds:250_000_000) } catch { return }
@@ -566,7 +607,7 @@ private enum ChatKeychain {
                 if profile == nil { try await loadProfile() }
                 if profile != nil { try await fetchMessages() }
             } else {
-                if case .unavailable = guestFeed {} else { try await fetchGuestMessages() }
+                try await fetchGuestMessages()
             }
             try Task.checkCancellation()
             guard epoch == generation && viewerSignedIn == signedIn else { return }
@@ -607,7 +648,9 @@ private enum ChatKeychain {
     }
 
     private func fetchMessages() async throws {
+        let write=lastAcknowledgedWrite
         let page=try await rpc("chat_list_messages",body:Page(p_limit:40),as:[LauncherChatMessage].self)
+        guard write == lastAcknowledgedWrite, pendingMessage == nil else { return } // A stale read must not undo an acknowledged send.
         messages=page.sorted { $0.id < $1.id }
     }
 
@@ -615,16 +658,30 @@ private enum ChatKeychain {
         let body=text.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !working, signedIn, profile != nil, (1...500).contains(body.count) else { return false }
         working=true; problem=nil; note=nil
-        defer { working=false }
+        pendingMessage=body
+        defer { pendingMessage=nil; working=false }
         do {
-            let message=try await rpc("chat_send_message",body:["p_body":body],as:LauncherChatMessage.self)
+            let message=try await rpc("chat_send_public_message",body:["p_body":body],as:LauncherChatMessage.self)
+            lastAcknowledgedWrite=UUID()
+            pendingMessage=nil
             if !messages.contains(where:{$0.id == message.id}) {
                 messages=Array((messages + [message]).sorted { $0.id < $1.id }.suffix(40))
             }
-            await refreshVisibleFeed(allowWhileWorking:true)
+            let epoch=generation
+            Task {
+                guard epoch == generation else { return }
+                await refreshVisibleFeed()
+            }
             return true
         } catch is CancellationError { return false }
-        catch { problem=error.localizedDescription; return false }
+        catch {
+            if let failure=error as? ChatFailure, case .response(404,_) = failure {
+                problem="Общая отправка ещё не включена. Сообщение не отправлено."
+            } else if let failure=error as? ChatFailure, case .transport = failure {
+                problem="Не удалось подтвердить отправку. Обнови чат перед повтором."
+            } else { problem=error.localizedDescription }
+            return false
+        }
     }
 
     private struct Report: Encodable { let p_message_id:Int64; let p_reason:String }
