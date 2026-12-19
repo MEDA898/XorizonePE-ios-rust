@@ -13,6 +13,7 @@ struct PanoramaHome: View {
     let play: () -> Void
 
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceTransparency) private var opaqueGlass
     @ScaledMetric(relativeTo:.largeTitle) private var titleSize: CGFloat = 43
     @State private var skin: CGImage?
     @State private var slim = false
@@ -160,8 +161,14 @@ struct PanoramaHome: View {
                     Text(ready ? "Ресурсы загружены" : "Загрузить или импортировать ресурсы")
                         .font(.subheadline.bold()).multilineTextAlignment(.leading)
                     Image(systemName:"chevron.right").font(.caption.bold())
-                }.frame(minHeight:44).contentShape(Rectangle())
-            }.accessibilityIdentifier("resources")
+                }
+                .padding(.horizontal,12)
+                .frame(minHeight:44)
+                .contentShape(Capsule())
+                .background { Color.clear.floatingBar() }
+            }
+            .padding(.top,5)
+            .accessibilityIdentifier("resources")
         }
         .shadow(color:.black.opacity(0.72),radius:4,y:2)
         .padding(.bottom,layout.compact ? 4 : 10)
@@ -174,7 +181,19 @@ struct PanoramaHome: View {
                 .frame(maxWidth:.infinity,minHeight:layout.buttonHeight)
                 .background {
                     Capsule().fill(ready ? Lagoon.play : Lagoon.inactive)
-                        .overlay(Capsule().strokeBorder(.white.opacity(ready ? 0.52 : 0.22),lineWidth:1.4))
+                        .overlay {
+                            if ready && !opaqueGlass {
+                                Capsule().fill(LinearGradient(
+                                    stops:[.init(color:.white.opacity(0.26),location:0),
+                                           .init(color:.white.opacity(0.07),location:0.43),
+                                           .init(color:.clear,location:0.72)],
+                                    startPoint:.topLeading,endPoint:.bottomTrailing))
+                            }
+                        }
+                        .overlay {
+                            Capsule().strokeBorder(.white.opacity(ready ? 0.48 : 0.22),lineWidth:1.2)
+                        }
+                        .allowsHitTesting(false)
                 }
                 .opacity(ready ? 1 : 0.76)
                 .shadow(color:.black.opacity(0.25),radius:10,y:4)
@@ -187,11 +206,21 @@ struct PanoramaHome: View {
             destination(.catalog)
             destination(.controls)
             destination(.settings)
-        }.padding(.horizontal,9).padding(.vertical,4)
+        }
+        .padding(.horizontal,9).padding(.vertical,4)
         .frame(minHeight:layout.buttonHeight)
         .background {
             if type.isAccessibilitySize { Frost() }
             else { Color.clear.floatingBar() }
+        }
+        .overlay {
+            let shape = RoundedRectangle(cornerRadius:type.isAccessibilitySize ? 22 : 32)
+            if !opaqueGlass {
+                shape.strokeBorder(LinearGradient(
+                    colors:[.white.opacity(0.24),.clear,.white.opacity(0.10)],
+                    startPoint:.topLeading,endPoint:.bottomTrailing),lineWidth:0.7)
+                .allowsHitTesting(false)
+            }
         }
     }
 
@@ -207,31 +236,59 @@ struct PanoramaHome: View {
 }
 
 struct PanoramaLoading: View {
-    let lines: [String]
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.dynamicTypeSize) private var type
+
     var body: some View {
         GeometryReader { proxy in
-            ScrollView {
-                VStack(alignment:.leading,spacing:12) {
-                    Spacer(minLength:6)
-                    HStack(spacing:12) {
-                        if !reduced { ProgressView().tint(.white).accessibilityHidden(true) }
-                        Text("Запуск игры…").font(.title2.bold())
-                    }
-                    if !lines.isEmpty {
-                        Divider()
-                        ForEach(Array(lines.suffix(proxy.size.width > proxy.size.height ? 3 : 5).enumerated()),id:\.offset) { _,line in
-                            Text(verbatim:line).font(.caption.monospaced())
-                                .lineLimit(1).truncationMode(.middle)
-                        }
-                    }
+            let wide = proxy.size.width > proxy.size.height
+            let maxWidth: CGFloat = type.isAccessibilitySize ? 440 : 308
+            HStack(spacing:12) {
+                if reduced {
+                    Image(systemName:"gamecontroller")
+                        .foregroundStyle(Lagoon.ice)
+                        .accessibilityHidden(true)
+                } else {
+                    ProgressView().tint(Lagoon.ice).accessibilityHidden(true)
+                }
+                VStack(alignment:.leading,spacing:3) {
+                    Text("Запуск игры…").font(.headline)
+                    Text("Horizon PE  ·  Java 26.3")
+                        .font(.caption).foregroundStyle(.white.opacity(0.82))
                 }
                 .frame(maxWidth:.infinity,alignment:.leading)
-                .padding(.horizontal,20).padding(.bottom,18).background(Frost())
-                .padding(16).frame(minHeight:proxy.size.height,alignment:.bottomLeading)
-            }.scrollBounceBehavior(.basedOnSize)
+                .fixedSize(horizontal:false,vertical:true)
+            }
+            .padding(.horizontal,16).padding(.vertical,10)
+            .frame(width:max(0,min(maxWidth,proxy.size.width-32)))
+            .modifier(LaunchGlass(opaque:opaque))
+            .padding(.bottom,wide ? 8 : 13)
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottom)
+            .accessibilityElement(children:.combine)
+            .accessibilityIdentifier("panorama.launch-status")
         }
-        .background(Lagoon.night.opacity(0.14).ignoresSafeArea())
         .foregroundStyle(.white)
+    }
+}
+
+private struct LaunchGlass: ViewModifier {
+    let opaque: Bool
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius:23,style:.continuous) }
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if opaque {
+            content.background(Lagoon.night,in:shape)
+        } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content.glassEffect(.regular.tint(Lagoon.night.opacity(0.48)),in:shape)
+            } else {
+                content.background { Frost(radius:23) }
+            }
+            #else
+            content.background { Frost(radius:23) }
+            #endif
+        }
     }
 }

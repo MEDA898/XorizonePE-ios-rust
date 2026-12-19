@@ -32,7 +32,10 @@ struct Launcher:View {
     @MainActor private static var didPresentReleaseThisProcess = false
     @State private var announcedRelease: ReleaseAnnouncement?
     @State private var releaseSheet: ReleaseAnnouncement?
-    @AppStorage("ambientStyle") var ambientStyle: AmbientStyle = .fireflies
+    @AppStorage("ambientStyle") private var ambientStylePreference = ""
+    private var ambientStyle: AmbientStyle {
+        AmbientStyle(rawValue:ambientStylePreference) ?? (look == .panorama ? .sakura : .fireflies)
+    }
     @AppStorage("panoramaMotion") var panoramaEnabled = true
     @StateObject private var panorama = PanoramaMotion()
     @State private var appIsActive = false
@@ -182,7 +185,7 @@ struct Launcher:View {
             .overlay {
                 if feedback.splash {
                     Group {
-                        if look == .panorama { PanoramaLoading(lines:feedback.lines) }
+                        if look == .panorama { PanoramaLoading() }
                         else { splash(wide) }
                     }.transition(reduce ? .identity : .opacity)
                 }
@@ -737,7 +740,7 @@ struct Launcher:View {
                 WallpaperPicker(decoding:decoding,issue:wallpaperIssue,chooseFile:chooseWallpaper)
                 Divider()
             }
-            AmbientStylePicker(selection:$ambientStyle)
+            AmbientStylePicker(selection:Binding(get:{ ambientStyle },set:{ ambientStylePreference = $0.rawValue }))
             Toggle("Движение панорам",isOn:$panoramaEnabled)
             Text(reduce ? "Анимация приостановлена: включено «Уменьшение движения»." :
                  "Частицы и наклон панорам действуют только в лаунчере.")

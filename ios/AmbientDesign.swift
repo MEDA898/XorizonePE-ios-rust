@@ -13,9 +13,10 @@ extension EnvironmentValues {
 }
 
 enum AmbientStyle: String, CaseIterable {
-    case fireflies, snow, stardust, off
+    case sakura, fireflies, snow, stardust, off
     var title: String {
         switch self {
+        case .sakura: "Лепестки сакуры"
         case .fireflies: "Светлячки"
         case .snow: "Снег"
         case .stardust: "Звёздная пыль"
@@ -100,13 +101,20 @@ struct AmbientParticles: View {
     let style: AmbientStyle
     let animate: Bool
     var soft = false
+    var preview = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     @ViewBuilder var body: some View {
-        if style != .off {
-            TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !animate)) { frame in
-                let t = animate ? frame.date.timeIntervalSinceReferenceDate : 0
+        let moving = animate && !reduced
+        if style != .off && (style != .sakura || moving || preview) {
+            TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !moving)) { frame in
+                let t = moving ? frame.date.timeIntervalSinceReferenceDate : 0
                 Canvas { context, size in
                     guard size.width > 0, size.height > 0 else { return }
+                    if style == .sakura {
+                        drawSakura(in: context, size: size, time: t)
+                        return
+                    }
                     for i in 0..<(soft ? 16 : 30) {
                         let seed = Double(i)
                         let x0 = unit(seed * 0.6180339887 + 0.043)
@@ -139,7 +147,7 @@ struct AmbientParticles: View {
                             opacity = (0.22 + 0.35 * variant) * (0.74 + 0.26 * cos(phase + seed))
                             color = variant > 0.6 ? Color(red:0.57,green:0.73,blue:1)
                                                   : Color(red:0.79,green:0.64,blue:1)
-                        case .off: continue
+                        case .sakura, .off: continue
                         }
                         if soft { opacity *= 0.68 }
                         let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
@@ -150,6 +158,39 @@ struct AmbientParticles: View {
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+        }
+    }
+
+    private func drawSakura(in context: GraphicsContext, size: CGSize, time: Double) {
+        let width = Double(size.width)
+        let height = Double(size.height)
+        let count = preview ? 8 : soft ? 12 : 16
+        // One notched, asymmetric petal; rotate and drift it instead of blinking.
+        var petal = Path()
+        petal.move(to: CGPoint(x: -1.02, y: 0.02))
+        petal.addQuadCurve(to: CGPoint(x: 0.92, y: -0.46), control: CGPoint(x: -0.14, y: -0.96))
+        petal.addQuadCurve(to: CGPoint(x: 0.73, y: -0.02), control: CGPoint(x: 0.88, y: -0.28))
+        petal.addQuadCurve(to: CGPoint(x: 1.02, y: 0.15), control: CGPoint(x: 0.91, y: 0.00))
+        petal.addQuadCurve(to: CGPoint(x: -1.02, y: 0.02), control: CGPoint(x: 0.35, y: 1.00))
+        petal.closeSubpath()
+
+        for i in 0..<count {
+            let seed = Double(i)
+            let variant = unit(seed * 0.7548776662 + 0.37)
+            let phase = unit(time * (0.075 + 0.035 * variant) + seed * 0.618) * 2 * Double.pi
+            let x = unit(seed * 0.6180339887 + 0.043) * width + sin(phase) * (4 + 8 * variant)
+            let y = unit(seed * 0.4142135624 + 0.21 + time * (0.018 + 0.016 * variant)) * (height + 16) - 8
+            let radius = CGFloat(2.2 + 1.7 * variant)
+            let angle = phase + 0.34 * sin(phase * 2 + seed)
+            let c = CGFloat(cos(angle))
+            let s = CGFloat(sin(angle))
+            let transform = CGAffineTransform(a: radius * c, b: radius * s,
+                                              c: -radius * s, d: radius * c,
+                                              tx: CGFloat(x), ty: CGFloat(y))
+            let color = variant > 0.54 ? Color(red: 1, green: 0.68, blue: 0.79)
+                                       : Color(red: 1, green: 0.83, blue: 0.88)
+            let opacity = (soft && !preview ? 0.76 : 1) * (0.36 + 0.23 * variant)
+            context.fill(petal.applying(transform), with: .color(color.opacity(opacity)))
         }
     }
 
@@ -192,7 +233,7 @@ struct AmbientStylePicker: View {
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         .foregroundStyle(PanelLook.dim)
                 } else {
-                    AmbientParticles(style:style,animate:active && effectsActive && !reduced)
+                    AmbientParticles(style:style,animate:active && effectsActive && !reduced,preview:true)
                 }
                 if active {
                     Image(systemName:"checkmark.circle.fill")
@@ -213,6 +254,7 @@ struct AmbientStylePicker: View {
 
     private func swatch(_ style: AmbientStyle) -> [Color] {
         switch style {
+        case .sakura: [Color(red:0.29,green:0.13,blue:0.24), PanelLook.canvas]
         case .fireflies: [Color(red:0.23,green:0.12,blue:0.16), PanelLook.canvas]
         case .snow: [Color(red:0.10,green:0.18,blue:0.31), PanelLook.canvas]
         case .stardust: [Color(red:0.22,green:0.12,blue:0.35), PanelLook.canvas]
