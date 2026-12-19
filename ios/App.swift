@@ -178,6 +178,7 @@ struct Launcher:View {
                 if look == .panorama {
                     PanoramaHome(nick:$nick,chatModel:chatModel,validateNick:{ rust($0) },currentPage:page,ready:available,starting:feedback.starting,
                                  loading:feedback.splash,particles:ambientStyle,animate:canAnimate && page == nil,
+                                 chatForeground:appIsActive && !feedback.starting,
                                  open:{ page = $0 },play:launch)
                 } else {
                     classicLauncher(wide)
@@ -300,8 +301,17 @@ struct Launcher:View {
                 AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true,vivid:true)
             }.ignoresSafeArea()
         }
+        .task(id:classicFeedKey) {
+            if classicFeedKey != nil { await chatModel.readWhileOpen() }
+        }
         .onChange(of:page) { _, next in if next != nil { classicChatOpen=false } }
         .onChange(of:feedback.splash) { _, next in if next { classicChatOpen=false } }
+    }
+
+    private var classicFeedKey: Bool? {
+        guard classicChatOpen, appIsActive, page == nil, !feedback.splash,
+              !feedback.starting, chatModel.configured else { return nil }
+        return chatModel.signedIn
     }
 
     // A compact iPhone adaptation of Horizon's dark, violet-accented launcher.

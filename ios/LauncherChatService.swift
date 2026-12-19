@@ -235,10 +235,14 @@ private enum ChatKeychain {
 @MainActor final class LauncherChatModel: ObservableObject {
     @Published private(set) var signedIn = false
     @Published private(set) var profile: LauncherChatProfile?
+    @Published private(set) var profileResolved = false
     @Published private(set) var messages: [LauncherChatMessage] = []
     enum GuestFeed { case loading, ready([LauncherChatPublicMessage]), retry, unavailable }
     @Published private(set) var guestFeed: GuestFeed = .loading
     @Published private(set) var working = false
+    @Published private(set) var feedRefreshing = false
+    @Published private(set) var feedIssue: String?
+    private var feedRequest: UUID?
     @Published private(set) var lastBlocked: UUID?
     @Published var note: String?
     @Published var problem: String?
@@ -284,11 +288,51 @@ private enum ChatKeychain {
     static let googleCallback = "dev.horizonpe.chat://oauth/callback"
     static let googleScheme = "dev.horizonpe.chat"
 
+    private enum GoogleStep {
+        case preparation, browser, callback, exchange, response, storage
+    }
+
+    private struct GoogleCallbackFailure: Error {
+        let knownCode: String?
+    }
+
+    private static func googleFailureMessage(_ error:Error, step:GoogleStep) -> String {
+        if let callback=error as? GoogleCallbackFailure {
+            switch callback.knownCode {
+            case "access_denied": return "Google не разрешил вход. Проверь выбранный аккаунт."
+            case "provider_email_needs_verification": return "Подтверди почту в своём аккаунте Google."
+            case "flow_state_expired", "flow_state_not_found", "bad_oauth_state":
+                return "Попытка входа истекла. Начни вход заново."
+            default: return "Сервис входа отклонил возврат. Попробуй ещё раз. (G2)"
+            }
+        }
+        if let failure=error as? ChatFailure {
+            switch failure {
+            case .transport: return "Не удалось связаться с сервером входа. Проверь интернет. (G3)"
+            case .keychain: return "iPhone не смог сохранить вход. Попробуй снова на разблокированном устройстве. (G5)"
+            case .response(429,_): return "Слишком много попыток входа. Подожди немного. (G3)"
+            case .response(_,"flow_state_expired"), .response(_,"flow_state_not_found"):
+                return "Попытка входа истекла. Начни вход заново. (G3)"
+            case .response(500...599,_): return "Сервис входа временно не отвечает. Попробуй позже. (G3)"
+            default: break
+            }
+        }
+        switch step {
+        case .preparation: return "Не удалось подготовить вход. (G0)"
+        case .browser: return "Не удалось открыть окно Google. (G1)"
+        case .callback: return "Приложение не приняло ответ от входа. (G2)"
+        case .exchange: return "Сервис входа не подтвердил запрос. Попробуй ещё раз. (G3)"
+        case .response: return "Сервис входа не вернул данные аккаунта. (G4)"
+        case .storage: return "Не удалось сохранить вход на iPhone. (G5)"
+        }
+    }
+
     func authenticateGoogle(present: (URL, String) async throws -> URL) async {
         guard let transport, !working, !signedIn else { return }
         working = true; note = nil; problem = nil
         defer { working = false }
         let epoch = generation
+        var step = GoogleStep.preparation
         do {
             var bytes = Data(count:32)
             let status = bytes.withUnsafeMutableBytes { raw -> OSStatus in
@@ -305,24 +349,29 @@ private enum ChatKeychain {
             request.queryItems = [URLQueryItem(name:"provider",value:"google"),
                                   URLQueryItem(name:"redirect_to",value:Self.googleCallback),
                                   URLQueryItem(name:"code_challenge",value:challenge),
-                                  URLQueryItem(name:"code_challenge_method",value:"s256")]
+                                  URLQueryItem(name:"code_challenge_method",value:"s256"),
+                                  URLQueryItem(name:"prompt",value:"select_account")]
             guard let url = request.url else { throw ChatFailure.signature }
+            step = .browser
             let returned = try await present(url,Self.googleScheme)
             try Task.checkCancellation()
             guard epoch == generation, !signedIn else { return }
+            step = .callback
             let code = try Self.googleCode(from:returned)
             let payload = try JSONEncoder().encode(["auth_code":code,"code_verifier":verifier])
+            step = .exchange
             let data = try await transport.request(["auth","v1","token"],
                 query:[URLQueryItem(name:"grant_type",value:"pkce")],body:payload)
             try Task.checkCancellation()
             guard epoch == generation, !signedIn else { return }
+            step = .response
             guard let session = try transport.decode(ChatAuthReply.self,from:data).session else {
                 throw ChatFailure.signature
             }
+            step = .storage
             try keep(session)
-            try await loadProfile()
         } catch is CancellationError {} catch {
-            if epoch == generation { problem="Не удалось войти через Google. Попробуй ещё раз." }
+            if epoch == generation { problem=Self.googleFailureMessage(error,step:step) }
         }
     }
 
@@ -337,7 +386,17 @@ private enum ChatKeychain {
               callback.scheme == googleScheme, callback.percentEncodedHost == "oauth",
               callback.percentEncodedPath == "/callback", callback.user == nil,
               callback.password == nil, callback.port == nil, callback.fragment == nil,
-              let items = callback.queryItems, items.count == 1, items[0].name == "code",
+              let items = callback.queryItems else {
+            throw ChatFailure.signature
+        }
+        if !items.contains(where:{$0.name == "code"}) {
+            let errorItems=items.filter { $0.name == "error_code" }
+            let basicItems=items.filter { $0.name == "error" }
+            if errorItems.count <= 1, basicItems.count <= 1, !errorItems.isEmpty || !basicItems.isEmpty {
+                throw GoogleCallbackFailure(knownCode:errorItems.first?.value ?? basicItems.first?.value)
+            }
+        }
+        guard items.count == 1, items[0].name == "code",
               let code=items[0].value, !code.isEmpty, code.utf8.count <= 512,
               code.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else {
             throw ChatFailure.signature
@@ -349,7 +408,7 @@ private enum ChatKeychain {
         guard let transport else { throw ChatFailure.signature }
         try ChatKeychain.write(value,service:transport.config.service)
         session=value
-        if !signedIn { guestFeed = .loading }
+        if !signedIn { guestFeed = .loading; profileResolved=false }
         signedIn=true
     }
 
@@ -379,13 +438,21 @@ private enum ChatKeychain {
         }
     }
 
-    func signOut() {
+    func signOut(revoke:Bool = false) {
+        let oldSession=session
         generation=UUID()
         refresh?.cancel()
         refresh=nil
         if let transport { ChatKeychain.clear(transport.config.service) }
         session=nil; signedIn=false; profile=nil; messages=[]; lastBlocked=nil; problem=nil; note=nil
-        guestFeed = .loading
+        guestFeed = .loading; feedIssue=nil; feedRequest=nil; feedRefreshing=false; profileResolved=false
+        if revoke, let oldSession, let transport {
+            Task {
+                _ = try? await transport.request(["auth","v1","logout"],
+                    query:[URLQueryItem(name:"scope",value:"local")],
+                    body:Data("{}".utf8),bearer:oldSession.accessToken)
+            }
+        }
     }
 
     private func rpc<T:Decodable, B:Encodable>(_ name:String, body:B, as type:T.Type) async throws -> T {
@@ -403,6 +470,7 @@ private enum ChatKeychain {
     private func loadProfile() async throws {
         let next=try await rpc("chat_get_profile",body:[String:String](),as:LauncherChatProfile?.self)
         if profile != next { profile=next }
+        if !profileResolved { profileResolved=true }
     }
 
     func keepHomeIdentityFresh() async {
@@ -475,44 +543,48 @@ private enum ChatKeychain {
     }
 
     func readWhileOpen() async {
-        var failed = false
         while !Task.isCancelled {
-            if signedIn && !working {
-                let epoch = generation
-                do {
-                    if profile == nil { try await loadProfile() }
-                    if profile != nil { try await fetchMessages() }
-                    failed=false
-                } catch is CancellationError {
-                    if Task.isCancelled { return }
-                } catch let e as ChatFailure where e.isUnauthorized {
-                    if epoch == generation && signedIn {
-                        signOut(); problem="Сеанс закончился. Войди снова."
-                    }
-                } catch {
-                    if epoch == generation && signedIn {
-                        problem=error.localizedDescription
-                        failed=true
-                    }
-                }
+            if working {
+                do { try await Task.sleep(nanoseconds:250_000_000) } catch { return }
+                continue
             }
-            if !signedIn && !working {
-                let epoch = generation
-                do {
-                    if case .unavailable = guestFeed {} else { try await fetchGuestMessages() }
-                    failed=false
-                } catch is CancellationError {
-                    if Task.isCancelled { return }
-                } catch let e as ChatFailure where e.guestFeedUnavailable {
-                    if epoch == generation && !signedIn { guestFeed = .unavailable }
-                    failed=false
-                } catch {
-                    if epoch == generation && !signedIn, case .loading = guestFeed { guestFeed = .retry }
-                    failed=true
-                }
-            }
-            let delay: UInt64 = failed ? 12_000_000_000 : (signedIn ? 5_000_000_000 : 8_000_000_000)
+            await refreshVisibleFeed()
+            let delay: UInt64 = feedIssue != nil ? 12_000_000_000 : (signedIn ? 5_000_000_000 : 8_000_000_000)
             do { try await Task.sleep(nanoseconds:delay) } catch { return }
+        }
+    }
+
+    func refreshVisibleFeed(allowWhileWorking:Bool = false) async {
+        guard configured, feedRequest == nil, allowWhileWorking || !working else { return }
+        let epoch=generation, viewerSignedIn=signedIn, operation=UUID()
+        feedRequest=operation; feedRefreshing=true
+        defer {
+            if feedRequest == operation { feedRequest=nil; feedRefreshing=false }
+        }
+        do {
+            if viewerSignedIn {
+                if profile == nil { try await loadProfile() }
+                if profile != nil { try await fetchMessages() }
+            } else {
+                if case .unavailable = guestFeed {} else { try await fetchGuestMessages() }
+            }
+            try Task.checkCancellation()
+            guard epoch == generation && viewerSignedIn == signedIn else { return }
+            feedIssue=nil
+        } catch is CancellationError {} catch {
+            guard epoch == generation && viewerSignedIn == signedIn else { return }
+            if viewerSignedIn {
+                if let failure=error as? ChatFailure, failure.isUnauthorized {
+                    signOut(); problem="Сеанс закончился. Войди снова."
+                } else {
+                    feedIssue="Не удалось обновить общую ленту. Нажми «Обновить сообщения»."
+                }
+            } else if let failure=error as? ChatFailure, failure.guestFeedUnavailable {
+                guestFeed = .unavailable; feedIssue=nil
+            } else {
+                if case .loading = guestFeed { guestFeed = .retry }
+                feedIssue=nil
+            }
         }
     }
 
@@ -549,6 +621,7 @@ private enum ChatKeychain {
             if !messages.contains(where:{$0.id == message.id}) {
                 messages=Array((messages + [message]).sorted { $0.id < $1.id }.suffix(40))
             }
+            await refreshVisibleFeed(allowWhileWorking:true)
             return true
         } catch is CancellationError { return false }
         catch { problem=error.localizedDescription; return false }

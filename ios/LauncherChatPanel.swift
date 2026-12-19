@@ -5,7 +5,6 @@ struct LauncherChatPanel: View {
     let look: LauncherLook
     let close: () -> Void
     @ObservedObject var model: LauncherChatModel
-    @Environment(\.scenePhase) private var scene
     @Environment(\.webAuthenticationSession) private var browser
     @State private var nickname = ""
     @State private var draft = ""
@@ -28,7 +27,8 @@ struct LauncherChatPanel: View {
                 Image(systemName:"bubble.left.and.bubble.right.fill")
                     .foregroundStyle(look == .panorama ? Lagoon.ice : green)
                     .accessibilityHidden(true)
-                Text("Общий чат Horizon PE").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Общий чат Horizon PE").font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength:4)
                 if model.signedIn {
                     Menu {
@@ -45,7 +45,7 @@ struct LauncherChatPanel: View {
                             }
                         }
                         Button(role:.destructive) {
-                            model.signOut()
+                            model.signOut(revoke:true)
                             draft=""
                             nickname=""
                             showSettings=false
@@ -58,6 +58,15 @@ struct LauncherChatPanel: View {
                             .contentShape(Rectangle())
                     }.accessibilityLabel("Настройки аккаунта чата")
                 }
+                if model.configured {
+                    Button {
+                        Task { await model.refreshVisibleFeed() }
+                    } label: {
+                        Image(systemName:"arrow.clockwise").font(.subheadline.bold()).frame(width:44,height:44)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(ChoicePress()).disabled(model.feedRefreshing || model.working)
+                     .accessibilityLabel("Обновить сообщения")
+                }
                 Button(action:close) {
                     Image(systemName:"xmark").font(.subheadline.bold()).frame(width:44,height:44)
                         .contentShape(Rectangle())
@@ -68,6 +77,9 @@ struct LauncherChatPanel: View {
                 VStack(alignment:.leading,spacing:9) {
                     if let error=model.problem {
                         Text(error).font(.footnote).foregroundStyle(.orange).accessibilityAddTraits(.updatesFrequently)
+                    }
+                    if let issue=model.feedIssue {
+                        Text(issue).font(.footnote).foregroundStyle(.orange).accessibilityAddTraits(.updatesFrequently)
                     }
                     if let note=model.note {
                         Text(note).font(.footnote).foregroundStyle(.mint).accessibilityAddTraits(.updatesFrequently)
@@ -80,6 +92,8 @@ struct LauncherChatPanel: View {
                         playerCard
                     } else if !model.signedIn {
                         guestView
+                    } else if !model.profileResolved {
+                        ProgressView("Загрузка профиля…").font(.footnote)
                     } else if model.profile == nil || editNickname {
                         profileForm
                     } else if showSettings {
@@ -107,7 +121,6 @@ struct LauncherChatPanel: View {
         .contentShape(RoundedRectangle(cornerRadius:look == .panorama ? 18 : 14))
         .accessibilityAction(.escape) { close() }
         .accessibilityIdentifier("launcher-chat-panel")
-        .task(id:scene) { if model.configured && scene == .active { await model.readWhileOpen() } }
         .task(id:playerMessage) {
             guard let id=playerMessage else { return }
             do {

@@ -50,6 +50,7 @@ struct PanoramaHome: View {
     let loading: Bool
     let particles: AmbientStyle
     let animate: Bool
+    let chatForeground: Bool
     let open: (Launcher.Page) -> Void
     let play: () -> Void
 
@@ -137,11 +138,20 @@ struct PanoramaHome: View {
             }.ignoresSafeArea().allowsHitTesting(false)
         }
         .buttonStyle(FloatPress())
+        .task(id:chatFeedKey) {
+            if chatFeedKey != nil { await chatModel.readWhileOpen() }
+        }
         .onChange(of:loading) { _, value in if value { chatExpanded = false } }
         .task(id:currentPage) {
             guard currentPage == nil else { profileExpanded = false; chatExpanded = false; return }
             refreshSkin()
         }
+    }
+
+    private var chatFeedKey: Bool? {
+        guard chatExpanded, chatForeground, !profileExpanded, !loading,
+              currentPage == nil, chatModel.configured else { return nil }
+        return chatModel.signedIn
     }
 
     private func header(wide: Bool) -> some View {
