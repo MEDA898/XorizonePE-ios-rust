@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 pub(super) struct Button<K> {
+    pub id: String,
     pub key: K,
     pub label: String,
     x: f32,
@@ -14,6 +15,13 @@ pub(super) struct Button<K> {
 }
 
 impl<K> Button<K> {
+    pub fn move_to(&mut self, safe: Area, cx: f32, cy: f32) -> Option<(f32, f32)> {
+        if safe.w <= 0. || safe.h <= 0. || !cx.is_finite() || !cy.is_finite() { return None; }
+        self.x = ((cx - safe.x) / safe.w).clamp(0., 1.);
+        self.y = ((cy - safe.y) / safe.h).clamp(0., 1.);
+        Some((self.x, self.y))
+    }
+
     pub fn area(&self, safe: Area) -> Area {
         let side = (30.0 * self.size).min(safe.w).min(safe.h);
         let origin =
@@ -31,7 +39,7 @@ pub(super) fn parse<K>(text: &str, lookup: impl Fn(&str) -> Option<K>) -> Vec<Bu
     text.lines()
         .filter_map(|line| {
             let fields: Vec<_> = line.split('\t').collect();
-            let [_, token, title, x, y, size, opacity, "0"] = fields.as_slice() else {
+            let [id, token, title, x, y, size, opacity, "0"] = fields.as_slice() else {
                 return None;
             };
             let allowed = (token.len() == 1 && token.as_bytes()[0].is_ascii_alphanumeric())
@@ -57,6 +65,7 @@ pub(super) fn parse<K>(text: &str, lookup: impl Fn(&str) -> Option<K>) -> Vec<Bu
                 title.chars().take(5).collect()
             };
             Some(Button {
+                id: (*id).into(),
                 key: lookup(&format!("key.keyboard.{token}"))?,
                 label,
                 x: number(x)?.clamp(0., 1.),
@@ -68,6 +77,21 @@ pub(super) fn parse<K>(text: &str, lookup: impl Fn(&str) -> Option<K>) -> Vec<Bu
         .collect()
 }
 
+pub(super) fn with_moved_positions(text: &str, moves: &HashMap<String, (f32, f32)>) -> String {
+    text.split_inclusive('\n').map(|line| {
+        let data = line.strip_suffix('\n').unwrap_or(line);
+        let body = data.strip_suffix('\r').unwrap_or(data);
+        let fields: Vec<_> = body.split('\t').collect();
+        if let [id,key,label,_,_,size,opacity,hidden] = fields.as_slice()
+            && let Some(&(x,y)) = moves.get(*id)
+        {
+            format!("{id}\t{key}\t{label}\t{x}\t{y}\t{size}\t{opacity}\t{hidden}{}", &line[body.len()..])
+        } else {
+            line.to_owned()
+        }
+    }).collect()
+}
+
 // Native touch identifiers occupy only the lower 64 bits.
 pub(super) const DEBUG_ID: u128 = 1 << 64;
 
@@ -76,6 +100,10 @@ pub(super) struct Keys<K> {
     fingers: HashMap<u128, K>,
     physical: HashSet<K>,
     pub editor: bool,
+    pub live_drag: Option<(u64, usize, f32, f32)>,
+    pub live_look: Option<(u64, f32, f32)>,
+    pub live_moves: HashMap<String, (f32, f32)>,
+    pub live_speed_dirty: bool,
 }
 
 impl<K> Default for Keys<K> {
@@ -85,6 +113,10 @@ impl<K> Default for Keys<K> {
             fingers: HashMap::new(),
             physical: HashSet::new(),
             editor: false,
+            live_drag: None,
+            live_look: None,
+            live_moves: HashMap::new(),
+            live_speed_dirty: false,
         }
     }
 }
@@ -135,6 +167,13 @@ impl<K: Copy + Hash + Eq> Keys<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn move_only_changes_coordinates() {
+        let input = "id-1\tr\tЛазер\t0.5\t0.8\t1\t0.8\t0\r\n# untouched\nid-2\tf5\tКам\t0.3\t0.6\t1\t0.78\t1";
+        let moved = HashMap::from([("id-1".to_owned(), (0., 1.))]);
+        let expected = "id-1\tr\tЛазер\t0\t1\t1\t0.8\t0\r\n# untouched\nid-2\tf5\tКам\t0.3\t0.6\t1\t0.78\t1";
+        assert_eq!(with_moved_positions(input, &moved), expected);
+    }
     #[test]
     fn two_fingers_and_physical_release_in_either_order() {
         let mut k = Keys::default();

@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.0"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.1"
     static let isAlpha = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String) == "alpha"
     static let approvedReleaseNotes = Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseNotesApproved") as? Bool ?? false
 }
@@ -15,6 +15,7 @@ struct HorizonPanel<Content: View>: View {
     let icon: String
     let section: String
     var showsBanner: Bool
+    var chapters: [PanelChapter]
     var closeEnabled = true
     let close: () -> Void
     @ViewBuilder var content: Content
@@ -24,7 +25,7 @@ struct HorizonPanel<Content: View>: View {
     @Environment(\.launcherEffectsActive) private var effectsActive
 
     init(title:String, subtitle:String, icon:String, section:String,
-         closeEnabled:Bool = true, showsBanner:Bool = true, close:@escaping () -> Void,
+         closeEnabled:Bool = true, showsBanner:Bool = true, chapters:[PanelChapter] = [], close:@escaping () -> Void,
          @ViewBuilder content:() -> Content) {
         self.title = title
         self.subtitle = subtitle
@@ -32,28 +33,38 @@ struct HorizonPanel<Content: View>: View {
         self.section = section
         self.closeEnabled = closeEnabled
         self.showsBanner = showsBanner
+        self.chapters = chapters
         self.close = close
         self.content = content()
     }
 
     var body: some View {
+        if look == .panorama {
+            PanoramaWorkspace(title:title,subtitle:subtitle,chapters:chapters,
+                              closeEnabled:closeEnabled,close:close) {
+                EmptyView()
+            } content: {
+                content
+            }
+        } else {
+            classicPanel
+        }
+    }
+
+    private var classicPanel: some View {
         VStack(spacing: 0) {
             HStack(alignment: .center) {
-                if look == .classic { PixelTrack() }
-                else { Image(systemName:icon).foregroundStyle(Lagoon.ice) }
-                Text(look == .panorama ? title : section)
-                    .font(look == .classic ? .system(.caption2, design: .monospaced).weight(.semibold) : .headline)
-                    .tracking(look == .classic ? 1.7 : 0.2)
-                    .foregroundStyle(look == .classic ? PanelLook.dim : Color.white)
+                PixelTrack()
+                Text(section)
+                    .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                    .tracking(1.7)
+                    .foregroundStyle(PanelLook.dim)
                 Spacer()
                 Button(action: close) {
                     Image(systemName: "xmark")
                         .font(.system(size: 14, weight: .semibold))
                         .frame(width: 44, height: 44)
-                        .background {
-                            if look == .panorama { Color.clear.floatingBar() }
-                            else { RoundedRectangle(cornerRadius:10).fill(panel) }
-                        }
+                        .background(panel,in:RoundedRectangle(cornerRadius: 10))
                 }
                 .buttonStyle(PixelPress())
                 .accessibilityLabel("Закрыть")
@@ -63,11 +74,7 @@ struct HorizonPanel<Content: View>: View {
             .padding(.vertical, 9)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if showsBanner && look == .classic { header }
-                    if look == .panorama && showsBanner {
-                        Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.86))
-                            .fixedSize(horizontal:false,vertical:true)
-                    }
+                    if showsBanner { header }
                     content
                 }
                 .frame(maxWidth: 650)
@@ -76,12 +83,9 @@ struct HorizonPanel<Content: View>: View {
                 .frame(maxWidth: .infinity)
             }.scrollBounceBehavior(.basedOnSize)
         }
-        .background {
-            if look == .panorama { ScenicPanel() }
-            else { PanelLook.canvas.ignoresSafeArea() }
-        }
+        .background(PanelLook.canvas.ignoresSafeArea())
         .foregroundStyle(.white)
-        .tint(look == .panorama ? Lagoon.ice : green)
+        .tint(green)
         .presentationDragIndicator(.visible)
     }
 
@@ -172,6 +176,14 @@ struct ReleaseNotesCard: View {
                 ("photo.on.rectangle.angled", "Обложки авторов в карточках, когда они доступны"),
                 ("tray.and.arrow.down", "Компактный импорт и отдельная библиотека пакетов"),
             ]
+        case "0.24.1" where PanelLook.approvedReleaseNotes:
+            return [
+                ("mountain.2", "Горизонтальная «Панорама» с классическим вертикальным видом на выбор."),
+                ("person.crop.square", "Предпросмотр выбранного скина на главной."),
+                ("photo.on.rectangle.angled", "Новые пейзажи, миниатюры и импорт своего фона."),
+                ("hand.tap", "Карандаш снова запускает редактирование кнопок прямо в мире."),
+                ("slider.horizontal.3", "Встроенные и свои кнопки можно двигать; чувствительность меняется в игровом редакторе."),
+            ]
         case "0.24.0" where PanelLook.approvedReleaseNotes:
             return [
                 ("mountain.2", "«Панорама»: полноэкранный фон и плавающая стеклянная навигация."),
@@ -216,6 +228,7 @@ struct ReleaseNotesCard: View {
     }
     private var summary: String {
         if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
+        if PanelLook.version == "0.24.1" && PanelLook.approvedReleaseNotes { return "Горизонтальная Панорама и редактор в мире" }
         if PanelLook.version == "0.24.0" && PanelLook.approvedReleaseNotes { return "Панорама и свои фоны" }
         if PanelLook.version == "0.23.3" && PanelLook.approvedReleaseNotes { return "Доработка редактора управления" }
         if PanelLook.version == "0.23.2" && PanelLook.approvedReleaseNotes { return "Визуальный редактор и свои кнопки" }

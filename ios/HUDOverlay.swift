@@ -105,3 +105,12 @@ public func peHUDEditor(_ action: Int32) -> Double {
         return hudSession.status()
     }
 }
+
+// Persist the in-world editor's value so relaunching with the launcher
+// does not overwrite the native game's newly saved sensitivity.
+@_cdecl("pe_store_live_sensitivity")
+public func peStoreLiveSensitivity(_ percent: Double) {
+    if TouchProfile.validSpeed(percent) {
+        UserDefaults.standard.set(percent, forKey: "peSwipeSpeed")
+    }
+}

@@ -289,8 +289,8 @@ private enum AddonStore {
 }
 
 struct Catalog:View {
+    @Environment(\.dismiss) private var dismiss
     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
-    @Environment(\.dynamicTypeSize) private var textSize
     private var accent: Color { look == .panorama ? Lagoon.ice : green }
     @State private var tab:AddonTab = .textures
     @State private var query=""
@@ -337,14 +337,24 @@ struct Catalog:View {
         }
     }
 
+    @ViewBuilder private var listings: some View {
+        if let working { ProgressView(working).font(.footnote) }
+        if tab == .installed { installedList } else { results }
+    }
+
     var body: some View {
-        VStack(spacing:16) {
-            selector
-            if let working { ProgressView(working).font(.footnote) }
-            if tab == .installed {
-                installedList
+        Group {
+            if look == .panorama {
+                PanoramaWorkspace(title:Launcher.Page.catalog.rawValue,subtitle:"",close:{ dismiss() }) {
+                    selector
+                } content: {
+                    listings
+                }
             } else {
-                results
+                VStack(spacing:16) {
+                    selector
+                    listings
+                }
             }
         }
         .onAppear { installed=AddonStore.installed() }
@@ -455,7 +465,7 @@ struct Catalog:View {
                         .modifier(ThemeTile(selected:false,fill:panel,edge:PanelLook.stroke,radius:10))
                 }.accessibilityLabel("Импорт из «Файлов»")
             }
-            let tabs = look == .panorama && textSize.isAccessibilitySize
+            let tabs = look == .panorama
                 ? AnyLayout(VStackLayout(spacing:6)) : AnyLayout(HStackLayout(spacing:6))
             tabs {
                 ForEach([AddonTab.textures,.shaders,.mods]) { tabTile($0) }
@@ -481,13 +491,16 @@ struct Catalog:View {
     private func tabTile(_ choice:AddonTab) -> some View {
         let active=tab == choice
         return Button { changeTab(choice) } label: {
-            VStack(spacing:5) {
+            let layout = look == .panorama ? AnyLayout(HStackLayout(spacing:10)) : AnyLayout(VStackLayout(spacing:5))
+            layout {
                 Image(systemName:choice.icon)
                     .font(.system(size:15,weight:.semibold)).foregroundStyle(look == .panorama ? Lagoon.ice : green)
-                Text(choice.title).font(.caption2.weight(.semibold))
+                Text(choice.title).font(look == .panorama ? .subheadline.bold() : .caption2.weight(.semibold))
                     .foregroundStyle(active ? .white:PanelLook.dim)
                     .lineLimit(look == .panorama ? nil : 1).minimumScaleFactor(0.75)
-            }.frame(maxWidth:.infinity,minHeight:52)
+                if look == .panorama { Spacer(minLength:0) }
+            }.padding(.horizontal,look == .panorama ? 14 : 0)
+              .frame(maxWidth:.infinity,minHeight:look == .panorama ? 46 : 52)
               .modifier(ThemeTile(selected:active,fill:active ? green.opacity(0.19):panel,
                                   edge:active ? green.opacity(0.72):PanelLook.stroke,radius:10))
         }.buttonStyle(PixelPress()).accessibilityAddTraits(active ? .isSelected : [])

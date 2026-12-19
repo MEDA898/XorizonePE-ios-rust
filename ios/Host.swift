@@ -217,11 +217,16 @@ private struct BenchmarkLivePanel: View {
         forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
     ) { _ in cancelHorizonBenchmark() }
 }
-@MainActor private var restoreMask: UIInterfaceOrientationMask?
 @MainActor private final class LauncherController: UIHostingController<AnyView> {
     var mask: UIInterfaceOrientationMask = .allButUpsideDown
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { mask }
     override var prefersStatusBarHidden: Bool { true }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard launcherWindow?.rootViewController === self else { return }
+        applyLauncherOrientation()
+    }
+
     func rotate(_ target: UIInterfaceOrientationMask) {
         mask = target
         setNeedsUpdateOfSupportedInterfaceOrientations()
@@ -260,12 +265,6 @@ private struct BenchmarkLivePanel: View {
         benchmarkThermalStart = benchmark ? ProcessInfo.processInfo.thermalState : nil
         starting = true
         lines = []
-        let scene = window.windowScene
-        switch scene?.interfaceOrientation ?? UIApplication.shared.statusBarOrientation {
-        case .landscapeLeft: restoreMask = .landscapeLeft
-        case .landscapeRight: restoreMask = .landscapeRight
-        default: restoreMask = .portrait
-        }
         // Keep the splash above winit's new window until its first menu is ready.
         window.windowLevel = .normal + 1
         controller.rotate(landscape ? .landscape : .allButUpsideDown)
@@ -318,21 +317,33 @@ private struct BenchmarkLivePanel: View {
     // Do not install a second app/scene delegate. The existing loop owns UIKit.
     let window = launcherWindow ?? UIWindow(frame: UIScreen.main.bounds)
     if window.rootViewController == nil {
-        window.rootViewController = LauncherController(rootView: AnyView(Launcher().preferredColorScheme(.dark)))
+        let controller = LauncherController(rootView: AnyView(Launcher().preferredColorScheme(.dark)))
+        controller.mask = LauncherLook.saved().prefersLandscape ? .landscape : .portrait
+        window.rootViewController = controller
         window.overrideUserInterfaceStyle = .dark
         launcherWindow = window
     }
     window.windowLevel = .normal
     window.makeKeyAndVisible()
-    if let target = restoreMask, let controller = window.rootViewController as? LauncherController {
-        restoreMask = nil
-        controller.rotate(target)
-        DispatchQueue.main.asyncAfter(deadline: .now()+0.55) { [weak controller] in
-            guard let controller, !feedback.starting else { return }
-            controller.mask = .allButUpsideDown
-            controller.setNeedsUpdateOfSupportedInterfaceOrientations()
-        }
-    }
+    applyLauncherOrientation()
+}
+
+// The same controller class also hosts the live benchmark. Only the visible
+// launcher may request a rotation, never its overlay or the winit window.
+@MainActor func applyLauncherOrientation() {
+    guard !Feedback.shared.starting, UIApplication.shared.applicationState == .active,
+          let window = launcherWindow, window.isKeyWindow, !window.isHidden,
+          let controller = window.rootViewController as? LauncherController,
+          controller.presentedViewController == nil else { return }
+    if let scene = window.windowScene, scene.activationState != .foregroundActive { return }
+    let look = LauncherLook.saved()
+    let target: UIInterfaceOrientationMask = look.prefersLandscape ? .landscape : .portrait
+    let current = window.windowScene?.interfaceOrientation ?? UIApplication.shared.statusBarOrientation
+    let aligned = look.prefersLandscape ? current.isLandscape : current == .portrait
+    guard controller.mask != target || !aligned else { return }
+    // Let UIKit arbitrate rotation lock and unavailable geometry. No polling,
+    // private device writes or blocking the launch if the system declines.
+    controller.rotate(target)
 }
 
 @_cdecl("voxel_present")

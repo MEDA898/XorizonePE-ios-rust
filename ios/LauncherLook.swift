@@ -7,10 +7,12 @@ enum LauncherLook: String, CaseIterable {
 }
 
 enum Scenery: String, CaseIterable {
-    case blossom, valley, personal
+    case orchard, twilight, blossom, valley, personal
     static let key = "launcher.scenery"
     var title: String {
         switch self {
+        case .orchard: "Цветущая долина"
+        case .twilight: "Сумерки"
         case .blossom: "Рассвет"
         case .valley: "Долина"
         case .personal: "Мой фон"

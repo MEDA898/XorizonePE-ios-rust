@@ -397,3 +397,8 @@ fn bedrock_glyph(button: TouchButton) -> &'static icons::Icon {
         ],
     }
 }
+
+pub(super) fn percent() -> f64 { f64::from_bits(SPEED.load(Relaxed)) }
+pub(super) fn live_profile() -> &'static str {
+    match PROFILE.load(Relaxed) { 1 => "Blocks", 2 => "Bedrock", _ => "Horizon" }
+}

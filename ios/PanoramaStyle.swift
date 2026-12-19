@@ -1,6 +1,11 @@
 import SwiftUI
 
 enum Lagoon {
+    static let play = LinearGradient(colors:[Color(red:0.22,green:0.43,blue:0.99),
+                                             Color(red:0.12,green:0.24,blue:0.71)],
+                                     startPoint:.topLeading,endPoint:.bottomTrailing)
+    static let inactive = LinearGradient(colors:[.gray.opacity(0.65),night.opacity(0.86)],
+                                         startPoint:.top,endPoint:.bottom)
     static let blue = Color(red:0.21, green:0.48, blue:1)
     static let ice = Color(red:0.66, green:0.85, blue:1)
     static let night = Color(red:0.025, green:0.055, blue:0.115)
@@ -107,7 +112,11 @@ struct PanoramaSection: View {
 
 struct ScenicPanel: View {
     var body: some View {
-        ScenicImage().overlay(Lagoon.night.opacity(0.76))
+        ScenicImage()
+            .overlay {
+                LinearGradient(colors:[Lagoon.night.opacity(0.56),Lagoon.night.opacity(0.78)],
+                               startPoint:.topLeading,endPoint:.bottomTrailing)
+            }
             .ignoresSafeArea().allowsHitTesting(false)
     }
 }

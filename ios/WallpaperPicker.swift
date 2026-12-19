@@ -19,9 +19,11 @@ import UniformTypeIdentifiers
 
     func image(_ item: Scenery) -> UIImage? {
         switch item {
+        case .orchard: Artwork.image("Orchard") ?? image(.blossom)
+        case .twilight: Artwork.image("Twilight") ?? image(.valley)
         case .blossom: Artwork.image("Blossom") ?? Artwork.image("Valley")
         case .valley: Artwork.image("Valley")
-        case .personal: personal ?? image(.blossom)
+        case .personal: personal ?? image(.orchard)
         }
     }
 
@@ -34,7 +36,7 @@ import UniformTypeIdentifiers
 
 struct ScenicImage: View {
     var moving = false
-    @AppStorage(Scenery.key) private var scenery: Scenery = .blossom
+    @AppStorage(Scenery.key) private var scenery: Scenery = .orchard
     @ObservedObject private var library = WallpaperLibrary.shared
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -62,7 +64,7 @@ struct WallpaperPicker: View {
         let bytes: Data
         let preview: UIImage
     }
-    @AppStorage(Scenery.key) private var scenery: Scenery = .blossom
+    @AppStorage(Scenery.key) private var scenery: Scenery = .orchard
     @Environment(\.dynamicTypeSize) private var type
     @ObservedObject private var library = WallpaperLibrary.shared
     @State private var importing = false
@@ -72,8 +74,8 @@ struct WallpaperPicker: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text("Фон главной").font(.headline)
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:type.isAccessibilitySize ? 180 : 104),spacing:10)],spacing:10) {
+            Text("Фон главной и запуска").font(.headline)
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:type.isAccessibilitySize ? 180 : 150),spacing:10)],spacing:10) {
                 ForEach(Scenery.allCases,id:\.self) { scene in
                     if scene != .personal || library.personal != nil {
                         preview(scene)
@@ -86,8 +88,8 @@ struct WallpaperPicker: View {
             }.buttonStyle(FloatPress()).background(Frost(radius:16))
                 .disabled(decoding)
             if decoding { ProgressView("Подготовка фото…") }
-            if scenery != .blossom {
-                Button("Вернуть встроенный фон") { scenery = .blossom }
+            if scenery != .orchard {
+                Button("Вернуть встроенный фон") { scenery = .orchard }
                     .frame(minHeight:44)
             }
             if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
@@ -111,23 +113,28 @@ struct WallpaperPicker: View {
             }
         }
         .sheet(item:$candidate) { item in
-            VStack {
-                Spacer()
-                VStack(spacing:10) {
-                    Text("Новый фон").font(.headline)
-                    Button {
-                        do {
-                            try library.confirm(item.bytes)
-                            scenery = .personal
-                        } catch { issue = error.localizedDescription }
-                        candidate = nil
-                    } label: {
-                        Text("Применить").frame(maxWidth:.infinity,minHeight:34)
-                    }.launcherAction(.panorama,primary:true)
-                    Button("Отмена",role:.cancel) { candidate = nil }.frame(minHeight:44)
-                }
-                .frame(maxWidth:.infinity).padding(16).background(Frost()).padding()
+            GeometryReader { geo in
+                let row = geo.size.width > 520 && !type.isAccessibilitySize
+                    ? AnyLayout(HStackLayout(spacing:16)) : AnyLayout(VStackLayout(spacing:8))
+                ScrollView {
+                    row {
+                        Text("Новый фон").font(.headline)
+                        Button("Отмена",role:.cancel) { candidate = nil }.frame(minHeight:44)
+                        Button {
+                            do {
+                                try library.confirm(item.bytes)
+                                scenery = .personal
+                            } catch { issue = error.localizedDescription }
+                            candidate = nil
+                        } label: {
+                            Text("Применить").frame(minHeight:34)
+                        }.launcherAction(.panorama,primary:true)
+                    }
+                    .padding(.horizontal,18).padding(.vertical,8).background(Frost())
+                    .padding(12).frame(maxWidth:.infinity,minHeight:geo.size.height,alignment:.bottom)
+                }.scrollBounceBehavior(.basedOnSize)
             }
+            .presentationCompactAdaptation(.fullScreenCover)
             .background {
                 GeometryReader { geo in
                     Image(uiImage:item.preview).resizable().scaledToFill()
@@ -147,7 +154,7 @@ struct WallpaperPicker: View {
                         Image(uiImage:image).resizable().scaledToFill()
                             .frame(width:geo.size.width,height:geo.size.height)
                     }
-                }.frame(height:136).clipShape(RoundedRectangle(cornerRadius:14))
+                }.aspectRatio(2.16,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:14))
                     .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(chosen ? Lagoon.ice : Lagoon.edge,lineWidth:chosen ? 3 : 1))
                     .overlay(alignment:.topTrailing) {
                         if chosen {

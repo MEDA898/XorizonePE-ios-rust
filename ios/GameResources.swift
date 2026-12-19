@@ -368,8 +368,9 @@ struct GameResourcesView:View {
 
     var body:some View {
         HorizonPanel(title:"Ресурсы игры",subtitle:"Текстуры, звуки и данные мира",
-                     icon:"shippingbox",section:"КАТАЛОГ  /  JAVA 26.3",closeEnabled:!operation.busy,close:{dismiss()}) {
-            packageCard
+                     icon:"shippingbox",section:"КАТАЛОГ  /  JAVA 26.3",closeEnabled:!operation.busy,
+                     chapters:operation.busy ? [] : Launcher.Page.resources.chapters,close:{dismiss()}) {
+            packageCard.id(PanelChapter.package)
             if operation.busy { transferCard }
             if let issue = operation.issue { failureCard(issue) }
             if let notice = operation.notice {
@@ -379,7 +380,7 @@ struct GameResourcesView:View {
                         .accessibilityAddTraits(.updatesFrequently)
                 }
             }
-            if !operation.busy { sourceCard }
+            if !operation.busy { sourceCard.id(PanelChapter.source) }
         }
         .interactiveDismissDisabled(operation.busy)
         .alert("Удалить ресурсы игры?",isPresented:$confirmingRemoval) {

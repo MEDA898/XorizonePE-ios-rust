@@ -2,6 +2,7 @@
 from pathlib import Path
 from lifecycle import own_session
 from hud import install_hud
+from live_hud import install_live_hud
 import json
 import sys
 import shutil
@@ -103,6 +104,7 @@ patch(touch, '''        Some((
 patch(touch, '        if !TOUCH_CONTROLS || !self.touch_playing() {',
       '        if !TOUCH_CONTROLS || !self.touch_playing() || !super::voxel::shows_touch_hud() {')
 install_hud(src, patch)
+install_live_hud(src, patch)
 game = src/'game.rs'
 s = game.read_text()
 s = once(s, 'mod startup_menu;', 'mod startup_menu;\npub mod voxel;')

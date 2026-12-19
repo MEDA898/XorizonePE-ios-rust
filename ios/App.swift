@@ -56,6 +56,27 @@ struct Launcher:View {
     @AppStorage("touchHUD") var showTouchHUD = true
     @AppStorage("gyroEnabled") var gyroscope = false
     @State var page: Page?
+    @State private var nextLook: LauncherLook?
+
+    // In compact height the settings sheet owns the screen. Hand orientation
+    // back to the launcher before requesting geometry for the chosen theme.
+    private var lookSelection: Binding<LauncherLook> {
+        Binding(get: { nextLook ?? look }, set: { choice in
+            guard choice != look else { return }
+            nextLook = choice
+            page = nil
+        })
+    }
+
+    private func panelClosed() {
+        if let choice = nextLook {
+            nextLook = nil
+            look = choice
+        }
+        // UIKit may still be tearing down a full-screen presentation here.
+        DispatchQueue.main.async { applyLauncherOrientation() }
+    }
+
     @State var available = false
     @State var message = ""
     @State var report = ""
@@ -151,7 +172,7 @@ struct Launcher:View {
             Group {
                 if look == .panorama {
                     PanoramaHome(nick:nick,currentPage:page,ready:available,starting:feedback.starting,
-                                 particles:ambientStyle,animate:canAnimate && page == nil,
+                                 loading:feedback.splash,particles:ambientStyle,animate:canAnimate && page == nil,
                                  open:{ page = $0 },play:launch)
                 } else {
                     classicLauncher(wide)
@@ -159,7 +180,12 @@ struct Launcher:View {
             }
             .animation(reduce ? nil : .easeOut(duration:0.18),value:look)
             .overlay {
-                if feedback.splash { splash(wide).transition(reduce ? .identity : .opacity) }
+                if feedback.splash {
+                    Group {
+                        if look == .panorama { PanoramaLoading(lines:feedback.lines) }
+                        else { splash(wide) }
+                    }.transition(reduce ? .identity : .opacity)
+                }
             }
             .animation(reduce ? nil : .easeOut(duration: 0.16), value: feedback.splash)
         }
@@ -172,7 +198,10 @@ struct Launcher:View {
         .onDisappear { panorama.setActive(false) }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)){_ in
             appIsActive = true
-            if !feedback.starting { refresh() }
+            if !feedback.starting {
+                refresh()
+                applyLauncherOrientation()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)){_ in
             appIsActive = false
@@ -182,12 +211,14 @@ struct Launcher:View {
         .onChange(of:stick){ _,_ in touchDirty = true }
         .onChange(of:opacity){ _,_ in touchDirty = true }
         .disabled(feedback.starting)
-        .sheet(item:$page) { item in
+        .sheet(item:$page, onDismiss:panelClosed) { item in
             if item == .resources {
                 GameResourcesView(didInstall:refresh)
+            } else if look == .panorama && item == .catalog {
+                Catalog()
             } else {
                 HorizonPanel(title:item.rawValue,subtitle:item.detail.subtitle,icon:item.detail.icon,
-                             section:item.detail.section,showsBanner:item != .catalog,close:{page=nil}) {
+                             section:item.detail.section,showsBanner:item != .catalog,chapters:item.chapters,close:{page=nil}) {
                     switch item {
                     case .controls: controls
                     case .profile: profile
@@ -454,13 +485,7 @@ struct Launcher:View {
     private func splash(_ wide:Bool) -> some View {
         ZStack(alignment:.bottomLeading) {
             Color(red:0.014,green:0.034,blue:0.113).ignoresSafeArea()
-            if look == .panorama {
-                ScenicPanel()
-                VStack(spacing:12) {
-                    Text("Horizon PE").font(.largeTitle.bold())
-                    Text("Запуск игры…").font(.headline).foregroundStyle(Lagoon.ice)
-                }.padding(22).background(Frost()).frame(maxWidth:.infinity,maxHeight:.infinity)
-            } else if let backdrop = Artwork.image(wide ? "SplashLandscape" : "SplashPortrait") {
+            if let backdrop = Artwork.image(wide ? "SplashLandscape" : "SplashPortrait") {
                 Image(uiImage: backdrop)
                     .resizable().interpolation(.none).scaledToFit()
                     .frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()
@@ -477,10 +502,7 @@ struct Launcher:View {
                 }
             }.font(.system(size:wide ? 12 : 13,design:.monospaced))
                 .foregroundStyle(.white).padding(10).frame(maxWidth:.infinity,alignment:.leading)
-                .background {
-                    if look == .panorama { Frost(radius:16) }
-                    else { RoundedRectangle(cornerRadius:10).fill(.black.opacity(0.65)) }
-                }
+                .background(.black.opacity(0.65),in:RoundedRectangle(cornerRadius:10))
                 .padding(.horizontal,16).padding(.bottom,5)
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
@@ -489,7 +511,7 @@ struct Launcher:View {
         VStack{HStack{Text(label);Spacer();Text("\(Int(value.wrappedValue)) %").foregroundStyle(look == .panorama ? Lagoon.ice : green)}
             Slider(value:value,in:range,step:5)}
     }
-    @ViewBuilder var controls:some View {
+    private var layoutCard: some View {
         Card {
             PanelHeading(title:"Камера и раскладка",icon:"move.3d")
             Text("\(touchProfile.rawValue) · Сенса \(swipeSpeed.formatted()) %")
@@ -507,7 +529,11 @@ struct Launcher:View {
                 TouchEditor(finish: { _ in editingLayout = false })
             }
             if !layoutError.isEmpty { Text(layoutError).foregroundStyle(.red) }
-        }
+        }.id(PanelChapter.layout)
+    }
+
+    @ViewBuilder var controls:some View {
+        layoutCard
         Card {
             PanelHeading(title:"Управление в инвентаре",icon:"square.grid.3x3")
             Text((InventoryMode(rawValue:inventoryMode) ?? .classic).description)
@@ -523,7 +549,7 @@ struct Launcher:View {
             }
             Text("Выбор сохранится и применится при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
-        }
+        }.id(PanelChapter.inventory)
         Card {
             PanelHeading(title:"Экран и камера",icon:"viewfinder")
             Toggle("Наэкранные кнопки HUD",isOn:$showTouchHUD)
@@ -534,7 +560,7 @@ struct Launcher:View {
             Text(MotionInput.shared.available ? "Камера реагирует на повороты телефона только в мире."
                  : "На этом устройстве гироскоп недоступен.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
-        }
+        }.id(PanelChapter.camera)
         Card {
             PanelHeading(title:"Сенсорные кнопки",icon:"hand.tap.fill")
             if touchProfile == .horizon {
@@ -551,7 +577,7 @@ struct Launcher:View {
                 Text("Задержка • \(Int(delay)) мс")
                 Slider(value:$delay,in:150...1200,step:10)
             }
-        }
+        }.id(PanelChapter.touch)
         Card {
             PanelHeading(title:"Режим приседания",icon:"figure.walk")
             Picker("Sneak",selection:Binding(get:{ tap },set:{ value in
@@ -560,7 +586,7 @@ struct Launcher:View {
                 do { try save(3) } catch { tap = old; message = error.localizedDescription }
             })) { Text("Удержание").tag(false); Text("Нажатие").tag(true) }.launcherPicker(look)
             Text("Другие параметры графики меняются в меню игры.").font(.footnote).foregroundStyle(.secondary)
-        }
+        }.id(PanelChapter.sneak)
     }
     private var lookOptions: some View {
         ForEach(LauncherLook.allCases,id:\.self) { Text($0.title).tag($0) }
@@ -568,22 +594,25 @@ struct Launcher:View {
     @ViewBuilder var settings:some View {
         Card {
             PanelHeading(title:"Вид лаунчера",icon:"rectangle.2.swap")
-            if type.isAccessibilitySize {
-                Picker("Вид лаунчера",selection:$look) { lookOptions }
+            if look == .panorama {
+                LauncherLookCards(selection:lookSelection)
+            } else if type.isAccessibilitySize {
+                Picker("Вид лаунчера",selection:lookSelection) { lookOptions }
                     .pickerStyle(.inline).accessibilityIdentifier("launcher-look")
             } else {
-                Picker("Вид лаунчера",selection:$look) { lookOptions }
+                Picker("Вид лаунчера",selection:lookSelection) { lookOptions }
                     .pickerStyle(.segmented).accessibilityIdentifier("launcher-look")
             }
-        }
+        }.id(PanelChapter.theme)
         if look == .panorama {
             appearance
-            PanoramaSection(title:"Запуск и экран")
+            layoutCard
+            PanoramaSection(title:"Запуск и экран").id(PanelChapter.display)
             gameDisplay
             smoothness
-            PanoramaSection(title:"Память и производительность")
+            PanoramaSection(title:"Память и производительность").id(PanelChapter.memory)
             gameMemory
-            benchmarkCard
+            benchmarkCard.id(PanelChapter.benchmark)
         } else {
             gameDisplay
             gameMemory
@@ -591,7 +620,7 @@ struct Launcher:View {
             benchmarkCard
             appearance
         }
-        about
+        about.id(PanelChapter.about)
     }
 
     @ViewBuilder private var gameDisplay: some View {
@@ -686,31 +715,58 @@ struct Launcher:View {
         }
     }
 
-    private func benchmarkResults(_ result: GameBenchmarkResult) -> some View {
+    @ViewBuilder private func flightRows(_ result: GameBenchmarkResult) -> some View {
+        LabeledContent("Кадров", value: String(result.frame.frames))
+        LabeledContent("Время замера", value: String(format:"%.1f с", result.frame.seconds))
+        LabeledContent("Средний FPS", value: String(format:"%.1f", result.frame.avg_fps))
+        LabeledContent("FPS у 1% самых медленных кадров", value: String(format:"%.1f", result.frame.low_1pct_fps))
+        LabeledContent("Время кадра · P99", value: String(format:"%.1f мс", result.frame.p99_ms))
+        LabeledContent("Самый долгий кадр", value: String(format:"%.1f мс", result.frame.max_ms))
+    }
+
+    @ViewBuilder private func conditionsRows(_ result: GameBenchmarkResult) -> some View {
+        LabeledContent("Дальность отрисовки", value: "\(result.renderDistance) чанков")
+        LabeledContent("Дальность симуляции", value: "\(result.simulationDistance) чанков")
+        LabeledContent("Настройка масштаба рендера", value: "\(result.renderScale)%")
+    }
+
+    @ViewBuilder private func thermalRows(_ result: GameBenchmarkResult) -> some View {
+        LabeledContent("До старта", value: result.thermalStart)
+        LabeledContent("После полёта", value: result.thermalEnd)
+        Text("Это оценка iOS, а не температура в градусах.")
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private func benchmarkResults(_ result: GameBenchmarkResult) -> some View {
+        if look == .panorama {
+            PanoramaWorkspace(title:"Результаты",subtitle:"",close:{ feedback.benchmarkResult = nil }) {
+                EmptyView()
+            } content: {
+                Card {
+                    PanelHeading(title:"Тестовый полёт",icon:"chart.bar")
+                    flightRows(result)
+                }
+                Card {
+                    PanelHeading(title:"Условия замера",icon:"viewfinder")
+                    conditionsRows(result)
+                }
+                Card {
+                    PanelHeading(title:"Тепловое состояние iOS",icon:"thermometer.medium")
+                    thermalRows(result)
+                }
+            }.accessibilityIdentifier("benchmark.results")
+        } else {
+            classicBenchmarkResults(result)
+        }
+    }
+
+    private func classicBenchmarkResults(_ result: GameBenchmarkResult) -> some View {
         NavigationStack {
             List {
-                Section("Тестовый полёт") {
-                    LabeledContent("Кадров", value: String(result.frame.frames))
-                    LabeledContent("Время замера", value: String(format:"%.1f с", result.frame.seconds))
-                    LabeledContent("Средний FPS", value: String(format:"%.1f", result.frame.avg_fps))
-                    LabeledContent("FPS у 1% самых медленных кадров", value: String(format:"%.1f", result.frame.low_1pct_fps))
-                    LabeledContent("Время кадра · P99", value: String(format:"%.1f мс", result.frame.p99_ms))
-                    LabeledContent("Самый долгий кадр", value: String(format:"%.1f мс", result.frame.max_ms))
-                }
-                Section("Условия замера") {
-                    LabeledContent("Дальность отрисовки", value: "\(result.renderDistance) чанков")
-                    LabeledContent("Дальность симуляции", value: "\(result.simulationDistance) чанков")
-                    LabeledContent("Настройка масштаба рендера", value: "\(result.renderScale)%")
-                }
-                Section("Тепловое состояние iOS") {
-                    LabeledContent("До старта", value: result.thermalStart)
-                    LabeledContent("После полёта", value: result.thermalEnd)
-                    Text("Это оценка iOS, а не температура в градусах.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
+                Section("Тестовый полёт") { flightRows(result) }
+                Section("Условия замера") { conditionsRows(result) }
+                Section("Тепловое состояние iOS") { thermalRows(result) }
             }
-            .scrollContentBackground(look == .panorama ? .hidden : .automatic)
-            .background { if look == .panorama { ScenicPanel() } }
             .navigationTitle("Результаты")
             .toolbar { ToolbarItem(placement: .confirmationAction) {
                 Button("Готово") { feedback.benchmarkResult = nil }
@@ -726,7 +782,7 @@ struct Launcher:View {
                 .foregroundStyle(look == .panorama ? Lagoon.ice : green)
             Text(rust(nick) ?? "3–24 символа • A–Z, a–z, 0–9 и _").font(.caption.monospaced()).textSelection(.enabled)
             Text("Ник передаётся в Horizon при запуске. Офлайн-UUID зависит от имени.").font(.footnote).foregroundStyle(.secondary)
-        }
-        PlayerSkinPanel()
+        }.id(PanelChapter.player)
+        PlayerSkinPanel().id(PanelChapter.skin)
     }
 }

@@ -4,3 +4,13 @@
 - **Valley.png** («Долина») is reused unchanged from this repository at fa89290d0691b6d1efdc197d364f096be59e2595.
 
 Personal images selected through Files stay in the app's local Application Support directory and are not bundled.
+
+## Landscape artwork
+
+**Orchard.png** («Цветущая долина») and **Twilight.png** («Сумерки») are
+original 1920 × 888 renders made for Horizon PE. The scenes use a generated
+voxel height field, branching trees, noise-based clouds, directional shadows
+and reflected rays over water. The two views use different cameras, lighting
+and tree placement. They use no game assets or pixels from a screenshot.
+The original portrait artwork remains available through its existing
+preference values.

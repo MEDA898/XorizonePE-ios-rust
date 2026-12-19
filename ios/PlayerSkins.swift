@@ -168,7 +168,7 @@ struct PlayerSkinPanel: View {
     }
 }
 
-private struct PixelSkinPreview: View {
+struct PixelSkinPreview: View {
     let pixels: CGImage
     let slim: Bool
 

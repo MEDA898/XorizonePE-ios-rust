@@ -322,55 +322,94 @@ private struct KeyPicker: View {
         self.done = done
     }
 
+    @Environment(\.dynamicTypeSize) private var type
+    @FocusState private var naming: Bool
+
     var body: some View {
+        if look == .panorama {
+            GeometryReader { geo in
+                let sizes = LauncherLayout(size:geo.size,accessible:type.isAccessibilitySize)
+                let layout = sizes.split ? AnyLayout(HStackLayout(alignment:.top,spacing:14))
+                                         : AnyLayout(VStackLayout(alignment:.leading,spacing:12))
+                ScrollView {
+                    layout {
+                        keyDetails.frame(width:sizes.split ? sizes.railWidth : nil)
+                        VStack(spacing:6) {
+                            ForEach(HUDKey.rows.indices,id:\.self) { index in
+                                LazyVGrid(columns:[GridItem(.adaptive(minimum:max(44,keyWidth)),spacing:5)],spacing:5) {
+                                    ForEach(HUDKey.rows[index],id:\.self) { key in
+                                        Button { button.key = key } label: {
+                                            Text(key).font(.body.monospaced().bold())
+                                                .lineLimit(1).minimumScaleFactor(0.7)
+                                                .frame(maxWidth:.infinity,minHeight:44)
+                                                .modifier(ThemeTile(selected:key == button.key,fill:panel,edge:.clear,radius:10))
+                                        }.buttonStyle(FloatPress())
+                                            .accessibilityAddTraits(key == button.key ? .isSelected : [])
+                                    }
+                                }
+                            }
+                        }
+                    }.padding(12)
+                }
+                .scrollDismissesKeyboard(.immediately)
+            }
+            .background { ScenicPanel() }
+            .preferredColorScheme(.dark).tint(Lagoon.ice)
+            .presentationCompactAdaptation(.fullScreenCover)
+        } else {
+            classic
+        }
+    }
+
+    private var keyDetails: some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text("Клавиша и подпись").font(.headline)
+            Text(button.key).font(.largeTitle.bold().monospaced())
+                .foregroundStyle(Lagoon.ice).frame(maxWidth:.infinity,minHeight:54)
+                .background(Frost(radius:14))
+            TextField("Значок или надпись", text:$button.label)
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                .focused($naming).submitLabel(.done).onSubmit { naming = false }
+                .onChange(of:button.label) { _, text in
+                    button.label = String(text.filter { !$0.isWhitespace && !$0.isNewline }.prefix(5))
+                }
+            Text("До 5 знаков").font(.caption).foregroundStyle(PanelLook.dim)
+            Button { done(button) } label: {
+                Text("Готово").frame(maxWidth:.infinity,minHeight:34)
+            }.launcherAction(.panorama,primary:true)
+            Button { dismiss() } label: {
+                Text("Отмена").frame(maxWidth:.infinity,minHeight:44)
+            }
+        }.padding(12).background(Frost())
+    }
+
+    private var classic: some View {
         VStack {
             HStack {
                 Button("Отмена") { dismiss() }
                 Spacer()
                 Text(button.key).font(.title.monospaced())
-                    .foregroundStyle(look == .panorama ? Lagoon.ice : Color.white)
                 Spacer()
-                Button("Готово") { done(button) }.launcherAction(look,primary:true)
-            }
-            if look == .panorama {
-                Text("Клавиша и подпись").font(.headline).frame(maxWidth:.infinity,alignment:.leading)
+                Button("Готово") { done(button) }.buttonStyle(.borderedProminent)
             }
             TextField("Значок или надпись до 5 знаков", text: $button.label)
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
-                .padding(look == .panorama ? 8 : 0)
-                .background { if look == .panorama { Frost(radius:14) } }
                 .onChange(of:button.label) { _, text in
                     button.label = String(text.filter { !$0.isWhitespace && !$0.isNewline }.prefix(5))
                 }
             ScrollView {
                 ForEach(HUDKey.rows.indices, id:\.self) { index in
-                    if look == .panorama {
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:max(44,keyWidth)),spacing:5)],spacing:5) {
-                            ForEach(HUDKey.rows[index], id:\.self) { key in
-                                Button { button.key = key } label: {
-                                    Text(key).font(.body.monospaced().bold()).lineLimit(1).minimumScaleFactor(0.7)
-                                        .frame(maxWidth:.infinity,minHeight:44)
-                                        .modifier(ThemeTile(selected:key == button.key,fill:panel,edge:.clear,radius:10))
-                                }.buttonStyle(FloatPress())
-                                    .accessibilityAddTraits(key == button.key ? .isSelected : [])
-                            }
-                        }
-                    } else {
-                        HStack(spacing: 3) {
-                            ForEach(HUDKey.rows[index], id:\.self) { key in
-                                Button { button.key = key } label: {
-                                    Text(key).frame(maxWidth:.infinity, minHeight:44)
-                                        .background(key == button.key ? green : panel)
-                                }.buttonStyle(.plain)
-                            }
+                    HStack(spacing: 3) {
+                        ForEach(HUDKey.rows[index], id:\.self) { key in
+                            Button { button.key = key } label: {
+                                Text(key).frame(maxWidth:.infinity, minHeight:44)
+                                    .background(key == button.key ? green : panel)
+                            }.buttonStyle(.plain)
                         }
                     }
                 }
             }
-            .scrollDismissesKeyboard(look == .panorama ? .immediately : .automatic)
         }.padding(12).preferredColorScheme(.dark)
-        .background { if look == .panorama { ScenicPanel() } }
-        .tint(look == .panorama ? Lagoon.ice : nil)
     }
 }
 

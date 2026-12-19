@@ -8,19 +8,19 @@ use winit::event_loop::EventLoopProxy;
 struct UI {
     present: fn(),
     close: fn(),
-    editor: fn(i32) -> f64,
+    live_sensitivity: fn(f64),
     report: fn(&str),
     failure: fn(&str),
     benchmark: fn(&str),
 }
 static UI_HOOKS: std::sync::OnceLock<UI> = std::sync::OnceLock::new();
-pub fn install(present: fn(), close: fn(), editor: fn(i32) -> f64, report: fn(&str), failure: fn(&str), benchmark: fn(&str)) {
+pub fn install(present: fn(), close: fn(), live_sensitivity: fn(f64), report: fn(&str), failure: fn(&str), benchmark: fn(&str)) {
     assert!(
         UI_HOOKS
             .set(UI {
                 present,
                 close,
-                editor,
+                live_sensitivity,
                 report,
                 failure,
                 benchmark,
@@ -28,7 +28,7 @@ pub fn install(present: fn(), close: fn(), editor: fn(i32) -> f64, report: fn(&s
             .is_ok()
     );
 }
-pub(super) fn hud_editor(action:i32) -> f64 { (ui().editor)(action) }
+pub(super) fn store_live_sensitivity(percent: f64) { if let Some(ui) = UI_HOOKS.get() { (ui.live_sensitivity)(percent); } }
 fn ui() -> &'static UI {
     UI_HOOKS
         .get()

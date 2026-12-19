@@ -94,29 +94,53 @@ struct ReleaseAnnouncementSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
+    @Environment(\.dynamicTypeSize) private var type
+
+    @ViewBuilder private var headline: some View {
+        Label("Доступно обновление", systemImage: "arrow.down.circle.fill")
+            .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        Text(release.version).font(.headline).foregroundStyle(look == .panorama ? Lagoon.ice : green)
+    }
+
+    @ViewBuilder private var changes: some View {
+        ForEach(release.changes.indices, id: \.self) { index in
+            Label(release.changes[index], systemImage: "checkmark")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button {
+            openURL(release.postURL)
+            dismiss()
+        } label: {
+            Label("Открыть пост", systemImage: "paperplane.fill").frame(maxWidth: .infinity, minHeight: 34)
+        }
+        .launcherAction(look,primary:true)
+        Button("Позже") { dismiss() }
+            .frame(maxWidth: .infinity, minHeight: 44)
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Label("Доступно обновление", systemImage: "arrow.down.circle.fill")
-                    .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text(release.version).font(.headline).foregroundStyle(look == .panorama ? Lagoon.ice : green)
-                ForEach(release.changes.indices, id: \.self) { index in
-                    Label(release.changes[index], systemImage: "checkmark")
-                        .fixedSize(horizontal: false, vertical: true)
+            if look == .panorama {
+                VStack(alignment:.leading,spacing:14) {
+                    headline
+                    Divider()
+                    changes
+                    let row = type >= .xxLarge ? AnyLayout(VStackLayout(spacing:8))
+                                               : AnyLayout(HStackLayout(spacing:8))
+                    row { actions }
                 }
-                Button {
-                    openURL(release.postURL)
-                    dismiss()
-                } label: {
-                    Label("Открыть пост", systemImage: "paperplane.fill").frame(maxWidth: .infinity, minHeight: 34)
-                }
-                .launcherAction(look,primary:true)
-                Button("Позже") { dismiss() }
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(20).frame(maxWidth:590,alignment:.leading).background(Frost(radius:26))
+                .padding(14).frame(maxWidth:.infinity)
+            } else {
+                VStack(alignment:.leading,spacing:16) {
+                    headline
+                    changes
+                    actions
+                }.padding(24)
             }
-            .padding(24)
-            .background { if look == .panorama { Frost() } }
-            .padding(look == .panorama ? 14 : 0)
         }
         .foregroundStyle(.white)
         .tint(look == .panorama ? Lagoon.ice : green)
