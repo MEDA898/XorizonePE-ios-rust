@@ -317,10 +317,12 @@ struct PanoramaQuickProfile<Header: View>: View {
     @Binding var nick: String
     let validateNick: (String) -> String?
     let selection: SkinSelection
+    var skinListHeight: CGFloat = 138
     @ViewBuilder var toggle: () -> Header
     let didChangeSkin: () -> Void
     let more: () -> Void
     @State private var draft = ""
+    @State private var choosingSkin = false
     @State private var issue: String?
     @FocusState private var editing: Bool
     @Environment(\.accessibilityReduceTransparency) private var opaque
@@ -344,25 +346,54 @@ struct PanoramaQuickProfile<Header: View>: View {
                 }.accessibilityLabel("Сохранить ник").disabled(draft == nick)
             }
             HStack(spacing:6) {
-                Menu {
-                    ForEach(SkinPreset.allCases.filter { preset in
-                        preset == .steve || SkinSelection.url(preset,slim:preset == .custom ? selection.slim : preset.slim) != nil
-                    }) { preset in
-                        Button { saveSkin(preset) } label: {
-                            if active == preset { Label(preset.title,systemImage:"checkmark") }
-                            else { Text(preset.title) }
-                        }
-                    }
+                Button {
+                    editing = false
+                    choosingSkin.toggle()
                 } label: {
-                    Label(active.title,systemImage:"tshirt").lineLimit(1)
-                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
-                        .contentShape(Rectangle())
-                }.accessibilityLabel("Скин: \(active.title)").accessibilityHint("Выбрать другой скин")
+                    HStack(spacing:6) {
+                        Label(active.title,systemImage:"tshirt").lineLimit(1)
+                        Image(systemName:choosingSkin ? "chevron.up" : "chevron.down")
+                            .font(.caption.bold()).accessibilityHidden(true)
+                    }
+                    .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                 .accessibilityLabel("Скин: \(active.title)")
+                 .accessibilityHint(choosingSkin ? "Свернуть список скинов" : "Открыть список скинов")
+                 .accessibilityIdentifier("quick-profile-skins")
                 Button { editing = false; more() } label: {
                     Label("Больше",systemImage:"chevron.right").lineLimit(1)
                         .frame(minHeight:44).contentShape(Rectangle())
                 }.accessibilityHint("Открыть полный профиль")
             }.font(.subheadline.bold()).padding(.horizontal,4)
+            if choosingSkin {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:2) {
+                        ForEach(SkinPreset.allCases.filter { preset in
+                            preset == .steve || SkinSelection.url(preset,slim:preset == .custom ? selection.slim : preset.slim) != nil
+                        }) { preset in
+                            Button { saveSkin(preset) } label: {
+                                HStack {
+                                    Text(preset.title).lineLimit(1)
+                                    Spacer(minLength:4)
+                                    if active == preset {
+                                        Image(systemName:"checkmark").font(.caption.bold())
+                                            .foregroundStyle(Lagoon.ice).accessibilityHidden(true)
+                                    }
+                                }
+                                .padding(.horizontal,9)
+                                .frame(minHeight:44)
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                             .accessibilityAddTraits(active == preset ? .isSelected : [])
+                        }
+                    }
+                }
+                .frame(maxHeight:skinListHeight)
+                .scrollBounceBehavior(.basedOnSize)
+                .background(.black.opacity(0.20),in:RoundedRectangle(cornerRadius:12))
+                .accessibilityIdentifier("quick-profile-skins-list")
+            }
             if let issue {
                 Text(issue).font(.caption).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
             }
@@ -388,6 +419,7 @@ struct PanoramaQuickProfile<Header: View>: View {
         do {
             try SkinSelection(preset:preset.rawValue,slim:preset == .custom ? selection.slim : preset.slim).write()
             issue = nil
+            choosingSkin = false
             didChangeSkin()
         } catch { issue = error.localizedDescription }
     }

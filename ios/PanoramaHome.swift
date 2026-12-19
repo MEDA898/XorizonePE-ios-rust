@@ -113,7 +113,8 @@ struct PanoramaHome: View {
             .overlay(alignment:.topLeading) {
                 if profileExpanded && !loading {
                     profileOverlay(width:min(350,max(0,proxy.size.width-layout.inset*2)),
-                                   leading:layout.inset,top:layout.compact ? 8 : 12)
+                                   leading:layout.inset,top:layout.compact ? 8 : 12,
+                                   availableHeight:proxy.size.height)
                 }
             }
         }
@@ -172,7 +173,7 @@ struct PanoramaHome: View {
         }
     }
 
-    private func profileOverlay(width: CGFloat, leading: CGFloat, top: CGFloat) -> some View {
+    private func profileOverlay(width: CGFloat, leading: CGFloat, top: CGFloat, availableHeight: CGFloat) -> some View {
         ZStack(alignment:.topLeading) {
             Button { expandProfile(false) } label: {
                 Color.black.opacity(0.15)
@@ -185,6 +186,7 @@ struct PanoramaHome: View {
             .transition(.opacity)
 
             PanoramaQuickProfile(nick:$nick,validateNick:validateNick,selection:selection,
+                skinListHeight:min(138,max(44,availableHeight-top-151)),
                 toggle:{ profileButton(expanded:true) },
                 didChangeSkin:{ refreshSkin() },more:{
                     expandProfile(false)
