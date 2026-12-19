@@ -300,6 +300,8 @@ struct Catalog:View {
     @State private var fetching=true
     @State private var pageLoading=false
     @State private var working: String?
+    @State private var installingTextureID: String?
+    @State private var textureInstallFailure: (id: String, message: String)?
     @State private var registry:Data?
     @State private var importing=false
     @State private var importTab:AddonTab = .textures
@@ -586,7 +588,9 @@ struct Catalog:View {
     }
 
     private func entryCard(_ item:CatalogEntry,orbital:Bool=false) -> some View {
-        VStack(alignment:.leading,spacing:0) {
+        let texture = tab == .textures
+        let textureInstalling = texture && installingTextureID == item.id
+        return VStack(alignment:.leading,spacing:0) {
             if item.preview != nil || item.fixtureArtwork {
                 GeometryReader { geo in
                     Group {
@@ -598,7 +602,10 @@ struct Catalog:View {
                         previewImage(item.preview)
                         #endif
                     }.frame(width:geo.size.width,height:geo.size.height).clipped()
-                }.frame(height:115).accessibilityHidden(true)
+                }
+                .frame(height:115)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
                 Rectangle().fill(PanelLook.stroke).frame(height:1)
             }
             VStack(alignment:.leading,spacing:8) {
@@ -607,7 +614,9 @@ struct Catalog:View {
                         placeholder:{ Image(systemName:tab.icon).foregroundStyle(accent) }
                         .frame(width:38,height:38)
                         .background(PanelLook.canvas,in:RoundedRectangle(cornerRadius:8))
-                        .clipShape(RoundedRectangle(cornerRadius:8)).accessibilityHidden(true)
+                        .clipShape(RoundedRectangle(cornerRadius:8))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     VStack(alignment:.leading,spacing:3) {
                         Text(item.title).font(.subheadline.weight(.bold))
                         if let author=item.author { Text(author).font(.caption).foregroundStyle(PanelLook.dim) }
@@ -628,13 +637,30 @@ struct Catalog:View {
                             if orbital && orbitalInstalled { changeTab(.installed) }
                             else { install(item) }
                         } label:{
-                            Label(orbital && orbitalInstalled ? "Установлено" : "Установить",
-                                  systemImage:orbital && orbitalInstalled ? "checkmark.circle" : "plus.circle")
-                                .font(.caption.weight(.semibold)).padding(.horizontal,10).frame(minHeight:look == .panorama ? 44 : 38)
-                                .foregroundStyle(look == .panorama ? Color.white : green)
-                                .background(look == .panorama ? Lagoon.blue : green.opacity(0.15),in:Capsule())
+                            Group {
+                                if textureInstalling {
+                                    HStack(spacing:6) {
+                                        ProgressView().tint(look == .panorama ? .white : green)
+                                        Text("Устанавливаю…")
+                                    }
+                                } else {
+                                    Label(orbital && orbitalInstalled ? "Установлено" : "Установить",
+                                          systemImage:orbital && orbitalInstalled ? "checkmark.circle" : "plus.circle")
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal,10).frame(minHeight:look == .panorama || texture ? 44 : 38)
+                            .foregroundStyle(look == .panorama ? Color.white : green)
+                            .background(look == .panorama ? Lagoon.blue : green.opacity(0.15),in:Capsule())
+                            .contentShape(Capsule())
                         }.buttonStyle(ChoicePress()).disabled(working != nil || (!orbital && fetching))
                             .accessibilityIdentifier(orbital ? "orbital-install" : "catalog-install-\(item.id)")
+                }
+                if texture, let failure = textureInstallFailure, failure.id == item.id {
+                    Label(failure.message,systemImage:"exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.orange)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .accessibilityIdentifier("catalog-texture-install-error")
                 }
             }.padding(11)
         }.pixelFrame(panel)
@@ -733,8 +759,13 @@ struct Catalog:View {
         let category=tab, bytes=registry, id=entry.id
         working="Скачиваю и проверяю пакет…"
         status=""
+        textureInstallFailure=nil
+        if category == .textures { installingTextureID = id }
         Task { @MainActor in
-            defer {working=nil}
+            defer {
+                working=nil
+                if category == .textures { installingTextureID = nil }
+            }
             do {
                 if id == Self.orbitalEntry.id {
                     orbitalState = try await Task.detached(priority:.userInitiated) {
@@ -747,7 +778,13 @@ struct Catalog:View {
                     try await AddonStore.downloadProject(id,tab:category)
                 }
                 finishInstall()
-            } catch {status=error.localizedDescription}
+            } catch {
+                if category == .textures {
+                    textureInstallFailure = (id, error.localizedDescription)
+                } else {
+                    status = error.localizedDescription
+                }
+            }
         }
     }
     private func finishInstall() { changeTab(.installed) }

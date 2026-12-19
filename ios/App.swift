@@ -527,8 +527,27 @@ struct Launcher:View {
         }.id(PanelChapter.layout)
     }
 
-    @ViewBuilder var controls:some View {
-        layoutCard
+    @ViewBuilder var controls: some View {
+        if look == .panorama {
+            PanoramaChapterContent(chapter:.hudControls) {
+                layoutCard
+                cameraHUDCard
+            }
+            PanoramaChapterContent(chapter:.actions) {
+                touchButtonsCard
+                sneakControlsCard
+            }
+            PanoramaChapterContent(chapter:.inventory) { inventoryControlsCard }
+        } else {
+            layoutCard
+            inventoryControlsCard
+            cameraHUDCard
+            touchButtonsCard
+            sneakControlsCard
+        }
+    }
+
+    private var inventoryControlsCard: some View {
         Card {
             PanelHeading(title:"Управление в инвентаре",icon:"square.grid.3x3")
             Text((InventoryMode(rawValue:inventoryMode) ?? .classic).description)
@@ -545,8 +564,9 @@ struct Launcher:View {
             Text("Выбор сохранится и применится при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }.id(PanelChapter.inventory)
-        cameraHUDCard
-        touchButtonsCard
+    }
+
+    private var sneakControlsCard: some View {
         Card {
             PanelHeading(title:"Режим приседания",icon:"figure.walk")
             Picker("Sneak",selection:Binding(get:{ tap },set:{ value in
@@ -557,6 +577,7 @@ struct Launcher:View {
             Text("Другие параметры графики меняются в меню игры.").font(.footnote).foregroundStyle(.secondary)
         }.id(PanelChapter.sneak)
     }
+
     private var cameraHUDCard: some View {
         Card {
             PanelHeading(title:"Экран и камера",icon:"viewfinder")
@@ -598,7 +619,8 @@ struct Launcher:View {
                                wallpaperIssue: String? = nil, chooseWallpaper: @escaping () -> Void = {}) -> some View {
         HorizonPanel(title:item.rawValue,subtitle:item.detail.subtitle,icon:item.detail.icon,
                      section:item.detail.section,showsBanner:item != .catalog,chapters:item.chapters,
-                     switchesChapters:item == .settings || item == .profile,close:{page=nil}) {
+                     switchesChapters:item == .settings || item == .profile || item == .controls,
+                     close:{page=nil}) {
             switch item {
             case .controls: controls
             case .profile: profile
@@ -737,7 +759,7 @@ struct Launcher:View {
         Card {
             PanelHeading(title:"Оформление",icon:"paintpalette")
             if look == .panorama {
-                WallpaperPicker(decoding:decoding,issue:wallpaperIssue,chooseFile:chooseWallpaper)
+                WallpaperPicker(decoding:decoding,issue:wallpaperIssue,choosePhoto:chooseWallpaper)
                 Divider()
             }
             AmbientStylePicker(selection:Binding(get:{ ambientStyle },set:{ ambientStylePreference = $0.rawValue }))

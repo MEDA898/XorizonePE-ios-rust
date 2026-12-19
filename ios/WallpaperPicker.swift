@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import CoreTransferable
 import UniformTypeIdentifiers
 
 @MainActor final class WallpaperLibrary: ObservableObject {
@@ -58,6 +60,20 @@ struct ScenicImage: View {
     }
 }
 
+private struct SelectedGalleryWallpaper: Transferable {
+    let jpeg: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        // Decode while the provider's temporary file still exists. Keep only the small preview JPEG.
+        FileRepresentation(importedContentType:.image) { received in
+            Self(jpeg:try WallpaperDecoder.prepare(received.file))
+        }
+        DataRepresentation(importedContentType:.image) { data in
+            Self(jpeg:try WallpaperDecoder.prepare(data))
+        }
+    }
+}
+
 struct WallpaperImportHost<Content: View>: View {
     private struct Candidate: Identifiable {
         let id = UUID()
@@ -69,27 +85,35 @@ struct WallpaperImportHost<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var type
     @ObservedObject private var library = WallpaperLibrary.shared
     @State private var importing = false
+    @State private var selectedPhoto: PhotosPickerItem?
     @State private var decoding = false
     @State private var candidate: Candidate?
     @State private var issue: String?
 
     var body: some View {
         content(decoding, issue, $importing)
-        .fileImporter(isPresented:$importing,allowedContentTypes:[.image]) { result in
-            Task { @MainActor in
-                do {
-                    let url = try result.get()
-                    issue = nil
-                    decoding = true
-                    defer { decoding = false }
-                    let data = try await Task.detached(priority:.userInitiated) {
-                        try WallpaperDecoder.prepare(url)
-                    }.value
-                    guard let image = UIImage(data:data) else { throw WallpaperDecoder.Problem.damaged }
-                    candidate = Candidate(bytes:data,preview:image)
-                } catch {
-                    if (error as NSError).code != NSUserCancelledError { issue = error.localizedDescription }
+        .photosPicker(isPresented:$importing,selection:$selectedPhoto,matching:.images,
+                      preferredItemEncoding:.compatible)
+        .task(id:selectedPhoto) {
+            guard let item = selectedPhoto else { return }
+            issue = nil
+            decoding = true
+            defer {
+                if selectedPhoto == item {
+                    decoding = false
+                    selectedPhoto = nil
                 }
+            }
+            do {
+                guard let photo = try await item.loadTransferable(type:SelectedGalleryWallpaper.self),
+                      let image = UIImage(data:photo.jpeg) else { throw WallpaperDecoder.Problem.damaged }
+                try Task.checkCancellation()
+                guard selectedPhoto == item else { return }
+                candidate = Candidate(bytes:photo.jpeg,preview:image)
+            } catch is CancellationError {
+                return
+            } catch {
+                if selectedPhoto == item && !Task.isCancelled { issue = error.localizedDescription }
             }
         }
         .sheet(item:$candidate) { item in
@@ -129,7 +153,7 @@ struct WallpaperImportHost<Content: View>: View {
 struct WallpaperPicker: View {
     let decoding: Bool
     let issue: String?
-    let chooseFile: () -> Void
+    let choosePhoto: () -> Void
     @AppStorage(Scenery.key) private var scenery: Scenery = .defaultScene
     @Environment(\.dynamicTypeSize) private var type
     @ObservedObject private var library = WallpaperLibrary.shared
@@ -144,8 +168,8 @@ struct WallpaperPicker: View {
                     }
                 }
             }
-            Button(action: chooseFile) {
-                Label("Выбрать из «Файлов»",systemImage:"photo.badge.plus")
+            Button(action: choosePhoto) {
+                Label("Выбрать из галереи",systemImage:"photo.on.rectangle.angled")
                     .frame(maxWidth:.infinity,minHeight:44)
                     .contentShape(Rectangle())
             }.buttonStyle(FloatPress()).background(Frost(radius:16))

@@ -17,6 +17,8 @@ struct PanoramaHome: View {
     @ScaledMetric(relativeTo:.largeTitle) private var titleSize: CGFloat = 43
     @State private var skin: CGImage?
     @State private var slim = false
+    @State private var skinYaw: Double = 0
+    @GestureState private var skinYawPreview: Double = 0
     @State private var profileExpanded = false
     @State private var selection = SkinSelection.load()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,18 +28,14 @@ struct PanoramaHome: View {
             let layout = LauncherLayout(size:proxy.size, accessible:type.isAccessibilitySize)
             ScrollView {
                 VStack(alignment:.leading, spacing:0) {
-                    profile(width:min(350,max(0,proxy.size.width - layout.inset * 2)),
-                            wide:proxy.size.width > proxy.size.height)
-                        .zIndex(1)
+                    header(wide:proxy.size.width > proxy.size.height)
                     Spacer(minLength:16)
                     HStack(alignment:.bottom, spacing:12) {
                         version(layout)
                         Spacer(minLength:0)
                         if layout.player, let skin, type <= .xLarge {
-                            PixelSkinPreview(pixels:skin,slim:slim)
-                                .frame(width:layout.playWidth, height:min(194, proxy.size.height * 0.46))
-                                .shadow(color:.black.opacity(0.45),radius:10,y:6)
-                                .accessibilityHidden(true)
+                            rotatableSkin(skin,width:layout.playWidth,
+                                          height:min(194,proxy.size.height * 0.46))
                         }
                     }
                     if layout.split {
@@ -56,6 +54,12 @@ struct PanoramaHome: View {
                 .frame(maxWidth:.infinity,minHeight:proxy.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .overlay(alignment:.topLeading) {
+                if profileExpanded && !loading {
+                    profileOverlay(width:min(350,max(0,proxy.size.width-layout.inset*2)),
+                                   leading:layout.inset,top:layout.compact ? 8 : 12)
+                }
+            }
         }
         .opacity(loading ? 0 : 1)
         .accessibilityHidden(loading)
@@ -82,25 +86,12 @@ struct PanoramaHome: View {
         }
     }
 
-    private func profile(width: CGFloat, wide: Bool) -> some View {
+    private func header(wide: Bool) -> some View {
         HStack(spacing:10) {
             profileButton(expanded:false)
                 .opacity(profileExpanded ? 0 : 1)
                 .accessibilityHidden(profileExpanded)
                 .allowsHitTesting(!profileExpanded)
-                .overlay(alignment:.topLeading) {
-                    if profileExpanded {
-                        PanoramaQuickProfile(nick:$nick, validateNick:validateNick, selection:selection,
-                            toggle:{ profileButton(expanded:true) },
-                            didChangeSkin:{ refreshSkin() }, more:{
-                                expandProfile(false)
-                                open(.profile)
-                            })
-                            .frame(width:width,alignment:.leading)
-                            .transition(reduceMotion ? .identity : .opacity.combined(with:.scale(scale:0.97,anchor:.topLeading)))
-                    }
-                }
-                .zIndex(1)
             Spacer(minLength:0)
             if wide {
                 Link(destination:URL(string:"https://t.me/HorizonePE")!) {
@@ -113,6 +104,37 @@ struct PanoramaHome: View {
                     .frame(width:44,height:44).floatingBar()
             }.accessibilityLabel("Что нового")
         }
+    }
+
+    private func profileOverlay(width: CGFloat, leading: CGFloat, top: CGFloat) -> some View {
+        ZStack(alignment:.topLeading) {
+            Button { expandProfile(false) } label: {
+                Color.black.opacity(0.15)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+            .transition(.opacity)
+
+            PanoramaQuickProfile(nick:$nick,validateNick:validateNick,selection:selection,
+                toggle:{ profileButton(expanded:true) },
+                didChangeSkin:{ refreshSkin() },more:{
+                    expandProfile(false)
+                    open(.profile)
+                })
+            .frame(width:width,alignment:.leading)
+            .padding(.leading,leading)
+            .padding(.top,top)
+            .transition(reduceMotion ? .opacity : .asymmetric(
+                insertion:.opacity.combined(with:.scale(scale:0.91,anchor:.topLeading))
+                    .combined(with:.offset(x:-4,y:-5)),
+                removal:.opacity.combined(with:.scale(scale:0.97,anchor:.topLeading))
+            ))
+            .accessibilityAction(.escape) { expandProfile(false) }
+        }
+        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
     }
 
     private func profileButton(expanded: Bool) -> some View {
@@ -137,7 +159,9 @@ struct PanoramaHome: View {
     }
 
     private func expandProfile(_ expanded: Bool) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.18)) { profileExpanded = expanded }
+        let motion: Animation = reduceMotion ? .easeOut(duration:0.12)
+            : expanded ? .spring(response:0.34,dampingFraction:0.79) : .easeOut(duration:0.17)
+        withAnimation(motion) { profileExpanded = expanded }
     }
 
     private func refreshSkin() {
@@ -145,6 +169,43 @@ struct PanoramaHome: View {
         let preset = SkinPreset(rawValue:selection.preset) ?? .steve
         slim = selection.slim
         skin = SkinSelection.pixels(preset,slim:slim)
+    }
+
+    private func rotatableSkin(_ image: CGImage, width: CGFloat, height: CGFloat) -> some View {
+        PixelSkinPreview(pixels:image,slim:slim,yaw:skinYaw+skinYawPreview)
+            .frame(width:width,height:height)
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance:6)
+                    .updating($skinYawPreview) { drag, preview, _ in
+                        preview = Self.horizontalSkinYaw(drag.translation,width:width)
+                    }
+                    .onEnded { drag in
+                        rotateSkin(by:Self.horizontalSkinYaw(drag.translation,width:width))
+                    }
+            )
+            .shadow(color:.black.opacity(0.45),radius:10,y:6)
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel("Предпросмотр скина")
+            .accessibilityHint("Проведи влево или вправо, чтобы повернуть")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: rotateSkin(by:30)
+                case .decrement: rotateSkin(by:-30)
+                @unknown default: break
+                }
+            }
+    }
+
+    private static func horizontalSkinYaw(_ translation: CGSize, width: CGFloat) -> Double {
+        guard width > 0, abs(translation.width) >= 6,
+              abs(translation.width) >= abs(translation.height)*1.25 else { return 0 }
+        return Double(translation.width/width)*220
+    }
+
+    private func rotateSkin(by degrees: Double) {
+        guard degrees.isFinite else { return }
+        skinYaw = (skinYaw+degrees).truncatingRemainder(dividingBy:360)
     }
 
     private func version(_ layout: LauncherLayout) -> some View {

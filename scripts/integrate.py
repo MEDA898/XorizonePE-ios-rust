@@ -19,6 +19,48 @@ def once(s, before, after):
 def patch(path, before, after):
     path.write_text(once(path.read_text(), before, after))
 
+# Match the resource pack loader after the shared ZIP safety checks.
+pack_loader = crates/'horizon-client-render/src/packs.rs'
+pack_anchor = 'fn pack(id: String, title: Text, source: Source) -> Option<Pack> {'
+patch(pack_loader, pack_anchor, '''/// Validate metadata and usable resource entries of an already bounded ZIP.
+pub fn catalog_resource_assets(raw: &[u8], names: &[String]) -> Result<bool, &'static str> {
+    let meta = parse_meta(raw).ok_or("Некорректный pack.mcmeta")?;
+    if !meta.get("pack").is_some_and(|p| p.is_object()) {
+        return Err("Некорректный pack.mcmeta");
+    }
+    let overlay_assets: Vec<_> = overlays_of(&meta).iter().map(|dir| format!("{dir}/assets/")).collect();
+    Ok(names.iter().filter(|name| stays_inside(name)).any(|name| {
+        std::iter::once("assets/").chain(overlay_assets.iter().map(String::as_str))
+            .any(|prefix| name.strip_prefix(prefix).is_some_and(|tail| !tail.is_empty()))
+    }))
+}
+
+#[cfg(test)]
+mod catalog_resource_assets_tests {
+    use super::*;
+    #[test]
+    fn catalog_matches_supported_metadata_and_active_overlay() {
+        let version = RESOURCE_FORMAT.0;
+        let json = serde_json::json!({"pack": {}, "overlays":{"entries":[
+            {"directory":"current","formats":version}, {"directory":"future","formats":version+1}
+        ]}});
+        let decorated = format!("\\u{feff}{json} signed");
+        let good = vec!["current/assets/minecraft/textures/block/test.png".to_owned()];
+        let inactive = vec!["future/assets/minecraft/textures/block/test.png".to_owned()];
+        let unsafe_path = vec!["assets/../pack.mcmeta".to_owned()];
+        assert_eq!(catalog_resource_assets(decorated.as_bytes(), &good), Ok(true));
+        assert_eq!(catalog_resource_assets(decorated.as_bytes(), &inactive), Ok(false));
+        assert_eq!(catalog_resource_assets(decorated.as_bytes(), &unsafe_path), Ok(false));
+        assert!(catalog_resource_assets(br#"{"oops":{}}"#, &good).is_err());
+    }
+}
+
+''' + pack_anchor)
+patch(pack_loader, '            } else if name.ends_with(".zip") {',
+      '''            } else if name.ends_with(".zip")
+                || (format == RESOURCE_FORMAT && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))) {
+'''.rstrip())
+
 shutil.copyfile(base/'scripts/bridge/phone_language.rs',src/'game/phone_language.rs')
 shutil.copyfile(base/'scripts/bridge/pe_input.rs',src/'game/pe_input.rs')
 shutil.copyfile(base/'scripts/bridge/voxel.rs',src/'game/voxel.rs')

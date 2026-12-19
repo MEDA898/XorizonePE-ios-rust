@@ -1,6 +1,7 @@
 import SwiftUI
 import Foundation
 import UniformTypeIdentifiers
+import UIKit
 
 private typealias ZipProgress = @convention(c) (UnsafeMutableRawPointer?, Int32, UInt64, UInt64) -> Void
 private typealias ZipCancelled = @convention(c) (UnsafeMutableRawPointer?) -> Int32
@@ -241,7 +242,15 @@ private final class ResourceTransferModel: ObservableObject {
     }
 
     func importZIP(_ file: URL, finished: @escaping () -> Void) {
-        guard !busy else { return }
+        guard !busy else {
+            ResourceZIPPicker.removeImportedCopy(file)
+            return
+        }
+        guard file.isFileURL, file.pathExtension.caseInsensitiveCompare("zip") == .orderedSame else {
+            pickingFailed(Resources.Problem(detail:"Выбери ZIP-архив с ресурсами игры."))
+            ResourceZIPPicker.removeImportedCopy(file)
+            return
+        }
         let id = start(.files,finished:finished)
         extract(id,file,downloaded:false)
     }
@@ -288,12 +297,28 @@ private final class ResourceTransferModel: ObservableObject {
             if downloaded { try? FileManager.default.removeItem(at:file) }
             return
         }
-        phase = .checking; fraction = nil; detail = ""
+        phase = .checking; fraction = nil
+        detail = downloaded ? "" : "Выбран архив: " + file.lastPathComponent
         Task {
             do {
                 try await Task.detached(priority:.userInitiated) {
-                    defer { if downloaded { try? FileManager.default.removeItem(at:file) } }
-                    try PersonalResources.install(file,accessFiles:!downloaded,transfer:transfer)
+                    defer {
+                        if downloaded { try? FileManager.default.removeItem(at:file) }
+                        else { ResourceZIPPicker.removeImportedCopy(file) }
+                    }
+                    if !downloaded {
+                        let home = URL(fileURLWithPath:NSHomeDirectory(),isDirectory:true)
+                            .standardizedFileURL.resolvingSymlinksInPath()
+                        let owned = file.standardizedFileURL.resolvingSymlinksInPath()
+                        let info = try owned.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
+                        guard owned.path.hasPrefix(home.path + "/"), info.isRegularFile == true,
+                              let bytes = info.fileSize, bytes > 0 else {
+                            throw Resources.Problem(detail:"Не удалось получить локальную копию ZIP из «Файлов».")
+                        }
+                        try PersonalResources.install(owned,accessFiles:false,transfer:transfer)
+                    } else {
+                        try PersonalResources.install(file,accessFiles:false,transfer:transfer)
+                    }
                 }.value
                 complete(id,nil)
             } catch { complete(id,error) }
@@ -347,6 +372,7 @@ struct GameResourcesView:View {
     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     @Environment(\.dismiss) private var dismiss
     @State private var choosing = false
+    @State private var selectedZIP: URL?
     @State private var confirmingRemoval = false
     @ObservedObject private var feedback = Feedback.shared
     @StateObject private var operation = ResourceTransferModel()
@@ -369,8 +395,9 @@ struct GameResourcesView:View {
     var body:some View {
         HorizonPanel(title:"Ресурсы игры",subtitle:"Текстуры, звуки и данные мира",
                      icon:"shippingbox",section:"КАТАЛОГ  /  JAVA 26.3",closeEnabled:!operation.busy,
-                     chapters:operation.busy ? [] : Launcher.Page.resources.chapters,close:{dismiss()}) {
-            packageCard.id(PanelChapter.package)
+                     chapters:Launcher.Page.resources.chapters,switchesChapters:true,close:{dismiss()}) {
+            PanoramaChapterContent(chapter:.package) { packageCard }
+            // Keep active progress and errors visible even if the player switches sections.
             if operation.busy { transferCard }
             if let issue = operation.issue { failureCard(issue) }
             if let notice = operation.notice {
@@ -380,7 +407,9 @@ struct GameResourcesView:View {
                         .accessibilityAddTraits(.updatesFrequently)
                 }
             }
-            if !operation.busy { sourceCard.id(PanelChapter.source) }
+            if !operation.busy {
+                PanoramaChapterContent(chapter:.source) { sourceCard }
+            }
         }
         .interactiveDismissDisabled(operation.busy)
         .alert("Удалить ресурсы игры?",isPresented:$confirmingRemoval) {
@@ -392,12 +421,18 @@ struct GameResourcesView:View {
         } message: {
             Text("Удалятся только файлы, которые принадлежат пакету. Если в папке есть другие файлы или пакет из старой версии, неподтверждённые файлы останутся. Миры, настройки и моды не затрагиваются. Чтобы играть снова, установи ресурсы.")
         }
-        .fileImporter(isPresented:$choosing,allowedContentTypes:[.zip]) { result in
-            switch result {
-            case .success(let file): operation.importZIP(file,finished:didInstall)
-            case .failure(let error): operation.pickingFailed(error)
+        .sheet(isPresented:$choosing,onDismiss:importSelectedZIP) {
+            ResourceZIPPicker { file in
+                selectedZIP = file
+                choosing = false
             }
         }
+    }
+
+    private func importSelectedZIP() {
+        guard let file = selectedZIP else { return }
+        selectedZIP = nil
+        operation.importZIP(file,finished:didInstall)
     }
 
     private var packageCard:some View {
@@ -466,6 +501,7 @@ struct GameResourcesView:View {
                 PanelOption(title:"Импорт ZIP",subtitle:"Выбрать совместимый архив в приложении «Файлы».",
                             icon:"folder",selected:false,compact:true)
             }.buttonStyle(ChoicePress())
+            .disabled(choosing)
             Text("При отмене или ошибке прежний пакет останется на месте. Сохранения миров не меняются.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
@@ -501,5 +537,51 @@ struct GameResourcesView:View {
                 Button("Выбрать другой ZIP") { choosing = true }.launcherAction(look)
             }
         }.tint(accent)
+    }
+}
+
+
+/// The provider materializes one read-only copy; the user's original is never removed.
+private struct ResourceZIPPicker: UIViewControllerRepresentable {
+    let finish: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish:finish) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // Some providers label ZIPs as generic data. The importer validates .zip and the archive itself.
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes:[.zip,.archive,.data],asCopy:true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {
+        context.coordinator.finish = finish
+    }
+
+    nonisolated static func removeImportedCopy(_ url: URL) {
+        guard url.isFileURL else { return }
+        let temp = FileManager.default.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath()
+        let inbox = Resources.docs.appendingPathComponent("Inbox",isDirectory:true)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+        guard [temp,inbox].contains(where:{ resolved.path.hasPrefix($0.path + "/") }),
+              (try? resolved.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true else { return }
+        try? FileManager.default.removeItem(at:resolved)
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var finish: (URL?) -> Void
+        private var finished = false
+        init(finish: @escaping (URL?) -> Void) { self.finish = finish }
+        func documentPicker(_ controller: UIDocumentPickerViewController,didPickDocumentsAt urls: [URL]) {
+            complete(urls.first)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { complete(nil) }
+        private func complete(_ file: URL?) {
+            guard !finished else { return }
+            finished = true
+            finish(file)
+        }
     }
 }

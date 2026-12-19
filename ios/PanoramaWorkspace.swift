@@ -6,6 +6,7 @@ enum PanelChapter: String {
     case benchmark = "Бенчмарк", about = "О приложении"
     case layout = "Редактор HUD", inventory = "Инвентарь", camera = "Камера и HUD"
     case touch = "Кнопки", sneak = "Приседание"
+    case hudControls = "HUD и камера", actions = "Действия"
     case player = "Имя", skin = "Скин"
     case package = "Пакет", source = "Загрузка и импорт"
 
@@ -21,6 +22,8 @@ enum PanelChapter: String {
         case .camera: "viewfinder"
         case .touch: "hand.tap"
         case .sneak: "figure.walk"
+        case .hudControls: "gamecontroller"
+        case .actions: "hand.tap"
         case .player: "person"
         case .skin: "tshirt"
         case .package: "shippingbox"
@@ -32,7 +35,7 @@ enum PanelChapter: String {
 extension Launcher.Page {
     var chapters: [PanelChapter] {
         switch self {
-        case .controls: [.layout,.inventory,.camera,.touch,.sneak]
+        case .controls: [.hudControls,.actions,.inventory]
         case .settings: [.theme,.layout,.display,.memory,.benchmark,.about]
         case .profile: [.player,.skin]
         case .resources: [.package,.source]

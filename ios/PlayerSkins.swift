@@ -186,34 +186,119 @@ struct PlayerSkinPanel: View {
 struct PixelSkinPreview: View {
     let pixels: CGImage
     let slim: Bool
+    var yaw: Double = 0
+
+    // Texture net: [right, front, left, back] under the top/bottom row.
+    private enum Side: CaseIterable {
+        case right, front, left, back
+
+        var oppositeWhenMirrored: Side {
+            switch self {
+            case .right: .left
+            case .left: .right
+            case .front: .front
+            case .back: .back
+            }
+        }
+    }
+
+    private struct Part {
+        let x, y, width, height, depth: Int
+        let u, v: Int
+        let overlayU, overlayV: Int?
+        var mirrored = false
+
+        func uv(_ side: Side, overlay: Bool) -> CGRect? {
+            guard let u = overlay ? overlayU : self.u, let v = overlay ? overlayV : self.v else { return nil }
+            let source = mirrored ? side.oppositeWhenMirrored : side
+            let offset: Int
+            let span: Int
+            switch source {
+            case .right: (offset, span) = (0, depth)
+            case .front: (offset, span) = (depth, width)
+            case .left: (offset, span) = (depth + width, depth)
+            case .back: (offset, span) = (2 * depth + width, width)
+            }
+            return CGRect(x: CGFloat(u + offset), y: CGFloat(v + depth),
+                          width: CGFloat(span), height: CGFloat(height))
+        }
+    }
+
+    private struct Face {
+        let part: Part
+        let side: Side
+        let minX, maxX, depth: Double
+        let index: Int
+    }
 
     var body: some View {
         Canvas { canvas, size in
-            let unit = min(size.height / 34, size.width / 18)
-            let left = (size.width - 16 * unit) / 2
-            let top = (size.height - 32 * unit) / 2
-            func face(_ sx: Int, _ sy: Int, _ wide: Int, _ high: Int,
-                      _ dx: Int, _ dy: Int, flip: Bool = false) {
-                guard let crop = pixels.cropping(to:CGRect(x:CGFloat(sx),y:CGFloat(sy),width:CGFloat(wide),height:CGFloat(high))) else { return }
-                let image = UIImage(cgImage:crop,scale:1,orientation:flip ? .upMirrored : .up)
-                let rect = CGRect(x:left+CGFloat(dx)*unit,y:top+CGFloat(dy)*unit,
-                                  width:CGFloat(wide)*unit,height:CGFloat(high)*unit)
-                canvas.draw(Image(uiImage:image).resizable().interpolation(.none),in:rect)
+            guard pixels.width == 64, pixels.height == 32 || pixels.height == 64,
+                  size.width > 0, size.height > 0 else { return }
+            let modern = pixels.height == 64
+            // Legacy 64x32 textures have only the wide right limbs.
+            let arm = slim && modern ? 3 : 4
+            let parts: [Part] = [
+                Part(x: -4, y: 0, width: 8, height: 8, depth: 8, u: 0, v: 0,
+                     overlayU: 32, overlayV: 0),
+                Part(x: -4, y: 8, width: 8, height: 12, depth: 4, u: 16, v: 16,
+                     overlayU: modern ? 16 : nil, overlayV: modern ? 32 : nil),
+                Part(x: -4-arm, y: 8, width: arm, height: 12, depth: 4, u: 40, v: 16,
+                     overlayU: modern ? 40 : nil, overlayV: modern ? 32 : nil),
+                Part(x: 4, y: 8, width: arm, height: 12, depth: 4,
+                     u: modern ? 32 : 40, v: modern ? 48 : 16,
+                     overlayU: modern ? 48 : nil, overlayV: modern ? 48 : nil, mirrored: !modern),
+                Part(x: -4, y: 20, width: 4, height: 12, depth: 4, u: 0, v: 16,
+                     overlayU: modern ? 0 : nil, overlayV: modern ? 32 : nil),
+                Part(x: 0, y: 20, width: 4, height: 12, depth: 4,
+                     u: modern ? 16 : 0, v: modern ? 48 : 16,
+                     overlayU: modern ? 0 : nil, overlayV: modern ? 48 : nil, mirrored: !modern),
+            ]
+            let angle = (yaw.isFinite ? yaw.truncatingRemainder(dividingBy: 360) : 0) * Double.pi / 180
+            let c = cos(angle), s = sin(angle)
+            func projected(_ x: Double, _ z: Double) -> (x: Double, z: Double) {
+                (x * c + z * s, -x * s + z * c)
             }
-            let w = slim ? 3 : 4
-            face(8,8,8,8,4,0)
-            face(20,20,8,12,4,8)
-            face(44,20,w,12,4-w,8)
-            face(pixels.height == 64 ? 36 : 44,pixels.height == 64 ? 52 : 20,w,12,12,8,flip:pixels.height == 32)
-            face(4,20,4,12,4,20)
-            face(pixels.height == 64 ? 20 : 4,pixels.height == 64 ? 52 : 20,4,12,8,20,flip:pixels.height == 32)
-            face(40,8,8,8,4,0)
-            if pixels.height == 64 {
-                face(20,36,8,12,4,8)
-                face(44,36,w,12,4-w,8)
-                face(52,52,w,12,12,8)
-                face(4,36,4,12,4,20)
-                face(4,52,4,12,8,20)
+
+            var faces: [Face] = []
+            for part in parts {
+                let left = Double(part.x), right = Double(part.x + part.width)
+                let front = Double(part.depth) / 2, back = -front
+                for side in Side.allCases {
+                    // Start and end follow the left-to-right UV order of each face.
+                    let edges: ((Double, Double), (Double, Double))
+                    switch side {
+                    case .right: edges = ((left, back), (left, front))
+                    case .front: edges = ((left, front), (right, front))
+                    case .left: edges = ((right, front), (right, back))
+                    case .back: edges = ((right, back), (left, back))
+                    }
+                    let a = projected(edges.0.0, edges.0.1)
+                    let b = projected(edges.1.0, edges.1.1)
+                    guard b.x - a.x > 0.0001 else { continue } // cull hidden / edge-on faces
+                    faces.append(Face(part: part, side: side, minX: a.x, maxX: b.x,
+                                      depth: (a.z + b.z) / 2, index: faces.count))
+                }
+            }
+
+            let unit = min(size.height / 34, size.width / 18)
+            let center = size.width / 2
+            let top = (size.height - 32 * unit) / 2
+            for face in faces.sorted(by: {
+                $0.depth == $1.depth ? $0.index < $1.index : $0.depth < $1.depth
+            }) {
+                let rect = CGRect(x: center + CGFloat(face.minX) * unit,
+                                  y: top + CGFloat(face.part.y) * unit,
+                                  width: CGFloat(face.maxX - face.minX) * unit,
+                                  height: CGFloat(face.part.height) * unit)
+                for overlay in [false, true] {
+                    guard let uv = face.part.uv(face.side, overlay: overlay),
+                          CGRect(x: 0, y: 0, width: CGFloat(pixels.width), height: CGFloat(pixels.height)).contains(uv),
+                          let crop = pixels.cropping(to: uv) else { continue }
+                    let image = UIImage(cgImage: crop, scale: 1,
+                                        orientation: face.part.mirrored ? .upMirrored : .up)
+                    canvas.draw(Image(uiImage: image).resizable().interpolation(.none), in: rect)
+                }
             }
         }
     }

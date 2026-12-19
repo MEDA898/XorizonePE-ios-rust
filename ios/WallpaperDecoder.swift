@@ -22,8 +22,19 @@ enum WallpaperDecoder {
         guard url.isFileURL, info.isRegularFile == true, let bytes = info.fileSize,
               (1...LocalWallpaper.maxBytes).contains(bytes) else { throw Problem.size }
         let inputOptions = [kCGImageSourceShouldCache:false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, inputOptions),
-              let uti = CGImageSourceGetType(source),
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, inputOptions) else { throw Problem.damaged }
+        return try prepare(source,bytes:bytes)
+    }
+
+    static func prepare(_ data: Data) throws -> Data {
+        guard (1...LocalWallpaper.maxBytes).contains(data.count) else { throw Problem.size }
+        let inputOptions = [kCGImageSourceShouldCache:false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData,inputOptions) else { throw Problem.damaged }
+        return try prepare(source,bytes:data.count)
+    }
+
+    private static func prepare(_ source: CGImageSource, bytes: Int) throws -> Data {
+        guard let uti = CGImageSourceGetType(source),
               [UTType.jpeg, .png, .heic, .heif].contains(where: { $0.identifier == (uti as String) }),
               CGImageSourceGetCount(source) == 1 else { throw Problem.type }
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
