@@ -1,6 +1,6 @@
 """Check the actual unsigned archive produced by ditto, after packaging."""
 from pathlib import Path
-import hashlib, json, plistlib, struct, sys, zipfile
+import hashlib, json, os, plistlib, struct, sys, zipfile
 
 root = Path(__file__).resolve().parents[1]
 prefix = "Payload/HorizonPE.app/"
@@ -17,6 +17,13 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
     def read(name):
         return ipa.read(prefix+name)
     info = plistlib.loads(read("Info.plist"))
+    chat_url = os.environ.get("HORIZON_CHAT_URL", "").strip().rstrip("/")
+    chat_key = os.environ.get("HORIZON_CHAT_PUBLISHABLE_KEY", "").strip()
+    if chat_url or chat_key:
+        assert chat_url and chat_key, "Chat configuration incomplete"
+        assert info.get("HorizonChatURL") == chat_url, "IPA is missing the expected chat URL"
+        assert info.get("HorizonChatPublishableKey") == chat_key, "IPA is missing the expected public chat key"
+        print("IPA chat settings verified.")
     expected = dict(CFBundleIdentifier="dev.horizonpe.ios", CFBundleDisplayName="Horizon PE",
                     CFBundleName="Horizon PE", CFBundleExecutable="HorizonPE",
                     CFBundleShortVersionString="0.24.7", CFBundleVersion="24",

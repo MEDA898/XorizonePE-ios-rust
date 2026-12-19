@@ -6,11 +6,16 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-path = Path(sys.argv[1] if len(sys.argv) > 1 else "ios/Info.plist")
+require_chat = "--require-chat" in sys.argv[1:]
+args = [arg for arg in sys.argv[1:] if arg != "--require-chat"]
+path = Path(args[0] if args else "ios/Info.plist")
 address = os.environ.get("HORIZON_CHAT_URL", "").strip()
 key = os.environ.get("HORIZON_CHAT_PUBLISHABLE_KEY", "").strip()
 with path.open("rb") as source:
     plist = plistlib.load(source)
+
+if require_chat and (not address or not key):
+    raise SystemExit("Both Horizon chat build variables are required.")
 
 if not address and not key:
     plist.pop("HorizonChatURL", None)

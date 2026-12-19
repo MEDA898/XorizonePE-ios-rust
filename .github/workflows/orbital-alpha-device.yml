@@ -19,6 +19,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Require chat configuration
+        run: python3 scripts/configure_chat.py --require-chat
       - uses: actions/checkout@v4
         with:
           path: orbital-engine
@@ -1659,7 +1661,6 @@ jobs:
           ''')
           edit("scripts/package.sh",'-p horizon-client --bin horizon-client --','--features pe-orbital-preview -p horizon-client --bin horizon-client --')
           PY
-          python3 scripts/configure_chat.py
           bash scripts/package.sh
           # Check the actual app lockfile as well as the producer and host test.
           python3 - "$runtime_root/Cargo.lock" orbital-engine/Cargo.lock engine/Cargo.lock <<'PY'
