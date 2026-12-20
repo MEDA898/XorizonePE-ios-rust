@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LauncherAssistantSettingsView: View {
     var remoteAvailable = false
+    @Environment(\.dynamicTypeSize) private var assistantTypeSize
     @AppStorage("launcherAssistant.enabled") private var enabled = false
     @AppStorage("launcherAssistant.remoteEnabled") private var remoteEnabled = false
     @AppStorage("launcherAssistant.listenInPlace") private var listenInPlace = false
@@ -14,11 +15,12 @@ struct LauncherAssistantSettingsView: View {
             Label("По умолчанию помощник работает локально. Голос включается только по нажатию на круг или микрофон. Текст можно проверить перед отправкой, а действия нужно подтверждать отдельно.", systemImage: "lock.shield")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-            Picker("Вид круга", selection: $glowStyle) {
-                Text("Стеклянная звезда").tag(false)
-                Text("Светящийся круг").tag(true)
+            Text("Вид круга").font(.headline).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: assistantTypeSize.isAccessibilitySize ? 190 : 136),
+                                             spacing: 10)], spacing: 10) {
+                appearanceCard("Стеклянная звезда", glow: false)
+                appearanceCard("Светящийся круг", glow: true)
             }
-            .disabled(!enabled)
             Picker("По нажатию на круг", selection: $listenInPlace) {
                 Text("Открыть чат").tag(false)
                 Text("Слушать на месте").tag(true)
@@ -46,6 +48,47 @@ struct LauncherAssistantSettingsView: View {
                 .foregroundStyle(.secondary)
         }
         .padding()
+    }
+
+    private func appearanceCard(_ title: String, glow: Bool) -> some View {
+        let selected = glowStyle == glow
+        let shape = RoundedRectangle(cornerRadius: 16)
+        return Button {
+            glowStyle = glow
+        } label: {
+            VStack(spacing: 8) {
+                AssistantCircleIcon(glow: glow, size: 52, listening: false, symbol: nil)
+                    .accessibilityHidden(true)
+                    .padding(.top, 4)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 105)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .foregroundStyle(.primary)
+            .background(.regularMaterial, in: shape)
+            .overlay {
+                shape.strokeBorder(selected ? Color.cyan : Color.secondary.opacity(0.35),
+                                   lineWidth: selected ? 2 : 1)
+                    .allowsHitTesting(false)
+            }
+            .overlay(alignment: .topTrailing) {
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.cyan)
+                        .padding(8)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(.interaction, shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(glow ? "assistant.appearance.glow" : "assistant.appearance.star")
     }
 }
 
