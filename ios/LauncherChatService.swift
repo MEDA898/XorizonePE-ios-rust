@@ -986,6 +986,16 @@ private enum ChatKeychain {
         pageAvatarHD=avatars; beforePageID=before; hasOlderPage=older
     }
 
+    // Read a fresh signed-in page without replacing an in-progress feed or draft.
+    func assistantModerationRows() async throws -> [LauncherChatMessage] {
+        guard canModerate else { throw CancellationError() }
+        let cursor = beforePageID, actor = myID
+        let page = try await rpc("chat_member_page",body:Cursor(p_before_id:cursor),as:FeedPage<LauncherChatMessage>.self)
+        guard let current = page.profile, current.user_id == actor, actor == myID,
+              beforePageID == cursor, canModerate else { throw CancellationError() }
+        return try page.verified(before:cursor).0
+    }
+
     private func fetchMessages(before:Int64? = nil,navigating:Bool = false) async throws {
         let shown=beforePageID
         let cursor=navigating ? before : shown

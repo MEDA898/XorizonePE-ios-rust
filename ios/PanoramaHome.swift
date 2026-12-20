@@ -26,6 +26,7 @@ struct PanoramaHome: View {
     let play: () -> Void
     var legacySelected = false
     var assistantChatRequest: UUID? = nil
+    var assistantHomeRequest: UUID? = nil
 
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceTransparency) private var opaqueGlass
@@ -114,6 +115,12 @@ struct PanoramaHome: View {
         .onChange(of:loading) { _, value in if value { chatExpanded = false; chatFull = false } }
         .onChange(of:guiding) { _, active in
             if active { profileExpanded = false; chatExpanded = false; chatFull = false }
+        }
+        .onChange(of:assistantHomeRequest) { _, request in
+            guard request != nil else { return }
+            profileExpanded = false
+            chatExpanded = false
+            chatFull = false
         }
         .onChange(of:assistantChatRequest) { _, request in
             guard request != nil, currentPage == nil, !loading else { return }

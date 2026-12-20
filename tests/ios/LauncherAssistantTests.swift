@@ -8,10 +8,14 @@ struct LauncherAssistantTests {
             for inPlace in [true, false] {
                 var control = AssistantInteraction()
                 precondition(control.tap(.settings, inPlace: inPlace, capture: .idle) == .showText)
+                control.showReceipt()
                 precondition(control.surface == .chat)
                 precondition(control.tap(.microphone, inPlace: inPlace, capture: .idle) == .record)
                 control.close()
                 precondition(control.surface == .closed)
+                control.showReceipt()
+                precondition(control.surface == .compact)
+                control.close()
                 let effect = control.tap(.circle, inPlace: inPlace, capture: .idle)
                 precondition(effect == (inPlace ? .record : .showText))
                 precondition(control.surface == (inPlace ? .compact : .chat))
@@ -60,39 +64,39 @@ struct LauncherAssistantTests {
         precondition(speech.phase == .idle)
         print("PASS permission order, resign/reactivate, stale callback, denials, stop")
         var chat = AssistantConversation()
-        precondition(chat.send("Открой гироскоп",skipSafe:true,cloudEligible:true) == .perform(.showGyroscope))
-        precondition(chat.send("Включи гироскоп",skipSafe:true,cloudEligible:true) == .perform(.gyroEnabled(true)))
-        precondition(chat.send("Включи гироскоп",skipSafe:false,cloudEligible:true) == .display)
+        precondition(chat.send("Открой гироскоп",skipSafe:true,useGemma:false) == .perform(.showGyroscope))
+        precondition(chat.send("Включи гироскоп",skipSafe:true,useGemma:false) == .perform(.gyroEnabled(true)))
+        precondition(chat.send("Включи гироскоп",skipSafe:false,useGemma:false) == .display)
         let old = chat.pending.proposal!.id
         chat.cancel()
         precondition(chat.confirm(old) == nil)
-        precondition(chat.send("гироскоп",skipSafe:true,cloudEligible:false) == .display)
+        precondition(chat.send("гироскоп",skipSafe:true,useGemma:false) == .display)
         precondition(!chat.choices.isEmpty)
-        precondition(chat.send("Включи гироскоп",skipSafe:true,cloudEligible:true) == .display)
+        precondition(chat.send("Включи гироскоп",skipSafe:true,useGemma:false) == .display)
         let new = chat.pending.proposal!.id
         precondition(chat.confirm(old) == nil)
         precondition(chat.confirm(new) == .gyroEnabled(true))
         precondition(chat.confirm(new) == nil)
         for command in ["ЛС Ник: Привет!", "Админ заблокируй Ник", "Открой чат"] {
-            precondition(chat.send(command,skipSafe:true,cloudEligible:false) == .display)
+            precondition(chat.send(command,skipSafe:true,useGemma:false) == .display)
             precondition(chat.pending.proposal != nil)
             chat.cancel()
         }
         let question = "Почему картинка не совсем чёткая?"
-        guard case .resolve(let id) = chat.send(question,skipSafe:true,cloudEligible:true) else { fatalError() }
+        guard case .resolve(let id) = chat.send(question,skipSafe:true,useGemma:true) else { fatalError() }
         precondition(!chat.receive(nil,id:id))
-        precondition(chat.history.last!.text.contains("100%"))
-        guard case .resolve(let late) = chat.send(question,skipSafe:true,cloudEligible:true) else { fatalError() }
+        precondition(chat.cloudFailed && chat.history.last!.mine)
+        guard case .resolve(let late) = chat.send(question,skipSafe:true,useGemma:true) else { fatalError() }
         chat.cancel()
         precondition(!chat.receive(.answer("late"),id:late))
-        guard case .resolve(let remote) = chat.send("поменять масштаб",skipSafe:true,cloudEligible:true) else { fatalError() }
+        guard case .resolve(let remote) = chat.send("поменять масштаб",skipSafe:true,useGemma:true) else { fatalError() }
         let untrusted = LauncherAssistantProposal(action:.renderScale(75),summary:"wrong")
-        precondition(chat.receive(.propose(untrusted),id:remote))
-        precondition(chat.pending.proposal?.summary != "wrong" && chat.pending.proposal?.id != untrusted.id)
+        precondition(!chat.receive(.propose(untrusted),id:remote))
+        precondition(chat.pending.proposal == nil)
         precondition(LauncherAssistantCore.safeProposal(.deadzone(.nan)) == nil)
         precondition(LauncherAssistantCore.safeProposal(.renderScale(99)) == nil)
         precondition(LauncherAssistantCore.safeProposal(.open(.admin)) == nil)
-        print("PASS read-only gyro, consent, clarification, cancel, replay, network fallback, allowlist")
+        print("PASS read-only gyro, consent, clarification, cancel, replay, explicit network failure, allowlist")
         let cases: [(String,LauncherAssistantAction)] = [
             ("Открой настройки, найди бенчмарк и запусти",.benchmark(start:true)),
             ("Запусти игру",.launch),
@@ -114,10 +118,10 @@ struct LauncherAssistantTests {
         ]
         for (phrase,action) in cases {
             var dialog = AssistantConversation()
-            precondition(dialog.send(phrase,skipSafe:false,cloudEligible:true) == .display, phrase)
+            precondition(dialog.send(phrase,skipSafe:false,useGemma:false) == .display, phrase)
             precondition(dialog.pending.proposal?.action == action,phrase)
             dialog.cancel()
-            let result = dialog.send(phrase,skipSafe:true,cloudEligible:true)
+            let result = dialog.send(phrase,skipSafe:true,useGemma:false)
             if case .perform(.search(let search)) = result {
                 precondition(search.query == "Orbital Laser")
             } else {
@@ -132,10 +136,10 @@ struct LauncherAssistantTests {
             if case .propose = LauncherAssistantCore.resolve(phrase) { fatalError(phrase) }
         }
         var clarify = AssistantConversation()
-        precondition(clarify.send("Открой настройки и поставь сенсу на сто процентов",skipSafe:true,cloudEligible:true) == .display)
+        precondition(clarify.send("Открой настройки и поставь сенсу на сто процентов",skipSafe:true,useGemma:false) == .display)
         precondition(clarify.choices.count == 3 && clarify.pending.proposal == nil)
         let answer = clarify.choices[0]
-        precondition(clarify.send(answer,skipSafe:true,cloudEligible:false) == .display)
+        precondition(clarify.send(answer,skipSafe:true,useGemma:false) == .display)
         precondition(clarify.pending.proposal?.action == .sensitivity100(.swipe))
         precondition(LauncherAssistantCore.safeProposal(.installSelected("fake")) == nil)
         print("PASS chat privacy and exact text, typed catalog queries, benchmark consent, units, sensitivity disambiguation")
@@ -152,6 +156,179 @@ struct LauncherAssistantTests {
             }
         }
         print("PASS 24 compact card positions and pointer approach")
+        let searchInstall = LauncherAssistantAction.search(.init(tab:.mods,query:"Orbital Laser",install:true))
+        let plans: [(String,LauncherAssistantAction)] = [
+            ("Открой дополнения, введи Orbital Laser в поиск и установи",searchInstall),
+            ("Открой дополнения введи Orbital Laser в поиск и установи",searchInstall),
+            ("Пожалуйста, перейди в каталог, открой моды, затем найди Орбитал Лазер и установи его",searchInstall),
+            ("Зайди в дополнения и введи в поиск Orbital Laser",.search(.init(tab:.mods,query:"Orbital Laser",install:false))),
+            ("Перейди на вкладку шейдеры и поищи Crystal Water",.search(.init(tab:.shaders,query:"Crystal Water",install:false))),
+            ("Открой свёрнутое меню слева сверху и поменяй ник на Mega898",.quickProfile("Mega898")),
+            ("Разверни меню в левом верхнем углу",.quickProfile(nil)),
+            ("Покажи управление",.open(.controls)), ("Включить управление",.open(.controls)),
+            ("Перейди в раздел управления",.open(.controls)), ("Покажи бенчмарк",.benchmark(start:false)),
+            ("Открой настройки и включи гироскоп",.gyroEnabled(true)),
+            ("Открой настройки, поставь рендер на 75%",.renderScale(75)),
+            ("Открой настройки и покажи гироскоп",.showGyroscope)
+        ]
+        for (input,action) in plans {
+            var dialog = AssistantConversation()
+            precondition(dialog.send(input,skipSafe:false,useGemma:false) == .display,input)
+            guard let item = dialog.pending.proposal else { fatalError(input) }
+            precondition(item.action == action,input)
+            precondition(dialog.confirm(item.id) == action && dialog.confirm(item.id) == nil)
+        }
+        for text in ["Открой меню и поменяй ник на имя и удали файл","Открой настройки и отправь Миру привет",
+                     "Найди мод Orbital Laser и не устанавливай","Открой дополнения и установи",
+                     "Открой настройки и включи гироскоп и запусти неизвестное","Поменяй ник на Nova",
+                     "Открыть управление и удалить всё","Открой меню и поменяй ник на xx",
+                     "Открой дополнения, введи Orbital Laser в поиск и установи другой мод",
+                     "Открой дополнения, найди мод https://bad.test и установи",
+                     "Открой настройки и запусти бенчмарк?", "Покажи управление и выключи игру"] {
+            if case .propose = LauncherAssistantCore.resolve(text) { fatalError(text) }
+        }
+        for text in ["Открой свёрнутое меню слева сверху и поменяй ник на Mega898","Поменяй ник на Nova",
+                     "Введи пароль 123","Отправь Привет в общий чат","Введи Orbital Laser в поиск"] {
+            var dialog = AssistantConversation()
+            precondition(LauncherAssistantCore.localOnly(text), text)
+            _ = dialog.send(text,skipSafe:true,useGemma:false)
+            precondition(dialog.request == nil,text)
+        }
+        print("PASS Russian plans, complete dependencies, preserved name, ambiguity, no accidental installs or private payloads")
+        func plan(_ section:String, _ id:String, _ value:String) -> [AssistantPlanWire.Step] {
+            [["kind":"open","section":section],["kind":"control","id":id,"value":value]]
+        }
+        let run = plan("settings","settings.benchmark","run")
+        let eyes = plan("assistant","assistant.appearance","eyes")
+        let nickPlan = [["kind":"open","section":"quickProfile"],["kind":"stageName","slot":"name"]]
+        let installPlan = [["kind":"open","section":"catalog"],["kind":"search","slot":"query","tab":"mods"],["kind":"requestInstall"]]
+        let sendPlan = [["kind":"open","section":"chat"],["kind":"draft","slot":"message"],["kind":"requestSend"]]
+        let networkPlans:[(String,[AssistantPlanWire.Step],LauncherAssistantAction)] = [
+            ("запусти бенчмарк",run,.benchmark(start:true)),
+            ("сделай прогон производительности",run,.benchmark(start:true)),
+            ("проверь FPS через бенчмарк",run,.benchmark(start:true)),
+            ("открой бенчмарк",plan("settings","settings.benchmark","show"),.benchmark(start:false)),
+            ("открой помощника и смени вид на глазастика",eyes,.appearance(.eyes)),
+            ("открой дополнение",[["kind":"open","section":"catalog"]],.open(.catalog)),
+            ("скачай ресурс-пак",plan("resources","resources.download","start"),.downloadResources),
+            ("перейди в управление и открой инвентарь",plan("controls","controls.section","inventory"),.controlsPage(.inventory)),
+            ("открой выбор скинов и выбери из файлов PNG",plan("profile","profile.skin","png"),.skinPicker),
+            ("открой свёрнутое меню слева сверху и поменяй ник на Mega898",nickPlan,.quickProfile("Mega898")),
+            ("отправь в общий чат Приватный Текст",sendPlan,.publicChat(text:"Приватный Текст",send:true)),
+            ("найди Орбитал Лазер в дополнениях и установи",installPlan,searchInstall),
+            ("Открой дополнения, введи Orbital Laser в поиск и установи",installPlan,searchInstall),
+            ("рендер 50%",[["kind":"open","section":"settings"],["kind":"renderScale","slot":"percent"]],.renderScale(50))
+        ]
+        for (input,steps,expected) in networkPlans {
+            guard let envelope = AssistantPlanWire(input) else { fatalError("wire: " + input) }
+            for forbidden in ["mega898","приватный","orbital laser","орбитал лазер"] { precondition(!envelope.phrase.contains(forbidden)) }
+            let data = try! JSONSerialization.data(withJSONObject:["kind":"plan","steps":steps])
+            var conversation = AssistantConversation()
+            guard case .resolve(let token) = conversation.send(input,skipSafe:true,useGemma:true) else { fatalError() }
+            precondition(conversation.receive(AssistantPlanWire.decode(data),id:token),input)
+            precondition(conversation.pending.proposal?.action == expected && conversation.proposedByGemma,input)
+            precondition(!conversation.receive(.plan(steps),id:token))
+            conversation.cancel()
+            precondition(conversation.pending.proposal == nil)
+        }
+        for (phrase,steps) in [("Открой бенчмарк",run), ("Открой дополнения",run),
+             ("Покажи ассистента с глазами",eyes), ("Поменяй имя на Mega898",nickPlan),
+             ("Найди Orbital Laser",installPlan), ("Отправь в общий чат привет",installPlan),
+             ("Сделай прогон производительности",Array(run.reversed())),
+             ("Запусти бенчмарк",plan("settings","settings.unknown","run")),
+             ("Смени вид помощника на шар",eyes),("Как запустить бенчмарк?",run),
+             ("Открой дополнение",[["kind":"open","section":"launch"]])] {
+            precondition(AssistantPlanWire(phrase)?.validate(steps) == nil,phrase)
+        }
+        for phrase in ["ЛС Player: привет", "Скажи пароль от проекта", "Токен авторизации Horizon PE", "Ссылка https://bad.test"] {
+            precondition(AssistantPlanWire(phrase) == nil)
+        }
+        precondition(AssistantPlanWire.decode(Data(#"{"kind":"answer","text":"www.bad.test"}"#.utf8)) == nil)
+        for phrase in ["Расскажи про проект Horizon PE","Где сайт и Telegram проекта?", "Как работает гироскоп в игре?"] {
+            var conversation = AssistantConversation()
+            precondition(AssistantPlanWire(phrase) != nil)
+            guard case .resolve(let token) = conversation.send(phrase,skipSafe:true,useGemma:true) else { fatalError() }
+            precondition(conversation.receive(.answer("Тест"),id:token))
+            precondition(conversation.history.last?.source == "Gemma")
+            if phrase.contains("Telegram") { precondition(conversation.history.last?.links == [.telegram,.site]) }
+        }
+        var offline = AssistantConversation()
+        precondition(offline.send("Где сайт проекта?",skipSafe:true,useGemma:false) == .display)
+        precondition(offline.request == nil && offline.history.last?.source == "Локально")
+        precondition(offline.send("Поменяй имя на Mega898",skipSafe:true,useGemma:false) == .display)
+        precondition(offline.pending.proposal == nil)
+        precondition(offline.send("игровое",skipSafe:true,useGemma:false) == .display)
+        precondition(offline.pending.proposal?.action == .quickProfile("Mega898"))
+        for (input,_,expected) in networkPlans where !input.contains("отправь") {
+            guard case .propose(let proposal) = LauncherAssistantCore.resolve(input) else { fatalError("local: " + input) }
+            precondition(proposal.action == expected,input)
+        }
+        print("PASS explicit local / Gemma, 14 typed plans with simulated responses, no fallback, only trusted links, private slots, unknown and reordered steps rejected")
+        let mixed = "Смени ник на Player 228, включи 120 Гц, поставь рендер на 50% и нажми “Играть”"
+        let batchPlan = [nickPlan,plan("settings","settings.fps","120"),
+                         [["kind":"open","section":"settings"],["kind":"renderScale","slot":"percent"]],
+                         plan("home","home.play","start")]
+        let actions:[LauncherAssistantAction] = [.quickProfile("Player228"),.fps(120),.renderScale(50),.launch]
+        for cloud in [false,true] {
+            var c = AssistantConversation()
+            precondition(c.send(mixed,skipSafe:true,useGemma:cloud) == .display)
+            precondition(c.pending.proposal == nil && c.request == nil)
+            let mode = c.send("Игровой Player228",skipSafe:true,useGemma:cloud)
+            if cloud {
+                guard case .resolve(let id) = mode, let raw = c.requestText else { fatalError("missing request") }
+                precondition(AssistantPlanWire.chunks(raw)?.joined().contains(where:{$0.contains("player")}) == false)
+                precondition(AssistantPlanWire.validateBatch(Array(batchPlan.reversed()),for:raw) == nil)
+                precondition(c.receive(.sequence(batchPlan),id:id))
+            }
+            precondition(c.pending.proposal?.action.steps == actions)
+            precondition(c.pending.proposal?.summary.contains("Player228") == true)
+        }
+        let more:[(String,[AssistantPlanWire.Step],LauncherAssistantAction)] = [
+            ("Поставь мёртвую зону 0,012",[["kind":"open","section":"settings"],["kind":"deadzone","slot":"angle"]],.deadzone(0.012)),
+            ("Поставь обзор пальцем на 100%",plan("settings","settings.sensitivity","swipe"),.sensitivity100(.swipe)),
+            ("Активируй ProMotion",plan("settings","settings.fps","120"),.fps(120)),
+            ("Снизь масштаб рендеринга до 65%",[["kind":"open","section":"settings"],["kind":"renderScale","slot":"percent"]],.renderScale(65))]
+        for (text,steps,expected) in more {
+            guard case .propose(let proposal) = AssistantPlanWire(text)?.validate(steps) else { fatalError(text) }
+            precondition(proposal.action == expected)
+        }
+        precondition(AssistantPlanWire("Поставь сенсу на 100%")?.validate(plan("settings","settings.sensitivity","swipe")) == nil)
+        var followup = AssistantConversation()
+        _ = followup.send(mixed,skipSafe:true,useGemma:false)
+        precondition(followup.awaitingClarification)
+        _ = followup.send("игровой",skipSafe:true,useGemma:false)
+        precondition(followup.awaitingClarification && followup.pending.proposal == nil)
+        _ = followup.send("Player228",skipSafe:true,useGemma:false)
+        precondition(followup.pending.proposal?.action.steps == actions)
+        precondition(AssistantPlanWire.validateBatch([[["kind":"open","section":"settings"]],batchPlan[3]],
+            for:"Открой настройки и включи 120 Гц, нажми играть") == nil)
+        let many = Array(repeating:"включи 120 Гц",count:15).joined(separator:", ")
+        precondition(AssistantPlanWire.chunks(many)?.count == 3)
+        precondition(AssistantBatch.parts(many).count == 15)
+        precondition(!AssistantBatch.valid([.launch,.fps(120)]) && !AssistantBatch.valid([.skinPicker,.launch]))
+        precondition(AssistantPlanWire("Заблокируй игрока Target") == nil)
+        precondition(AssistantPlanWire("Выдай мне префикс Создатель") == nil)
+        print("PASS four operations, clarification with corrected exact nickname, 15-action segmentation, ordering, terminal barriers, admin privacy")
+        let raw = #"{"scope":"horizon-assistant","period":"day","unit":"requests","total":150,"remaining":145,"measuredAt":"2026-12-20T19:24:09Z","resetAt":"2026-12-21T00:00:00Z","approximate":false}"#
+        let now = ISO8601DateFormatter().date(from:"2026-12-20T19:24:09Z")!
+        func report(_ text:String, _ skew:TimeInterval = 0) -> Result<AssistantQuotaReport,AssistantQuotaProblem> {
+            AssistantCloudQuota.workerResponse(Data(text.utf8),at:now.addingTimeInterval(skew))
+        }
+        for text in [raw, raw.replacingOccurrences(of:"09Z",with:"09.345Z").replacingOccurrences(of:"00Z",with:"00.000Z")] {
+            guard case .success(.snapshot(let snapshot)) = report(text,-60) else { fatalError() }
+            precondition(snapshot.balance(at:now) == 145 && snapshot.unit == .requests)
+            guard case .failure(.expired) = report(text,-125) else { fatalError() }
+        }
+        let uncapped = #"{"scope":"horizon-assistant","period":"day","status":"no_local_cap","providerQuota":"not_reported"}"#
+        guard case .success(.noLocalCap) = report(uncapped) else { fatalError() }
+        for bad in [uncapped.replacingOccurrences(of:"not_reported",with:"unlimited"),
+                    uncapped.replacingOccurrences(of:"}",with:",\"total\":150}"),
+                    raw.replacingOccurrences(of:"requests",with:"neurons"),
+                    raw.replacingOccurrences(of:"145",with:"1.6"),
+                    raw.replacingOccurrences(of:"145",with:"160"),"{}"] {
+            guard case .failure = report(bad) else { fatalError(bad) }
+        }
+        print("PASS quota whole/fractional ISO 8601, limited clock skew, units, invalid balances, explicit no_local_cap")
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let sample = #"{"scope":"account","period":"day","total":10,"remaining":1.5,"unit":"neurons","resetAt":"2026-03-08T00:00:00Z","measuredAt":"2026-03-07T17:00:00Z","approximate":true}"#

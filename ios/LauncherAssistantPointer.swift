@@ -20,9 +20,42 @@ struct AssistantArrow: Shape {
 // including sheet offsets and the split rail. No taps are synthesized.
 @MainActor
 final class AssistantPointer: ObservableObject {
+    // Short local receipts only. Never store dictated text, account IDs or file paths.
+    @Published private(set) var receipts: [String] = []
+    func clearReceipts() { receipts = [] }
+    func record(_ text:String) {
+        guard !text.isEmpty, receipts.last != text else { return }
+        receipts = Array((receipts + [text]).suffix(5))
+    }
+
+    static let catalogUpdate = Notification.Name("horizon.assistant.catalogUpdate")
+    func reportCatalog(_ text:String) {
+        record(text)
+        NotificationCenter.default.post(name:Self.catalogUpdate,object:self,userInfo:["status":text])
+    }
+
     private struct Endpoint {
         weak var view: AssistantEndpointView?
     }
+    private var anchors: [AssistantTarget:Endpoint] = [:]
+
+    func locate(_ view: AssistantEndpointView, for target: AssistantTarget) {
+        anchors = anchors.filter { $0.value.view != nil }
+        anchors[target] = Endpoint(view:view)
+    }
+
+    func bounds(of target: AssistantTarget, in reference: UIView?) -> CGRect? {
+        guard let reference, let view = anchors[target]?.view, let window = reference.window,
+              window.isKeyWindow, view.window === window, !window.isHidden, !view.bounds.isEmpty,
+              view.available else { return nil }
+        var parent: UIView? = view
+        while let node = parent {
+            if node.isHidden || node.alpha < 0.01 { return nil }
+            parent = node.superview
+        }
+        return view.convert(view.bounds, to:reference)
+    }
+
     private var endpoints: [AssistantTarget:Endpoint] = [:]
     func register(_ view: AssistantEndpointView, for target: AssistantTarget) {
         endpoints = endpoints.filter { $0.value.view != nil }
@@ -147,6 +180,15 @@ extension EnvironmentValues {
 
 final class AssistantReference: ObservableObject {
     weak var view: UIView?
+
+    @MainActor var readyHomeBounds: CGRect? {
+        guard let view, let window = view.window, window.isKeyWindow, !window.isHidden,
+              let root = window.rootViewController, root.presentedViewController == nil,
+              root.transitionCoordinator == nil, UIApplication.shared.applicationState == .active,
+              window.windowScene == nil || window.windowScene?.activationState == .foregroundActive
+        else { return nil }
+        return window.bounds.intersection(view.convert(view.bounds,to:window))
+    }
 }
 
 struct AssistantReferenceView: UIViewRepresentable {
@@ -164,7 +206,25 @@ struct AssistantReferenceView: UIViewRepresentable {
 // weak references, so a disappearing or disabled control cannot be invoked.
 @MainActor
 final class AssistantEndpointView: UIView {
+    var available = false
     var invoke: ((LauncherAssistantAction) -> String?)?
+}
+
+// A mounted destination survives coordinate-space changes and doesn't depend
+// on SwiftUI emitting a different PreferenceKey value after dismissal.
+struct AssistantHomeAnchor: UIViewRepresentable {
+    let target: AssistantTarget
+    @Environment(\.assistantPointer) private var pointer
+    @Environment(\.isEnabled) private var enabled
+    func makeUIView(context: Context) -> AssistantEndpointView {
+        let view = AssistantEndpointView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+    func updateUIView(_ view: AssistantEndpointView, context: Context) {
+        view.available = enabled
+        pointer?.locate(view,for:target)
+    }
 }
 
 private struct AssistantEndpoint: UIViewRepresentable {

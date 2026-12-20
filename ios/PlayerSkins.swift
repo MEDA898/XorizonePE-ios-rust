@@ -168,8 +168,13 @@ struct PlayerSkinPanel: View {
             }.launcherPicker(look)
         }
         Button { importing = true } label: {
-            Label("Импорт PNG из «Файлов»",systemImage:"square.and.arrow.down")
+            Label("Выбрать PNG из файлов",systemImage:"square.and.arrow.down")
         }.launcherAction(look)
+        .assistantEndpoint(.control(.skinPNG)) { action in
+            guard action == .skinPicker, !importing, pickedSkin == nil else { return "Выбор файла уже открыт." }
+            importing = true
+            return nil
+        }
         if let issue { Text(issue).font(.caption).foregroundStyle(.orange) }
         Text("Пресеты берутся из подключённого пакета. В сетевой игре другие игроки видят скин, предоставленный аккаунтом или сервером.")
             .font(.footnote).foregroundStyle(PanelLook.dim)
@@ -379,12 +384,27 @@ struct PanoramaQuickProfile<Header: View>: View {
                 .padding(.horizontal,10).frame(minHeight:44)
                 .background(.black.opacity(0.23),in:RoundedRectangle(cornerRadius:12))
                 .accessibilityLabel("Ник игрока")
+                .assistantEndpoint(.quickNick) { action in
+                    guard case .quickProfile(let name?) = action, embeddedExpanded == true,
+                          draft == nick, validateNick(name) != nil else {
+                        return "Поле недоступно или уже менялось. Ник не сохранён."
+                    }
+                    draft = name
+                    issue = nil
+                    return nil
+                }
             Button(action:saveNick) {
                 Image(systemName:"checkmark").font(.body.bold())
                     .frame(width:44,height:44)
                     .background(Lagoon.blue.opacity(0.30),in:RoundedRectangle(cornerRadius:12))
                     .contentShape(Rectangle())
             }.accessibilityLabel("Сохранить ник")
+            .assistantEndpoint(.quickSave) { action in
+                guard case .quickProfile(let exact?) = action, embeddedExpanded == true,
+                      exact == draft, validateNick(exact) != nil else { return "Ник изменился. Сохранение остановлено." }
+                saveNick()
+                return nick == exact ? nil : "Не удалось подтвердить сохранение ника."
+            }
         }
         HStack(spacing:6) {
             Button {
@@ -522,15 +542,14 @@ struct PanoramaProfileIdentity: View {
 }
 
 
-/// Request a local copy. Some providers report PNG files as generic data;
-/// SkinSelection validates the actual contents before replacing the custom skin.
+/// The user selects one PNG. SkinSelection also validates its contents.
 private struct SkinPNGPicker: UIViewControllerRepresentable {
     let finish: (URL?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(finish:finish) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes:[.png,.data],asCopy:true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes:[.png],asCopy:true)
         picker.allowsMultipleSelection = false
         picker.delegate = context.coordinator
         return picker

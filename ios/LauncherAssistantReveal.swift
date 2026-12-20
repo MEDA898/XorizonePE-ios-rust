@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum LauncherAssistantControl: String, Hashable {
-    case gyroEnabled, deadzone, renderScale, benchmark, swipe, horizontal, vertical, alex, download, hud, fps, memory, audio
+    case skinPNG, inventory, actions, hudSection, gyroEnabled, deadzone, renderScale, benchmark, swipe, horizontal, vertical, alex, download, hud, fps, memory, audio
 }
 
 struct LauncherAssistantControlRequest: Equatable {
@@ -11,7 +11,7 @@ struct LauncherAssistantControlRequest: Equatable {
 }
 
 enum AssistantTarget: Hashable {
-    case catalogSearch, install(String), play, addon(AssistantAddon), close, chat, admin, chatSettings, nickname, nickField, composer, send, profileMenu
+    case appearance(AssistantStyle), quickNick, quickSave, catalogSearch, install(String), play, addon(AssistantAddon), close, chat, admin, chatSettings, nickname, nickField, composer, send, profileMenu
     case page(Launcher.Page), chapter(PanelChapter), control(LauncherAssistantControl)
 }
 
@@ -43,6 +43,7 @@ private enum AssistantSpace: Hashable { case guide, inactive }
 extension View {
     func assistantTarget(_ target: AssistantTarget) -> some View {
         background {
+            if target.usesAnchor { AssistantHomeAnchor(target:target).allowsHitTesting(false) }
             GeometryReader { area in
                 Color.clear.preference(key: AssistantFrames.self,
                     value: [target: area.frame(in: .named(AssistantSpace.guide))])
@@ -81,12 +82,12 @@ struct AssistantGuide: ViewModifier {
                 .coordinateSpace(name: step == nil ? AssistantSpace.inactive : AssistantSpace.guide)
                 .onPreferenceChange(AssistantFrames.self) { next in
                     frames = next
-                    if pointing, let step, let rect = next[step.target] {
+                    if pointing, let step, let rect = step.target.usesAnchor ? currentFrame(step) : next[step.target] {
                         move(step,rect,viewport.size)
                     }
                 }
                 .overlay {
-                    if let step, let rect = frames[step.target], pointing {
+                    if let step, pointing, let rect = currentFrame(step) {
                         RoundedRectangle(cornerRadius: 10)
                             .fill(Lagoon.blue.opacity(0.14))
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Lagoon.ice, lineWidth: 2))
@@ -100,39 +101,52 @@ struct AssistantGuide: ViewModifier {
                     pointing = false
                     guard let step else { return }
                     do {
-                        try await Task.sleep(for: .milliseconds(150))
-                        for _ in 0..<12 {
-                            if let frame = frames[step.target], !frame.isEmpty { break }
-                            try await Task.sleep(for: .milliseconds(50))
-                        }
-                        guard let frame = frames[step.target], !frame.isEmpty else {
-                            reached(step.id, false)
-                            return
-                        }
-                        move(step,frame,viewport.size)
-                        if !AssistantVisibility.contains(frame, in: viewport.size) {
-                            pointing = !reduced
-                            withAnimation(reduced ? nil : .easeInOut(duration: 0.42)) {
-                                reader.scrollTo(step.target, anchor: .center)
+                        try await Task.sleep(for:.milliseconds(140))
+                        var last: CGRect?
+                        var scrollAttempts = 0
+                        // The viewport can resize again after the keyboard or
+                        // sheet disappears. Re-read both frames on every pass.
+                        for _ in 0..<42 {
+                            try Task.checkCancellation()
+                            let size = reference.view?.bounds.size ?? viewport.size
+                            if let frame = currentFrame(step), !frame.isEmpty {
+                                if AssistantVisibility.contains(frame, in:size) {
+                                    if last == frame {
+                                        pointing = true
+                                        move(step,frame,size)
+                                        try await Task.sleep(for:.milliseconds(reduced ? 140 : 480))
+                                        try Task.checkCancellation()
+                                        if let final = currentFrame(step),
+                                           abs(final.midX - frame.midX) < 1, abs(final.midY - frame.midY) < 1,
+                                           AssistantVisibility.contains(final,in:reference.view?.bounds.size ?? size) {
+                                            reached(step.id,true)
+                                            return
+                                        }
+                                    }
+                                    last = frame
+                                } else if scrollAttempts < 3 {
+                                    last = nil
+                                    scrollAttempts += 1
+                                    pointing = !reduced
+                                    move(step,frame,size)
+                                    withAnimation(reduced ? nil : .easeInOut(duration:0.42)) {
+                                        reader.scrollTo(step.target,anchor:.center)
+                                    }
+                                    try await Task.sleep(for:.milliseconds(reduced ? 100 : 480))
+                                }
                             }
-                            try await Task.sleep(for: .milliseconds(reduced ? 100 : 480))
+                            try await Task.sleep(for:.milliseconds(50))
                         }
-                        guard visible(step, viewport.size) else { reached(step.id, false); return }
-                        pointing = true
-                        if let current = frames[step.target] { move(step,current,viewport.size) }
-                        try await Task.sleep(for: .milliseconds(reduced ? 115 : 420))
-                        guard visible(step, viewport.size) else { reached(step.id, false); return }
-                        try await Task.sleep(for: .milliseconds(reduced ? 25 : 60))
                         try Task.checkCancellation()
-                        reached(step.id, visible(step, viewport.size))
+                        reached(step.id,false)
                     } catch { return }
                 }
         }
     }
 
-    private func visible(_ step: AssistantStep, _ size: CGSize) -> Bool {
-        guard let frame = frames[step.target] else { return false }
-        return AssistantVisibility.contains(frame, in: size)
+    private func currentFrame(_ step: AssistantStep) -> CGRect? {
+        if step.target.usesAnchor { return cursor?.bounds(of:step.target,in:reference.view) }
+        return frames[step.target]
     }
 
     private func move(_ step:AssistantStep, _ rect:CGRect, _ size:CGSize) {
@@ -159,6 +173,8 @@ struct LauncherAssistantRevealScroll: ViewModifier {
 }
 
 extension AssistantTarget {
+    var usesAnchor: Bool { isHome || self == .quickNick || self == .quickSave }
+
     var isHome: Bool {
         switch self {
         case .page, .profileMenu, .chat, .play, .admin: true
@@ -182,6 +198,7 @@ extension EnvironmentValues {
 struct AssistantRouteNotice: View {
     let text: String
     let working: Bool
+    var retry: (() -> Void)? = nil
     let close: () -> Void
     @StateObject private var speech = LauncherAssistantSpeech()
     @AppStorage("launcherAssistant.speakAnswers") private var speak = false
@@ -190,6 +207,11 @@ struct AssistantRouteNotice: View {
         HStack(spacing: 8) {
             Text(text).font(.footnote.weight(.semibold))
                 .accessibilityAddTraits(.updatesFrequently)
+            if let retry {
+                Button(action:retry) {
+                    Image(systemName:"arrow.clockwise").frame(width:44,height:44)
+                }.accessibilityLabel("Повторить переход")
+            }
             Button(working ? "Приостановить" : "Закрыть",action:close)
                 .font(.footnote.bold()).foregroundStyle(Lagoon.ice)
                 .frame(minHeight:44)
@@ -203,8 +225,9 @@ struct AssistantRouteNotice: View {
         .onChange(of:speak) { _, value in if !value { speech.stopSpeaking() } }
         .task(id:text) {
             speech.stopSpeaking()
-            guard !working else { return }
             if speak { speech.speak(text) }
+            guard !working else { return }
+            guard retry == nil else { return }
             do { try await Task.sleep(for:.seconds(6)) } catch { return }
             close()
         }

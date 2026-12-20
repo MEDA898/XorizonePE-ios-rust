@@ -15,7 +15,7 @@ def run(*args):
     subprocess.run(args, cwd=root, check=True)
 
 common = ["swiftc", "-swift-version", "5", "ios/LauncherAssistantCore.swift",
-          "ios/LauncherAssistantInteraction.swift"]
+          "ios/LauncherAssistantInteraction.swift", "ios/LauncherAssistantPlan.swift","ios/LauncherAssistantWire.swift","ios/LauncherAssistantCapabilities.swift","ios/LauncherAssistantBatch.swift","ios/LauncherAssistantAdminIntent.swift"]
 run("swiftc", "-frontend", "-parse", "-swift-version", "5", *sorted(ios.glob("*.swift")))
 with tempfile.TemporaryDirectory() as directory:
     binary = Path(directory) / "tests"
@@ -32,6 +32,8 @@ with tempfile.TemporaryDirectory() as directory:
     fixture += '''
 struct LauncherAssistantDMRequest { let nickname:String; let draft:String }
 class Pointer {
+    func clearReceipts() {}
+    func record(_ text:String) {}
     var clicks = 0
     var calls: [AssistantTarget] = []
     func click() { clicks += 1 }
@@ -74,7 +76,7 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
     func refresh() { available=PersonalResources.isInstalled }
     func rust(_ value:String) -> String? { value }
 '''
-    fixture += segment("App.swift", "    @State private var panelStep", '    @AppStorage("launcherAssistant.enabled")').replace("@State ", "").replace('@AppStorage("launcherAssistant.hintSeen") ', '')
+    fixture += segment("App.swift", "    @State private var panelStep", '    @AppStorage("launcherAssistant.enabled")').replace("@State ", "")
     fixture += segment("App.swift", "    enum Page:", "    enum InventoryMode")
     fixture += segment("App.swift", "    private var guiding:", "    @ViewBuilder private var assistantCancel")
     fixture += segment("App.swift", "    private func cancelAssistantNavigation()", "    private func classicLauncher(")
@@ -87,6 +89,83 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
             precondition(LauncherAssistantCloud.canonical(text) == nil)
         }
         print("PASS production canonical filter")
+        func submit(_ phrase:String) {
+            var dialog = AssistantConversation()
+            guard case .perform(let action) = dialog.send(phrase,skipSafe:true,useGemma:false) else { fatalError(phrase) }
+            precondition(app.routeAssistant(action).isEmpty && app.guiding)
+        }
+        let viewport = CGRect(x:0,y:0,width:820,height:360)
+        for look in [Look.classic,.panorama] {
+            app.look = look
+            for source:Page? in [nil,.settings,.catalog] {
+                for command in ["Открой управление","Включи управление"] {
+                    app.page = source
+                    submit(command)
+                    if source != nil {
+                        let close = app.panelStep!.id
+                        app.assistantPanelReached(close,true)
+                        let pending = app.assistantDeferred!
+                        app.assistantPanelReached(close,true)
+                        var gate = AssistantHomeGate()
+                        for _ in 0..<25 { precondition(!gate.observe(nil)) }
+                        precondition(!gate.observe(.zero) && !gate.observe(viewport) && !gate.observe(nil))
+                        precondition(!gate.observe(viewport) && gate.observe(viewport))
+                        app.resumeAssistantNavigation(UUID())
+                        precondition(app.assistantStep == nil && app.assistantDeferred?.id == pending.id)
+                        app.resumeAssistantNavigation(pending.id)
+                        app.resumeAssistantNavigation(pending.id)
+                    }
+                    precondition(app.assistantStep?.target == .page(.controls))
+                    app.assistantHomeReached(app.assistantStep!.id,true)
+                    precondition(app.page == .controls && app.assistantNotice.isEmpty && app.guiding)
+                    app.assistantPanelAppeared(.catalog)
+                    precondition(app.guiding)
+                    app.assistantPanelAppeared(.controls)
+                    precondition(!app.guiding && app.assistantNotice.contains("Управление") && !app.gyroscope)
+                }
+                print("PASS controls from",source?.rawValue ?? "home",look,"both phrases, acknowledgement before success")
+            }
+        }
+        app.page = .settings
+        submit("Открой управление")
+        app.assistantPanelReached(app.panelStep!.id,true)
+        let abandoned = app.assistantDeferred!.id
+        app.assistantTimedOut()
+        app.resumeAssistantNavigation(abandoned)
+        precondition(app.page == nil && !app.guiding && app.assistantNotice.contains("не готов"))
+        precondition(app.retrySection == .controls)
+        app.retryAssistantOpening()
+        precondition(app.guiding && app.retrySection == nil)
+        app.assistantHomeReached(app.assistantStep!.id,false)
+        precondition(!app.guiding && app.page == nil)
+        submit("Открой управление")
+        app.assistantHomeReached(app.assistantStep!.id,true)
+        app.assistantTimedOut()
+        app.assistantPanelAppeared(.controls)
+        precondition(!app.guiding && !app.assistantNotice.contains("Открыто") && app.page == nil && app.retrySection == .controls)
+        app.page = .catalog
+        submit("Открой управление")
+        app.assistantPanelReached(app.panelStep!.id,true)
+        let stoppedID = app.assistantDeferred!.id
+        app.pauseAssistant()
+        app.resumeAssistantNavigation(stoppedID)
+        precondition(!app.guiding && app.page == nil)
+        print("PASS cancelled, timed out, missing or late destination, next route unlocked")
+        var dialog = AssistantConversation()
+        precondition(dialog.send("Открой свёрнутое меню слева сверху и поменяй ник на Mega898",skipSafe:true,useGemma:false) == .display)
+        let profile = dialog.confirm(dialog.pending.proposal!.id)!
+        precondition(app.routeAssistant(profile).isEmpty && app.assistantStep?.target == .profileMenu)
+        app.assistantHomeReached(app.assistantStep!.id,true)
+        precondition(app.assistantStep?.target == .quickNick)
+        app.assistantHomeReached(app.assistantStep!.id,true)
+        precondition(!app.guiding && app.page == nil && app.nick == "Player" && app.pointer.calls.suffix(2) == [.profileMenu,.quickNick])
+        submit("Открой дополнения, введи Orbital Laser в поиск и установи")
+        app.assistantHomeReached(app.assistantStep!.id,true)
+        app.assistantPanelReached(app.panelStep!.id,true)
+        app.assistantPanelReached(app.panelStep!.id,true)
+        precondition(!app.guiding && app.pointer.calls.suffix(2) == [.addon(.mods),.catalogSearch])
+        precondition(!app.pointer.calls.contains(.install("built-in:orbital")))
+        print("PASS typed profile draft and search plan stop before save/install")
         for look in [Look.classic, .panorama] {
             app.look = look
             for source in [Page.settings, .catalog, .resources, .news, .profile, .assistant, .controls, .assistantDM] {
@@ -96,7 +175,7 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
                 precondition(app.panelStep?.target == .close)
                 app.assistantPanelReached(app.panelStep!.id,true)
                 precondition(app.page == nil && app.guiding)
-                app.resumeAssistantNavigation()
+                app.resumeAssistantNavigation(app.assistantDeferred!.id)
                 let destination:Page = look == .classic ? .controls : .settings
                 precondition(app.assistantStep?.target == .page(destination))
                 app.assistantHomeReached(app.assistantStep!.id,true)
@@ -109,6 +188,52 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
                 precondition(!app.gyroscope)
             }
         }
+        app.look = .panorama
+        for start:Page? in [nil,.catalog,.settings,.resources,.profile,.controls,.assistant] {
+            func route(_ action:LauncherAssistantAction) {
+                app.page = start
+                precondition(app.routeAssistant(action).isEmpty)
+                if start != nil {
+                    app.assistantPanelReached(app.panelStep!.id,true)
+                    app.resumeAssistantNavigation(app.assistantDeferred!.id)
+                }
+                if let home = app.assistantStep { app.assistantHomeReached(home.id,true) }
+            }
+            route(.appearance(.eyes))
+            precondition(app.page == .assistant && app.panelStep?.target == .appearance(.eyes))
+            let style = app.panelStep!.id
+            app.assistantPanelReached(style,true)
+            let count = app.pointer.calls.count
+            app.assistantPanelReached(style,true)
+            precondition(app.pointer.calls.count == count && app.assistantNotice.contains("Глазастик") && !app.guiding)
+            route(.controlsPage(.inventory))
+            precondition(app.page == .controls && app.assistantControlRequest?.chapter == .inventory)
+            app.finishLauncherAssistantControl(app.assistantControlRequest!,true)
+            precondition(!app.guiding && app.assistantNotice.contains("Инвентарь"))
+            route(.skinPicker)
+            precondition(app.assistantStep?.target == .page(.profile))
+            app.assistantHomeReached(app.assistantStep!.id,true)
+            precondition(app.page == .profile && app.assistantControlRequest?.chapter == .skin)
+            app.finishLauncherAssistantControl(app.assistantControlRequest!,true)
+            precondition(!app.guiding && app.pointer.calls.last == .control(.skinPNG))
+            route(.open(.resources))
+            app.assistantPanelAppeared(.resources)
+            precondition(app.page == .resources && !app.guiding)
+            route(.open(.chat))
+            precondition(app.assistantChatRequest != nil && !app.guiding)
+            route(.home)
+            precondition(app.page == nil && !app.guiding && app.assistantHomeRequest != nil)
+            app.page = start
+            precondition(app.routeAssistant(.open(.catalog)).isEmpty)
+            let old = app.panelStep?.id ?? app.assistantStep!.id
+            app.appIsActive = false
+            app.stopAssistant("Лаунчер приостановлен. Действие отменено.")
+            app.assistantPanelReached(old,true)
+            app.assistantHomeReached(old,true)
+            precondition(!app.guiding && app.page == start)
+            app.appIsActive = true
+        }
+        print("PASS 7 origins × appearance, inventory, PNG handoff, resources, chat, home, interruption with stale callback (UI endpoints simulated)")
         print("PASS 16 source/appearance routes, reveal before mutation, replay blocked")
         func reveal(_ action:LauncherAssistantAction) -> LauncherAssistantControlRequest {
             app.page=nil
@@ -177,6 +302,59 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
         app.finishLauncherAssistantControl(reveal(.atlas(128)),true)
         precondition(app.atlasBudget == .balanced && !app.guiding)
         print("PASS search-only route, install paused before invocation, audio cache and atlas presets")
+        let chain = LauncherAssistantAction.batch([.quickProfile("Player228"),.fps(120),.renderScale(50),.launch])
+        app.look = .panorama
+        app.page = nil
+        app.feedback.starting = false
+        precondition(!app.routeAssistant(chain).isEmpty && !app.guiding)
+        UIScreen.main.maximumFramesPerSecond = 120
+        func hit(_ target:AssistantTarget) {
+            precondition(app.assistantStep?.target == target)
+            app.assistantHomeReached(app.assistantStep!.id,true)
+        }
+        func advance() {
+            app.advanceAssistantLeg(app.nextAssistantLeg!.id)
+            if let close = app.panelStep {
+                precondition(close.target == .close)
+                app.assistantPanelReached(close.id,true)
+                app.resumeAssistantNavigation(app.assistantDeferred!.id)
+            }
+        }
+        for stop in ["noSave","pause","noTarget","overwritten","ok"] {
+            app.page = nil
+            app.nick = "Original"
+            app.fast = false
+            app.renderScale = .standard
+            precondition(app.routeAssistant(chain).isEmpty && app.guiding)
+            hit(.profileMenu)
+            hit(.quickNick)
+            // Mimic the binding write by the real checkmark, tested below.
+            if stop != "noSave" { app.nick = "Player228" }
+            hit(.quickSave)
+            if stop == "noSave" { precondition(!app.guiding && !app.fast && !app.launchBusy); continue }
+            advance()
+            hit(.page(.settings))
+            app.finishLauncherAssistantControl(app.assistantControlRequest!,true)
+            precondition(app.fast && app.guiding)
+            if stop == "pause" {
+                let stale = app.nextAssistantLeg!.id
+                app.pauseAssistant()
+                app.advanceAssistantLeg(stale)
+                precondition(!app.guiding && !app.launchBusy && app.assistantNotice.contains("120 FPS"))
+                continue
+            }
+            advance()
+            hit(.page(.settings))
+            app.finishLauncherAssistantControl(app.assistantControlRequest!,stop != "noTarget")
+            if stop == "noTarget" { precondition(!app.guiding && !app.launchBusy); continue }
+            precondition(app.renderScale.rawValue == 50 && app.guiding)
+            advance()
+            if stop == "overwritten" { app.fast = false }
+            hit(.play)
+            precondition(!app.guiding && app.launchBusy == (stop == "ok"))
+        }
+        print("PASS four-stage route via launcher handlers, 60 Hz guard, failed save, pause + late step, missing target, overwritten FPS and one launch stub")
+
     }
 }
 '''
@@ -184,3 +362,204 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
     harness.write_text(fixture)
     run(*common, harness, "-o", binary)
     run(binary)
+    # Exercise the actual UI endpoint bodies with in-memory catalog/profile
+    # state. Stop at the installer boundary; never download a package here.
+    endpoints = '''
+import Foundation
+@main final class EndpointFixture {
+    struct Tab { let assistantTab = AssistantAddon.mods }
+    struct Key: Equatable { var tab = Tab(); var query:String; var revision = 0
+        static func == (l:Self,r:Self) -> Bool { l.revision == r.revision && l.query == r.query }
+    }
+    enum State { case missing, installed }
+    struct CatalogEntry {
+        let listID:String
+        var id:String { listID }
+        let title = "Orbital Laser"
+        func canInstall(in:Tab) -> Bool { false }
+    }
+    static let orbitalEntry = CatalogEntry(listID:"built-in:orbital")
+    let tab = Tab()
+    var prefixes:[String] = [], changes = 0
+    var typed:String? { didSet { if let typed, !typed.isEmpty { prefixes.append(typed) } } }
+    var query = "" { didSet { changes += 1 } }
+    var key:Key { Key(query:query) }
+    var assistantSearch: AssistantSearch?, searchToken: UUID?
+    var confirmedKey: Key?, selectedResult:String?, working:String?, assistantOutcome:String?
+    var importing = false, assistantEnabled = true, reduced = false, fetching = false, pageLoading = false
+    var showsPinnedOrbital = true, entries:[CatalogEntry] = [], orbitalState = State.missing
+    var nextOffset:Int?
+    func installedAlready(_ item:CatalogEntry) -> Bool { orbitalState != .missing }
+    var assistantPointer:EndpointFixture? { nil }
+    func reportCatalog(_ text:String) {}
+    func install(_ item:CatalogEntry,assistant:Bool) { working = item.listID }
+    var nick = "Original", draft = "Original", issue:String?, editing = false, embeddedExpanded = true
+    var saves = 0
+    func didSaveNick() { saves += 1 }
+    func validateNick(_ value:String) -> String? { value == "Mega898" ? value : nil }
+    func stage(_ action:LauncherAssistantAction) -> String? {
+'''
+    endpoints += segment("PlayerSkins.swift","                    guard case .quickProfile(let name?)","\n                }\n            Button(action:saveNick)")
+    endpoints += '\n    }\n' + segment("PlayerSkins.swift", "    private func saveNick()", "    private func saveSkin(")
+    endpoints += segment("Catalog.swift", "    private func cancelAssistantSearch()", "    private func sourceLabel(")
+    endpoints += segment("Catalog.swift","    private func assistantInstall(", "    @ViewBuilder private var assistantMatches")
+    endpoints += '    func loaded(failures:[String] = []) {\n        let request = key\n        fetching = false\n'
+    endpoints += segment("Catalog.swift","        if let search = assistantSearch, search.query == request.query", "        #if HORIZON_CATALOG_TEST")
+    endpoints += '''
+    }
+    static func main() async {
+        let ui = EndpointFixture()
+        let plan = LauncherAssistantCore.resolve("Открой дополнения, введи Orbital Laser в поиск и установи")
+        guard case .propose(let request) = plan else { fatalError() }
+        precondition(ui.beginAssistantSearch(request.action) == nil)
+        await ui.typeSearch()
+        precondition(ui.changes == 1 && ui.query == orbitalEntry.title)
+        precondition(ui.prefixes == (1...ui.query.count).map { String(ui.query.prefix($0)) })
+        ui.entries = [CatalogEntry(listID:"other")]
+        ui.loaded()
+        precondition(ui.selectedResult == nil)
+        ui.entries = []
+        ui.loaded(failures:["offline"])
+        precondition(ui.selectedResult == nil)
+        ui.loaded()
+        let action = LauncherAssistantAction.installSelected(orbitalEntry.listID)
+        precondition(ui.selectedResult == orbitalEntry.listID)
+        precondition(ui.assistantInstall(orbitalEntry,action) != nil && ui.working == nil)
+        ui.confirmedKey = ui.key
+        ui.confirmedKey?.revision = 1
+        precondition(ui.assistantInstall(orbitalEntry,action) != nil && ui.working == nil)
+        ui.confirmedKey = ui.key
+        ui.orbitalState = .installed
+        precondition(ui.assistantInstall(orbitalEntry,action) != nil && ui.working == nil)
+        ui.orbitalState = .missing
+        precondition(ui.assistantInstall(orbitalEntry,action) == nil && ui.working == orbitalEntry.listID)
+        precondition(ui.assistantInstall(orbitalEntry,action) != nil)
+        print("PASS catalog endpoint: 13 prefixes, one query change, ambiguous/failed load, confirmation, revision, recheck, single installer call (stub)")
+        let nick = LauncherAssistantAction.quickProfile("Mega898")
+        ui.draft = "Old edit"
+        precondition(ui.stage(nick) != nil && ui.draft == "Old edit")
+        ui.draft = ui.nick
+        ui.embeddedExpanded = false
+        precondition(ui.stage(nick) != nil)
+        ui.embeddedExpanded = true
+        precondition(ui.stage(nick) == nil && ui.draft == "Mega898" && ui.nick == "Original" && ui.saves == 0)
+        ui.saveNick()
+        precondition(ui.nick == "Mega898" && ui.saves == 1)
+        print("PASS quick profile endpoint: collapsed and dirty guards, draft, explicit save (in-memory)")
+    }
+}
+'''
+    harness.write_text(endpoints)
+    run(*common, harness, "-o", binary)
+    run(binary)
+    # Exercise the production cloud and quota entry points, intercepting only
+    # the plist, preferences suite and bytes(for:) to keep these tests offline.
+    transport = (ios / "LauncherAssistantCloud.swift").read_text()
+    transport = transport.replace('Bundle.main.object(forInfoDictionaryKey:"HorizonAssistantEndpoint") as? String',
+                                  'Fixture.endpoint')
+    transport = transport.replace("UserDefaults.standard","Fixture.defaults")
+    transport = transport.replace("session.bytes(for:request)", "Fixture.bytes(request)")
+    assert "session.bytes(" not in transport
+    transport += r'''
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+@main enum Fixture {
+    static let suite = UUID().uuidString
+    static let defaults = UserDefaults(suiteName:suite)!
+    static let endpoint:String? = "https://offline-fixture.workers.dev/v1/assistant"
+    static var status = 200, calls = 0
+    static var mime = "application/json; charset=utf-8"
+    static var reply = #"{"kind":"answer","text":"Проверь настройки."}"#
+    static var lastVersion = 0, lastPhrase = ""
+    static func bytes(_ r:URLRequest) async throws -> (AsyncStream<UInt8>,URLResponse) {
+        calls += 1
+        let url = r.url!
+        precondition(url.host == "offline-fixture.workers.dev")
+        if r.httpMethod == "GET" {
+            precondition(url.path == "/v1/quota" && r.httpBody == nil)
+        } else {
+            precondition(url.path == "/v1/assistant" && r.httpMethod == "POST")
+            let obj = try JSONSerialization.jsonObject(with:r.httpBody!) as! [String:Any]
+            precondition(obj.count == 3 && obj["consent"] as? Bool == true)
+            lastVersion = obj["version"] as! Int
+            lastPhrase = obj["phrase"] as! String
+        }
+        let stream = AsyncStream<UInt8> { continuation in
+            for byte in reply.utf8 { continuation.yield(byte) }
+            continuation.finish()
+        }
+        return (stream,HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:["Content-Type":mime])!)
+    }
+    static func main() async {
+        defer { defaults.removePersistentDomain(forName:suite) }
+        defaults.set(true,forKey:"launcherAssistant.enabled")
+        let ask = LauncherAssistantCloud.resolve
+        let question = "Почему картинка не совсем чёткая?"
+        let initial = AssistantChatMode.restored(defaults)
+        precondition(initial == .gemma && initial.access(consent:false,available:true) == .consentRequired)
+        precondition(initial.access(consent:true,available:false) == .unavailable)
+        var surface = AssistantInteraction()
+        precondition(surface.surface == .closed)
+        precondition(surface.tap(.settings,inPlace:true,capture:.idle) == .showText)
+        precondition(surface.surface == .chat && calls == 0)
+        _ = await ask(question)
+        _ = await LauncherAssistantCloud.fetchQuota()
+        precondition(calls == 0)
+        defaults.set(true,forKey:"launcherAssistant.remoteEnabled")
+        precondition(AssistantChatMode.restored(defaults).access(consent:true,available:true) == .gemma)
+        defaults.set(AssistantChatMode.local.rawValue,forKey:AssistantChatMode.key)
+        surface.close()
+        _ = surface.tap(.circle,inPlace:false,capture:.idle)
+        let reopened = AssistantChatMode.restored(UserDefaults(suiteName:suite)!)
+        precondition(reopened == .local && reopened.access(consent:true,available:true) == .local)
+        _ = await ask(question)
+        _ = await LauncherAssistantCloud.fetchQuota()
+        precondition(calls == 0)
+        defaults.set(AssistantChatMode.gemma.rawValue,forKey:AssistantChatMode.key)
+        precondition(AssistantChatMode.restored(UserDefaults(suiteName:suite)!) == .gemma)
+        precondition(calls == 0)
+        print("PASS startup closed, Gemma tab without consent, explicit local persists on reopen, stored permission alone makes no HTTP")
+        guard case .answer = await ask(question) else { fatalError("v1 answer") }
+        precondition(lastVersion == 1 && calls == 1)
+        guard case .answer = await ask("Где сайт и Telegram проекта?") else { fatalError("v2 answer") }
+        precondition(lastVersion == 2 && calls == 2)
+        for text in ["Заблокируй игрока TestName", "ЛС TestName: Привет", "Мой пароль TestName"] { _ = await ask(text) }
+        precondition(calls == 2)
+        _ = await ask("Отправь в общий чат TestName")
+        precondition(calls == 3 && lastPhrase == "отправь в общий чат message_slot")
+        reply = #"{"kind":"sequence","plans":[[{"kind":"open","section":"quickProfile"},{"kind":"stageName","slot":"name"}],[{"kind":"open","section":"settings"},{"kind":"control","id":"settings.fps","value":"120"}]]}"#
+        let dual = "Поменяй ник игрока на Player228 и включи 120 Гц"
+        var chat = AssistantConversation()
+        guard case .resolve(let id) = chat.send(dual,skipSafe:true,useGemma:true) else { fatalError() }
+        let answer = await ask(chat.requestText!)
+        precondition(chat.receive(answer,id:id) && chat.pending.proposal?.action.steps == [.quickProfile("Player228"),.fps(120)])
+        precondition(lastPhrase == "поменяй ник игрока на name_slot|включи 120 гц")
+        status = 429
+        guard case nil = await ask(question), case .failure(.connection) = await LauncherAssistantCloud.fetchQuota() else { fatalError() }
+        status = 200
+        reply = #"{"scope":"horizon-assistant","period":"day","status":"no_local_cap","providerQuota":"not_reported"}"#
+        guard case .success(.noLocalCap) = await LauncherAssistantCloud.fetchQuota() else { fatalError() }
+        mime = "text/html"
+        guard case .failure(.invalid) = await LauncherAssistantCloud.fetchQuota() else { fatalError() }
+        print("PASS local no HTTP, v1 and v2, slot-only payload, sequence, status 429, quota path, JSON charset and HTML refusal (mock bytes)")
+    }
+}
+'''
+    harness.write_text(transport)
+    run(*common, harness, "-o", binary)
+    run(binary)
+
+# Verify the actual SwiftUI bindings as well as the executable policy above.
+app = (ios / "App.swift").read_text()
+chat = (ios / "LauncherAssistantUI.swift").read_text()
+settings = (ios / "LauncherAssistantSettings.swift").read_text()
+assert "assistantHint" not in app and ".alert(\"Помощник Horizon PE\"" not in app
+assert 'Text("Нейросеть (Gemma)").tag(AssistantChatMode.gemma)' in chat
+for view in [chat, settings]:
+    assert 'AssistantModePicker(mode:$chatMode)' in view
+    assert '@AppStorage(AssistantChatMode.key) private var chatMode:AssistantChatMode = .gemma' in view
+    assert '@AppStorage("launcherAssistant.remoteEnabled") private var consent = false' in view
+    assert "openURL(" not in view
+assert chat.index('guard !needsChoice else') < chat.index('switch chat.send(')
+print("PASS source checks for startup alert removal, shared picker, separate opt-in, no automatic link opening")

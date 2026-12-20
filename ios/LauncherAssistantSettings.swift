@@ -6,7 +6,8 @@ struct LauncherAssistantSettingsView: View {
     @Environment(\.openAssistantText) private var openChat
     @Environment(\.dynamicTypeSize) private var type
     @AppStorage("launcherAssistant.enabled") private var enabled = false
-    @AppStorage("launcherAssistant.remoteEnabled") private var remote = false
+    @AppStorage("launcherAssistant.remoteEnabled") private var consent = false
+    @AppStorage(AssistantChatMode.key) private var chatMode:AssistantChatMode = .gemma
     @AppStorage("launcherAssistant.listenInPlace") private var inPlace = false
     @AppStorage("launcherAssistant.glowStyle") private var legacyGlow = false
     @AppStorage("launcherAssistant.style") private var appearance = ""
@@ -15,6 +16,21 @@ struct LauncherAssistantSettingsView: View {
     @AppStorage("launcherAssistant.horizonPointer") private var horizonPointer = false
     @State private var preview: AssistantStyle?
     @State private var fetchedQuota: AssistantCloudQuota?
+    @State private var noLocalCap = false
+    @State private var quotaError: AssistantQuotaProblem?
+    @State private var refreshing = false
+    @State private var active = UIApplication.shared.applicationState == .active
+    @State private var refreshID = UUID()
+    private var canFetch: Bool { enabled && active && chatMode.access(consent:consent,available:remoteAvailable) == .gemma }
+    private var quotaHint: String? {
+        if !enabled { return "Включите помощника лаунчера." }
+        if chatMode == .local { return "Локальный режим. Запросы в облако отключены." }
+        if !remoteAvailable { return AssistantQuotaProblem.unavailable.rawValue }
+        if !consent { return "Включите ответы через Cloudflare." }
+        if !active { return "Обновление приостановлено." }
+        if refreshing { return "Обновляю данные…" }
+        return quotaError?.rawValue
+    }
     private var style: AssistantStyle { .saved(appearance, legacyGlow: legacyGlow) }
 
     var body: some View {
@@ -47,26 +63,53 @@ struct LauncherAssistantSettingsView: View {
                 PanelHeading(title: "Голос и облако", icon: "waveform")
                 option("Озвучивать ответы", "Русский голос iOS. Микрофон работает только после нажатия.", "speaker.wave.2", $speak)
                 Divider()
-                option("Ответы через Cloudflare",
-                       remoteAvailable ? "Только разрешённый текст вопросов об игре. Звук, данные входа, ЛС и команды модерации остаются на устройстве." : "В этой сборке сервер не настроен. Доступны локальные подсказки.",
-                       "cloud", Binding(get: { remoteAvailable && remote }, set: { remote = $0 }))
-                    .disabled(!remoteAvailable)
-            }
-            if let quota = fetchedQuota ?? quota {
-                TimelineView(.periodic(from:.now,by:60)) { context in
-                    quotaCard(quota,at:context.date)
+                Text("Режим помощника").font(.headline)
+                AssistantModePicker(mode:$chatMode)
+                if chatMode == .gemma {
+                    option("Ответы через Cloudflare",
+                           remoteAvailable ? "Разрешить отправку слов запроса в Gemma. Ники, тексты сообщений, файлы и данные входа остаются на устройстве." : "Сервер не настроен. Выбери локальный режим.",
+                           "cloud", $consent)
+                        .disabled(!remoteAvailable && !consent)
+                } else {
+                    Text("Вопросы и команды обрабатываются на устройстве. Обращений к Gemma и проверок квоты нет.")
+                        .font(.caption).foregroundStyle(PanelLook.dim)
                 }
-            } else {
-                quotaCard(nil,at:.now)
+            }
+            TimelineView(.periodic(from:.now,by:15)) { context in
+                quotaCard(canFetch && !noLocalCap ? (fetchedQuota ?? quota) : nil,at:context.date)
             }
         }
         .tint(Lagoon.blue)
-        .task(id:enabled && remote && remoteAvailable) {
-            guard enabled, remote, remoteAvailable else { fetchedQuota = nil; return }
+        .onAppear { active = UIApplication.shared.applicationState == .active }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) { _ in active = false }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in active = true }
+        .task(id:canFetch ? refreshID : nil) {
+            guard canFetch else {
+                refreshing = false
+                quotaError = nil
+                fetchedQuota = nil
+                noLocalCap = false
+                return
+            }
             while !Task.isCancelled {
-                let snapshot = await LauncherAssistantCloud.fetchQuota()
-                guard !Task.isCancelled else { return }
-                fetchedQuota = snapshot
+                refreshing = true
+                let result = await LauncherAssistantCloud.fetchQuota()
+                guard !Task.isCancelled, canFetch else { return }
+                refreshing = false
+                switch result {
+                case .success(.noLocalCap):
+                    noLocalCap = true
+                    fetchedQuota = nil
+                    quotaError = nil
+                case .success(.snapshot(let snapshot)):
+                    noLocalCap = false
+                    fetchedQuota = snapshot
+                    quotaError = nil
+                case .failure(let reason):
+                    noLocalCap = false
+                    quotaError = reason
+                    if reason != .connection { fetchedQuota = nil }
+                }
                 do { try await Task.sleep(for:.seconds(60)) } catch { return }
             }
         }
@@ -81,17 +124,25 @@ struct LauncherAssistantSettingsView: View {
         let amount = quota?.balance(at:now)
         return VStack(alignment:.leading,spacing:8) {
             PanelHeading(title:"Лимит облачных ответов",icon:"gauge.with.dots.needle.67percent")
-            Text(quota?.scope == "horizon-assistant" ? "За сутки · общий лимит Horizon PE" : "За сутки · общий облачный лимит").font(.caption).foregroundStyle(PanelLook.dim)
-            if let amount, let quota {
+            if noLocalCap && canFetch {
+                Text("Дневной лимит Horizon PE снят. Остаток квоты Cloudflare недоступен")
+                    .font(.subheadline.bold()).accessibilityIdentifier("assistant.quota.noLocalCap")
+                Text("Ограничение частоты запросов остаётся.").font(.caption).foregroundStyle(PanelLook.dim)
+            } else if let amount, let quota {
+                Text("За сутки · общий лимит Horizon PE").font(.caption).foregroundStyle(PanelLook.dim)
                 Text("Осталось " + amount.formatted() + " из " + quota.total.formatted() + " " + quota.unitLabel)
                     .font(.subheadline.bold()).monospacedDigit()
-                if quota.approximate { Text("Приблизительные данные").font(.caption).foregroundStyle(Lagoon.ice) }
+                if quota.approximate == true { Text("Приблизительные данные").font(.caption).foregroundStyle(Lagoon.ice) }
             } else {
                 Text("Данные пока недоступны").font(.subheadline.bold())
                     .accessibilityIdentifier("assistant.quota.unavailable")
                 if let quota, quota.stale == true || now >= quota.resetAt {
                     Text("Последнее измерение устарело").font(.caption).foregroundStyle(.orange)
                 }
+            }
+            if let quotaHint { Text(quotaHint).font(.caption).foregroundStyle(PanelLook.dim) }
+            if let quota, amount != nil, quotaError != nil || now.timeIntervalSince(quota.measuredAt) > 120 {
+                Text("Последнее известное значение · может быть устаревшим").font(.caption).foregroundStyle(.orange)
             }
             GeometryReader { geo in
                 Capsule().fill(Color.white.opacity(0.13))
@@ -101,18 +152,23 @@ struct LauncherAssistantSettingsView: View {
                                 .frame(width:geo.size.width * CGFloat(amount / quota.total))
                         }
                     }
-            }.frame(height:7).accessibilityHidden(true)
+            }.frame(height:noLocalCap && canFetch ? 0 : 7).accessibilityHidden(true)
             if amount != nil, let quota {
                 Text("Сброс по местному времени · " + quota.resetAt.formatted(date:.abbreviated,time:.shortened))
                     .font(.footnote)
                 Text("Измерено · " + quota.measuredAt.formatted(date:.abbreviated,time:.shortened))
                     .font(.caption).foregroundStyle(PanelLook.dim)
-            } else {
+            } else if !noLocalCap || !canFetch {
                 Text("Локальные команды доступны без облака.").font(.footnote).foregroundStyle(Lagoon.ice)
             }
+            Button { refreshID = UUID() } label: {
+                Label("Обновить",systemImage:"arrow.clockwise").font(.subheadline.bold()).frame(minHeight:44)
+            }
+            .disabled(!canFetch || refreshing)
+            .accessibilityIdentifier("assistant.quota.refresh")
         }
         .padding(15).background(Frost(radius:18))
-        .accessibilityElement(children:.combine)
+        .accessibilityElement(children:.contain)
     }
 
     private func pointerStyle(_ horizon: Bool, _ title: String) -> some View {
@@ -135,12 +191,14 @@ struct LauncherAssistantSettingsView: View {
         }
     }
 
+    private func chooseStyle(_ item:AssistantStyle) {
+        appearance = item.rawValue
+        preview = item
+    }
+
     private func card(_ item: AssistantStyle) -> some View {
         let selected = item == style
-        return Button {
-            appearance = item.rawValue
-            preview = item
-        } label: {
+        return Button { chooseStyle(item) } label: {
             VStack(spacing: 10) {
                 AssistantIcon(style: item, mood: preview == item ? .message : .idle, size: 58)
                 Text(item.title).font(.subheadline.bold()).multilineTextAlignment(.center)
@@ -157,6 +215,11 @@ struct LauncherAssistantSettingsView: View {
         .accessibilityLabel(item.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint("Предпросмотр без микрофона")
+        .assistantEndpoint(.appearance(item)) { action in
+            guard enabled, action == .appearance(item) else { return "Оформление недоступно." }
+            chooseStyle(item)
+            return style == item ? nil : "Не удалось сохранить оформление."
+        }
         .accessibilityIdentifier("assistant.appearance." + item.rawValue)
     }
 

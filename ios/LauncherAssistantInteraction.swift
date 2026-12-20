@@ -1,5 +1,23 @@
 import Foundation
 
+// Selecting a tab is deliberately independent from granting network consent.
+// The existing remoteEnabled key is only a permission, never the tab index.
+enum AssistantChatMode:String {
+    case gemma, local
+    static let key = "launcherAssistant.chatMode"
+    static func restored(_ defaults:UserDefaults) -> Self {
+        guard let value = defaults.string(forKey:key) else { return .gemma }
+        return Self(rawValue:value) ?? .local
+    }
+
+    enum Access { case local, consentRequired, unavailable, gemma }
+    func access(consent:Bool, available:Bool) -> Access {
+        guard self == .gemma else { return .local }
+        guard available else { return .unavailable }
+        return consent ? .gemma : .consentRequired
+    }
+}
+
 // Shared by the settings action, the floating control and VoiceOver.
 // Opening text never depends on permissions, a sheet dismissal or a SwiftUI Scene.
 struct AssistantInteraction {
@@ -21,6 +39,10 @@ struct AssistantInteraction {
         }
     }
 
+    // A catalog result may reveal the compact card but never start capture.
+    mutating func showReceipt() {
+        if surface == .closed { surface = .compact }
+    }
     mutating func close() { surface = .closed }
 }
 
@@ -90,25 +112,68 @@ struct AssistantConversation {
         let id = UUID()
         let text: String
         let mine: Bool
+        var source: String? = nil
+        var links: [AssistantReferenceLink] = []
     }
     private(set) var history: [Line] = []
     private(set) var choices: [String] = []
     private(set) var pending = LauncherAssistantPending()
     private(set) var request: UUID?
     private var clarification = false
+    private(set) var cloudFailed = false
+    private(set) var proposedByGemma = false
+    private(set) var requestText: String?
+    private var clarificationInput: String?
+    var awaitingClarification:Bool { clarificationInput != nil }
+
+    private func completedInput(_ text:String) -> String {
+        guard let previous = clarificationInput else { return text }
+        let answer = text.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".! "))
+        if let clarified = AssistantBatch.clarify(previous,with:text) { return clarified }
+        if previous.lowercased().contains("с глазами") {
+            if ["только открыть","открой","открыть"].contains(answer) { return "Открой помощника" }
+            if ["выбрать","выбери","смени","глазастик","выбери глазастика"].contains(answer) { return "Смени вид помощника на глазастика" }
+        }
+        if previous.contains("100") || previous.contains("сто процентов") {
+            for kind in AssistantSensitivity.allCases where answer == kind.rawValue { return kind.command }
+        }
+        return text
+    }
 
     enum Outcome: Equatable {
         case perform(LauncherAssistantAction), resolve(UUID), display
     }
 
-    mutating func send(_ text: String, skipSafe: Bool, cloudEligible: Bool) -> Outcome {
+    mutating func send(_ text: String, skipSafe: Bool, useGemma: Bool) -> Outcome {
+        let input = completedInput(text)
+        clarificationInput = nil
+        requestText = nil
         let canSkip = skipSafe && !clarification && !text.hasSuffix("?")
         clarification = false
         choices = []
         pending.cancel()
         request = nil
         history.append(Line(text: text, mine: true))
-        let local = LauncherAssistantCore.resolve(text)
+        cloudFailed = false
+        proposedByGemma = false
+        let clauses = AssistantBatch.parts(input)
+        if clauses.contains(where:AssistantBatch.invalidGameName) {
+            show(.clarify("Какой точный игровой ник сохранить? Допустимы 3–24 латинские буквы, цифры и _ без пробелов.",[]))
+            clarificationInput = input
+            return .display
+        }
+        if clauses.contains(where:AssistantBatch.ambiguousName) {
+            show(.clarify("Изменить имя в игре или в чате? Для игры напиши «игровой» и точный ник без пробелов.",[]))
+            clarificationInput = input
+            return .display
+        }
+        if useGemma {
+            requestText = input
+            let id = UUID()
+            request = id
+            return .resolve(id)
+        }
+        let local = LauncherAssistantCore.resolve(input)
         if case .propose(let proposal) = local {
             if canSkip, case .search(let search) = proposal.action, search.query == "Orbital Laser", search.tab == .mods {
                 return .perform(proposal.action)
@@ -118,10 +183,6 @@ struct AssistantConversation {
             if canSkip, let safe = LauncherAssistantCore.safeProposal(proposal.action) {
                 return .perform(safe.action)
             }
-        } else if cloudEligible && !LauncherAssistantCore.localOnly(text) {
-            let id = UUID()
-            request = id
-            return .resolve(id)
         }
         show(local)
         return .display
@@ -129,41 +190,54 @@ struct AssistantConversation {
 
     // Only the current request can append history or present a confirmation.
     mutating func receive(_ response: LauncherAssistantReply?, id: UUID) -> Bool {
-        guard request == id, let question = history.last else { return false }
+        guard request == id, let question = requestText else { return false }
         request = nil
+        requestText = nil
+        let checked: LauncherAssistantReply?
         switch response {
+        case .sequence(let plans):
+            checked = AssistantPlanWire.validateBatch(plans,for:question)
+        case .plan(let steps):
+            checked = AssistantBatch.parts(question).count == 1 ? AssistantPlanWire(question)?.validate(steps) : nil
         case .propose(let proposal):
-            let phrase = question.text.lowercased()
-            guard !phrase.hasSuffix("?"), !["почему ", "как ", "что ", "зачем ", "где "].contains(where:phrase.hasPrefix),
-                  let safe = LauncherAssistantCore.safeProposal(proposal.action) else {
-                show(LauncherAssistantCore.resolve(question.text))
+            // Legacy suggestions may only echo a locally verified action.
+            guard !question.contains("?"),
+                  case .propose(let local) = LauncherAssistantCore.resolve(question),
+                  local.action == proposal.action,
+                  let safe = LauncherAssistantCore.safeProposal(local.action) else {
+                cloudFailed = true
                 return false
             }
-            show(.propose(safe))
-        case .answer(let text): show(.answer(text))
-        case .clarify(let text, _):
-            if case .answer(let local) = LauncherAssistantCore.resolve(question.text) { show(.answer(local)) }
-            else { show(.clarify(text, [])) }
-        case nil:
-            show(LauncherAssistantCore.resolve(question.text))
-            return false
+            checked = .propose(safe)
+        case .answer, .clarify: checked = response
+        case nil: checked = nil
         }
+        guard let checked else { cloudFailed = true; return false }
+        show(checked,gemma:true)
+        if clarification { clarificationInput = question }
         return true
     }
 
-    private mutating func show(_ reply: LauncherAssistantReply) {
+    private mutating func show(_ reply: LauncherAssistantReply, gemma:Bool = false) {
+        let source = gemma ? "Gemma" : "Локально"
         switch reply {
-        case .answer(let text): history.append(Line(text: text, mine: false))
+        case .answer(let text):
+            let links = AssistantReferenceLink.requested(history.last?.text ?? "")
+            history.append(Line(text:text,mine:false,source:source,links:links))
         case .clarify(let text, let options):
-            history.append(Line(text: text, mine: false))
+            history.append(Line(text:text,mine:false,source:source))
             choices = options
+            clarificationInput = history.dropLast().last?.text
             clarification = true
-        case .propose(let proposal): pending = LauncherAssistantPending(proposal: proposal)
+        case .propose(let proposal):
+            proposedByGemma = gemma
+            pending = LauncherAssistantPending(proposal: proposal)
+        case .sequence, .plan: break // Only receive() can turn an untrusted plan into an offer.
         }
     }
 
     mutating func confirm(_ id: UUID) -> LauncherAssistantAction? { pending.confirm(id) }
-    mutating func cancel() { pending.cancel(); request = nil }
+    mutating func cancel() { pending.cancel(); request = nil; requestText = nil; clarificationInput = nil; clarification = false }
 }
 
 enum AssistantVisibility {
@@ -171,7 +245,7 @@ enum AssistantVisibility {
         guard !frame.isEmpty, size.width > 0, size.height > 0 else { return false }
         let visible = frame.intersection(CGRect(origin: .zero, size: size))
         return !visible.isNull && visible.width >= frame.width * 0.95
-            && visible.height >= min(44, frame.height)
+            && visible.height + 0.5 >= min(44, frame.height)
             && visible.contains(CGPoint(x: frame.midX, y: frame.midY))
     }
 }
@@ -229,12 +303,12 @@ struct AssistantTravel {
     }
 }
 
-// Reserved for an optional server snapshot. Do not infer this value from
+// Only the Worker supplies a quota snapshot. Do not infer this value from
 // local requests, health checks, the chat account or the selected artwork.
 struct AssistantCloudQuota: Decodable {
     enum Unit: String, Decodable { case neurons, tokens, requests }
     let scope: String
-    let period: String
+    let period: String?
     let total: Double
     private let remaining: Double?
     private let used: Double?
@@ -242,11 +316,13 @@ struct AssistantCloudQuota: Decodable {
     let unit: Unit
     let resetAt: Date
     let measuredAt: Date
-    let approximate: Bool
+    let approximate: Bool?
 
     func balance(at now: Date) -> Double? {
-        guard (scope == "account" || (scope == "horizon-assistant" && unit == .requests)), period == "day", stale != true,
-              measuredAt <= now, now < resetAt, resetAt.timeIntervalSince(measuredAt) <= 86400,
+        let horizon = scope == "horizon-assistant" && unit == .requests
+        guard (scope == "account" || horizon), period == "day" || (horizon && period == nil), stale != true,
+              measuredAt.timeIntervalSince(now) <= (horizon ? 120 : 0),
+              now < resetAt, resetAt > measuredAt, resetAt.timeIntervalSince(measuredAt) <= 86400,
               total.isFinite, total > 0 else { return nil }
         if let used {
             guard used.isFinite, (0...total).contains(used),
@@ -254,7 +330,45 @@ struct AssistantCloudQuota: Decodable {
         }
         guard let amount = remaining ?? used.map({ total - $0 }), amount.isFinite,
               (0...total).contains(amount) else { return nil }
+        if horizon && (amount.rounded() != amount || total.rounded() != total) { return nil }
         return amount
+    }
+
+    static func workerResponse(_ data:Data, at now:Date) -> Result<AssistantQuotaReport, AssistantQuotaProblem> {
+        struct Header: Decodable {
+            let scope: String
+            let period: String?
+            let status: String?
+            let providerQuota: String?
+            let total, remaining, used: Double?
+        }
+        guard let header = try? JSONDecoder().decode(Header.self,from:data),
+              header.scope == "horizon-assistant" else { return .failure(.invalid) }
+        if let status = header.status {
+            guard status == "no_local_cap", header.period == "day", header.providerQuota == "not_reported",
+                  header.total == nil, header.remaining == nil, header.used == nil else { return .failure(.invalid) }
+            return .success(.noLocalCap)
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { input in
+            let field = try input.singleValueContainer()
+            let string = try field.decode(String.self)
+            let format = ISO8601DateFormatter()
+            format.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
+            if let time = format.date(from:string) { return time }
+            format.formatOptions = [.withInternetDateTime]
+            guard let time = format.date(from:string) else {
+                throw DecodingError.dataCorruptedError(in:field,debugDescription:"Expected ISO 8601")
+            }
+            return time
+        }
+        guard let value = try? decoder.decode(Self.self,from:data),
+              value.scope == "horizon-assistant", value.unit == .requests else { return .failure(.invalid) }
+        guard value.stale != true, value.resetAt > now, value.measuredAt.timeIntervalSince(now) <= 120 else {
+            return .failure(.expired)
+        }
+        guard value.balance(at:now) != nil else { return .failure(.invalid) }
+        return .success(.snapshot(value))
     }
 
     var unitLabel: String {
@@ -264,4 +378,30 @@ struct AssistantCloudQuota: Decodable {
         case .requests: "запросов"
         }
     }
+}
+
+struct AssistantHandoff {
+    let id = UUID()
+    let action: LauncherAssistantAction
+}
+
+struct AssistantHomeGate {
+    private var previous: CGRect?
+    mutating func observe(_ bounds: CGRect?) -> Bool {
+        defer { previous = bounds }
+        guard let bounds, !bounds.isEmpty else { return false }
+        return previous == bounds
+    }
+}
+
+enum AssistantQuotaProblem: String, Error {
+    case connection = "Не удалось связаться с сервером."
+    case invalid = "Не удалось прочитать данные о лимите."
+    case expired = "Данные устарели или время устройства отличается. Проверь дату и время."
+    case unavailable = "В этой сборке облако не настроено."
+}
+
+enum AssistantQuotaReport {
+    case snapshot(AssistantCloudQuota)
+    case noLocalCap
 }

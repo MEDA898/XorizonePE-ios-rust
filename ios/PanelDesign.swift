@@ -186,6 +186,14 @@ struct ReleaseNotesCard: View {
     }
     @Environment(\.accessibilityReduceMotion) private var reduced
     private var lines: [(String, String)] {
+        if PanelLook.isRelease && PanelLook.approvedReleaseNotes {
+            return [
+                ("sparkles","В чате помощника можно выбрать локальный режим или Gemma через Cloudflare."),
+                ("arrow.triangle.2.circlepath","При переходе помощник ждёт появления раздела. После тайм-аута открытие можно повторить."),
+                ("square.and.arrow.down","В профиле выбор файла скина ограничен PNG."),
+                ("gauge.with.dots.needle.67percent","В настройках помощника можно обновить сведения о лимите вручную.")
+            ]
+        }
         switch PanelLook.version {
         case "0.24.14":
             return [
@@ -255,6 +263,7 @@ struct ReleaseNotesCard: View {
         }
     }
     private var summary: String {
+        if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Режимы помощника, переходы и выбор скина" }
         if PanelLook.version == "0.24.14" { return "Чат, админ-панель и дополнения" }
         if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
         if PanelLook.version == "0.24.1" && PanelLook.approvedReleaseNotes { return "Горизонтальная Панорама и редактор в мире" }

@@ -20,17 +20,35 @@ struct LauncherAssistantLayer: ViewModifier {
     var perform: ((LauncherAssistantAction) -> String)? = nil
 
     @AppStorage("launcherAssistant.enabled") private var enabled = false
-    @AppStorage("launcherAssistant.remoteEnabled") private var remote = false
+    @AppStorage("launcherAssistant.remoteEnabled") private var consent = false
+    @AppStorage(AssistantChatMode.key) private var chatMode:AssistantChatMode = .gemma
+    private var access:AssistantChatMode.Access {
+        chatMode.access(consent:consent,available:LauncherAssistantCloud.endpoint != nil)
+    }
+    private var needsChoice:Bool { access == .consentRequired || access == .unavailable }
+    private var sourceTitle:String {
+        switch access {
+        case .local: "На устройстве"
+        case .consentRequired: "Облачные ответы выключены"
+        case .unavailable: "Сервер не настроен"
+        case .gemma: "Через Cloudflare"
+        }
+    }
     @AppStorage("launcherAssistant.listenInPlace") private var inPlace = false
     @AppStorage("launcherAssistant.skipSafeConfirmation") private var skipSafe = false
     @AppStorage("launcherAssistant.speakAnswers") private var speakAnswers = false
     @AppStorage("launcherAssistant.glowStyle") private var legacyGlow = false
     @AppStorage("launcherAssistant.style") private var appearance = ""
     @State private var showText = false
+    @State private var consentDialog = false
+    @State private var retryLocal: String?
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
     @StateObject private var speech = LauncherAssistantSpeech()
     @Environment(\.assistantAccount) private var account
+    @Environment(\.assistantPointer) private var pointer
+    @Environment(\.assistantChatModel) private var adminModel
+    @State private var review:AssistantAdminIntent?
     @State private var proposedAccount: UUID?
     @State private var keepOpen = false
     @State private var flow = AssistantInteraction()
@@ -86,7 +104,18 @@ struct LauncherAssistantLayer: ViewModifier {
             }
             .onChange(of: available) { _, value in if !value { close() } }
             .onChange(of: inPlace) { _, _ in if compact { close() } }
-            .onChange(of: remote) { _, value in if !value && loading { interrupt() } }
+            .onChange(of: access) { _, _ in
+                if speech.busy || loading || chat.pending.proposal != nil || review != nil || chat.awaitingClarification { interrupt() }
+                retryLocal = nil
+            }
+            .confirmationDialog("Включить Gemma через Cloudflare?",isPresented:$consentDialog,titleVisibility:.visible) {
+                Button("Разрешить облачные ответы") {
+                    if active && available && access == .consentRequired { consent = true }
+                }
+                Button("Отмена",role:.cancel) {}
+            } message: {
+                Text("Разрешённые слова запроса передаются в Cloudflare. Имена, сообщения, файлы и данные входа остаются на устройстве.")
+            }
             .onChange(of: speakAnswers) { _, value in if !value { speech.stopSpeaking() } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 if available && flow.surface != .closed { speech.becameActive() }
@@ -106,11 +135,21 @@ struct LauncherAssistantLayer: ViewModifier {
                 if let kind = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                    kind == AVAudioSession.InterruptionType.began.rawValue { speech.interrupt() }
             }
+            .onReceive(NotificationCenter.default.publisher(for:AssistantPointer.catalogUpdate)) { event in
+                guard let pointer, event.object as? AssistantPointer === pointer,
+                      active, available, review == nil, !loading, !speech.busy,
+                      chat.pending.proposal == nil, chat.history.isEmpty, draft.isEmpty,
+                      let text = event.userInfo?["status"] as? String else { return }
+                if inPlace { flow.showReceipt() }
+                if speakAnswers { speech.speak(text) }
+                react(.message)
+            }
             .onDisappear { close() }
     }
 
     private func tap(_ source: AssistantInteraction.Source) {
         guard available else { return }
+        if review != nil && source == .circle { return }
         if source == .circle && speech.speaking {
             speech.stopSpeaking()
             react(.stopped)
@@ -131,7 +170,7 @@ struct LauncherAssistantLayer: ViewModifier {
             react(.message)
         case .record:
             focused = false
-            if compact { chat = AssistantConversation(); draft = "" }
+            if compact && !chat.awaitingClarification { chat = AssistantConversation(); draft = ""; retryLocal = nil }
             issue = nil
             speech.begin()
         case .finish: speech.finishCapture()
@@ -152,6 +191,7 @@ struct LauncherAssistantLayer: ViewModifier {
     }
 
     private func interrupt() {
+        if review != nil { review = nil; issue = "Проверка прервана. Если запрос был отправлен, проверь результат в админ-панели." }
         speech.interrupt()
         if loading { issue = "Запрос остановлен. Отправь вопрос ещё раз." }
         if chat.pending.proposal != nil { issue = "Подтверждение отменено. Ничего не изменилось." }
@@ -168,6 +208,9 @@ struct LauncherAssistantLayer: ViewModifier {
         draft = ""
         issue = nil
         chat = AssistantConversation()
+        review = nil
+        retryLocal = nil
+        consentDialog = false
         flow.close()
         react(.stopped)
     }
@@ -196,22 +239,49 @@ struct LauncherAssistantLayer: ViewModifier {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !loading, !speech.busy, chat.pending.proposal == nil else { return }
         guard active && available else { issue = "Лаунчер приостановлен. Повтори отправку."; return }
+        guard !needsChoice else {
+            draft = text
+            focused = false
+            return
+        }
         focused = false
         draft = ""
         speech.cancel()
         issue = nil
         proposedAccount = account
-        let cloud = remote && !LauncherAssistantCore.localOnly(text) && LauncherAssistantCloud.canonical(text) != nil
-        switch chat.send(text, skipSafe: skipSafe && !forceConfirmation, cloudEligible: cloud) {
+        retryLocal = nil
+        if let intent = AssistantAdminIntent.parse(text) {
+            guard let adminModel, let account, account == adminModel.myID,
+                  AssistantAdminService.allowed(adminModel,intent) else {
+                issue = AssistantAdminFailure.denied.rawValue
+                return
+            }
+            if compact { tap(.settings) }
+            review = intent
+            return
+        }
+        if AssistantAdminIntent.isSensitive(text) {
+            if case .propose(let proposal) = LauncherAssistantCore.resolveSingle(text),
+               proposal.action == .open(.admin) || proposal.action == .open(.adminBlocks) {
+                guard adminModel?.canModerate == true else { issue = AssistantAdminFailure.denied.rawValue; return }
+                _ = chat.send(text,skipSafe:false,useGemma:false)
+                return
+            }
+            issue = "Уточни действие и один точный ник. Административные запросы доступны только внутри лаунчера."
+            return
+        }
+        switch chat.send(text, skipSafe: skipSafe && !forceConfirmation, useGemma:access == .gemma) {
         case .perform(let action): execute(action)
         case .display: received()
         case .resolve(let id):
+            guard let payload = chat.requestText else { return }
             resolution = Task { @MainActor in
-                let response = await LauncherAssistantCloud.resolve(text)
-                guard !Task.isCancelled, chat.request == id, available, remote, active else { return }
+                let response = await LauncherAssistantCloud.resolve(payload)
+                guard !Task.isCancelled, chat.request == id, available, access == .gemma, active else { return }
                 resolution = nil
                 if !chat.receive(response, id: id) {
-                    issue = "Нет ответа от Cloudflare. Показана локальная подсказка."
+                    issue = "Ответ Gemma не получен. Запрос не поддерживается, исчерпана квота или облако недоступно."
+                    retryLocal = payload
                 }
                 received()
             }
@@ -234,7 +304,7 @@ private extension LauncherAssistantLayer {
                 header
                 Divider().overlay(Lagoon.edge)
                 messages
-                if chat.pending.proposal == nil { composer }
+                if chat.pending.proposal == nil && review == nil { composer }
             }
             .frame(maxWidth: 660, maxHeight: .infinity)
             .background(LinearGradient(colors: [Lagoon.night, PanelLook.canvas],
@@ -249,19 +319,39 @@ private extension LauncherAssistantLayer {
         .font(.system(.body, design: .rounded)).foregroundStyle(.white).tint(Lagoon.ice)
     }
 
-    var header: some View {
+    @ViewBuilder var header: some View {
         HStack(spacing: 12) {
             AssistantIcon(style: style, mood: mood, size: 44)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Помощник").font(.headline).accessibilityAddTraits(.isHeader)
                 if !type.isAccessibilitySize {
-                    Text(remote && LauncherAssistantCloud.endpoint != nil ? "Horizon PE  ·  Cloudflare" : "Horizon PE  ·  На устройстве")
+                    Text(sourceTitle)
                         .font(.caption).foregroundStyle(Lagoon.ice)
                 }
             }
             Spacer(minLength: 0)
             closeButton
         }.padding(.horizontal, 14).padding(.vertical, 8)
+        AssistantModePicker(mode:$chatMode)
+            .padding(.horizontal,14).padding(.bottom,6)
+    }
+
+    private var accessNotice: some View {
+        VStack(alignment:.leading,spacing:10) {
+            Label("Нейросеть (Gemma)",systemImage:"sparkles").font(.headline)
+            if access == .consentRequired {
+                Text("Включи облачные ответы, чтобы отправлять разрешённые слова запроса в Gemma через Cloudflare. До согласия ничего не отправляется.")
+                    .font(.subheadline)
+                Button("Включить облачные ответы") { consentDialog = true }
+                    .buttonStyle(.borderedProminent).tint(Lagoon.blue)
+                    .accessibilityIdentifier("assistant.allowCloud")
+            } else {
+                Text("В этой сборке сервер не настроен. Можно продолжить на устройстве.").font(.subheadline)
+            }
+            Button("Выбрать локальный режим") { chatMode = .local }
+                .buttonStyle(.bordered).accessibilityIdentifier("assistant.chooseLocal")
+        }
+        .frame(maxWidth:.infinity,alignment:.leading).padding(14).background(Frost(radius:18))
     }
 
     var closeButton: some View {
@@ -297,12 +387,19 @@ private extension LauncherAssistantLayer {
         ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if chat.history.isEmpty && !compact && !speech.busy {
+                    if let pointer, chat.history.isEmpty && !speech.busy {
+                        AssistantReceipts(pointer:pointer,compact:compact)
+                    }
+                    if needsChoice && !speech.busy { accessNotice }
+                    if chat.history.isEmpty && !compact && !speech.busy && !needsChoice {
                         Text("Чем помочь?").font(.title2.bold())
                         Text("Спроси про игру или найди настройку.").foregroundStyle(PanelLook.dim).font(.subheadline)
-                        suggestions(["Почему картинка не совсем чёткая?", "Открой гироскоп", "Открой бенчмарк"])
+                        Text(access == .gemma ? "Ответ или план предложит Gemma. Изменения подтверждаешь ты." : "Без отправки запроса в облако.").font(.caption)
                     }
                     ForEach(chat.history) { line in
+                        if let source = line.source {
+                            Text(source).font(.caption2.bold()).foregroundStyle(Lagoon.ice)
+                        }
                         Text(verbatim: line.text).textSelection(.enabled)
                             .padding(.horizontal, 14).padding(.vertical, 11)
                             .background(line.mine ? Color(red: 0.15, green: 0.30, blue: 0.70) : Color.white.opacity(0.09),
@@ -310,9 +407,30 @@ private extension LauncherAssistantLayer {
                             .padding(line.mine ? .leading : .trailing, 22)
                             .frame(maxWidth: .infinity, alignment: line.mine ? .trailing : .leading)
                             .accessibilityLabel((line.mine ? "Ты. " : "Помощник. ") + line.text)
+                        ForEach(line.links,id:\.self) { link in
+                            Link(destination:link.url) { Label(link.rawValue,systemImage:"arrow.up.right.square").frame(minHeight:44) }
+                        }
                     }
-                    if let proposal = chat.pending.proposal { confirmation(proposal) }
-                    if !speech.busy { suggestions(chat.choices) }
+                    if let review, let adminModel, let proposedAccount {
+                        AssistantAdminReview(intent:review,actor:proposedAccount,model:adminModel) { message in
+                            self.review = nil
+                            issue = message
+                        }
+                    }
+                    if let proposal = chat.pending.proposal {
+                        Text(chat.proposedByGemma ? "План Gemma · проверен лаунчером" : "Локально").font(.caption.bold()).foregroundStyle(Lagoon.ice)
+                        confirmation(proposal)
+                    }
+                    if let retryLocal, access == .gemma {
+                        Button("Перейти в локальный режим") {
+                            guard draft.isEmpty else { issue = "Сохрани текущий черновик перед повтором."; return }
+                            draft = retryLocal
+                            chatMode = .local
+                            issue = "Запрос возвращён в поле ввода. Отправь его для локального разбора."
+                            if compact { tap(.settings) }
+                        }.buttonStyle(.bordered)
+                    }
+
                     status
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -320,26 +438,17 @@ private extension LauncherAssistantLayer {
                 .padding(.horizontal, 14).padding(.vertical, 10)
             }
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: review) { _,_ in reader.scrollTo("end",anchor:.bottom) }
             .onChange(of: chat.history.count) { _, _ in reader.scrollTo("end", anchor: .bottom) }
             .onChange(of: speech.partial) { _, _ in reader.scrollTo("end", anchor: .bottom) }
             .onChange(of: mood) { _, _ in reader.scrollTo("end", anchor: .bottom) }
         }
     }
 
-    func suggestions(_ items: [String]) -> some View {
-        ForEach(items, id: \.self) { item in
-            Button { send(item) } label: {
-                Text(item).font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
-                    .padding(.horizontal, 13).frame(minHeight: 44)
-                    .background(Lagoon.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 15))
-            }.buttonStyle(FloatPress()).foregroundStyle(Lagoon.ice)
-        }
-    }
-
     @ViewBuilder var status: some View {
         if compact && !draft.isEmpty && !speech.busy {
             Text(verbatim:draft)
-            Button("Отправить эту фразу") { send(draft,forceConfirmation:true) }
+            Button("Отправить эту фразу") { send(draft,forceConfirmation:true) }.disabled(needsChoice)
                 .buttonStyle(.bordered).controlSize(.large)
         }
         if speech.speaking {
@@ -413,9 +522,34 @@ private extension LauncherAssistantLayer {
                     .frame(width: 44, height: 44).background(Lagoon.play, in: Circle())
             }
             .accessibilityLabel("Отправить текст").accessibilityIdentifier("assistant.send")
-            .disabled(loading || speech.busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(needsChoice || loading || speech.busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .buttonStyle(FloatPress()).padding(12)
         .background(.white.opacity(0.035))
+    }
+}
+
+private struct AssistantReceipts: View {
+    @ObservedObject var pointer: AssistantPointer
+    let compact: Bool
+    var body: some View {
+        if !pointer.receipts.isEmpty {
+            VStack(alignment:.leading,spacing:6) {
+                Text("Последнее действие · Локально").font(.caption.bold()).foregroundStyle(Lagoon.ice)
+                Text(pointer.receipts.suffix(compact ? 1 : 5).joined(separator:"\n"))
+                    .font(.subheadline).fixedSize(horizontal:false,vertical:true)
+            }
+            .padding(12).background(Frost(radius:16))
+        }
+    }
+}
+
+struct AssistantModePicker: View {
+    @Binding var mode: AssistantChatMode
+    var body: some View {
+        Picker("Режим помощника",selection:$mode) {
+            Text("Нейросеть (Gemma)").tag(AssistantChatMode.gemma)
+            Text("Локальный").tag(AssistantChatMode.local)
+        }.pickerStyle(.segmented).accessibilityIdentifier("assistant.mode")
     }
 }

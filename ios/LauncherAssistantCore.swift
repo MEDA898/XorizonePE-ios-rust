@@ -44,11 +44,18 @@ struct AssistantSearch: Equatable {
     }
 }
 
+enum AssistantControlsPage: String {
+    case hud = "HUD и камера", actions = "Действия", inventory = "Инвентарь"
+}
+
 enum LauncherAssistantAction: Equatable {
+    case batch([LauncherAssistantAction])
+    case home, appearance(AssistantStyle), controlsPage(AssistantControlsPage), skinPicker, skins
     case search(AssistantSearch), installSelected(String)
     case atlas(Int), audioCache(Int)
     case launch, downloadResources, addon(AssistantAddon), hud(Bool), fps(Int), memory
     case benchmark(start: Bool), sensitivity100(AssistantSensitivity)
+    case quickProfile(String?)
     case renameChat(String), publicChat(text: String, send: Bool), alex
     case open(LauncherAssistantSection)
     case showGyroscope
@@ -64,6 +71,8 @@ struct LauncherAssistantProposal: Equatable {
 }
 
 enum LauncherAssistantReply: Equatable {
+    case sequence([[AssistantPlanWire.Step]])
+    case plan([AssistantPlanWire.Step])
     case answer(String), clarify(String, [String]), propose(LauncherAssistantProposal)
 }
 
@@ -100,10 +109,10 @@ enum LauncherAssistantCore {
     }
     private static func personalRequest(_ text: String) -> LauncherAssistantReply? {
         let lower = text.lowercased()
-        let nickPrefix = "поменяй мой ник на "
-        if lower.hasPrefix(nickPrefix) {
+        let nickPrefixes = ["поменяй мой ник на ", "поменяй ник чата на ", "измени ник в чате на "]
+        if let nickPrefix = nickPrefixes.first(where:lower.hasPrefix) {
             let name = String(text.dropFirst(nickPrefix.count)).trimmingCharacters(in:.whitespaces)
-            guard (3...24).contains(name.count), safeText(name) else {
+            guard (3...24).contains(name.count), safeText(name), !name.lowercased().contains(" и ") else {
                 return .answer("Для ника чата нужно от 3 до 24 символов.")
             }
             return propose(.renameChat(name),"Открыть профиль чата и подставить ник «" + name + "»? Сохранение нужно подтвердить в профиле.")
@@ -126,6 +135,7 @@ enum LauncherAssistantCore {
 
     static func localOnly(_ input: String) -> Bool {
         let words = clean(input)
+        if words.range(of:#"(^|[^а-я])(?:ник|ника|никнейм|профиль|напиши|отправь|сообщение|чат|лс|пароль|ключ|токен|логин|авторизац[а-я]*|меню|введи|найди|установи мод)(?:[^а-я]|$)"#,options:.regularExpression) != nil { return true }
         return ["лс ", "напиши ", "отправь ", "админ ", "поменяй мой ник ", "поставь сенсу ",
                 "открой настройки и поставь сенсу "].contains(where:words.hasPrefix)
     }
@@ -161,12 +171,27 @@ enum LauncherAssistantCore {
     static func resolve(_ input: String) -> LauncherAssistantReply {
         guard input.utf8.count <= 8_192 else { return .clarify("Запрос слишком длинный.",examples) }
         let original=input.trimmingCharacters(in:.whitespacesAndNewlines)
+        if let batch = AssistantBatch.local(original) { return batch }
+        return resolveSingle(original)
+    }
+
+    static func resolveSingle(_ original:String) -> LauncherAssistantReply {
+        if let personal = personalRequest(original) { return personal }
+        if let prefix = original.range(of:#"^(?:отправь|напиши) в общий чат[ :]+"#,options:[.regularExpression,.caseInsensitive]) {
+            let body = String(original[prefix.upperBound...])
+            let send = original.lowercased().hasPrefix("отправь")
+            guard (1...500).contains(body.count), safeText(body) else { return .clarify("Какой текст подготовить?",[]) }
+            return propose(.publicChat(text:body,send:send),(send ? "Отправить всем? Общий чат\n" : "Только черновик · Общий чат\n") + body)
+        }
+        if let plan = AssistantPlan.parse(original) { return plan }
+        return singleCommand(original)
+    }
+
+    static func singleCommand(_ original:String) -> LauncherAssistantReply {
         let normalized=clean(original)
         let words=normalized.trimmingCharacters(in:CharacterSet(charactersIn:".?!"))
         // Match complete commands only. Keep the payload's case, punctuation
         // and spacing. A message body must never become a second command.
-        if let personal = personalRequest(original) { return personal }
-        if let search = AssistantSearch.parse(original) { return search }
         let command = words.replacingOccurrences(of:", ",with:" ").replacingOccurrences(of:"кэш",with:"кеш")
         for tab in AssistantAddon.allCases where command == "открой " + tab.rawValue {
             return propose(.addon(tab),"Открыть «" + tab.rawValue + "» в дополнениях?")
@@ -183,21 +208,20 @@ enum LauncherAssistantCore {
                 (atlas ? "Память атласа" : "Кэш звуков") + " · " + String(size) + " МБ со следующего запуска?")
         }
         switch command {
-        case "запусти игру", "открой игру": return propose(.launch,"Запустить выбранную версию игры?")
-        case "загрузи ресурсы", "скачай ресурсы игры":
+        case "запусти игру","играть","нажми играть","нажми «играть»","нажми “играть”","нажми \"играть\"": return propose(.launch,"Запустить выбранную версию игры?")
+        case "загрузи ресурсы", "скачай ресурсы игры", "скачай ресурс-пак", "скачай ресурсы":
             return propose(.downloadResources,"Начать загрузку ресурсов Java 26.3 из релиза Horizon PE? Установленный пакет может быть заменён.")
         case "открой память", "покажи настройки памяти": return propose(.memory,"Показать настройки памяти?")
         case "включи hud", "покажи кнопки hud": return propose(.hud(true),"Показать наэкранные кнопки HUD?")
         case "выключи hud", "скрой кнопки hud": return propose(.hud(false),"Скрыть наэкранные кнопки HUD?")
         case "поставь 60 fps", "установи 60 фпс": return propose(.fps(60),"Установить лимит 60 FPS?")
-        case "поставь 120 fps", "установи 120 фпс", "включи promotion", "включи 120 fps", "включи 120 фпс", "включи про моушен": return propose(.fps(120),"Установить лимит 120 FPS, если устройство поддерживает его?")
+        case "включи 120 гц","поставь 120 гц","поставь 120 fps", "установи 120 фпс", "включи promotion", "включи 120 fps", "включи 120 фпс", "включи про моушен": return propose(.fps(120),"Установить лимит 120 FPS, если устройство поддерживает его?")
         default: break
         }
         if ["открой бенчмарк","покажи бенчмарк"].contains(command) {
             return propose(.benchmark(start:false),"Показать бенчмарк без запуска?")
         }
-        if ["запусти бенчмарк","открой настройки найди бенчмарк и запусти",
-            "открой настройки найди бенчмарк и запусти его"].contains(command) {
+        if ["запусти бенчмарк","сделай прогон производительности","проверь fps через бенчмарк"].contains(command) {
             return propose(.benchmark(start:true),"Запустить бенчмарк Java 26.3 в отдельном временном мире?")
         }
         if ["поменяй скин на алекс","смени скин на алекс","поставь скин алекс"].contains(command) {
@@ -205,7 +229,7 @@ enum LauncherAssistantCore {
         }
         let percent = command.replacingOccurrences(of:"сто процентов",with:"100%")
             .replacingOccurrences(of:"100 процентов",with:"100%").replacingOccurrences(of:"100 %",with:"100%")
-        if ["открой настройки и поставь сенсу на 100%", "поставь сенсу на 100%",
+        if ["поставь сенсу на 100%",
             "поставь чувствительность на 100%","установи чувствительность на 100%"].contains(percent) {
             return .clarify("Какую чувствительность установить на 100%?",AssistantSensitivity.allCases.map(\.command))
         }
@@ -240,7 +264,7 @@ enum LauncherAssistantCore {
             if let section=routes.first(where:{ $0.0 == target })?.1 {
                 return propose(.open(section),"Открыть раздел «\(section.title)»?")
             }
-            return .clarify("Какой раздел открыть?",["Открой настройки","Открой управление","Открой дополнения"])
+            return .clarify("Какой раздел открыть?",[])
         }
         for prefix in ["установи мертвую зону ","поставь мертвую зону "] where normalized.hasPrefix(prefix) {
             var value=String(normalized.dropFirst(prefix.count)).trimmingCharacters(in:.whitespaces)
@@ -252,7 +276,7 @@ enum LauncherAssistantCore {
             }
             return .clarify("Укажи одно число от 0 до 0,080°.",["Установи мёртвую зону 0,012"])
         }
-        for prefix in ["установи масштаб рендера ","поставь масштаб рендера ","поставь рендер на ","установи рендер на "] where normalized.hasPrefix(prefix) {
+        for prefix in ["рендер ", "выставь рендер на ", "установи масштаб рендера ","поставь масштаб рендера ","поставь рендер на ","установи рендер на "] where normalized.hasPrefix(prefix) {
             var value=String(normalized.dropFirst(prefix.count)).trimmingCharacters(in:.whitespaces)
             for suffix in [" процентов", " процента", " процент", "%"] where value.hasSuffix(suffix) {
                 value=String(value.dropLast(suffix.count)).trimmingCharacters(in:.whitespaces)
@@ -294,7 +318,13 @@ enum LauncherAssistantCore {
         if words.contains("масштаб") || words.contains("рендер") {
             return .clarify("Объяснить масштаб рендера или изменить его?",["Что такое масштаб рендера?","Поставь рендер на 75%"])
         }
-        return .clarify("Не понял запрос. Выбери пример или назови нужный раздел.",examples)
+        if !AssistantReferenceLink.requested(original).isEmpty {
+            return .answer("Новости и объявления о версиях выходят в Telegram. Ссылки проекта открываются только по твоему нажатию.")
+        }
+        if ["horizon","хоризон","проект"].contains(where:words.contains) {
+            return .answer("Horizon PE — порт Horizon для iPhone на Rust с графикой Metal. 26.3 — версия игры. Новости доступны в разделе «Что нового».")
+        }
+        return .clarify("О каком разделе или параметре Horizon PE идёт речь?",[])
     }
 }
 
@@ -306,13 +336,14 @@ extension LauncherAssistantAction {
 
     var readOnly: Bool {
         switch self {
-        case .showGyroscope, .benchmark(false), .open(.graphics), .memory: true
+        case .showGyroscope, .benchmark(false), .open(.graphics), .memory, .controlsPage, .skins: true
         default: false
         }
     }
 
     var requiresAccount: Bool {
         switch self {
+        case .batch(let actions): actions.contains(where: \.requiresAccount)
         case .publicChat, .renameChat, .directMessage: true
         default: false
         }

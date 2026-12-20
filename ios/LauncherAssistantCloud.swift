@@ -3,6 +3,13 @@ import Foundation
 struct LauncherAssistantCloud {
     private static let preferenceKey = "launcherAssistant.remoteEnabled"
     private static let enabledKey = "launcherAssistant.enabled"
+    private static var authorized:Bool {
+        let defaults = UserDefaults.standard
+        return defaults.bool(forKey:enabledKey)
+            && AssistantChatMode.restored(defaults) == .gemma
+            && defaults.bool(forKey:preferenceKey)
+    }
+
     private static let path = "/v1/assistant"
 
     private static let features = Set("""
@@ -43,7 +50,7 @@ struct LauncherAssistantCloud {
     }
 
     private struct Input: Encodable {
-        let version = 1
+        let version: Int
         let consent = true
         let phrase: String
     }
@@ -76,11 +83,13 @@ struct LauncherAssistantCloud {
         }
     }
 
-    static func fetchQuota() async -> AssistantCloudQuota? {
-        guard let endpoint, var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
+    static func fetchQuota() async -> Result<AssistantQuotaReport,AssistantQuotaProblem> {
+        guard authorized,
+              !Task.isCancelled, let endpoint, var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return .failure(.unavailable) }
         parts.path = "/v1/quota"
-        guard let url = parts.url else { return nil }
+        guard let url = parts.url else { return .failure(.unavailable) }
         var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:8)
+        request.httpMethod = "GET"
         request.setValue("application/json",forHTTPHeaderField:"Accept")
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
@@ -88,37 +97,63 @@ struct LauncherAssistantCloud {
         let session = URLSession(configuration:config,delegate:NoRedirect(),delegateQueue:nil)
         defer { session.invalidateAndCancel() }
         do {
+            guard authorized, !Task.isCancelled else { return .failure(.unavailable) }
             let (bytes,response) = try await session.bytes(for:request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  http.mimeType == "application/json" else { return nil }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return .failure(.connection) }
+            guard http.mimeType?.lowercased() == "application/json" else { return .failure(.invalid) }
             var buffer = Data()
             for try await byte in bytes {
-                if buffer.count >= 4096 { return nil }
+                if buffer.count >= 4096 { return .failure(.invalid) }
                 buffer.append(byte)
             }
-            guard !Task.isCancelled else { return nil }
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let snapshot = try decoder.decode(AssistantCloudQuota.self,from:buffer)
-            return snapshot.balance(at:Date()) == nil ? nil : snapshot
-        } catch { return nil }
+            try Task.checkCancellation()
+            guard authorized else { return .failure(.unavailable) }
+            return AssistantCloudQuota.workerResponse(buffer,at:Date())
+        } catch { return .failure(.connection) }
     }
 
     static func resolve(_ input: String) async -> LauncherAssistantReply? {
-        let defaults=UserDefaults.standard
-        guard defaults.bool(forKey:enabledKey), defaults.bool(forKey:preferenceKey),
-              let transportURL=endpoint, let phrase=canonical(input), !Task.isCancelled else { return nil }
+        guard authorized,
+              let transportURL=endpoint, !Task.isCancelled, input.utf8.count <= 8192,
+              !AssistantAdminIntent.isSensitive(input) else { return nil }
+        if AssistantBatch.parts(input).count > 1 {
+            guard let chunks = AssistantPlanWire.chunks(input) else { return nil }
+            var result:[[AssistantPlanWire.Step]] = []
+            for chunk in chunks {
+                guard !Task.isCancelled, authorized else { return nil }
+                let response = await request(.init(version:2,phrase:chunk.joined(separator:"|")),to:transportURL)
+                switch response {
+                case .plan(let steps) where chunk.count == 1: result.append(steps)
+                case .sequence(let plans) where chunk.count == plans.count: result += plans
+                case .clarify: return response
+                default: return nil
+                }
+            }
+            return .sequence(result)
+        }
+        let payload: Input
+        if !LauncherAssistantCore.localOnly(input), let phrase = canonical(input),
+           !phrase.hasPrefix("рендер ") {
+            payload = Input(version:1,phrase:phrase)
+        } else if let plan = AssistantPlanWire(input) {
+            payload = Input(version:2,phrase:plan.phrase)
+        } else { return nil }
+        return await request(payload,to:transportURL)
+    }
+
+    private static func request(_ payload:Input,to transportURL:URL) async -> LauncherAssistantReply? {
         var request=URLRequest(url:transportURL,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:8)
         request.httpMethod="POST"
         request.setValue("application/json",forHTTPHeaderField:"Content-Type")
         request.setValue("application/json",forHTTPHeaderField:"Accept")
-        request.httpBody=try? JSONEncoder().encode(Input(phrase:phrase))
+        request.httpBody=try? JSONEncoder().encode(payload)
         let config=URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies=false
         config.timeoutIntervalForResource=8
         let session=URLSession(configuration:config,delegate:NoRedirect(),delegateQueue:nil)
         defer { session.invalidateAndCancel() }
         do {
+            guard authorized, !Task.isCancelled else { return nil }
             let (bytes,response)=try await session.bytes(for:request)
             guard let http=response as? HTTPURLResponse, http.statusCode == 200,
                   http.mimeType == "application/json" else { return nil }
@@ -127,8 +162,8 @@ struct LauncherAssistantCloud {
                 if buffer.count >= 4096 { return nil }
                 buffer.append(byte)
             }
-            guard !Task.isCancelled, defaults.bool(forKey:enabledKey),
-                  defaults.bool(forKey:preferenceKey) else { return nil }
+            guard !Task.isCancelled, authorized else { return nil }
+            if payload.version == 2 { return AssistantPlanWire.decode(buffer) }
             let result=try JSONDecoder().decode(Output.self,from:buffer)
             return makeReply(result)
         } catch { return nil }
@@ -136,7 +171,7 @@ struct LauncherAssistantCloud {
 
     private static func makeReply(_ output: Output) -> LauncherAssistantReply? {
         let text=output.text?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
-        guard !text.isEmpty, text.count <= 440,
+        guard AssistantPlanWire.safeReply(text), !text.isEmpty, text.count <= 440,
               !text.unicodeScalars.contains(where:{ CharacterSet.controlCharacters.contains($0) }),
               text.range(of:"https?://|www\\.",options:[.regularExpression,.caseInsensitive]) == nil else { return nil }
         switch output.kind {

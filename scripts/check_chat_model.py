@@ -27,6 +27,11 @@ actor Wire {
     func setPageFailure(_ active:Bool) { failPage=active }
     var ban = false
     var role = "owner"
+    var renamed = false
+    var restricted = false
+    var decorations = 0
+    func changeDirectory(_ value:Bool) { renamed = value }
+    func restrictTarget(_ value:Bool) { restricted = value }
     var visible = true
     let target = "d1030981-6ba0-4b13-9103-000000000089"
     func upgrade() { modern=true; revoked=false }
@@ -73,6 +78,7 @@ actor Wire {
                 if failPage { throw ChatFailure.transport }
                 row["user_id"]=target
                 row["nickname"]="Target"
+                row["chat_blocked"]=restricted
                 var redacted=row
                 redacted["id"]=2
                 redacted["user_id"]=user
@@ -89,17 +95,28 @@ actor Wire {
                 switch body["p_section"] as? String {
                 case "stats": value=["players":3,"visible":3,"hidden":1,"open_reports":1,"blocked":2]
                 case "reports": value=[row]
+                case "blocked": value=[["id":71,"nickname":"Target","created_at":"2026-12-10T00:01:02Z"]]
                 default: fatalError("unexpected page")
                 }
             case "chat_admin_people":
-                precondition(body["p_query"] as? String == "Tar" && body["p_staff_only"] as? Bool == false)
-                value=[["id":target,"nickname":"Target","capabilities":["reports"]]]
+                precondition(["Tar","Target","target"].contains(body["p_query"] as? String ?? "") && body["p_staff_only"] as? Bool == false)
+                value=[["id":renamed ? "d1030981-6ba0-4b13-9103-000000000088" : target,"nickname":"Target","capabilities":["reports"]]]
+            case "chat_owner_set_prefix":
+                precondition((body["p_user_id"] as? String)?.lowercased()==target && body["p_prefix"] as? String=="Создатель")
+                decorations += 1
+                value=true
+            case "chat_owner_set_tester":
+                precondition((body["p_user_id"] as? String)?.lowercased()==user && body["p_enabled"] as? Bool==true)
+                decorations += 1
+                value=true
             case "chat_admin_capability":
                 precondition((body["p_user_id"] as? String)?.lowercased()==target)
                 precondition(body["p_capability"] as? String=="reports" && body["p_enabled"] as? Bool == false)
                 value=true
             case "chat_admin_action":
-                precondition(body.count==2 && body["p_action"] as? String=="block" && body["p_id"] as? Int == 1)
+                let block = body["p_action"] as? String == "block" && body["p_id"] as? Int == 1
+                let unblock = body["p_action"] as? String == "unblock" && body["p_id"] as? Int == 71
+                precondition(body.count==2 && (block || unblock))
                 value=true
             case "chat_list_messages":
                 var historical=row
@@ -162,6 +179,8 @@ fixture += section("@MainActor final class LauncherChatModel", "            var 
 fixture += '            let verifier="sample-verifier", challenge="sample-challenge"\n'
 fixture += source[source.index("            guard var request = URLComponents(url:transport.config.project"):]
 fixture += Path('ios/LauncherChatAdminService.swift').read_text()
+fixture += Path('ios/LauncherAssistantAdminIntent.swift').read_text()
+fixture += Path('ios/LauncherAssistantAdmin.swift').read_text().split('#if canImport(SwiftUI)')[0]
 fixture += r'''
 @main struct ChatModelTests {
     @MainActor static func main() async throws {
@@ -209,6 +228,48 @@ fixture += r'''
         await model.authenticateGoogle { _,_ in URL(string:"dev.horizonpe.chat://oauth/callback?code=sample")! }
         await model.refreshVisibleFeed()
         precondition(model.managesPermissions && model.allows(.block) && !model.legacyModeration)
+        let actorID = model.myID!
+        let mine = AssistantAdminIntent.parse("Выдай мне значок Тестер")!
+        let other = AssistantAdminIntent.parse("Поставь игроку Target префикс Создатель")!
+        let selfCheck = try await AssistantAdminService.check(mine,actor:actorID,model:model)
+        precondition(selfCheck.target.user == actorID)
+        var approval = AssistantAdminTicket(target:selfCheck.target)
+        precondition(approval.consume(approval.id,actor:UUID(),input:"да",voice:true) == nil)
+        precondition(approval.consume(UUID(),actor:actorID,input:"да",voice:true) == nil)
+        precondition(approval.consume(approval.id,actor:actorID,input:"да",voice:false) == nil)
+        precondition(approval.consume(approval.id,actor:actorID,input:"да потом",voice:true) == nil)
+        precondition(approval.consume(approval.id,actor:actorID,input:"Да!",voice:true,now:approval.created+61) == nil)
+        let approved = approval.consume(approval.id,actor:actorID,input:"Да!",voice:true)!
+        precondition(approval.consume(approval.id,actor:actorID,input:"да",voice:true) == nil)
+        try await AssistantAdminService.apply(approved,model:model)
+        let target = try await AssistantAdminService.check(other,actor:actorID,model:model)
+        var proof = AssistantAdminTicket(target:target.target)
+        precondition(proof.consume(proof.id,actor:actorID,input:"target",voice:false) == nil)
+        let approvedTarget = proof.consume(proof.id,actor:actorID,input:"Target",voice:false)!
+        await Wire.shared.changeDirectory(true)
+        do { try await AssistantAdminService.apply(approvedTarget,model:model); fatalError("target changed") }
+        catch AssistantAdminFailure.changed {}
+        await Wire.shared.changeDirectory(false)
+        let newTarget = try await AssistantAdminService.check(other,actor:actorID,model:model)
+        var newProof = AssistantAdminTicket(target:newTarget.target)
+        try await AssistantAdminService.apply(newProof.consume(newProof.id,actor:actorID,input:"Target",voice:false)!,model:model)
+        let writes = await Wire.shared.decorations
+        precondition(writes == 2)
+        for blocked in [false,true] {
+            await Wire.shared.restrictTarget(blocked)
+            let intent = AssistantAdminIntent.parse(blocked ? "Разблокируй Target" : "Админ заблокируй Target")!
+            let resolved = try await AssistantAdminService.check(intent,actor:actorID,model:model)
+            precondition(resolved.target.record == (blocked ? 71 : 1) && resolved.target.user == target.target.user)
+            var ticket = AssistantAdminTicket(target:resolved.target)
+            try await AssistantAdminService.apply(ticket.consume(ticket.id,actor:actorID,input:"Target",voice:false)!,model:model)
+        }
+        await Wire.shared.restrictTarget(false)
+        await Wire.shared.changeRole("reader")
+        do { try await AssistantAdminService.apply(approvedTarget,model:model); fatalError("revoked") }
+        catch AssistantAdminFailure.denied {}
+        await Wire.shared.changeRole("owner")
+        try await model.refreshAdminAccess()
+        print("PASS admin via fake RPC: actor and target UUID, changed target, expiry, voice, exact name, replay, crown and tester, ban IDs, revocation")
         let retained = model.messages.map(\.id)
         await Wire.shared.setPageFailure(true)
         await model.refreshVisibleFeed()

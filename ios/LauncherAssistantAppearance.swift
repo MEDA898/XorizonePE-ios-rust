@@ -26,7 +26,12 @@ struct AssistantFloatingButton<CardContent:View>: View {
             if expanded { speechBubble(bubble) }
             ZStack {
                 Circle().fill(Color.clear)
-                AssistantIcon(style: style, mood: tracking ? .pressed : mood, size: 56)
+                AssistantIcon(style: style, mood: tracking && mood == .idle ? .pressed : mood, size: 56)
+                    .background {
+                        Circle().stroke(.white.opacity(0.68),lineWidth:3)
+                            .blur(radius:4).shadow(color:.white.opacity(0.7),radius:7)
+                            .allowsHitTesting(false)
+                    }
             }.frame(width:56,height:56)
                 .overlay(alignment: .bottomTrailing) {
                     if recording || loading {
@@ -35,6 +40,8 @@ struct AssistantFloatingButton<CardContent:View>: View {
                             .allowsHitTesting(false)
                     }
                 }
+                .opacity(tracking ? 0.88 : 1)
+                .animation(reduced ? nil : .easeInOut(duration:0.16),value:tracking)
                 .frame(width: 64, height: 64)
                 .contentShape(Circle())
                 .highPriorityGesture(gesture(area))
