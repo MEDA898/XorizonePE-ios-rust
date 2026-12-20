@@ -1,7 +1,8 @@
-name: Horizon PE 0.24.19 Assistant compile
+name: Horizon PE iOS license audit
 on:
   push:
-    branches: [horizon-pe-rc37]
+    branches: [release-resource-rights-audit]
+    paths: ['.github/workflows/horizon-pe-rc37.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -1488,6 +1489,10 @@ jobs:
           read -r HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256 < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["runtime_sha256"],p["content_sha256"])' "$HORIZON_ORBITAL_PACKAGES/package.json")
           export HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256
           python3 scripts/integrate.py engine
+          for patch in horizon-11944-ios-provenance.patch horizon-12043-ios-provenance.patch; do
+            git -C engine apply --check "$GITHUB_WORKSPACE/patches/$patch"
+            git -C engine apply "$GITHUB_WORKSPACE/patches/$patch"
+          done
           python3 scripts/patch-pe-benchmark.py engine
           python3 - engine <<'PE_TOUCH_HUD'
           from pathlib import Path
@@ -1681,7 +1686,11 @@ jobs:
           from pathlib import Path
           content=Path(sys.argv[1])
           with zipfile.ZipFile("dist/Horizon-PE.ipa") as z:
-              root="Payload/HorizonPE.app/OrbitalPreview/"
+              app="Payload/HorizonPE.app/"
+              assert b"MIT License" in z.read(app+"Horizon-LICENSE.txt")
+              assert b"Sun Microsystems" in z.read(app+"THIRD_PARTY_NOTICES.md")
+              assert z.read(app+"HorizonPE-LICENSE.txt")
+              root=app+"OrbitalPreview/"
               m=json.loads(z.read(root+"package.json"))
               assert m["version"]=="0.5.20"
               assert hashlib.sha256(z.read(root+"runtime/orbital.hmod")).hexdigest()==m["runtime_sha256"]
@@ -1700,10 +1709,3 @@ jobs:
           PY
           mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.19-Release.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Horizon-PE-0.24.19-Release-iPhone
-          path: dist/Horizon-PE-0.24.19-Release.ipa
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
