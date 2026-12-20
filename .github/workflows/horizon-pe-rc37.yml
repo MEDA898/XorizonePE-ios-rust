@@ -1,4 +1,4 @@
-name: Horizon PE 0.24.18 RC3 compile
+name: Horizon PE 0.24.18 RC3 Gemma compile
 on:
   push:
     branches: [horizon-pe-rc37]
@@ -17,7 +17,8 @@ jobs:
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
       HPE_RELEASE_VERSION: '0.24.18'
-      HPE_RELEASE_BUILD: '37'
+      HPE_RELEASE_BUILD: '38'
+      HPE_ASSISTANT_ENDPOINT: 'https://horizon-assistant.akulicevt.workers.dev/v1/assistant'
     steps:
       - name: Pin Rust for the signed catalogue verifier
         run: |
@@ -1665,8 +1666,9 @@ jobs:
           edit("scripts/package.sh",'-p horizon-client --bin horizon-client --','--features pe-orbital-preview -p horizon-client --bin horizon-client --')
           PY
           HPE_INTERNAL_LEGACY=0 bash scripts/package.sh
-          # Check the actual app lockfile as well as the producer and host test.
-          python3 - "$runtime_root/Cargo.lock" orbital-engine/Cargo.lock engine/Cargo.lock <<'PY'
+          # Check both actual consumers: the component producer and the iOS app.
+          # orbital-engine supplies a path dependency; its standalone workspace lockfile is unused.
+          python3 - "$runtime_root/Cargo.lock" engine/Cargo.lock <<'PY'
           import os, sys, tomllib
           for path in sys.argv[1:]:
               with open(path, "rb") as f:
@@ -1696,12 +1698,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.18-RC3.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.18-RC3-Gemma.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.18-RC3-iPhone
-          path: dist/Horizon-PE-0.24.18-RC3.ipa
+          name: Horizon-PE-0.24.18-RC3-Gemma-iPhone
+          path: dist/Horizon-PE-0.24.18-RC3-Gemma.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
