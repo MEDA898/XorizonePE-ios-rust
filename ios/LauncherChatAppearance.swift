@@ -73,6 +73,7 @@ struct ChatPhotoPicker: View {
 }
 
 struct ChatBackdrop: View {
+    let particleField: CGSize
     @AppStorage("chat.scene") private var scene: Scenery = .defaultScene
     @AppStorage("chat.dimming") private var dimming = 0.35
     @AppStorage("chat.particles") private var particles: AmbientStyle = .fireflies
@@ -90,10 +91,14 @@ struct ChatBackdrop: View {
                         .frame(width:geo.size.width,height:geo.size.height).clipped()
                     Color.black.opacity(min(0.92,max(0,dimming)))
                 }
+            }
+            .overlay(alignment:.topLeading) {
                 if !opaque && !reduceMotion && particles != .off {
                     AmbientParticles(style:particles,animate:animate,soft:true,vivid:true)
+                        .frame(width:particleField.width,height:particleField.height)
                 }
             }
+            .clipped()
         }
         .allowsHitTesting(false).accessibilityHidden(true)
         .task { if scene == .personal { await library.load() } }

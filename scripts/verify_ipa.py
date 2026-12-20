@@ -24,9 +24,9 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
         assert info.get("HorizonChatURL") == chat_url, "IPA is missing the expected chat URL"
         assert info.get("HorizonChatPublishableKey") == chat_key, "IPA is missing the expected public chat key"
         print("IPA chat settings verified.")
-    expected = dict(CFBundleIdentifier="dev.horizonpe.ios", CFBundleDisplayName="Horizon PE",
+    expected = dict(CFBundleIdentifier="dev.horizonpe.ios", CFBundleDisplayName="Horizon PE Preview",
                     CFBundleName="Horizon PE", CFBundleExecutable="HorizonPE",
-                    CFBundleShortVersionString="0.24.14", CFBundleVersion="31",
+                    CFBundleShortVersionString="0.24.15", CFBundleVersion="32",
                     HorizonReleaseChannel="alpha")
     assert any("dev.horizonpe.chat" in entry.get("CFBundleURLSchemes", []) for entry in info.get("CFBundleURLTypes", [])), "Missing Google callback scheme"
     for key, value in expected.items():

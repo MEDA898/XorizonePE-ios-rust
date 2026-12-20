@@ -22,6 +22,9 @@ actor Wire {
     var sockets = 0
     var revoked = false
     var modern = false
+    var avatarMode = "skin"
+    var failPage = false
+    func setPageFailure(_ active:Bool) { failPage=active }
     var ban = false
     var role = "owner"
     var visible = true
@@ -42,13 +45,18 @@ actor Wire {
         case "token":
             precondition(bearer == nil && body["auth_code"] as? String == "sample")
             value = ["access_token":"fake","refresh_token":"fake-2","expires_in":3600,"user":["id":user]]
+        case "chat_guest_page":
+            precondition(bearer == nil)
+            if !modern { throw ChatFailure.response(404,"PGRST202") }
+            if failPage { return Data("{malformed".utf8) }
+            value=["messages":[row],"avatars":[:],"avatar_refs":[:],"has_older":false]
         case "chat_list_public_messages":
             precondition(bearer == nil)
             value = [row]
         default:
             precondition(bearer == "fake")
             row["user_id"]=user
-            var profile:[String:Any]=["user_id":user, "nickname":"Sample","avatar_mode":"skin","is_admin":!revoked]
+            var profile:[String:Any]=["user_id":user, "nickname":"Sample","avatar_mode":avatarMode,"is_admin":!revoked]
             if modern {
                 profile["capabilities"]=role == "owner" ? ChatAdminRight.allCases.map(\.rawValue) :
                     (role == "reader" ? ["reports"] : [])
@@ -60,7 +68,9 @@ actor Wire {
             switch name {
             case "chat_get_profile":
                 value=profile
-            case "chat_member_feed":
+            case "chat_member_page":
+                if !modern { throw ChatFailure.response(404,"PGRST202") }
+                if failPage { throw ChatFailure.transport }
                 row["user_id"]=target
                 row["nickname"]="Target"
                 var redacted=row
@@ -69,7 +79,8 @@ actor Wire {
                 redacted["body"]="Это сообщение скрыто модерацией"
                 redacted["moderation_hidden"]=true
                 if ban { redacted["chat_blocked"]=true }
-                value=["profile":profile,"messages":visible ? [row,redacted] : []]
+                value=["profile":profile,"messages":visible ? [row,redacted] : [],
+                       "avatars":[:],"avatar_refs":[:],"has_older":false]
             case "chat_send_public_message":
                 if ban { throw ChatFailure.response(403,"chat_blocked") }
                 row["id"]=3
@@ -93,17 +104,20 @@ actor Wire {
             case "chat_list_messages":
                 var historical=row
                 historical["body"]="Private"
-                historical["id"]=0
+                historical["id"]=1
+                row["id"]=2
                 value = [row,historical]
             case "chat_admin_queue":
                 if revoked { throw ChatFailure.response(403,"chat_admin_required") }
                 value = ["players":2,"visible":2,"hidden":0,"open_reports":1,"reports":[row]]
             case "chat_admin_review":
-                precondition(body["p_message_id"] as? Int == 1 && body["p_hide"] as? Bool == true)
+                precondition(body["p_message_id"] as? Int == 2 && body["p_hide"] as? Bool == true)
                 value = true
             case "chat_set_avatar":
                 precondition(body["p_pixels"] is NSNull && body["p_mode"] as? String == "off")
-                value = ["user_id":user,"nickname":"Sample","avatar_mode":"off","is_admin":true]
+                avatarMode = "off"
+                profile["avatar_mode"] = avatarMode
+                value = profile
             case "chat_list_hidden":
                 precondition(body["p_before_id"] is NSNull)
                 value = [row]
@@ -133,6 +147,8 @@ struct LauncherChatRealtime {
 appearance = Path("ios/LauncherChatAppearance.swift").read_text()
 fixture += appearance[appearance.index("enum ChatBubbleShape:"):appearance.index("struct ChatBubbleSurface:")]
 fixture += appearance[appearance.index("enum ChatPhotoAvatar {"):appearance.index("    static func prepare(")] + "}\n"
+social = Path("ios/LauncherChatSocial.swift").read_text()
+fixture += social[social.index("enum ChatSocialFailure:"):social.index("struct ChatSocialPane:")]
 fixture += section("struct LauncherChatConfiguration", "private final class ChatNoRedirect")
 fixture += '''
 private struct ChatTransport: Sendable {
@@ -168,7 +184,7 @@ fixture += r'''
             let blocked=try await model.blocked(before:nil)
             try await model.restore(hidden[0].id)
             try await model.unblock(blocked[0].id)
-            let done=try await model.review(1,hide:true)
+            let done=try await model.review(2,hide:true)
             precondition(done && model.messages.map(\.body) == ["Private"])
             model.draft="Unsent"
             let read=Task { await model.readWhileOpen() }
@@ -193,6 +209,13 @@ fixture += r'''
         await model.authenticateGoogle { _,_ in URL(string:"dev.horizonpe.chat://oauth/callback?code=sample")! }
         await model.refreshVisibleFeed()
         precondition(model.managesPermissions && model.allows(.block) && !model.legacyModeration)
+        let retained = model.messages.map(\.id)
+        await Wire.shared.setPageFailure(true)
+        await model.refreshVisibleFeed()
+        precondition(model.messages.map(\.id) == retained && model.feedIssue != nil)
+        await Wire.shared.setPageFailure(false)
+        await model.refreshVisibleFeed()
+        precondition(model.feedIssue == nil)
         let stats=try await model.adminStats()
         precondition(stats.blocked==2)
         let people=try await model.adminPeople(search:"Tar",staffOnly:false,before:nil)
@@ -224,6 +247,11 @@ fixture += r'''
         precondition(sent)
         model.signOut()
         precondition(!model.chatBlocked && !model.managesPermissions)
+        await model.refreshVisibleFeed()
+        await Wire.shared.setPageFailure(true)
+        await model.refreshVisibleFeed()
+        guard case .ready(let retainedGuest)=model.guestFeed,
+              retainedGuest.map(\.id)==[1], model.feedIssue != nil else { fatalError("guest refresh removed page") }
         print("PASS member status, empty room, block race, grants, role refresh, menu and report actions")
         print("PASS model with fake transport, Google callback, relogin, guest/member feeds, avatar, restoration, role revocation, cancellation and draft")
     }

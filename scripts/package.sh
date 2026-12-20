@@ -20,19 +20,28 @@ cp engine/THIRD_PARTY_NOTICES.md "$app/"
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/iphoneos"
 registry_flags=(-parse-as-library)
+swift_sources=(ios/*.swift)
+legacy_link=()
+if [[ "${HPE_INTERNAL_LEGACY:-0}" == 1 ]]; then
+  legacy="experiments/legacy-native"
+  cargo build --manifest-path "$legacy/Cargo.toml" --locked --release --target aarch64-apple-ios --target-dir "$PWD/dist/legacy-target"
+  registry_flags+=(-D HPE_NATIVE_LEGACY -import-objc-header "$legacy/ios/HorizonLegacyLab.h")
+  swift_sources+=("$legacy"/ios/*.swift)
+  legacy_link+=("-C" "link-arg=$PWD/dist/legacy-target/aarch64-apple-ios/release/libhpe_legacy_lab.a")
+fi
 if [[ "${HORIZON_SIGNED_REGISTRY:-1}" == 1 ]]; then
   registry_flags+=(-D HORIZON_SIGNED_REGISTRY)
   (cd engine && cargo metadata --format-version 1 >/dev/null)
 fi
 xcrun --sdk iphoneos swiftc "${registry_flags[@]}" -module-name HorizonPEUI \
   -target arm64-apple-ios17.0 -swift-version 5 -O -whole-module-optimization \
-  -emit-object ios/*.swift -o "$PWD/dist/HorizonPEUI.o"
+  -emit-object "${swift_sources[@]}" -o "$PWD/dist/HorizonPEUI.o"
 host="$PWD/dist/HorizonPEUI.o"
 (
   cd engine
   cargo rustc --profile fast --locked --target aarch64-apple-ios \
     -p horizon-client --bin horizon-client -- \
-    -C strip=none -C link-arg="$host" -C link-arg="-L$swift_lib" \
+    -C strip=none "${legacy_link[@]}" -C link-arg="$host" -C link-arg="-L$swift_lib" \
     -C link-arg="-L$sdk/usr/lib/swift" -C link-arg=-Wl,-rpath,/usr/lib/swift \
     -C link-arg=-Wl,-u,_voxel_unpack_resources -C link-arg=-Wl,-u,_voxel_play -C link-arg=-Wl,-u,_voxel_transform \
     -C link-arg=-Wl,-u,_voxel_free -C link-arg=-Wl,-u,_horizon_prepare
@@ -42,6 +51,11 @@ chmod 755 "$app/HorizonPE"
 test "$(lipo -archs "$app/HorizonPE")" = arm64
 nm -U "$app/HorizonPE" > dist/defined.txt
 nm -u "$app/HorizonPE" > dist/imports.txt
+if [[ "${HPE_INTERNAL_LEGACY:-0}" == 1 ]]; then
+  for name in pack_open open_named mesh save; do
+    grep -m1 " _hpelab_${name}$" dist/defined.txt
+  done
+fi
 if grep '_voxel_' dist/imports.txt; then exit 1; fi
 otool -L "$app/HorizonPE" > dist/linked.txt
 {

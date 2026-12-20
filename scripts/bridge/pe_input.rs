@@ -170,7 +170,7 @@ impl InventoryTouch {
 
 pub fn gyro_delta(yaw: f64, pitch: f64) -> (f64,f64) {
     fn clean(v:f64) -> f64 {
-        if v.is_finite() && v.abs() >= 0.012 { v.clamp(-5.0, 5.0) } else { 0.0 }
+        if v.is_finite() { v.clamp(-5.0, 5.0) } else { 0.0 }
     }
     (clean(yaw),clean(pitch))
 }
@@ -218,8 +218,8 @@ mod tests {
         s.input(Mode::TwoTaps,Phase::Down,6,P,Some(1),false,None,W);
         assert_eq!(s.input(Mode::TwoTaps,Phase::Up,6,P,Some(1),false,None,W),Event::Hover(P));
     }
-    #[test] fn gyro_sanitizes_sensor_jitter() {
-        assert_eq!(gyro_delta(f64::NAN,0.002),(0.,0.));
+    #[test] fn gyro_rejects_nonfinite_and_clamps() {
+        assert_eq!(gyro_delta(f64::NAN,0.002),(0.,0.002));
         assert_eq!(gyro_delta(0.12,-29.),(0.12,-5.));
     }
 }

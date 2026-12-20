@@ -3,6 +3,7 @@
 import Foundation
 
 enum Orientation { case landscapeLeft, landscapeRight, portrait, portraitUpsideDown, unknown }
+typealias UIInterfaceOrientation = Orientation
 final class Window {
     var isKeyWindow = true
     var windowScene: Window? { self }

@@ -24,6 +24,7 @@ struct PanoramaHome: View {
     let openChatAdmin: (() -> Void)?
     let open: (Launcher.Page) -> Void
     let play: () -> Void
+    var legacySelected = false
 
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceTransparency) private var opaqueGlass
@@ -63,18 +64,19 @@ struct PanoramaHome: View {
                 .frame(maxWidth:.infinity,minHeight:proxy.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .opacity(chatFull ? 0 : 1)
+            .opacity(chatFull && chatExpanded ? 0 : 1)
+            .animation(reduceMotion ? nil : .easeInOut(duration:LauncherChatMotion.duration),
+                       value:chatFull && chatExpanded)
             .allowsHitTesting(!chatFull && !profileExpanded)
             .accessibilityHidden(chatFull || profileExpanded)
             .overlayPreferenceValue(PanoramaChatBounds.self) { bounds in
                 GeometryReader { geo in
                     ZStack(alignment:.topLeading) {
-                    if chatExpanded && !profileExpanded && !loading && currentPage == nil,
+                    if !profileExpanded && !loading && currentPage == nil,
                        let header = bounds[.header], let actions = bounds[.actions] {
-                        LauncherChatWindow(look:.panorama,close:toggleChat,model:chatModel,
+                        LauncherChatWindow(look:.panorama,presented:chatExpanded,close:toggleChat,model:chatModel,
                                            size:geo.size,safeInsets:proxy.safeAreaInsets,top:geo[header].maxY+6,
                                            bottom:geo[actions].minY-6,full:$chatFull)
-                            .transition(.identity)
                             .zIndex(2)
                     }
                     if !loading, !chatFull, let pill=bounds[.profile] {
@@ -104,13 +106,12 @@ struct PanoramaHome: View {
             }.ignoresSafeArea().allowsHitTesting(false)
         }
         .buttonStyle(FloatPress())
-        .onChange(of:chatExpanded) { _, open in if !open { chatFull=false } }
         .task(id:chatFeedKey) {
             if chatFeedKey != nil { await chatModel.readWhileOpen() }
         }
-        .onChange(of:loading) { _, value in if value { chatExpanded = false } }
+        .onChange(of:loading) { _, value in if value { chatExpanded = false; chatFull = false } }
         .task(id:currentPage) {
-            guard currentPage == nil else { profileExpanded = false; chatExpanded = false; return }
+            guard currentPage == nil else { profileExpanded = false; chatExpanded = false; chatFull = false; return }
             refreshSkin()
         }
     }
@@ -242,7 +243,7 @@ struct PanoramaHome: View {
     private func expandProfile(_ expanded: Bool) {
         let motion: Animation? = reduceMotion ? nil : .spring(response:0.38,dampingFraction:0.88)
         withAnimation(motion) {
-            if expanded { chatExpanded = false }
+            if expanded { chatExpanded = false; chatFull = false }
             profileExpanded = expanded
         }
     }
@@ -293,9 +294,9 @@ struct PanoramaHome: View {
 
     private func version(_ layout: LauncherLayout) -> some View {
         VStack(alignment:.leading,spacing:2) {
-            Text("HORIZON PE  /  JAVA EDITION")
+            Text(legacySelected ? "HORIZON PE  /  ЭКСПЕРИМЕНТ" : "HORIZON PE  /  JAVA EDITION")
                 .font(.caption2.bold()).tracking(1.6).foregroundStyle(.white.opacity(0.88))
-            Text("26.3 Rust")
+            Text(legacySelected ? "1.12.2 Rust" : "26.3 Rust")
                 .font(.system(size:min(titleSize,layout.compact ? 40 : 56),weight:.bold,design:.rounded))
                 .minimumScaleFactor(0.75).lineLimit(1).accessibilityAddTraits(.isHeader)
             Button { open(.resources) } label: {
@@ -397,10 +398,8 @@ struct PanoramaHome: View {
     }
 
     private func toggleChat() {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration:0.22)) {
-            if !chatExpanded { profileExpanded = false }
-            chatExpanded.toggle()
-        }
+        if !chatExpanded { profileExpanded = false }
+        chatExpanded.toggle()
     }
 
     private func destination(_ item: Launcher.Page) -> some View {

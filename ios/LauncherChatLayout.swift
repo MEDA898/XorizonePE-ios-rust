@@ -63,3 +63,34 @@ struct LauncherChatLayout {
         return (fraction(c.x, panel.width, travel.width, side, x), fraction(c.y, panel.height, travel.height, margin, y))
     }
 }
+
+/// The host requests an open or close. Only the matching animation completion
+/// can unmount the panel, including when a new tap reverses an in-flight close.
+struct LauncherChatMotion {
+    private(set) var mounted = false
+    private(set) var requested = false
+    private(set) var revision: UInt64 = 0
+    static let duration = 0.34
+
+    mutating func request(_ open: Bool) {
+        revision &+= 1
+        requested = open
+        mounted = open || mounted
+    }
+
+    mutating func finish(_ ticket: UInt64) -> Bool {
+        guard ticket == revision, mounted, !requested else { return false }
+        mounted = false
+        return true
+    }
+
+    static func position(_ progress: CGFloat, from origin: CGPoint, to target: CGPoint) -> CGPoint {
+        CGPoint(x: origin.x + (target.x-origin.x)*progress, y: origin.y + (target.y-origin.y)*progress)
+    }
+
+    /// Keep a full-size canvas anchored to the panel's fixed top-left corner.
+    /// Resizing only changes its clip. No particle period depends on panel size.
+    static func particleField(host: CGSize, horizontal: CGFloat, vertical: CGFloat) -> CGSize {
+        CGSize(width:max(1,host.width+horizontal),height:max(1,host.height+vertical))
+    }
+}

@@ -347,6 +347,7 @@ struct PanoramaQuickProfile<Header: View>: View {
         VStack(alignment:.leading,spacing:4) {
             toggle()
             profileControls
+                .opacity(embeddedExpanded == false ? 0 : 1)
                 .allowsHitTesting(embeddedExpanded != false)
                 .accessibilityHidden(embeddedExpanded == false)
         }

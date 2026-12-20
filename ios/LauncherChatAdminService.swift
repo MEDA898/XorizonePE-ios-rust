@@ -63,6 +63,7 @@ struct ChatAdminPerson: Decodable, Identifiable, Sendable {
     let nickname: String
     var capabilities: [String]
     let prefix: String?
+    let is_tester: Bool?
 }
 
 struct ChatAdminAction: Sendable {
@@ -183,6 +184,31 @@ extension LauncherChatModel {
         guard managesPermissions else { throw CancellationError() }
         let changed=try await adminRPC("chat_owner_set_prefix",
             body:CrownChange(p_user_id:user,p_prefix:crown.prefix),as:Bool.self)
+        if changed { await invalidateModeratedFeed(removing:nil) }
+        return changed
+    }
+
+    private struct DecorationChange: Encodable {
+        let p_user_id: UUID
+        let p_prefix: String?
+        let p_is_tester: Bool
+        let p_keep_prefix: Bool
+
+        enum CodingKeys: String, CodingKey { case p_user_id, p_prefix, p_is_tester, p_keep_prefix }
+        func encode(to encoder: Encoder) throws {
+            var body=encoder.container(keyedBy:CodingKeys.self)
+            try body.encode(p_user_id,forKey:.p_user_id)
+            if let p_prefix { try body.encode(p_prefix,forKey:.p_prefix) }
+            else { try body.encodeNil(forKey:.p_prefix) }
+            try body.encode(p_is_tester,forKey:.p_is_tester)
+            try body.encode(p_keep_prefix,forKey:.p_keep_prefix)
+        }
+    }
+
+    func setOwnerDecorations(user: UUID,prefix: String?,tester: Bool,keepPrefix: Bool) async throws -> Bool {
+        guard managesPermissions else { throw CancellationError() }
+        let changed = try await adminRPC("chat_owner_set_decorations",
+            body:DecorationChange(p_user_id:user,p_prefix:prefix,p_is_tester:tester,p_keep_prefix:keepPrefix),as:Bool.self)
         if changed { await invalidateModeratedFeed(removing:nil) }
         return changed
     }

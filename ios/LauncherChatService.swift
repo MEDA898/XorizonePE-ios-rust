@@ -307,6 +307,10 @@ private enum ChatKeychain {
     @Published private(set) var feedRefreshing = false
     @Published private(set) var feedIssue: String?
     private var feedRequest: UUID?
+    @Published private(set) var hasOlderPage = false
+    @Published private(set) var beforePageID: Int64?
+    @Published private(set) var pageAvatarHD: [Int64:String] = [:]
+    @Published private(set) var socialSnapshot: ChatSocialSnapshot?
     @Published var draft = ""
     @Published private var adminDenied = false
     @Published private var postingDenied = false
@@ -503,7 +507,10 @@ private enum ChatKeychain {
         guard let transport else { throw ChatFailure.signature }
         try ChatKeychain.write(value,service:transport.config.service)
         session=value
-        if !signedIn { guestFeed = .loading; profileResolved=false }
+        if !signedIn {
+            guestFeed = .loading; profileResolved=false
+            beforePageID=nil; hasOlderPage=false; pageAvatarHD=[:]
+        }
         signedIn=true
     }
 
@@ -543,6 +550,8 @@ private enum ChatKeychain {
         adminDenied=false; postingDenied=false; profileWrite=UUID()
         guestFeed = .loading; feedIssue=nil; feedRequest=nil; feedRefreshing=false; profileResolved=false
         pendingMessage=nil; lastAcknowledgedWrite=nil
+        beforePageID=nil; hasOlderPage=false; pageAvatarHD=[:]
+        socialSnapshot=nil
         if revoke, let oldSession, let transport {
             Task {
                 _ = try? await transport.request(["auth","v1","logout"],
@@ -568,6 +577,33 @@ private enum ChatKeychain {
         try Task.checkCancellation()
         guard epoch == generation else { throw CancellationError() }
         return try transport.decode(type,from:bytes)
+    }
+
+    private struct SocialInput: Encodable {
+        let p_action: String
+        let p_peer: UUID?
+        let p_text: String?
+        let p_id: Int64?
+        let p_answer: String?
+    }
+
+    func social<Result:Decodable>(_ action:String,peer:UUID? = nil,text:String? = nil,
+                                  id:Int64? = nil,answer:String? = nil) async throws -> Result {
+        do {
+            return try await rpc("chat_social",
+                body:SocialInput(p_action:action,p_peer:peer,p_text:text,p_id:id,p_answer:answer),as:Result.self)
+        } catch ChatFailure.response(403,_) {
+            throw ChatSocialFailure.unavailable
+        } catch ChatFailure.response(404,"PGRST202") {
+            throw ChatSocialFailure.notConfigured
+        }
+    }
+
+    func refreshSocial() async throws {
+        guard signedIn else { return }
+        let next:ChatSocialSnapshot=try await social("snapshot")
+        try Task.checkCancellation()
+        socialSnapshot=next
     }
 
     private func loadProfile() async throws {
@@ -618,10 +654,11 @@ private enum ChatKeychain {
 
     private struct Page:Encodable {
         let p_limit: Int
+        var p_before_id: Int64? = nil
         func encode(to encoder:Encoder) throws {
             enum Key:String,CodingKey { case p_before_id,p_limit }
             var keyed=encoder.container(keyedBy:Key.self)
-            try keyed.encodeNil(forKey:.p_before_id)
+            try keyed.encode(p_before_id,forKey:.p_before_id)
             try keyed.encode(p_limit,forKey:.p_limit)
         }
     }
@@ -783,6 +820,21 @@ private enum ChatKeychain {
     }
 
     func refreshVisibleFeed(allowWhileWorking:Bool = false) async {
+        await refreshFeedPage(before:beforePageID,allowWhileWorking:allowWhileWorking)
+    }
+
+    func loadOlderPage() async {
+        guard hasOlderPage else { return }
+        let oldest:Int64?
+        if signedIn { oldest=messages.first?.id }
+        else if case .ready(let rows)=guestFeed { oldest=rows.first?.id }
+        else { oldest=nil }
+        if let oldest, oldest>1 { await refreshFeedPage(before:oldest) }
+    }
+
+    func loadLatestPage() async { await refreshFeedPage(before:nil) }
+
+    private func refreshFeedPage(before:Int64?,allowWhileWorking:Bool = false) async {
         guard configured, feedRequest == nil, allowWhileWorking || !working else { return }
         let epoch=generation, viewerSignedIn=signedIn, operation=UUID()
         feedRequest=operation; feedRefreshing=true
@@ -792,9 +844,9 @@ private enum ChatKeychain {
         do {
             if viewerSignedIn {
                 if profile == nil { try await loadProfile() }
-                if profile != nil { try await fetchMessages() }
+                if profile != nil { try await fetchMessages(before:before,navigating:true) }
             } else {
-                try await fetchGuestMessages()
+                try await fetchGuestMessages(before:before)
             }
             try Task.checkCancellation()
             guard epoch == generation && viewerSignedIn == signedIn else { return }
@@ -808,57 +860,113 @@ private enum ChatKeychain {
                     feedIssue="Не удалось обновить общую ленту. Нажми «Обновить сообщения»."
                 }
             } else if let failure=error as? ChatFailure, failure.guestFeedUnavailable {
-                guestFeed = .unavailable; feedIssue=nil
+                if case .ready = guestFeed { feedIssue="Не удалось обновить общую ленту." }
+                else { guestFeed = .unavailable; feedIssue=nil }
             } else {
-                if case .loading = guestFeed { guestFeed = .retry }
-                feedIssue=nil
+                if case .ready = guestFeed { feedIssue="Не удалось обновить общую ленту." }
+                else { guestFeed = .retry; feedIssue=nil }
             }
         }
     }
 
-    private func fetchGuestMessages() async throws {
+    private struct Cursor: Encodable {
+        let p_before_id: Int64?
+    }
+
+    private struct FeedPage<Row:LauncherChatReadable & Decodable>: Decodable {
+        let messages: [Row]
+        let profile: LauncherChatProfile?
+        let avatars: [String:String]
+        let avatar_refs: [String:String]
+        let has_older: Bool
+
+        func verified(before:Int64?) throws -> ([Row],[Int64:String]) {
+            let rows=try LauncherChatModel.verifyPageRows(messages,before:before)
+            let ids=Set(rows.map { String($0.id) })
+            guard avatars.count<=rows.count, avatar_refs.count<=rows.count,
+                  avatar_refs.keys.allSatisfy({ ids.contains($0) }),
+                  avatars.keys.allSatisfy({ ids.contains($0) }),
+                  Set(avatar_refs.values)==Set(avatars.keys),
+                  avatars.values.allSatisfy({ $0.utf8.count==21_848 }),
+                  !has_older || rows.count==12 else { throw ChatFailure.signature }
+            var mapped:[Int64:String]=[:]
+            for (id,ref) in avatar_refs {
+                guard let key=Int64(id), let avatar=avatars[ref] else { throw ChatFailure.signature }
+                mapped[key]=avatar
+            }
+            return (rows,mapped)
+        }
+    }
+
+    private nonisolated static func verifyPageRows<Row:LauncherChatReadable>(_ rows:[Row],before:Int64?) throws -> [Row] {
+        guard rows.count<=12, Set(rows.map(\.id)).count==rows.count,
+              rows.allSatisfy({ row in row.id>0 && (before.map { row.id<$0 } ?? true) })
+        else { throw ChatFailure.signature }
+        return rows.sorted { $0.id<$1.id }
+    }
+
+    private nonisolated static func pageRPCMissing(_ error: Error) -> Bool {
+        if let failure=error as? ChatFailure, case .response(404,"PGRST202")=failure { return true }
+        return false
+    }
+
+    private func fetchGuestMessages(before:Int64?) async throws {
         guard let transport else { return }
-        let epoch = generation
-        let request = try JSONEncoder().encode(["p_limit":40])
-        let data: Data
+        let epoch=generation
+        let rows:[LauncherChatPublicMessage]
+        let avatars:[Int64:String]
+        let older:Bool
         do {
-            data = try await transport.request(["rest","v1","rpc","chat_list_public_messages"],body:request)
-        } catch {
-            try Task.checkCancellation()
-            guard epoch == generation, !signedIn else { return }
-            throw error
+            let request=try JSONEncoder().encode(Cursor(p_before_id:before))
+            let data=try await transport.request(["rest","v1","rpc","chat_guest_page"],body:request)
+            let page=try transport.decode(FeedPage<LauncherChatPublicMessage>.self,from:data)
+            (rows,avatars)=try page.verified(before:before)
+            older=page.has_older
+        } catch where Self.pageRPCMissing(error) && before == nil {
+            let data=try await transport.request(["rest","v1","rpc","chat_list_public_messages"],
+                                                  body:JSONEncoder().encode(["p_limit":12]))
+            let legacy=try transport.decode([LauncherChatPublicMessage].self,from:data)
+            rows=try Self.verifyPageRows(legacy,before:nil)
+            avatars=[:]; older=false
         }
         try Task.checkCancellation()
         guard epoch == generation, !signedIn else { return }
-        let page = try transport.decode([LauncherChatPublicMessage].self,from:data)
-        guestFeed = .ready(Array(page.sorted { $0.id < $1.id }.suffix(40)))
+        guestFeed = .ready(rows)
+        pageAvatarHD=avatars; beforePageID=before; hasOlderPage=older
     }
 
-    private struct MemberFeed: Decodable {
-        let profile: LauncherChatProfile
-        let messages: [LauncherChatMessage]
-    }
-
-    private func fetchMessages() async throws {
-        let write=lastAcknowledgedWrite
-        let page: [LauncherChatMessage]
-        if profile?.capabilities != nil {
-            let version=profileWrite
-            let snapshot=try await rpc("chat_member_feed",body:[String:String](),as:MemberFeed.self)
-            guard snapshot.profile.user_id == myID else { throw ChatFailure.signature }
-            if version == profileWrite { acceptProfile(snapshot.profile) }
-            page=snapshot.messages
-        } else {
-            // 008 and earlier servers still provide their original member feed.
-            page=try await rpc("chat_list_messages",body:Page(p_limit:40),as:[LauncherChatMessage].self)
+    private func fetchMessages(before:Int64? = nil,navigating:Bool = false) async throws {
+        let shown=beforePageID
+        let cursor=navigating ? before : shown
+        let write=lastAcknowledgedWrite, version=profileWrite
+        let rows:[LauncherChatMessage]
+        let avatars:[Int64:String]
+        let older:Bool
+        var nextProfile:LauncherChatProfile?
+        do {
+            let page=try await rpc("chat_member_page",body:Cursor(p_before_id:cursor),
+                                   as:FeedPage<LauncherChatMessage>.self)
+            guard let profile=page.profile, profile.user_id == myID else { throw ChatFailure.signature }
+            nextProfile=profile
+            (rows,avatars)=try page.verified(before:cursor)
+            older=page.has_older
+        } catch where Self.pageRPCMissing(error) {
+            try await loadProfile()
+            let page=try await rpc("chat_list_messages",body:Page(p_limit:12,p_before_id:cursor),
+                                   as:[LauncherChatMessage].self)
+            rows=try Self.verifyPageRows(page,before:cursor)
+            avatars=[:]; older=rows.count==12 && (rows.first?.id ?? 0)>1
         }
-        guard write == lastAcknowledgedWrite, pendingMessage == nil else { return } // A stale read must not undo an acknowledged send.
-        messages=page.sorted { $0.id < $1.id }
+        try Task.checkCancellation()
+        guard shown == beforePageID, write == lastAcknowledgedWrite, pendingMessage == nil else { return }
+        if let nextProfile, version == profileWrite { acceptProfile(nextProfile) }
+        messages=rows
+        pageAvatarHD=avatars; beforePageID=cursor; hasOlderPage=older
     }
 
     func send(_ text:String) async -> Bool {
         let body=text.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !working, signedIn, !chatBlocked, profile != nil, (1...500).contains(body.count) else { return false }
+        guard !working, signedIn, !chatBlocked, beforePageID == nil, profile != nil, (1...500).contains(body.count) else { return false }
         working=true; problem=nil; note=nil
         pendingMessage=body
         defer { pendingMessage=nil; working=false }
@@ -867,7 +975,7 @@ private enum ChatKeychain {
             lastAcknowledgedWrite=UUID()
             pendingMessage=nil
             if !messages.contains(where:{$0.id == message.id}) {
-                messages=Array((messages + [message]).sorted { $0.id < $1.id }.suffix(40))
+                messages=Array((messages + [message]).sorted { $0.id < $1.id }.suffix(12))
             }
             let epoch=generation
             Task {
@@ -949,7 +1057,7 @@ private enum ChatKeychain {
     func unblock(_ id:UUID) async throws {
         _ = try await rpc("chat_set_block",body:Block(p_user_id:id,p_blocked:false),as:Bool.self)
         lastAcknowledgedWrite=UUID()
-        try await fetchMessages()
+        try? await fetchMessages()
     }
 
     private struct Review: Encodable {

@@ -2,6 +2,9 @@ import SwiftUI
 import Foundation
 import UniformTypeIdentifiers
 import UIKit
+#if HORIZON_LEGACY_RESOURCE_FIXTURE || HPE_NATIVE_LEGACY
+import CryptoKit
+#endif
 
 private typealias ZipProgress = @convention(c) (UnsafeMutableRawPointer?, Int32, UInt64, UInt64) -> Void
 private typealias ZipCancelled = @convention(c) (UnsafeMutableRawPointer?) -> Int32
@@ -368,6 +371,187 @@ private final class ResourceTransferModel: ObservableObject {
     }
 }
 
+#if HORIZON_LEGACY_RESOURCE_FIXTURE || HPE_NATIVE_LEGACY
+// Only opt-in internal builds expose the separate, manually requested archive.
+@MainActor private final class LegacyResourceFixture: ObservableObject {
+    private static let release = "https://github.com/MEDA898/XorizonePE-ios-rust/releases/download/Resources-games-1-12-2-java/resources-1.12.2.zip"
+    private nonisolated static let digest = "ef25eb1089dc81abf4107100c58af81ee4008a6d88fa879fba5c3884a8e39f66"
+    #if HPE_NATIVE_LEGACY
+    static let nativeDownload = LegacyResourceFixture()
+    #endif
+    @Published private(set) var busy = false
+    @Published private(set) var status = ""
+    private var request: URLSessionDownloadTask?
+
+    func download() {
+        guard !busy, let url = PersonalResources.releaseLink(Self.release) else { return }
+        busy = true
+        status = "Скачиваю архив…"
+        request = ResourceDownload(progress: { _, _ in }, finish: { [weak self] result in
+            Task { @MainActor in
+                guard let self else {
+                    if case .success(let archive) = result { try? FileManager.default.removeItem(at:archive) }
+                    return
+                }
+                self.request = nil
+                defer { self.busy = false }
+                do {
+                    let archive = try result.get()
+                    self.status = "Проверяю целостность архива…"
+                    try await Task.detached(priority:.utility) { try Self.cacheVerified(archive) }.value
+                    #if HPE_NATIVE_LEGACY
+                    self.status = "Архив проверен и сохранён. Нажмите «Выбрать»."
+                    #else
+                    self.status = "Архив проверен и сохранён. Запуск 1.12.2 пока недоступен."
+                    #endif
+                } catch {
+                    self.status = error.localizedDescription
+                }
+            }
+        }).start(url)
+    }
+
+    #if HPE_NATIVE_LEGACY
+    nonisolated static func verifiedCache() throws -> URL {
+        let archive = URL.applicationSupportDirectory
+            .appendingPathComponent("horizon-pe-resource-fixtures/1.12.2/resources-1.12.2.zip")
+        guard FileManager.default.fileExists(atPath: archive.path) else {
+            throw Resources.Problem(detail: "Сначала нажмите «Загрузить» или выберите свои файлы.")
+        }
+        guard try hash(archive) == digest else {
+            throw Resources.Problem(detail: "Архив повреждён. Загрузите его заново.")
+        }
+        return archive
+    }
+    #endif
+
+    private nonisolated static func cacheVerified(_ file: URL) throws {
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at:file) }
+        guard try hash(file) == digest else {
+            throw Resources.Problem(detail:"Контрольная сумма ресурсов 1.12.2 не совпала.")
+        }
+        let support = try fm.url(for:.applicationSupportDirectory,in:.userDomainMask,
+                                 appropriateFor:nil,create:true)
+        let root = support.appendingPathComponent("horizon-pe-resource-fixtures",isDirectory:true)
+                          .appendingPathComponent("1.12.2",isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:true)
+        let destination = root.appendingPathComponent("resources-1.12.2.zip",isDirectory:false)
+        if fm.fileExists(atPath:destination.path), (try? hash(destination)) == digest { return }
+        // Never unpack the legacy ZIP here: __MACOSX and all other entries
+        // remain inert; the native adapter must validate their kind and paths.
+        let staged = root.appendingPathComponent("." + UUID().uuidString + ".partial")
+        defer { try? fm.removeItem(at:staged) }
+        try fm.copyItem(at:file,to:staged)
+        if fm.fileExists(atPath:destination.path) {
+            _ = try fm.replaceItemAt(destination,withItemAt:staged)
+        } else {
+            try fm.moveItem(at:staged,to:destination)
+        }
+    }
+
+    private nonisolated static func hash(_ url: URL) throws -> String {
+        let properties = try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+        guard properties.isRegularFile == true, properties.isSymbolicLink != true,
+              let expected=properties.fileSize, expected>0, Int64(expected)<=PersonalResources.maxDownload else {
+            throw Resources.Problem(detail:"Некорректный архив ресурсов 1.12.2.")
+        }
+        let file = try FileHandle(forReadingFrom:url)
+        defer { try? file.close() }
+        var state = SHA256()
+        var bytes = 0
+        while let chunk = try file.read(upToCount:256*1024), !chunk.isEmpty {
+            bytes += chunk.count
+            guard bytes <= expected else { throw Resources.Problem(detail:"Размер архива изменился.") }
+            state.update(data:chunk)
+        }
+        guard bytes == expected else { throw Resources.Problem(detail:"Архив скачался не полностью.") }
+        return state.finalize().map { String(format:"%02x",$0) }.joined()
+    }
+}
+#endif
+
+#if HPE_NATIVE_LEGACY
+/// In-memory selection only. No network requests on appearance, Play or reopen.
+@MainActor final class LegacySelection: ObservableObject {
+    static let shared = LegacySelection()
+    @Published private(set) var pack: LabResourcePack?
+    @Published private(set) var preparing = false
+    @Published private(set) var issue: String?
+
+    func resetIssue() { issue = nil }
+
+    func select(_ source: Result<URL, Error>? = nil) {
+        guard !preparing else { return }
+        preparing = true
+        issue = nil
+        Task {
+            defer { preparing = false }
+            do {
+                let selected = try source?.get()
+                let prepared = try await Task.detached(priority: .userInitiated) {
+                    let url = try selected ?? LegacyResourceFixture.verifiedCache()
+                    let scoped = selected != nil && url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try LabResourcePack.load(url)
+                }.value
+                pack = prepared
+            } catch { issue = error.localizedDescription }
+        }
+    }
+
+    func clear() {
+        guard !preparing else { return }
+        pack = nil
+        issue = nil
+    }
+}
+
+private struct LegacyPackageCard: View {
+    let busy: Bool
+    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
+    @ObservedObject private var download = LegacyResourceFixture.nativeDownload
+    @ObservedObject private var selection = LegacySelection.shared
+    @State private var picking = false
+
+    var body: some View {
+        Card {
+            Text("1.12.2 Rust").font(.headline)
+            Text("Экспериментальный режим Horizon с отдельными мирами 64 × 64. Поддерживается часть блоков и звуков. Используйте ресурсы, на которые у вас есть права.")
+                .font(.caption).foregroundStyle(PanelLook.dim)
+            HStack {
+                Button("Загрузить") {
+                    selection.resetIssue()
+                    download.download()
+                }
+                    .launcherAction(look).accessibilityIdentifier("legacy.download")
+                Button("Выбрать") { selection.select() }
+                    .launcherAction(look, primary: true).accessibilityIdentifier("legacy.select")
+            }
+            Button("Из Файлов…") { picking = true }
+                .launcherAction(look).accessibilityIdentifier("legacy.local")
+            if selection.preparing {
+                ProgressView("Подготовка моделей и звуков…")
+            } else if let issue = selection.issue {
+                Text(issue).font(.footnote).foregroundStyle(.orange)
+            } else if !download.status.isEmpty {
+                Text(download.status).font(.footnote)
+            }
+            if let pack = selection.pack {
+                Label("Выбрано 1.12.2 Rust • Текстуры \(pack.mask.nonzeroBitCount)/8 • Звуки \(pack.audio.count)/24",
+                      systemImage: "checkmark.circle.fill")
+                    .font(.footnote).foregroundStyle(.mint).accessibilityIdentifier("legacy.ready")
+                Button("Вернуться к 26.3") { selection.clear() }.launcherAction(look)
+            }
+        }
+        .disabled(busy || selection.preparing || download.busy)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .folder]) { result in
+            selection.select(result)
+        }
+    }
+}
+#endif
+
 struct GameResourcesView:View {
     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     @Environment(\.dismiss) private var dismiss
@@ -376,10 +560,18 @@ struct GameResourcesView:View {
     @State private var confirmingRemoval = false
     @ObservedObject private var feedback = Feedback.shared
     @StateObject private var operation = ResourceTransferModel()
+    #if HORIZON_LEGACY_RESOURCE_FIXTURE && !HPE_NATIVE_LEGACY
+    @StateObject private var legacyFixture = LegacyResourceFixture()
+    #endif
     private let bundledReleases = [
         "https://github.com/MEDA898/horizon-pe-resources-check/releases/download/resources/resources.zip",
         "https://github.com/MEDA898/voxel-resources-check/releases/download/resources/resources.zip"
     ]
+    #if HPE_NATIVE_LEGACY
+    private let catalogSection = "КАТАЛОГ  /  ВЕРСИИ"
+    #else
+    private let catalogSection = "КАТАЛОГ  /  JAVA 26.3"
+    #endif
     private let accent = Color.mint
     let didInstall:()->Void
 
@@ -394,9 +586,24 @@ struct GameResourcesView:View {
 
     var body:some View {
         HorizonPanel(title:"Ресурсы игры",subtitle:"Текстуры, звуки и данные мира",
-                     icon:"shippingbox",section:"КАТАЛОГ  /  JAVA 26.3",closeEnabled:!operation.busy,
+                     icon:"shippingbox",section:catalogSection,closeEnabled:!operation.busy,
                      chapters:Launcher.Page.resources.chapters,switchesChapters:true,close:{dismiss()}) {
-            PanoramaChapterContent(chapter:.package) { packageCard }
+            PanoramaChapterContent(chapter:.package) {
+                packageCard
+                #if HPE_NATIVE_LEGACY
+                LegacyPackageCard(busy: operation.busy || feedback.starting)
+                #elseif HORIZON_LEGACY_RESOURCE_FIXTURE
+                Card {
+                    Text("1.12.2 · тестовый архив").font(.headline)
+                    Text("Отдельный пакет данных. Не меняет игру 26.3 и не включает запуск 1.12.2.")
+                        .font(.caption).foregroundStyle(PanelLook.dim)
+                    Button("Загрузить") { legacyFixture.download() }
+                        .launcherAction(look).disabled(legacyFixture.busy || operation.busy || feedback.starting)
+                        .accessibilityIdentifier("legacy-resource-download-fixture")
+                    if !legacyFixture.status.isEmpty { Text(legacyFixture.status).font(.footnote) }
+                }
+                #endif
+            }
             // Keep active progress and errors visible even if the player switches sections.
             if operation.busy { transferCard }
             if let issue = operation.issue { failureCard(issue) }

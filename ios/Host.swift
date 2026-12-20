@@ -76,15 +76,56 @@ private func inputPreferences(_ mode: Int32, _ hud: Int32)
 @_silgen_name("horizon_gyro_motion")
 private func gyroMotion(_ yaw: Double, _ pitch: Double)
 
+struct GyroTuning {
+    static let horizontalKey = "gyroSensitivityHorizontal"
+    static let verticalKey = "gyroSensitivityVertical"
+    static let deadzoneKey = "gyroDeadzone"
+    static let smoothingKey = "gyroSmoothing"
+    static let defaultDeadzone = 0.012
+
+    let horizontal: Double
+    let vertical: Double
+    let deadzone: Double
+    let smoothing: Double
+    private var x = 0.0
+    private var y = 0.0
+
+    init(defaults: UserDefaults = .standard) {
+        func read(_ key: String, _ fallback: Double, _ range: ClosedRange<Double>) -> Double {
+            let value = defaults.object(forKey:key) == nil ? fallback : defaults.double(forKey:key)
+            return value.isFinite ? min(range.upperBound,max(range.lowerBound,value)) : fallback
+        }
+        horizontal = read(Self.horizontalKey,100,25...300) / 100
+        vertical = read(Self.verticalKey,100,25...300) / 100
+        deadzone = read(Self.deadzoneKey,Self.defaultDeadzone,0...0.08)
+        smoothing = read(Self.smoothingKey,0,0...80) / 100
+    }
+
+    mutating func reset() { x = 0; y = 0 }
+
+    mutating func filter(yaw: Double, pitch: Double, dt: Double) -> (Double,Double) {
+        guard yaw.isFinite,pitch.isFinite,dt.isFinite,dt>0 else { reset(); return (0,0) }
+        // Compare standardised 60 Hz deltas so the threshold is not sample-rate dependent.
+        let threshold=deadzone*dt*60
+        let retain=pow(smoothing,dt*60)
+        x=abs(yaw)<threshold ? 0 : x*retain + yaw*horizontal*(1-retain)
+        y=abs(pitch)<threshold ? 0 : y*retain + pitch*vertical*(1-retain)
+        return (x,y)
+    }
+}
+
 @MainActor final class MotionInput {
     static let shared = MotionInput()
     private let motion = CMMotionManager()
     private var previous: TimeInterval?
+    private var previousOrientation: UIInterfaceOrientation?
+    private var tuning = GyroTuning()
     var available: Bool { motion.isGyroAvailable }
 
     func start(_ enabled: Bool, invertHorizontal: Bool, invertVertical: Bool) {
         stop()
         guard enabled, available else { return }
+        tuning = GyroTuning()
         motion.gyroUpdateInterval = 1.0 / 60.0
         motion.startGyroUpdates(to: .main) { [weak self] data, _ in
             guard let data else { return }
@@ -96,6 +137,8 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
     private func sample(_ data: CMGyroData, invertHorizontal: Bool, invertVertical: Bool) {
         guard motion.isGyroActive, UIApplication.shared.applicationState == .active else {
             previous = nil
+            previousOrientation = nil
+            tuning.reset()
             return
         }
         let older = previous
@@ -109,18 +152,20 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
         // points down and +Y points right. The engine adds positive yaw
         // to turn right and positive pitch to look down.
         let yaw: Double, pitch: Double
-        switch scene?.interfaceOrientation ?? UIApplication.shared.statusBarOrientation {
+        let orientation = scene?.interfaceOrientation ?? UIApplication.shared.statusBarOrientation
+        if orientation != previousOrientation { tuning.reset(); previousOrientation=orientation }
+        switch orientation {
         case .landscapeLeft: (yaw,pitch) = (rates.x,-rates.y)
         case .landscapeRight: (yaw,pitch) = (-rates.x,rates.y)
         case .portraitUpsideDown: (yaw,pitch) = (rates.y,rates.x)
         case .portrait: (yaw,pitch) = (-rates.y,-rates.x)
         default: return
         }
-        gyroMotion(yaw * degrees * (invertHorizontal ? -1 : 1),
-                   pitch * degrees * (invertVertical ? -1 : 1))
+        let (x,y) = tuning.filter(yaw:yaw*degrees,pitch:pitch*degrees,dt:dt)
+        gyroMotion(x * (invertHorizontal ? -1 : 1),y * (invertVertical ? -1 : 1))
     }
 
-    func stop() { motion.stopGyroUpdates(); previous = nil }
+    func stop() { motion.stopGyroUpdates(); previous = nil; previousOrientation = nil; tuning.reset() }
 }
 
 @MainActor private final class FramePulse: NSObject {

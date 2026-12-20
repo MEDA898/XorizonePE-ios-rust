@@ -61,6 +61,10 @@ struct Launcher:View {
     @AppStorage("gyroEnabled") var gyroscope = false
     @AppStorage("gyroInvertHorizontal") private var gyroInvertHorizontal = false
     @AppStorage("gyroInvertVertical") private var gyroInvertVertical = false
+    @AppStorage(GyroTuning.horizontalKey) private var gyroHorizontal = 100.0
+    @AppStorage(GyroTuning.verticalKey) private var gyroVertical = 100.0
+    @AppStorage(GyroTuning.deadzoneKey) private var gyroDeadzone = GyroTuning.defaultDeadzone
+    @AppStorage(GyroTuning.smoothingKey) private var gyroSmoothing = 0.0
     @State var page: Page?
     @State private var nextLook: LauncherLook?
     @State private var classicChatOpen = false
@@ -156,7 +160,27 @@ struct Launcher:View {
         }
     }
 
-    func launch() { launchGame(benchmark: false) }
+    #if HPE_NATIVE_LEGACY
+    @ObservedObject private var legacy = LegacySelection.shared
+    @State private var legacyRoute: LegacyPlayRoute?
+    private var legacySelected: Bool { legacy.pack != nil }
+    #else
+    private var legacySelected: Bool { false }
+    #endif
+    private var readyForPlay: Bool { available || legacySelected }
+
+    func launch() {
+        #if HPE_NATIVE_LEGACY
+        if let pack = legacy.pack {
+            guard legacyRoute == nil, !feedback.starting else { return }
+            do {
+                legacyRoute = try LegacyPlayRoute.play(root: .applicationSupportDirectory, pack: pack)
+            } catch { message = error.localizedDescription }
+            return
+        }
+        #endif
+        launchGame(benchmark: false)
+    }
 
     private func launchGame(benchmark: Bool) {
         refresh()
@@ -181,11 +205,11 @@ struct Launcher:View {
             let wide = geo.size.width > geo.size.height
             Group {
                 if look == .panorama {
-                    PanoramaHome(nick:$nick,chatModel:chatModel,validateNick:{ rust($0) },currentPage:page,ready:available,starting:feedback.starting,
+                    PanoramaHome(nick:$nick,chatModel:chatModel,validateNick:{ rust($0) },currentPage:page,ready:readyForPlay,starting:feedback.starting,
                                  loading:feedback.splash,particles:ambientStyle,animate:canAnimate && page == nil,
                                  chatForeground:appIsActive && !feedback.starting,
                                  updatePostURL:announcedRelease?.postURL,openChatAdmin:chatModel.canModerate ? { showingChatAdmin=true } : nil,
-                                 open:{ page = $0 },play:launch)
+                                 open:{ page = $0 },play:launch,legacySelected:legacySelected)
                 } else {
                     classicLauncher(wide)
                 }
@@ -223,6 +247,11 @@ struct Launcher:View {
         .onChange(of:stick){ _,_ in touchDirty = true }
         .onChange(of:opacity){ _,_ in touchDirty = true }
         .disabled(feedback.starting)
+        #if HPE_NATIVE_LEGACY
+        .fullScreenCover(item: $legacyRoute, onDismiss: panelClosed) { route in
+            LabMenu(route: route).interactiveDismissDisabled()
+        }
+        #endif
         .sheet(item:$page, onDismiss:panelClosed) { item in
             if item == .resources {
                 GameResourcesView(didInstall:refresh)
@@ -244,6 +273,12 @@ struct Launcher:View {
         .task(id:appIsActive && page == nil && !feedback.starting && chatModel.signedIn) {
             if appIsActive && page == nil && !feedback.starting && chatModel.signedIn {
                 await chatModel.keepHomeIdentityFresh()
+            }
+        }
+        .overlay(alignment:.topTrailing) {
+            if appIsActive && page == nil && !feedback.starting && chatModel.signedIn
+                && chatModel.profile != nil && !chatModel.chatBlocked {
+                ChatSocialBanner(model:chatModel).padding(.top,52)
             }
         }
         .accessibilityHidden(showingChatAdmin && chatModel.canModerate)
@@ -303,14 +338,15 @@ struct Launcher:View {
                 home(wide)
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity)
-            .opacity(chatFull ? 0 : 1)
+            .opacity(chatFull && classicChatOpen ? 0 : 1)
+            .animation(reduce ? nil : .easeInOut(duration:LauncherChatMotion.duration),
+                       value:chatFull && classicChatOpen)
             .allowsHitTesting(!chatFull)
             .accessibilityHidden(chatFull)
             .overlay {
-                if classicChatOpen && page == nil && !feedback.splash {
-                    LauncherChatWindow(look:.classic,close:toggleClassicChat,model:chatModel,
+                if page == nil && !feedback.splash {
+                    LauncherChatWindow(look:.classic,presented:classicChatOpen,close:toggleClassicChat,model:chatModel,
                                        size:geometry.size,safeInsets:geometry.safeAreaInsets,top:60,bottom:geometry.size.height-20,full:$chatFull)
-                        .transition(.identity)
                 }
             }
         }
@@ -320,12 +356,11 @@ struct Launcher:View {
                 AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true,vivid:true)
             }.ignoresSafeArea()
         }
-        .onChange(of:classicChatOpen) { _, open in if !open { chatFull=false } }
         .task(id:classicFeedKey) {
             if classicFeedKey != nil { await chatModel.readWhileOpen() }
         }
-        .onChange(of:page) { _, next in if next != nil { classicChatOpen=false } }
-        .onChange(of:feedback.splash) { _, next in if next { classicChatOpen=false } }
+        .onChange(of:page) { _, next in if next != nil { classicChatOpen=false; chatFull=false } }
+        .onChange(of:feedback.splash) { _, next in if next { classicChatOpen=false; chatFull=false } }
     }
 
     private var classicFeedKey: Bool? {
@@ -426,7 +461,7 @@ struct Launcher:View {
     }
 
     private func toggleClassicChat() {
-        withAnimation(reduce ? nil : .easeInOut(duration:0.2)) { classicChatOpen.toggle() }
+        classicChatOpen.toggle()
     }
 
     private func hero(_ wide: Bool) -> some View {
@@ -471,12 +506,13 @@ struct Launcher:View {
                     .frame(width: 42, height: 42)
                     .background(green.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Java 26.3").font(.headline)
-                    Text(available ? "Ресурсы игры загружены" : "Сначала загрузите ресурсы игры")
+                    Text(legacySelected ? "1.12.2 Rust" : "Java 26.3").font(.headline)
+                    Text(legacySelected ? "Экспериментальный режим" :
+                         (readyForPlay ? "Ресурсы игры загружены" : "Сначала загрузите ресурсы игры"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                if available {
+                if readyForPlay {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.mint)
                         .accessibilityLabel("Ресурсы готовы")
                 }
@@ -489,12 +525,12 @@ struct Launcher:View {
                 }
                 .font(.system(.headline, weight: .bold))
                 .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 56)
-                .pixelFrame(available ? green : Color.gray.opacity(0.35), edge: .white.opacity(0.28))
-                .foregroundStyle(available ? Self.canvas : Color.white.opacity(0.62))
+                .pixelFrame(readyForPlay ? green : Color.gray.opacity(0.35), edge: .white.opacity(0.28))
+                .foregroundStyle(readyForPlay ? Self.canvas : Color.white.opacity(0.62))
             }.buttonStyle(PixelPress())
-             .disabled(!available)
+             .disabled(!readyForPlay)
              .accessibilityIdentifier("play")
-            if !available {
+            if !readyForPlay {
                 Button { page = .resources } label: {
                     Label("Открыть ресурсы игры", systemImage: "square.and.arrow.down")
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -673,6 +709,24 @@ struct Launcher:View {
                     Toggle(isOn:$gyroInvertVertical) {
                         Label("Инверсия по вертикали",systemImage:"arrow.up.and.down")
                     }.accessibilityIdentifier("gyro-invert-vertical")
+                    slider("Чувствительность по горизонтали",$gyroHorizontal,25...300)
+                        .accessibilityIdentifier("gyro-sensitivity-horizontal")
+                    slider("Чувствительность по вертикали",$gyroVertical,25...300)
+                        .accessibilityIdentifier("gyro-sensitivity-vertical")
+                    VStack(alignment:.leading,spacing:3) {
+                        Text("Мёртвая зона · \(gyroDeadzone, specifier:"%.3f")°")
+                        Slider(value:$gyroDeadzone,in:0...0.08,step:0.001)
+                            .accessibilityLabel("Мёртвая зона гироскопа")
+                            .accessibilityIdentifier("gyro-deadzone")
+                    }
+                    slider("Сглаживание",$gyroSmoothing,0...80).accessibilityIdentifier("gyro-smoothing")
+                    Button("Сбросить настройки гироскопа") {
+                        gyroHorizontal=100; gyroVertical=100
+                        gyroDeadzone=GyroTuning.defaultDeadzone; gyroSmoothing=0
+                        gyroInvertHorizontal=false; gyroInvertVertical=false
+                    }.launcherAction(look)
+                    Text("Настройки применяются при следующем запуске игры.")
+                        .font(.footnote).foregroundStyle(PanelLook.dim)
                 }
             }
             .font(.subheadline)

@@ -15,6 +15,8 @@ struct LauncherChatPanel<Handle: View>: View {
     @Environment(\.webAuthenticationSession) private var browser
     @Environment(\.dynamicTypeSize) private var type
     @State private var route: Route = .feed
+    @State private var socialOpen=false
+    @State private var socialPeer:ChatSocialPeer?
     @State private var nickname = ""
     @State private var shareSkin = true
     @State private var player: LauncherChatPlayerAppearance?
@@ -53,7 +55,7 @@ struct LauncherChatPanel<Handle: View>: View {
         .accessibilityIdentifier("launcher-chat-panel")
         .accessibilityAction(.escape) { if route == .feed { close() } else { back() } }
         .onChange(of:model.signedIn) { _,_ in
-            route = .feed; nickname = ""; selected = nil; player = nil; shareSkin = true
+            route = .feed; socialOpen=false; socialPeer=nil; nickname = ""; selected = nil; player = nil; shareSkin = true
         }
         .onChange(of:model.chatBlocked) { _,blocked in if blocked { composing=false } }
         .onChange(of:model.messages.map(\.id)) { _,available in
@@ -82,6 +84,11 @@ struct LauncherChatPanel<Handle: View>: View {
         .confirmationDialog("Действия с сообщением",
             isPresented:Binding(get:{ selected != nil },set:{ if !$0 { selected=nil } }),
             titleVisibility:.visible,presenting:selected) { message in
+                Button("Написать лично") {
+                    socialPeer=ChatSocialPeer(id:message.user_id,nickname:message.nickname,
+                        friends:nil,outgoing:nil,thread:nil)
+                    socialOpen=true; route = .feed; composing=false
+                }
                 Button("Скрыть для меня") { Task { await model.hide(message) } }
                 Button("Пожаловаться") { Task { await model.report(message) } }
                 Button("Скрыть игрока для меня") { Task { await model.block(message) } }
@@ -176,10 +183,22 @@ struct LauncherChatPanel<Handle: View>: View {
                 scroll { firstAvatar }
             } else {
                 VStack(spacing:0) {
-                    transcript(model.messages,pending:model.pendingMessage)
-                    if model.chatBlocked {
-                        ChatBanNotice().layoutPriority(1)
-                    } else { composer.layoutPriority(1) }
+                    if !model.chatBlocked {
+                        Picker("Лента",selection:$socialOpen) {
+                            Text("Общий чат").tag(false)
+                            Text("Личные").tag(true)
+                        }.pickerStyle(.segmented).padding(.horizontal,10).padding(.vertical,5)
+                        .onChange(of:socialOpen) { _,_ in composing=false }
+                    }
+                    if socialOpen && !model.chatBlocked {
+                        ChatSocialPane(model:model,initial:socialPeer)
+                            .id(socialPeer?.id)
+                    } else {
+                        transcript(model.messages,pending:model.pendingMessage)
+                        if model.chatBlocked {
+                            ChatBanNotice().layoutPriority(1)
+                        } else if model.beforePageID == nil { composer.layoutPriority(1) }
+                    }
                 }
             }
         }
@@ -325,6 +344,20 @@ struct LauncherChatPanel<Handle: View>: View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:8) {
+                    if model.hasOlderPage || model.beforePageID != nil {
+                        HStack {
+                            if model.hasOlderPage {
+                                Button("Загрузить более ранние") { Task { await model.loadOlderPage() } }
+                            }
+                            if model.beforePageID != nil {
+                                Button("К последним") { Task { await model.loadLatestPage() } }
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight:44)
+                        .disabled(model.feedRefreshing || model.working)
+                        .accessibilityIdentifier("launcher-chat-pagination")
+                    }
                     if messages.isEmpty && pending == nil {
                         Text("Пока сообщений нет.").font(.subheadline).padding(10)
                             .background(Lagoon.night.opacity(0.82),in:Capsule())
@@ -358,7 +391,7 @@ struct LauncherChatPanel<Handle: View>: View {
         let entry = message as? LauncherChatMessage
         let mine = entry != nil && entry?.user_id == model.myID
         let appearance = LauncherChatPlayerAppearance(nickname:message.nickname,prefix:message.prefix,
-            skinFace:message.skin_face,custom:message.custom_avatar_hd ?? message.custom_avatar,admin:message.is_admin == true,tester:message.is_tester == true)
+            skinFace:message.skin_face,custom:model.pageAvatarHD[message.id] ?? message.custom_avatar_hd ?? message.custom_avatar,admin:message.is_admin == true,tester:message.is_tester == true)
         return HStack(alignment:.top,spacing:4) {
             Button { openPlayer(message.id) } label: {
                 LauncherChatPlayerAvatar(appearance:appearance,side:type.isAccessibilitySize ? 36 : 28)

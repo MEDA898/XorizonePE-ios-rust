@@ -634,7 +634,8 @@ struct Catalog:View {
             Card {
                 Label(key.query.isEmpty ? "Нет пакетов для Java 26.3" : "Ничего не найдено",
                       systemImage:"magnifyingglass").font(.subheadline)
-                Text(key.query.isEmpty ? "Список появится, когда каталог добавит совместимые пакеты." :
+                Text(tab == .mods && source == .modrinth ? "Обычные Java-моды из Modrinth не запускаются в Horizon PE." :
+                     key.query.isEmpty ? "Список появится, когда каталог добавит совместимые пакеты." :
                      "Попробуй другое название.").font(.caption).foregroundStyle(PanelLook.dim)
             }
         }
@@ -823,7 +824,7 @@ struct Catalog:View {
             try Task.checkCancellation()
         } catch { return }
         var failures:[String]=[]
-        async let modrinthPage:CatalogPage? = request.source == .horizon ? nil :
+        async let modrinthPage:CatalogPage? = request.source == .horizon || request.tab == .mods ? nil :
             AddonStore.fromModrinth(request.tab,request.query,offset:0)
         #if HORIZON_SIGNED_REGISTRY
         async let horizonVerified:[CatalogEntry] = request.source == .modrinth ? [] :
@@ -842,12 +843,14 @@ struct Catalog:View {
         do {
             #if HORIZON_SIGNED_REGISTRY
             let hits=try await horizonVerified
-            if !Task.isCancelled,key==request { entries.append(contentsOf:hits) }
+            if !Task.isCancelled,key==request {
+                entries.append(contentsOf:request.tab == .mods ? hits.filter { $0.canInstall(in:.mods) } : hits)
+            }
             #else
             if let payload=try await horizonPayload, !Task.isCancelled,key==request {
                 let hits=try AddonStore.registryMatches(payload,request.tab,request.query)
                 registry=payload
-                entries.append(contentsOf:hits)
+                if request.tab != .mods { entries.append(contentsOf:hits) }
             }
             #endif
         } catch { failures.append("Не удалось загрузить Horizon. Можно открыть официальный каталог.") }

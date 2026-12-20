@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LauncherChatWindow: View {
     let look: LauncherLook
+    let presented: Bool
     let close: () -> Void
     @ObservedObject var model: LauncherChatModel
     let size: CGSize
@@ -12,7 +13,8 @@ struct LauncherChatWindow: View {
     @Binding var full: Bool
     @GestureState private var drag = CGSize.zero
     @GestureState private var cornerDrag = CGSize.zero
-    @State private var opened = false
+    @State private var motion = LauncherChatMotion()
+    @State private var progress: CGFloat = 0
     @AppStorage("chat.window.height") private var savedHeight = -1.0
     @AppStorage("chat.window.x") private var x = -1.0
     @AppStorage("chat.window.y") private var y = -1.0
@@ -20,6 +22,36 @@ struct LauncherChatWindow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        ZStack {
+            if motion.mounted {
+                panel
+                    .onAppear { animatePresentation() }
+            }
+        }
+        .frame(width:size.width,height:size.height)
+        .allowsHitTesting(presented)
+        .accessibilityHidden(!presented)
+        .onChange(of:presented,initial:true) { _, open in
+            let alreadyMounted = motion.mounted
+            motion.request(open)
+            if alreadyMounted { animatePresentation() }
+        }
+        .onChange(of:reduceMotion) { _, reduce in
+            if reduce && motion.mounted { animatePresentation() }
+        }
+    }
+
+    private func animatePresentation() {
+        let ticket = motion.revision
+        let animation: Animation? = reduceMotion ? nil : .easeInOut(duration:LauncherChatMotion.duration)
+        withAnimation(animation,completionCriteria:.removed) {
+            progress = motion.requested ? 1 : 0
+        } completion: {
+            if motion.finish(ticket) { full = false }
+        }
+    }
+
+    private var panel: some View {
         let compact = LauncherChatLayout(size:size,top:top,bottom:bottom,full:false,
                                          width:savedWidth > 0 ? CGFloat(savedWidth) : nil,
                                          height:savedHeight > 0 ? CGFloat(savedHeight) : nil)
@@ -27,12 +59,13 @@ struct LauncherChatWindow: View {
         let layout = LauncherChatLayout(size:size,top:top,bottom:bottom,full:full,
                                         width:corner.panel.width,height:corner.panel.height)
         let center = layout.center(x:corner.x,y:corner.y,drag:full ? .zero : drag)
-        let visible = opened || reduceMotion
+        let field = LauncherChatMotion.particleField(host:size,
+            horizontal:safeInsets.leading+safeInsets.trailing,vertical:safeInsets.top+safeInsets.bottom)
         let dx = (safeInsets.trailing-safeInsets.leading)/2
         let dy = (safeInsets.bottom-safeInsets.top)/2
         ZStack {
             // Only the wallpaper extends under the notch and home indicator.
-            ChatBackdrop()
+            ChatBackdrop(particleField:field)
                 .frame(width:layout.panel.width + (full ? safeInsets.leading + safeInsets.trailing : 0),
                        height:layout.panel.height + (full ? safeInsets.top + safeInsets.bottom : 0))
                 .clipShape(RoundedRectangle(cornerRadius:full ? 0 : 23,style:.continuous))
@@ -50,16 +83,11 @@ struct LauncherChatWindow: View {
                 .accessibilityAddTraits(full ? .isModal : [])
         }
         .frame(width:layout.panel.width,height:layout.panel.height)
-        .scaleEffect(visible ? 1 : 0.18)
-        .position(visible ? center : CGPoint(x:size.width/2+dx,y:size.height/2+dy))
+        .scaleEffect(0.035 + 0.965*progress,anchor:.center)
+        .opacity(Double(progress))
+        .position(LauncherChatMotion.position(progress,
+            from:CGPoint(x:size.width/2+dx,y:size.height/2+dy),to:center))
         .frame(width:size.width,height:size.height)
-        .task {
-            guard !opened else { return }
-            guard !reduceMotion else { opened=true; return }
-            // Present the small rectangle before animating to the stored position.
-            do { try await Task.sleep(for:.milliseconds(34)) } catch { return }
-            withAnimation(.easeInOut(duration:0.34)) { opened=true }
-        }
     }
 
     private func resizeCorner(_ layout:LauncherChatLayout) -> some View {

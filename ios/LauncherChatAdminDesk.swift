@@ -47,7 +47,21 @@ struct ChatAdminDesk<Handle: View>: View {
     @State private var status: String?
     @State private var confirmation: ChatAdminAction?
     @State private var changing=false
-    @State private var savedCrowns: [UUID:ChatOwnerCrown] = [:]
+    @State private var decorationDrafts: [UUID:DecorationDraft] = [:]
+    @State private var savedDecorations: [UUID:DecorationDraft] = [:]
+
+    private struct DecorationDraft: Equatable {
+        var prefix: String?
+        var tester: Bool
+        var keepsPrefix: Bool
+        init(prefix: String?, tester: Bool) {
+            let legacyTester = ["тестер","tester"].contains(prefix?.lowercased() ?? "")
+            self.prefix = legacyTester ? nil : prefix
+            self.tester = tester || legacyTester
+            // Normalize old Tester-in-prefix records into the independent flag on saving.
+            self.keepsPrefix = !legacyTester
+        }
+    }
     @FocusState private var searching: Bool
 
     private var sections: [AdminSection] {
@@ -166,7 +180,7 @@ struct ChatAdminDesk<Handle: View>: View {
             if let person { permissionEditor(person) }
             else {
                 if let profile=model.profile {
-                    badgeActions(id:profile.user_id,nickname:profile.nickname,prefix:profile.prefix)
+                    badgeActions(id:profile.user_id,nickname:profile.nickname,prefix:profile.prefix,tester:profile.is_tester == true)
                 }
                 directory
             }
@@ -289,7 +303,7 @@ struct ChatAdminDesk<Handle: View>: View {
             }.frame(minHeight:44)
             Text(verbatim:player.nickname).font(.headline)
             Text(verbatim:player.id.uuidString).font(.caption.monospaced())
-            badgeActions(id:player.id,nickname:player.nickname,prefix:player.prefix)
+            badgeActions(id:player.id,nickname:player.nickname,prefix:player.prefix,tester:player.is_tester == true)
             ForEach(ChatAdminRight.allCases) { right in
                 let enabled=player.capabilities.contains(right.rawValue)
                 let missing=right.requires.filter { !player.capabilities.contains($0.rawValue) }
@@ -315,54 +329,56 @@ struct ChatAdminDesk<Handle: View>: View {
         }.adminCard().disabled(busy)
     }
 
-    private func badgeActions(id:UUID,nickname:String,prefix:String?) -> some View {
-        VStack(alignment:.leading,spacing:4) {
-            Text("Префикс · " + nickname).font(.footnote.weight(.semibold))
-            Menu {
-                ForEach(ChatOwnerCrown.allCases,id:\.self) { crown in
-                    Button(crown.rawValue) {
-                        Task { await changeCrown(id:id,nickname:nickname,crown:crown) }
-                    }
-                }
-            } label: {
-                Label(savedCrowns[id]?.rawValue ?? prefix ?? "Текущий префикс не указан",
-                      systemImage:"crown")
-                    .frame(minHeight:44)
+    private func badgeActions(id:UUID,nickname:String,prefix:String?,tester:Bool) -> some View {
+        let current = savedDecorations[id] ?? DecorationDraft(prefix:prefix,tester:tester)
+        let draft = decorationDrafts[id] ?? current
+        return VStack(alignment:.leading,spacing:7) {
+            Text("Префиксы · " + nickname).font(.footnote.weight(.semibold))
+            Text("Можно выбрать одну корону и отдельно значок «Тестер». Префиксы не дают прав.")
+                .font(.caption).foregroundStyle(PanelLook.dim)
+            ForEach(ChatOwnerCrown.allCases,id:\.self) { crown in
+                Button {
+                    var updated = draft
+                    updated.prefix = crown.prefix
+                    updated.keepsPrefix = false
+                    decorationDrafts[id] = updated
+                } label: {
+                    Label(crown.rawValue,systemImage:draft.prefix == crown.prefix ? "checkmark.circle.fill" : "circle")
+                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityAddTraits(draft.prefix == crown.prefix ? .isSelected : [])
             }
-            .accessibilityLabel("Префикс игрока " + nickname)
-            .accessibilityValue(savedCrowns[id]?.rawValue ?? prefix ?? "Не указан")
-            .accessibilityIdentifier("admin.player.prefix")
-            Text("Значок «Тестер» · " + nickname).font(.footnote.weight(.semibold))
-            HStack(spacing:12) {
-                Button("Выдать",systemImage:"plus.circle") {
-                    Task { await changeTester(id:id,nickname:nickname,enabled:true) }
+            Toggle("Значок «Тестер»",isOn:Binding(get:{draft.tester},set:{ enabled in
+                var updated = draft
+                updated.tester = enabled
+                decorationDrafts[id] = updated
+            }))
+            if draft.prefix == nil && !draft.tester {
+                Text("Предпросмотр: без префиксов").font(.caption)
+            } else {
+                HStack(spacing:6) {
+                    Text("Предпросмотр:").font(.caption)
+                    ChatPrefixLabels(prefix:draft.prefix,tester:draft.tester)
                 }
-                Button("Снять",systemImage:"minus.circle") {
-                    Task { await changeTester(id:id,nickname:nickname,enabled:false) }
-                }
-            }.frame(minHeight:44)
+            }
+            Button("Сохранить префиксы") {
+                Task { await saveDecorations(id:id,nickname:nickname,draft:draft) }
+            }.launcherAction(.panorama,primary:true).disabled(decorationDrafts[id] == nil)
+                .accessibilityIdentifier("admin.player.save-decorations")
         }.disabled(changing || busy)
     }
 
-    private func changeCrown(id:UUID,nickname:String,crown:ChatOwnerCrown) async {
+    private func saveDecorations(id:UUID,nickname:String,draft:DecorationDraft) async {
         guard model.managesPermissions,!changing,!busy else { return }
         changing=true; issue=nil; status=nil
         defer { changing=false }
         do {
-            let changed=try await model.setOwnerCrown(user:id,crown:crown)
+            let changed=try await model.setOwnerDecorations(user:id,prefix:draft.prefix,
+                tester:draft.tester,keepPrefix:draft.keepsPrefix)
             guard model.managesPermissions else { return }
-            savedCrowns[id]=crown
-            status = changed ? "Префикс обновлён · " + nickname : "Префикс уже в нужном состоянии"
-        } catch is CancellationError {} catch { issue=error.localizedDescription }
-    }
-
-    private func changeTester(id:UUID,nickname:String,enabled:Bool) async {
-        guard model.managesPermissions,!changing,!busy else { return }
-        changing=true; issue=nil; status=nil
-        defer { changing=false }
-        do {
-            let changed=try await model.setTesterBadge(user:id,enabled:enabled)
-            status = changed ? "Значок обновлён · " + nickname : "Значок уже в нужном состоянии"
+            savedDecorations[id]=draft
+            decorationDrafts[id]=nil
+            status = changed ? "Префиксы обновлены · " + nickname : "Префиксы уже в нужном состоянии"
         } catch is CancellationError {} catch { issue=error.localizedDescription }
     }
 
@@ -415,7 +431,12 @@ struct ChatAdminDesk<Handle: View>: View {
     }
 
     private func apply(_ action:ChatAdminAction) async {
-        guard !busy else { return }
+        guard !changing else { return }
+        if case .unblock = action.kind {
+            request=nil
+        } else if request != nil {
+            return
+        }
         changing=true; issue=nil; status=nil
         defer { changing=false }
         do {
