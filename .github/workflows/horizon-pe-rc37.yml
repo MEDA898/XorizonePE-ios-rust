@@ -1690,6 +1690,8 @@ jobs:
               assert b"MIT License" in z.read(app+"Horizon-LICENSE.txt")
               assert b"Sun Microsystems" in z.read(app+"THIRD_PARTY_NOTICES.md")
               assert z.read(app+"HorizonPE-LICENSE.txt")
+              assert z.read(app+"Horizon-Orbital-Runtime-LICENSE.txt")==Path("orbital-engine/LICENSE").read_bytes()
+              assert z.read(app+"Wasmtime-LICENSE.txt")==Path("licenses/wasmtime-36.0.25.txt").read_bytes()
               root=app+"OrbitalPreview/"
               m=json.loads(z.read(root+"package.json"))
               assert m["version"]=="0.5.20"
