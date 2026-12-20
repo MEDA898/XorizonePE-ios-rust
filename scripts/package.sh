@@ -54,7 +54,7 @@ host="$PWD/dist/HorizonPEUI.o"
   cd engine
   cargo rustc --profile fast --locked --target aarch64-apple-ios \
     -p horizon-client --bin horizon-client -- \
-    -C strip=none "${legacy_link[@]}" -C link-arg="$host" -C link-arg="-L$swift_lib" \
+    -C strip=none ${legacy_link[@]+"${legacy_link[@]}"} -C link-arg="$host" -C link-arg="-L$swift_lib" \
     -C link-arg="-L$sdk/usr/lib/swift" -C link-arg=-Wl,-rpath,/usr/lib/swift \
     -C link-arg=-Wl,-u,_voxel_unpack_resources -C link-arg=-Wl,-u,_voxel_play -C link-arg=-Wl,-u,_voxel_transform \
     -C link-arg=-Wl,-u,_voxel_free -C link-arg=-Wl,-u,_horizon_prepare
