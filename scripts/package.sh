@@ -27,6 +27,11 @@ fi
 plutil -lint "$app/Info.plist"
 cp engine/LICENSE "$app/Horizon-LICENSE.txt"
 cp engine/THIRD_PARTY_NOTICES.md "$app/"
+# This configuration links the optional Orbital runtime and its pinned Wasmtime.
+if [[ -n "${HORIZON_ORBITAL_PACKAGES:-}" ]]; then
+  cp licenses/horizon-orbital-runtime.txt "$app/Horizon-Orbital-Runtime-LICENSE.txt"
+  cp licenses/wasmtime-36.0.25.txt "$app/Wasmtime-LICENSE.txt"
+fi
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/iphoneos"
 registry_flags=(-parse-as-library)
