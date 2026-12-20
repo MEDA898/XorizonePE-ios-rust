@@ -1,5 +1,6 @@
 //! Client-side adapter for a caller-selected, licensed legacy resource set.
 mod audio;
+mod title;
 mod model;
 mod registry;
 pub use registry::Choice;
@@ -40,6 +41,7 @@ pub fn validate_texture_overlay(path: &Path) -> Result<()> {
 }
 
 pub struct Pack {
+    pub title: [Option<title::Art>; 11],
     /// Bits for block slots whose pixels were actually replaced.
     pub overlay_materials: u32,
     pub registry_overlay:bool,
@@ -95,6 +97,7 @@ impl Pack {
             None
         };
         let mut pack = Pack {
+            title: std::array::from_fn(|_| None),
             overlay_materials: 0,
             registry_overlay:false,
             catalog:Vec::new(),
@@ -124,6 +127,7 @@ impl Pack {
             return Err(Error::NoModels);
         }
         pack.sounds = audio::load(&mut source)?;
+        pack.title = title::load(&mut source);
         Ok(pack)
     }
 

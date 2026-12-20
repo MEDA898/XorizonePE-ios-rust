@@ -4,6 +4,7 @@ use crate::{
     native_session::{BlockAccess, NativeWorldSession, Position},
 };
 use std::io;
+pub(crate) mod bag;
 
 #[derive(Clone, Copy)]
 pub enum NativeEdit {
@@ -34,6 +35,7 @@ pub struct NativeFrameOutput {
 
 pub struct NativePlayer<S, G> {
     world: NativeWorldSession<S, G>,
+    pub(crate) bag: bag::Bag,
     yaw: f64,
     pitch: f64,
     vertical_speed: f64,
@@ -41,7 +43,7 @@ pub struct NativePlayer<S, G> {
 
 impl<S: ColumnStore, G: ColumnGenerator> NativePlayer<S, G> {
     pub fn new(world: NativeWorldSession<S, G>) -> Self {
-        Self { world, yaw: 0.0, pitch: 0.0, vertical_speed: 0.0 }
+        Self { world, bag: bag::Bag::default(), yaw: 0.0, pitch: 0.0, vertical_speed: 0.0 }
     }
 
     pub(crate) fn restore_view(&mut self,yaw:f64,pitch:f64)->bool{
@@ -167,8 +169,11 @@ pub fn run_native_frame<S: ColumnStore, G: ColumnGenerator>(
             match action {
                 NativeEdit::Mine if hit[1] > 0 => {
                     if let Some(old) = player.blocks().block(hit[0], hit[1], hit[2]) {
-                        if player.world.put(hit[0], hit[1], hit[2], Block::default()) {
-                            change = Some((hit, old));
+                        if let Some(next) = player.bag.after_edit(true, hit, old) {
+                            if player.world.put(hit[0], hit[1], hit[2], Block::default()) {
+                                player.bag = next;
+                                change = Some((hit, old));
+                            }
                         }
                     }
                 }
@@ -176,8 +181,11 @@ pub fn run_native_frame<S: ColumnStore, G: ColumnGenerator>(
                     let hit_body = body(position).into_iter().zip(face)
                         .all(|((lo, hi), at)| (lo..=hi).contains(&at));
                     if !hit_body && player.blocks().block(face[0], face[1], face[2]).is_some_and(air) {
-                        if player.world.put(face[0], face[1], face[2], block) {
-                            change = Some((face, block));
+                        if let Some(next) = player.bag.after_edit(false, face, block) {
+                            if player.world.put(face[0], face[1], face[2], block) {
+                                player.bag = next;
+                                change = Some((face, block));
+                            }
                         }
                     }
                 }

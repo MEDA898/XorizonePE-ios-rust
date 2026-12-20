@@ -1,12 +1,33 @@
 #if HPE_NATIVE_LEGACY
 import Foundation
 
+struct HorizonRules: Codable, Sendable, Equatable {
+  enum Mode: String, Codable, Sendable {
+    case building, gathering
+    var title: String { self == .building ? "Строительство" : "Сбор ресурсов" }
+  }
+  var mode = Mode.building
+  var flat = false
+  var structures = true
+  var caves = true
+  var commands = false
+  var bonus = false
+  var flags: UInt8 {
+    var flags: UInt8 = 16
+    if flat { flags |= 1 }
+    if structures { flags |= 2 }
+    if caves && !flat { flags |= 4 }
+    if bonus { flags |= 8 }
+    return flags
+  }
+}
+
 /// No imported world path enters this namespace. Only the generated world ID
 /// is used in paths. A display name and user-entered seed are metadata.
 struct HorizonSoloLibrary: Sendable {
   struct Record: Codable, Identifiable, Sendable {
     let id: UInt64
-    let name: String
+    var name: String
     let seed: Int64
     let generator: Int
     var view: [Double]
@@ -14,6 +35,12 @@ struct HorizonSoloLibrary: Sendable {
     // Absent in the initial development snapshot.
     var slots: [UInt16]?
     var selected: Int?
+    var rules: HorizonRules?
+    var items: [UInt16: Int]?
+    var bonusTaken: Bool?
+    var modified: Date?
+    var archived: Bool?
+    var mode: HorizonRules.Mode { rules?.mode ?? .building }
   }
   let support: URL
   var folder: URL {
@@ -41,7 +68,20 @@ struct HorizonSoloLibrary: Sendable {
     folder.appendingPathComponent(String(format: "%016llx.json", id))
   }
 
-  func worlds() throws -> [Record] { try listing().records }
+  func worlds() throws -> [Record] { try listing().records.filter { $0.archived != true } }
+
+  func update(_ id: UInt64, title: String? = nil, archived: Bool? = nil) throws {
+    try prepare()
+    var record = try read(id)
+    if let title {
+      let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !name.isEmpty, name.unicodeScalars.count <= 48,
+            name.rangeOfCharacter(from: .controlCharacters) == nil else { throw LabFailure.title }
+      record.name = name
+    }
+    if let archived { record.archived = archived }
+    try persist(record, new: false)
+  }
 
   func listing() throws -> (records: [Record], unreadable: Int) {
     try prepare()
@@ -54,7 +94,10 @@ struct HorizonSoloLibrary: Sendable {
             path(id).lastPathComponent == url.lastPathComponent else { return nil }
       do { return try read(id) }
       catch { unreadable += 1; return nil }
-    }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }.sorted {
+      if $0.modified == $1.modified { return $0.id > $1.id }
+      return ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast)
+    }
     return (records, unreadable)
   }
 
@@ -62,13 +105,18 @@ struct HorizonSoloLibrary: Sendable {
     let file = path(id)
     let attrs = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
     guard attrs.isRegularFile == true, attrs.isSymbolicLink != true,
-          let n = attrs.fileSize, n > 0, n <= 8192 else { throw LabFailure.load }
+          let n = attrs.fileSize, n > 0, n <= 131072 else { throw LabFailure.load }
     let input = try FileHandle(forReadingFrom: file)
     defer { try? input.close() }
-    let record = try JSONDecoder().decode(Record.self, from: input.read(upToCount: 8193) ?? Data())
-    guard record.generator == 1, record.id == id, id > 0, record.view.count == 5,
+    let record = try JSONDecoder().decode(Record.self, from: input.read(upToCount: 131073) ?? Data())
+    guard (record.generator == 1 && record.rules == nil) || (record.generator == 2 && record.rules != nil),
+          record.id == id, id > 0, record.view.count == 5,
           !record.name.isEmpty, record.name.unicodeScalars.count <= 48,
           record.view.allSatisfy(\.isFinite) else { throw LabFailure.load }
+    if let items = record.items {
+      guard items.count <= 4096, items.allSatisfy({ $0.key >= 16 && (1...9999).contains($0.value) })
+      else { throw LabFailure.load }
+    }
     if let slots = record.slots {
       guard slots.count == 9, slots.allSatisfy({ $0 >= 16 }),
             let selected = record.selected, slots.indices.contains(selected),
@@ -82,9 +130,11 @@ struct HorizonSoloLibrary: Sendable {
     let file = path(record.id)
     if !new {
       let old = try read(record.id)
-      guard old.seed == record.seed, old.generator == record.generator else { throw LabFailure.save }
+      guard old.seed == record.seed, old.generator == record.generator, old.rules == record.rules
+      else { throw LabFailure.save }
     }
     let bytes = try JSONEncoder().encode(record)
+    guard bytes.count <= 131072 else { throw LabFailure.save }
     if new {
       let stage = folder.appendingPathComponent(".new-" + UUID().uuidString)
       try bytes.write(to: stage, options: .withoutOverwriting)
@@ -95,7 +145,7 @@ struct HorizonSoloLibrary: Sendable {
     }
   }
 
-  func create(title: String, input: String, pack: LabResourcePack?) throws -> HorizonNativeSession {
+  func create(title: String, input: String, pack: LabResourcePack?, rules: HorizonRules = HorizonRules()) throws -> HorizonNativeSession {
     try prepare()
     let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
     guard name.unicodeScalars.count <= 48, name.rangeOfCharacter(from: .controlCharacters) == nil
@@ -108,7 +158,7 @@ struct HorizonSoloLibrary: Sendable {
     let id = UInt64.random(in: 1...UInt64.max)
     guard !FileManager.default.fileExists(atPath: path(id).path) else { throw LabFailure.create }
     let record = Record(id: id, name: name.isEmpty ? "Мир \(id & 65535)" : name,
-                        seed: seed, generator: 1, view: [], held: 5 << 4)
+                        seed: seed, generator: 2, view: [], held: 5 << 4, rules: rules)
     let session = try HorizonNativeSession(library: self, record: record)
     try session.configureMaterials(pack)
     try session.save()
@@ -117,7 +167,9 @@ struct HorizonSoloLibrary: Sendable {
 
   func reopen(_ id: UInt64, pack: LabResourcePack?) throws -> HorizonNativeSession {
     try prepare()
-    let session = try HorizonNativeSession(library: self, record: read(id))
+    let record = try read(id)
+    guard record.archived != true else { throw LabFailure.load }
+    let session = try HorizonNativeSession(library: self, record: record)
     try session.configureMaterials(pack)
     return session
   }
@@ -126,8 +178,8 @@ struct HorizonSoloLibrary: Sendable {
 extension LegacyPlayRoute {
   var solo: HorizonSoloLibrary { HorizonSoloLibrary(support: store.root) }
 
-  func createSolo(title: String, seed: String) throws -> HorizonNativeSession {
-    try solo.create(title: title, input: seed, pack: pack)
+  func createSolo(title: String, seed: String, rules: HorizonRules = HorizonRules()) throws -> HorizonNativeSession {
+    try solo.create(title: title, input: seed, pack: pack, rules: rules)
   }
   func openSolo(_ id: UInt64) throws -> HorizonNativeSession { try solo.reopen(id, pack: pack) }
 }

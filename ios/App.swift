@@ -199,6 +199,10 @@ struct Launcher:View {
     #if HPE_NATIVE_LEGACY
     @MainActor private func finishLegacyLaunch(_ request: LegacyLaunchRequest) async {
         let pack=request.pack
+        // Use the existing launcher splash for at least the same first-frame
+        // interval as the native client, including time spent decoding assets.
+        let earliestMenu = ContinuousClock.now.advanced(by: .milliseconds(550))
+        orientForHorizonSolo(landscape: landscape)
         let preparation = Task.detached(priority:.userInitiated) {
             try Task.checkCancellation()
             #if HPE_LEGACY_NATIVE_COPY
@@ -214,12 +218,16 @@ struct Launcher:View {
             #endif
         }
         defer {
-            if pendingLegacyLaunch?.id == request.id { pendingLegacyLaunch=nil }
+            if pendingLegacyLaunch?.id == request.id {
+                pendingLegacyLaunch=nil
+                if legacyRoute == nil { applyLauncherOrientation() }
+            }
         }
         do {
             let route = try await withTaskCancellationHandler {
                 try await preparation.value
             } onCancel: { preparation.cancel() }
+            try await Task.sleep(until: earliestMenu, clock: .continuous)
             try Task.checkCancellation()
             guard pendingLegacyLaunch?.id == request.id else { return }
             legacyRoute=route

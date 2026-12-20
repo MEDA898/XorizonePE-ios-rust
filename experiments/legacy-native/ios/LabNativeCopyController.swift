@@ -180,6 +180,9 @@ final class LabNativeCopyController: UIViewController {
         let renderer=try LabNativeCopyRenderer(view:canvas,copy:copy,pack:pack,settings:settings) { [weak self] text in
           DispatchQueue.main.async { self?.show(text) }
         }
+        renderer.edited = { [weak self] in
+          DispatchQueue.main.async { self?.refreshHotbar() }
+        }
         self.renderer=renderer
         canvas.delegate=renderer
         installInputs(on:canvas)
@@ -219,6 +222,44 @@ final class LabNativeCopyController: UIViewController {
     ])
   }
 
+  private func inventoryChoices() -> [UIMenuElement] {
+    let bag = copy.inventory
+    var choices = [UIMenuElement]()
+    let labels = Dictionary(uniqueKeysWithValues: (pack?.availableStates ?? []).map { ($0.wire, $0.title) })
+    for wire in bag.keys.sorted() {
+      let title = labels[wire] ?? "Блок \(wire >> 4) / \(wire & 15)"
+      let row = UIAction(title: "\(title) × \(bag[wire] ?? 0)", image: icon(for: wire),
+                         attributes: labels[wire] == nil ? .disabled : [],
+                         state: copy.held == wire ? .on : .off) { [weak self] _ in
+        self?.copy.held = wire
+        self?.refreshHotbar()
+      }
+      choices.append(row)
+    }
+    if choices.isEmpty {
+      choices.append(UIAction(title: "Пока нет материалов", attributes: .disabled) { _ in })
+    }
+    let recipes: [(UInt16,Int,UInt16,String)] = [
+      (17 << 4, 1, 5 << 4, "4 доски из бревна"),
+      (12 << 4, 4, 24 << 4, "Песчаник из 4 блоков песка"),
+      (5 << 4, 4, 58 << 4, "Верстак из 4 досок")
+    ]
+    for (source, count, target, label) in recipes where labels[target] != nil {
+      let canCraft = bag[source, default: 0] >= count
+      choices.append(UIAction(title: label, attributes: canCraft ? [] : .disabled) { [weak self] _ in
+        guard let self else { return }
+        if self.copy.craft(target) { self.refreshHotbar() }
+      })
+    }
+    if copy.commands {
+      choices.append(UIAction(title: "Выдать 16 выбранных блоков") { [weak self] _ in
+        guard let self else { return }
+        if self.copy.grantSelected() { self.refreshHotbar() }
+      })
+    }
+    return choices
+  }
+
   private func configurePalette() {
     let options = pack?.availableStates ?? [(wire: UInt16(5 << 4), title: "Доски")]
     if !options.contains(where: { $0.wire == copy.held }), let first = options.first { copy.held = first.wire }
@@ -236,7 +277,16 @@ final class LabNativeCopyController: UIViewController {
       if actions.count == 1 { return actions[0] }
       return UIMenu(title: first.title.components(separatedBy: " [")[0], children: actions)
     }
-    blockButton.menu = UIMenu(children: rows)
+    if copy.limited {
+      let bag = UIDeferredMenuElement.uncached { [weak self] completion in
+        completion(self?.inventoryChoices() ?? [])
+      }
+      var entries: [UIMenuElement] = [bag]
+      if copy.commands { entries.append(UIMenu(title: "Выбор для выдачи", children: rows)) }
+      blockButton.menu = UIMenu(children: entries)
+    } else {
+      blockButton.menu = UIMenu(children: rows)
+    }
     blockButton.accessibilityHint = "Назначить блок выбранной ячейке"
     let placement = TouchPlacement("hotbar", in: settings.controls)
     hotbar.axis = .horizontal
@@ -291,6 +341,11 @@ final class LabNativeCopyController: UIViewController {
 
   private func refreshHotbar() {
     let bar = copy.quickbar
+    let bag = copy.inventory
+    if copy.limited {
+      let count = bag[bar.slots[bar.selected], default: 0]
+      blockButton.setTitle("Рюкзак · \(count)", for: .normal)
+    }
     let options = pack?.availableStates ?? []
     for (i, key) in hotkeys.enumerated() {
       let wire = bar.slots[i]
@@ -299,6 +354,7 @@ final class LabNativeCopyController: UIViewController {
       let image = icon(for: wire)
       key.setImage(image, for: .normal)
       key.setTitle(image == nil ? "\(wire >> 4)" : nil, for: .normal)
+      key.alpha = copy.limited && bag[wire, default: 0] == 0 ? 0.55 : 1
       key.layer.borderWidth = selected ? 3 : 1
       key.layer.borderColor = (selected ? UIColor.systemYellow : UIColor.lightGray).cgColor
       key.accessibilityLabel = "\(i + 1). \(title)"
@@ -582,6 +638,7 @@ private final class LabNativeCopyRenderer: NSObject,MTKViewDelegate {
   // FFI uses a fixed radius; the resident coordinate set is exactly a square
   // around the absolute player chunk. Different center means a different set.
   private var residentCenter: SIMD2<Int64>
+  var edited: (() -> Void)?
   private(set) var fps = 0
   private var sampleTime = CACurrentMediaTime()
   private var frames = 0
@@ -660,6 +717,8 @@ private final class LabNativeCopyRenderer: NSObject,MTKViewDelegate {
   private func sound(_ cue: LabResourcePack.Cue, _ block: UInt16) {
     let material = UInt8(exactly: block) ?? 0
     guard let player = players[cue.key(material)] ?? players[cue.key(0)] else { return }
+    player.volume = cue == .step ? settings.stepVolume : settings.effectVolume
+    guard player.volume > 0 else { return }
     player.currentTime = 0
     player.play()
   }
@@ -697,6 +756,7 @@ private final class LabNativeCopyRenderer: NSObject,MTKViewDelegate {
         residentCenter=center
       }
       if changed {
+        if copy.limited { edited?() }
         switch edit {
         case .mine: sound(.destroy, copy.changedID)
         case .place: sound(.place, copy.changedID)

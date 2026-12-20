@@ -63,20 +63,56 @@ final class HorizonNativeSession: @unchecked Sendable {
   init(library: HorizonSoloLibrary, record: HorizonSoloLibrary.Record) throws {
     self.library = library
     self.metadata = record
+    limited = record.mode == .gathering
+    commands = record.rules?.commands == true
+    let starter = record.rules?.bonus == true && record.bonusTaken != true
     self.slots = record.slots ?? Array(repeating: record.held, count: 9)
     self.activeSlot = record.selected ?? 0
     self.hasSavedSlots = record.slots != nil
     let result = library.folder.path.withCString { base in
       record.view.withUnsafeBufferPointer { camera in
-        hpelab_solo_open(base, record.id, record.seed, 2, camera.baseAddress, camera.count)
+        hpelab_solo_open_config(base, record.id, record.seed, 2,
+                                camera.baseAddress, camera.count, record.rules?.flags ?? 0)
       }
     }
     guard let opened = result else { throw Failure.open }
+    let words = (record.items ?? [:]).flatMap { [$0.key, UInt16($0.value)] }
+    let flags: UInt8 = (limited ? 1 : 0) | (commands ? 2 : 0) | (starter ? 4 : 0)
+    let ok = words.withUnsafeBufferPointer { hpelab_bag_restore(opened, flags, $0.baseAddress, $0.count) }
+    guard ok == 1 else { hpelab_native_close(opened); throw Failure.open }
     handle = opened
   }
   #else
   var worldSeed: Int64? { nil }
   #endif
+
+  private(set) var limited = false
+  private(set) var commands = false
+  private static func snapshot(_ active: OpaquePointer) throws -> (items: [UInt16:Int], starter: Bool) {
+    var words = [UInt16](repeating: 0, count: 8193)
+    let size = words.withUnsafeMutableBufferPointer {
+      hpelab_bag_snapshot(active, $0.baseAddress, $0.count)
+    }
+    guard size > 0, size <= words.count, size % 2 == 1 else { throw Failure.save }
+    var items = [UInt16:Int]()
+    for n in stride(from: 1, to: size, by: 2) { items[words[n]] = Int(words[n+1]) }
+    return (items, words[0] == 1)
+  }
+
+  var inventory: [UInt16:Int] { (try? withHandle { try Self.snapshot($0).items }) ?? [:] }
+  var starterAvailable: Bool { (try? withHandle { try Self.snapshot($0).starter }) ?? false }
+
+  func grantSelected() -> Bool {
+    (try? withHandle { hpelab_bag_action($0, 1, slots[activeSlot]) == 1 }) ?? false
+  }
+
+  func craft(_ target: UInt16) -> Bool {
+    (try? withHandle { active in
+      guard hpelab_bag_action(active, 2, target) == 1 else { return false }
+      slots[activeSlot] = target
+      return true
+    }) ?? false
+  }
 
   private var slots = [UInt16](repeating: 5 << 4, count: 9)
   private var activeSlot = 0
@@ -297,6 +333,12 @@ final class HorizonNativeSession: @unchecked Sendable {
         record.held = slots[activeSlot]
         record.slots = slots
         record.selected = activeSlot
+        if record.rules != nil {
+          let bag = try Self.snapshot(active)
+          record.items = bag.items
+          record.bonusTaken = record.rules?.bonus == true && !bag.starter
+        }
+        record.modified = Date()
         try library.persist(record, new: new)
         metadata = record
       }

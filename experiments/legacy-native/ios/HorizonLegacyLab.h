@@ -33,6 +33,8 @@ uint8_t hpelab_pack_validate_texture_overlay(const char *overlay_path);
 HPELabPack *hpelab_pack_open_overlay(const char *selected_path, const char *overlay_path, uint8_t *status);
 const uint8_t *hpelab_pack_tiles(const HPELabPack *, size_t *side, size_t *layers, uint32_t *mask);
 const uint8_t *hpelab_pack_audio(const HPELabPack *, uint8_t material, uint8_t action, size_t *len);
+// RGBA, six panorama faces, ASCII grid, Horizon logo, normal and pressed controls, Cyrillic grid.
+const uint8_t *hpelab_pack_title(const HPELabPack *, size_t index, size_t *width, size_t *height);
 void hpelab_pack_close(HPELabPack *);
 void hpelab_texture_mask(HPELabSession *,uint32_t mask);
 uint8_t hpelab_changed_material(const HPELabSession *);
@@ -51,6 +53,14 @@ uint8_t hpelab_solo_seed(const uint8_t *text, size_t length, int64_t random_seed
 // For a new world pass NULL,0. Reopen with exactly five doubles (XYZ, yaw, pitch).
 HPELabNativeSession *hpelab_solo_open(const char *support, uint64_t world_id, int64_t seed,
     uint8_t radius, const double *view, size_t count);
+// Flags 0 = original Horizon, otherwise 16 | flat(1) | structures(2) | caves(4) | starter chest(8).
+HPELabNativeSession *hpelab_solo_open_config(const char *support, uint64_t id, int64_t seed,
+    uint8_t radius, const double *view, size_t count, uint8_t flags);
+// One restore on open. Flags = gathering(1) | local grant(2) | unclaimed chest(4).
+uint8_t hpelab_bag_restore(HPELabNativeSession *,uint8_t flags,const uint16_t *pairs,size_t words);
+// First word is the chest flag, then (wire, count) pairs. Zero means error.
+size_t hpelab_bag_snapshot(HPELabNativeSession *,uint16_t *out,size_t capacity);
+uint8_t hpelab_bag_action(HPELabNativeSession *,uint8_t action,uint16_t target);
 int32_t hpelab_native_cell(const HPELabNativeSession *, int32_t x, int32_t y, int32_t z);
 HPELabNativeSession *hpelab_native_open_copy(const char *app_support, const char *snapshot_world,
     uint64_t world_id, int64_t seed, uint8_t radius, double x, double y, double z);

@@ -5,7 +5,7 @@
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDisplayName</key>
-	<string>Horizon PE Preview 33</string>
+	<string>Horizon PE Preview 34</string>
 	<key>CFBundleExecutable</key>
 	<string>HorizonPE</string>
 	<key>CFBundleIcons</key>
@@ -27,7 +27,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.24.16</string>
+	<string>0.24.17</string>
 	<key>CFBundleSupportedPlatforms</key>
 	<array>
 		<string>iPhoneOS</string>
@@ -44,7 +44,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>33</string>
+	<string>34</string>
 	<key>HorizonReleaseChannel</key>
 	<string>alpha</string>
 	<key>HorizonReleaseNotesApproved</key>

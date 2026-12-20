@@ -86,7 +86,10 @@ pub fn mesh_with_states(
                     }).map_or(0, |s| crate::resources::slot(s, face) as u32);
                     let layer=state_layer(id,meta,face).map_or(layer,u32::from);
                     let gray = if layer == 0 { 155 } else { 255 };
-                    let rgb = (gray * shade / 100) * 0x010101;
+                    let rgb = if layer == 0 && id == 54 {
+                        // Warm copper for the starter chest if no full cube is supplied.
+                        (221*shade/100) | ((137*shade/100)<<8) | ((46*shade/100)<<16)
+                    } else { (gray * shade / 100) * 0x010101 };
                     let appearance = rgb | (layer << 24);
                     for i in [0, 1, 2, 0, 2, 3] {
                         let corner = corners[i];

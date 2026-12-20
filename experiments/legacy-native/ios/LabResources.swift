@@ -25,6 +25,23 @@ struct LabResourcePack: Sendable {
     let record: [UInt16]
     var wire: UInt16 { record[0] }
   }
+  struct TitleImage: Sendable {
+    let width: Int
+    let height: Int
+    let pixels: Data
+  }
+  let titleArt: [Int: TitleImage]
+  var completeSky: Bool {
+    guard let first = titleArt[0] else { return false }
+    return (1...5).allSatisfy { titleArt[$0]?.width == first.width }
+  }
+  var unavailableArt: [String] {
+    let paths = (0...5).map { "minecraft/textures/gui/title/background/panorama_\($0).png" }
+      + ["minecraft/textures/font/ascii.png", "horizon/textures/gui/title/logo.png",
+         "horizon/textures/gui/title/button.png", "horizon/textures/gui/title/button_pressed.png",
+         "minecraft/textures/font/unicode_page_04.png"]
+    return paths.indices.compactMap { titleArt[$0] == nil ? "assets/" + paths[$0] : nil }
+  }
   let states: [Choice]
   var availableStates: [(wire: UInt16, title: String)] {
     if !states.isEmpty { return states.map { ($0.wire, $0.title) } }
@@ -91,8 +108,17 @@ struct LabResourcePack: Sendable {
         }
       }
     }
+    var titleArt = [Int: TitleImage]()
+    for n in 0..<11 {
+      var width = 0, height = 0
+      if let bytes = hpelab_pack_title(handle, n, &width, &height),
+         (1...1024).contains(width), (1...512).contains(height) {
+        titleArt[n] = TitleImage(width: width, height: height,
+                                 pixels: Data(bytes: bytes, count: width * height * 4))
+      }
+    }
     return Self(
-      states: states, pixels: Data(bytes: data, count: layers * side * side * 4),
+      titleArt: titleArt, states: states, pixels: Data(bytes: data, count: layers * side * side * 4),
       side: side, layers: layers, mask: mask, audio: audio)
   }
 }

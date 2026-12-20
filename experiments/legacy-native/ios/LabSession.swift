@@ -26,6 +26,7 @@ struct LabSettings {
   let verticalFOV: Float
   let drawDistance: Float
   let brightness: Float
+  let effectVolume, stepVolume: Float
   let renderScale: CGFloat
   let sky: Bool
   let fog: Bool
@@ -68,14 +69,29 @@ struct LabSettings {
     let selected = defaults.integer(forKey: "gameRenderScale")
     let percent = [50, 65, 75, 100].contains(selected) ? selected : 75
     renderScale = CGFloat(percent) / 100
-    sky = graphics["sky"] != "false"
-    fog = graphics["fog"] != "false"
+    func ownNumber(_ key: String, _ fallback: Float, _ bounds: ClosedRange<Float>) -> Float {
+      let name = "hpe.solo." + key
+      guard defaults.object(forKey: name) != nil else { return fallback }
+      let value = defaults.float(forKey: name)
+      return value.isFinite ? min(bounds.upperBound, max(bounds.lowerBound, value)) : fallback
+    }
+    let own = defaults.bool(forKey: "hpe.solo.view")
+    func flag(_ key: String) -> Bool {
+      let name = "hpe.solo." + key
+      return defaults.object(forKey: name) == nil || defaults.bool(forKey: name)
+    }
+    effectVolume = ownNumber("effects", 100, 0...100) / 100
+    stepVolume = ownNumber("steps", 100, 0...100) / 100
+    sky = own ? flag("sky") : graphics["sky"] != "false"
+    fog = own ? flag("fog") : graphics["fog"] != "false"
     let limit = defaults.bool(forKey: "hz") && graphics["batteryMode"] != "true" ? 120 : 60
     let cap = Int(max(10, min(120, values["maxFps"] ?? 120)))
     fps = max(1, min(maximumFPS, limit, cap))
-    verticalFOV = min(110, max(30, 70 + 40 * (values["fov"] ?? 0))) * .pi / 180
+    let degrees = own ? ownNumber("fov", 70, 30...110) : min(110, max(30, 70 + 40 * (values["fov"] ?? 0)))
+    verticalFOV = degrees * .pi / 180
     drawDistance = min(128, max(32, 16 * (values["renderDistance"] ?? 12)))
-    brightness = 0.75 + 0.5 * max(0, min(1, values["gamma"] ?? 0.5))
+    let gamma = own ? ownNumber("light", 50, 0...100) / 100 : max(0, min(1, values["gamma"] ?? 0.5))
+    brightness = 0.75 + 0.5 * gamma
   }
 }
 

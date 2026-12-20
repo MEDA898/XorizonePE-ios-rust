@@ -7,11 +7,25 @@ This is an original Rust world and client with a partial 1.12.2 resource and reg
 On macOS with Xcode, Swift 5 mode and the Rust target `aarch64-apple-ios`, run `bash build-horizon-host.sh` from this directory. It compiles the shared launcher, this Swift and Metal host and the Rust static library for iOS 17. Use `bash build-horizon-host.sh --link` only with the normal, prepared Horizon source workspace in `../../engine`. It places an unsigned internal executable under `target/horizon-host`. The build script does not package, sign or upload an app. The standalone `HPE_LEGACY_LAB_APP` entry is separate from this Horizon build.
 
 1. In «Ресурсы игры», «Загрузить» manually requests the version-pinned package. The alternative «Импорт ZIP» accepts an authorized local archive. The launcher stores the accepted archive in a version-specific cache. Selecting «1.12.2 Rust» saves the choice. Play requires a successfully loaded package.
-2. «Играть» enters the existing launch screen, then the separate Horizon 1.12.2 title. The title has settings, an exit to the launcher and «Одиночная игра». Create a named world with a signed integer or text seed, or reopen a listed world. An empty seed or numeric zero generates a random value.
-3. Use the stick and gestures to move and look. «Блоки» assigns a supported state to the active quickbar slot. Tap a slot or press 1–9 to switch. The F3 key or button shows the position, current chunk, resident count and measured frame rate. «Сохранить и выйти» returns to the list after saving. Suspending the app also attempts a save.
-4. The imported-copy tool lives under settings only when the optional internal flag is enabled with `HPE_LEGACY_NATIVE_COPY=1 bash build-horizon-host.sh`. Its overlays and storage are independent of generated worlds.
+2. «Играть» uses the launcher splash and its orientation preference before showing the Horizon 1.12.2 title. «Одиночная игра» displays saved worlds. Select a row and play it, or double tap the row. Rename and reversible removal update the private index. Archived worlds stay on disk.
+3. «Создать новый мир» opens a separate screen for the display name and play rules. Additional world options set a numeric or text seed, flat terrain, building placement and caves. An empty seed or numeric zero requests a random seed. Recreating a world copies its parameters into the creation form and generates a new world with the current generator.
+4. Move with the stick and gestures. Tap a quickbar slot or press 1–9. The F3 button or key shows the position, current chunk, resident count and frame rate. «Сохранить и выйти» returns to the world list after a successful save. Backgrounding attempts a save. No import or multiplayer shortcut is part of this route.
 
-The launcher profile supplies the HUD layout, sensitivity, gyroscope settings, frame cap, field of view, brightness, render scale, sky, fog and battery preferences. The title exposes a subset of these shared settings. Touch mapping currently covers movement, turning, jump, place, remove and quickbar selection.
+The title settings use the existing Horizon HUD editor, layout, sensitivity, gyroscope, frame cap and render scale. The optional local field of view, brightness, sky, fog and two audio gains use the hpe.solo preference prefix. The world reads these values on entry. Weather, entity audio, music and full controller support are outside this implementation.
+
+### Optional title images
+
+The client reads a caller-supplied base package. It includes no game artwork. The paths below are relative to the unwrapped pack. Settings show unavailable or rejected images. Missing assets leave the original Horizon fallback visible.
+
+| Path | Consumer |
+| --- | --- |
+| assets/minecraft/textures/gui/title/background/panorama_0.png through panorama_5.png | Six equally sized square faces from 16 to 512 pixels. The title uses a SceneKit environment and respects Reduce Motion. |
+| assets/minecraft/textures/font/ascii.png | 16 by 16 grid for ASCII title text |
+| assets/minecraft/textures/font/unicode_page_04.png | 16 by 16 grid for Cyrillic title buttons. Other screens retain system type. |
+| assets/horizon/textures/gui/title/logo.png | Optional single-image Horizon header |
+| assets/horizon/textures/gui/title/button.png and button_pressed.png | Optional normal and pressed backgrounds |
+
+The last three files are independent Horizon extensions. The loader does not assemble the commercial title sheet, decode the widgets atlas, or implement full legacy glyph metrics. Available artwork in the actual user's archive has not been established.
 
 ## Resource format
 
@@ -24,11 +38,15 @@ Choose an unwrapped directory, a classic single-volume ZIP, or either with one `
 
 ## Worlds and isolation
 
-The launcher path uses a moving 5 × 5 window of 16 × 16 × 256 columns at signed world coordinates. On a boundary edit, the renderer replaces the geometry for the touched column and its affected neighbors. The generator uses independent seed-based climate bands, hills, underground channels, groves and occasional wooden lookouts. Ground birds and marmots react to nearby players within their home chunks. The nearest animals share a 64-box draw budget. This is a building mode. There is no full survival inventory, crafting, hostile mob system, other dimensions, Java generation parity or network game.
+The launcher path uses a moving 5 × 5 window of 16 × 16 × 256 columns at signed world coordinates. On a boundary edit, the renderer replaces the geometry for the touched column and its affected neighbors. The generator uses independent seed-based climate bands, hills, underground channels, groves and occasional wooden lookouts. Ground birds and marmots react to nearby players within their home chunks. The nearest animals share a 64-box draw budget. Existing Preview 33 worlds keep generator revision 1. Revision 2 adds terrain ridges, dunes, deeper caves, checks for tree support and selectable flat terrain and structures. This is an original Horizon generator. No Java parity is claimed.
 
-Generated worlds have their own `Application Support/HorizonSolo/1.12.2` namespace. The ID-named JSON index stores the generator revision, seed, display name, camera, quickbar and selection. Private `HorizonLegacyChunks/1.12.2/<id>` subdirectories inside it hold changed `.hpc` columns and animal snapshots. Each changed file is replaced separately on eviction or explicit save. Saves are not atomic across the entire world. Existing imported worlds and the older standalone 64 × 64 development saves have separate entry points and storage. The generated save format cannot be opened as vanilla Anvil.
+Building allows free placement. Gathering uses a Rust-owned count table keyed by numeric block state. Placing a block costs one item only on success. Mining transfers the block to the table. An optional starter chest gives materials when broken. The local grant option adds 16 of the selected material. The HUD offers available recipes for oak planks, sandstone and a workbench block, with no interactive crafting grid. The inventory holds at most 4,096 distinct states with a per-state count up to 9,999. Health, hunger, tools, hostile mobs, Java survival progression and other dimensions remain unimplemented.
+
+Generated worlds have their own `Application Support/HorizonSolo/1.12.2` namespace. The ID-named JSON index stores the generator revision, rules, seed, display name, camera, quickbar, selection, items and starter chest status. Private `HorizonLegacyChunks/1.12.2/<id>` subdirectories inside it hold changed `.hpc` columns and animal snapshots. Each changed file is replaced separately on eviction or explicit save. Saves are not atomic across the entire world. Imported copies and the older standalone 64 × 64 development saves retain separate storage. The generated save format cannot be opened as vanilla Anvil.
 
 ## Build and verification scope
+
+Run the locked release build followed by bash check-solo.sh --creation to run the focused Linux Swift and Rust scenario using generated images. The scenario exercises the launch adapter, optional art, profile values, inventory, rules, old record loading and terrain determinism. It compares output between Horizon worlds only. No device UI interaction occurs.
 
 `cargo build --locked --release` followed by `bash check-solo.sh` runs the host-side Swift and Rust play route using disposable, self-generated ZIP data. This exercises text and numeric seed input, a material above ID 255, texture layers above 255, editing across x = −1 and x = 0, chunk eviction, camera, animal motion, quickbar and reopen. It does not run UIKit. Compile the iOS static library with `IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --locked --release --target aarch64-apple-ios`. Xcode and an Apple device are still required to verify application linkage, signed package delivery, Metal presentation, real audio and controls. No Java reference-world match is claimed.
 

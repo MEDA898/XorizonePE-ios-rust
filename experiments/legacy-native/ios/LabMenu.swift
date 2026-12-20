@@ -35,19 +35,32 @@ struct LabMenu: View {
   var body: some View {
     NavigationStack {
       ZStack {
-        LabTitleBackdrop().ignoresSafeArea().accessibilityHidden(true)
+        Group {
+          if let pack = route.pack, pack.completeSky {
+            HorizonTitleSky(pack: pack).overlay(Color.black.opacity(0.28))
+          } else { LabTitleBackdrop() }
+        }
+        .ignoresSafeArea().accessibilityHidden(true).allowsHitTesting(false)
         GeometryReader { viewport in
           ScrollView {
             VStack(spacing: 0) {
               VStack(spacing: 3) {
-                Text("HORIZON PE")
-                  .font(.system(size:44,weight:.black,design:.monospaced))
-                  .tracking(3)
-                  .lineLimit(1).minimumScaleFactor(0.58)
-                  .shadow(color:.black,radius:0,x:3,y:3)
-                  .accessibilityAddTraits(.isHeader)
-                  .accessibilityIdentifier("legacy.logo")
-                Text("Horizon 1.12.2")
+                Group {
+                  if let image = route.pack?.titleArt[7]?.cg {
+                    Image(decorative: image, scale: 1).interpolation(.none).resizable()
+                      .scaledToFit().frame(maxWidth: 380, maxHeight: 82)
+                  } else {
+                    Text("HORIZON PE")
+                      .font(.system(size:44,weight:.black,design:.monospaced))
+                      .tracking(3).lineLimit(1).minimumScaleFactor(0.58)
+                  }
+                }
+                .shadow(color:.black,radius:0,x:3,y:3)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Horizon PE")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("legacy.logo")
+                HorizonBitmapLabel(caption: "Horizon 1.12.2", pack: route.pack)
                   .font(.system(.headline,design:.monospaced).bold())
                   .shadow(color:.black,radius:0,x:2,y:2)
                   .accessibilityIdentifier("legacy.title")
@@ -65,18 +78,18 @@ struct LabMenu: View {
                     LabWorldList(route:route)
                   #endif
                 } label: { titleButton("Одиночная игра") }
-                .buttonStyle(.plain)
+                .buttonStyle(HorizonTitleAction(pack: route.pack))
                 .accessibilityIdentifier("legacy.singleplayer")
 
                 HStack(spacing: 8) {
                   NavigationLink {
                     LabTitleSettings(pack: route.pack)
                   } label: { titleButton("Настройки…") }
-                  .buttonStyle(.plain)
+                  .buttonStyle(HorizonTitleAction(pack: route.pack))
                   .accessibilityIdentifier("legacy.settings")
                   #if HPE_NATIVE_LEGACY
                     Button { dismiss() } label: { titleButton("В лаунчер") }
-                      .buttonStyle(.plain)
+                      .buttonStyle(HorizonTitleAction(pack: route.pack))
                       .accessibilityIdentifier("legacy.exit")
                   #endif
                 }
@@ -111,25 +124,7 @@ struct LabMenu: View {
     }
   }
 
-  private func titleButton(_ label: String) -> some View {
-    Text(label)
-      .font(.system(.body,design:.monospaced).weight(.bold))
-      .multilineTextAlignment(.center)
-      .frame(maxWidth:.infinity,minHeight:44)
-      .padding(.horizontal,8)
-      .foregroundStyle(.white)
-      .background {
-        Rectangle().fill(Color(red:0.31,green:0.33,blue:0.37))
-          .overlay(alignment:.top) {
-            Rectangle().fill(.white.opacity(0.30)).frame(height:2)
-          }
-          .overlay(alignment:.bottom) {
-            Rectangle().fill(.black.opacity(0.42)).frame(height:3)
-          }
-          .overlay { Rectangle().strokeBorder(.black,lineWidth:2) }
-      }
-      .contentShape(Rectangle())
-  }
+  private func titleButton(_ label: String) -> some View { HorizonBitmapLabel(caption: label, pack: route.pack) }
 }
 
 /// Original low-resolution silhouettes, not a copied Minecraft panorama.
@@ -162,34 +157,134 @@ private struct LabTitleBackdrop: View {
 
 private struct LabTitleSettings: View {
   let pack: LabResourcePack?
-  @AppStorage("gameRenderScale") private var scale=75
-  @AppStorage("hz") private var highRefresh=false
-  @AppStorage("peSwipeSpeed") private var sensitivity=100.0
-  @AppStorage("gyroEnabled") private var gyro=false
+  @Environment(\.dismiss) private var dismiss
+  @AppStorage("gameRenderScale") private var scale = 75
+  @AppStorage("hz") private var highRefresh = false
+  @AppStorage("touchHUD") private var hud = true
+  @AppStorage("peTouchProfile") private var profile = "Horizon"
+  @AppStorage("peSwipeSpeed") private var sensitivity = 100.0
+  @AppStorage("gyroEnabled") private var gyro = false
+  @AppStorage("gyroInvertHorizontal") private var invertX = false
+  @AppStorage("gyroInvertVertical") private var invertY = false
+  @AppStorage("gyroSensitivityHorizontal") private var horizontal = 100.0
+  @AppStorage("gyroSensitivityVertical") private var vertical = 100.0
+  @AppStorage("gyroDeadzone") private var deadzone = 0.012
+  @AppStorage("gyroSmoothing") private var smoothing = 0.0
+  @AppStorage("hpe.solo.view") private var localView = false
+  @AppStorage("hpe.solo.fov") private var fov = 70.0
+  @AppStorage("hpe.solo.light") private var light = 50.0
+  @AppStorage("hpe.solo.sky") private var sky = true
+  @AppStorage("hpe.solo.fog") private var fog = true
+  @AppStorage("hpe.solo.effects") private var effects = 100.0
+  @AppStorage("hpe.solo.steps") private var steps = 100.0
+  @State private var editing = false
 
   var body: some View {
     Form {
-      Section("Графика") {
-        Picker("Масштаб рендера",selection:$scale) {
-          ForEach([50,65,75,100],id:\.self) { value in Text("\(value)%").tag(value) }
-        }
-        Toggle("До 120 кадров/с",isOn:$highRefresh)
-        Text("Настройки общие с Horizon PE. Частота зависит от экрана и ограничений игры.")
-          .font(.footnote).foregroundStyle(.secondary)
+      Section("Horizon 1.12.2") {
+        NavigationLink("Графика и частота кадров") { graphics }
+        NavigationLink("Управление и HUD") { controls }
+        NavigationLink("Гироскоп") { motion }
+        NavigationLink("Звук") { sound }
+        NavigationLink("Ресурсы меню") { resources }
       }
-      Section("Управление Horizon") {
-        Toggle("Гироскоп", isOn: $gyro)
-        Text("Чувствительность \(Int(sensitivity))%")
-        Slider(value: $sensitivity, in: 25...300, step: 5)
-      }
-      #if HPE_LEGACY_NATIVE_COPY
-      Section("Дополнительно") {
-        NavigationLink("Открыть отдельную копию мира") { LabNativeCopyEntry(pack: pack) }
-      }
-      #endif
     }
     .navigationTitle("Настройки")
+    .toolbar(.visible, for: .navigationBar)
     .navigationBarTitleDisplayMode(.inline)
+    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
+  }
+
+  private var graphics: some View {
+    Form {
+      Section("Общие настройки Horizon PE") {
+        Picker("Масштаб рендера", selection: $scale) {
+          ForEach([50,65,75,100],id:\.self) { value in Text("\(value)%").tag(value) }
+        }
+        Toggle("До 120 кадров/с", isOn: $highRefresh)
+        Text("Частота зависит от экрана, режима батареи и ограничения FPS.")
+          .font(.footnote).foregroundStyle(.secondary)
+      }
+      Section("Только для миров Horizon 1.12.2") {
+        Toggle("Свой вид мира", isOn: $localView)
+        if localView {
+          Text("Поле зрения \(fov, specifier: "%.0f")°")
+          Slider(value: $fov, in: 30...110, step: 1)
+          Text("Яркость \(light, specifier: "%.0f")%")
+          Slider(value: $light, in: 0...100, step: 1)
+          Toggle("Небо", isOn: $sky)
+          Toggle("Туман", isOn: $fog)
+        } else {
+          Text("Используются параметры графики лаунчера.").font(.footnote)
+        }
+      }
+    }.navigationTitle("Графика")
+  }
+
+  private var controls: some View {
+    Form {
+      Section("Общие настройки Horizon PE") {
+        Toggle("Сенсорный HUD", isOn: $hud)
+        Picker("Профиль", selection: $profile) {
+          ForEach(TouchProfile.allCases, id: \.rawValue) { p in Text(p.rawValue).tag(p.rawValue) }
+        }
+        Text("Чувствительность \(sensitivity, specifier: "%.0f")%")
+        Slider(value: $sensitivity, in: 25...300, step: 5)
+        #if HPE_NATIVE_LEGACY
+        Button("Редактор HUD") { editing = true }
+          .fullScreenCover(isPresented: $editing) { TouchEditor(finish: { _ in editing = false }) }
+        #endif
+      }
+      Text("Коснитесь ячейки и выберите материал в «Блоки». Клавиши 1–9 меняют ячейку. F3 показывает координаты и FPS.")
+    }.navigationTitle("Управление")
+  }
+
+  private var motion: some View {
+    Form {
+      Toggle("Гироскоп Horizon PE", isOn: $gyro)
+      Section("Чувствительность") {
+        Text("По горизонтали \(horizontal, specifier: "%.0f")%")
+        Slider(value: $horizontal, in: 25...300, step: 5)
+        Text("По вертикали \(vertical, specifier: "%.0f")%")
+        Slider(value: $vertical, in: 25...300, step: 5)
+        Toggle("Инверсия по горизонтали", isOn: $invertX)
+        Toggle("Инверсия по вертикали", isOn: $invertY)
+        Text("Мёртвая зона \(deadzone, specifier: "%.3f")°")
+        Slider(value: $deadzone, in: 0...0.08, step: 0.001)
+        Text("Сглаживание \(smoothing, specifier: "%.0f")%")
+        Slider(value: $smoothing, in: 0...80, step: 1)
+      }.disabled(!gyro)
+    }.navigationTitle("Гироскоп")
+  }
+
+  private var sound: some View {
+    Form {
+      Section("Громкость Horizon 1.12.2") {
+        Text("Блоки \(effects, specifier: "%.0f")%")
+        Slider(value: $effects, in: 0...100, step: 1)
+        Text("Шаги \(steps, specifier: "%.0f")%")
+        Slider(value: $steps, in: 0...100, step: 1)
+        Text("Звуков из пакета загружено \(pack?.audio.count ?? 0). При отсутствии записи шаги беззвучны.")
+          .font(.footnote)
+      }
+    }.navigationTitle("Звук")
+  }
+
+  private var resources: some View {
+    Form {
+      if let pack {
+        Section("Прочитано из ZIP") {
+          Text("Изображений меню \(pack.titleArt.count) из 11")
+          Text(pack.completeSky ? "Шесть граней панорамы готовы" : "Для панорамы нужны шесть одинаковых по размеру граней")
+          Text("Состояний блоков \(pack.availableStates.count)")
+        }
+        if !pack.unavailableArt.isEmpty {
+          Section("Отсутствуют или не поддерживаются") {
+            ForEach(pack.unavailableArt, id: \.self) { path in Text(path).font(.caption.monospaced()) }
+          }
+        }
+      } else { Text("Пакет не выбран") }
+    }.navigationTitle("Ресурсы меню")
   }
 }
 
@@ -276,85 +371,3 @@ private struct LabWorldList: View {
     } catch { issue = error.localizedDescription }
   }
 }
-
-#if HPE_NATIVE_LEGACY
-private struct HorizonWorldList: View {
-  let route: LegacyPlayRoute
-  private struct Destination: Identifiable {
-    let id = UUID()
-    let session: HorizonNativeSession
-  }
-  @State private var destination: Destination?
-  @State private var worlds = [HorizonSoloLibrary.Record]()
-  @State private var name = ""
-  @State private var seed = ""
-  @State private var issue: String?
-  @State private var opening = false
-
-  var body: some View {
-    List {
-      Section("Новый мир") {
-        TextField("Название мира", text: $name)
-          .accessibilityIdentifier("solo.name")
-        TextField("Сид — число или текст", text: $seed)
-          .textInputAutocapitalization(.never).autocorrectionDisabled()
-          .accessibilityIdentifier("solo.seed")
-        Text("Оставьте сид пустым для случайной генерации.")
-          .font(.caption).foregroundStyle(.secondary)
-        Button("Создать мир") {
-          let title = name
-          let input = seed
-          open { try route.createSolo(title: title, seed: input) }
-        }.accessibilityIdentifier("solo.create")
-      }
-      Section("Миры Horizon 1.12.2") {
-        if worlds.isEmpty { Text("Пока нет сохранённых миров").foregroundStyle(.secondary) }
-        ForEach(worlds) { item in
-          Button { open { try route.openSolo(item.id) } } label: {
-            VStack(alignment: .leading) {
-              Text(item.name)
-              Text("Сид \(String(item.seed))").font(.caption.monospaced()).foregroundStyle(.secondary)
-            }
-          }.accessibilityIdentifier("solo.open." + String(item.id))
-        }
-      }
-      if let issue { Text(issue).foregroundStyle(.red) }
-    }
-    .disabled(opening)
-    .overlay {
-      if opening { ProgressView("Загрузка чанков…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) }
-    }
-    .navigationTitle("Одиночная игра")
-    .navigationBarTitleDisplayMode(.inline)
-    .navigationBarBackButtonHidden(opening)
-    .onAppear { reload() }
-    .fullScreenCover(item: $destination, onDismiss: reload) { active in
-      LabNativeCopyCanvas(copy: active.session, pack: route.pack, exit: { destination = nil })
-        .ignoresSafeArea().interactiveDismissDisabled()
-    }
-  }
-
-  private func reload() {
-    do {
-      let index = try route.solo.listing()
-      worlds = index.records
-      issue = index.unreadable == 0 ? nil : "Не удалось прочитать \(index.unreadable) сохранений. Файлы оставлены без изменений."
-    } catch { issue = error.localizedDescription }
-  }
-
-  @MainActor private func open(_ work: @escaping @Sendable () throws -> HorizonNativeSession) {
-    guard !opening, destination == nil else { return }
-    opening = true
-    issue = nil
-    Task {
-      defer { opening = false }
-      do {
-        let session = try await Task.detached(priority: .userInitiated, operation: work).value
-        destination = Destination(session: session)
-        name = ""
-        seed = ""
-      } catch { issue = error.localizedDescription }
-    }
-  }
-}
-#endif

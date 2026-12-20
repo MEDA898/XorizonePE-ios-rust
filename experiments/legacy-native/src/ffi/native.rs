@@ -19,12 +19,18 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+use crate::play::native::bag::Bag;
+
 trait Runtime {
+    fn bag(&mut self) -> &mut Bag;
     fn tick(&mut self, frame: NativeFrame) -> io::Result<NativeFrameOutput>;
     fn blocks(&self) -> &dyn BlockAccess;
 }
 
 impl<S: ColumnStore, G: ColumnGenerator> Runtime for NativePlayer<S, G> {
+    fn bag(&mut self) -> &mut Bag {
+        &mut self.bag
+    }
     fn tick(&mut self, frame: NativeFrame) -> io::Result<NativeFrameOutput> {
         run_native_frame(self, frame)
     }
@@ -214,6 +220,65 @@ pub unsafe extern "C" fn hpelab_solo_open(
     restore: *const f64,
     count: usize,
 ) -> *mut NativeHandle {
+    hpelab_solo_open_config(support, id, seed, radius, restore, count, 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn hpelab_bag_restore(
+    handle: *mut NativeHandle,
+    flags: u8,
+    words: *const u16,
+    len: usize,
+) -> u8 {
+    let Some(h) = handle.as_mut() else { return 0 };
+    if h.animals.is_none() || len > 8192 || (len != 0 && words.is_null()) {
+        return 0;
+    }
+    let data = if len == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(words, len)
+    };
+    u8::from(h.runtime.bag().restore(flags, data))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn hpelab_bag_snapshot(
+    handle: *mut NativeHandle,
+    words: *mut u16,
+    len: usize,
+) -> usize {
+    let Some(h) = handle.as_mut() else { return 0 };
+    if words.is_null() || len > 8193 {
+        return 0;
+    }
+    h.runtime
+        .bag()
+        .snapshot(slice::from_raw_parts_mut(words, len))
+        .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn hpelab_bag_action(handle: *mut NativeHandle, action: u8, wire: u16) -> u8 {
+    let Some(h) = handle.as_mut() else { return 0 };
+    let supported = if h.states.is_empty() {
+        h.atlas.contains_key(&(wire >> 4, (wire & 15) as u8))
+    } else {
+        h.states.contains_key(&wire)
+    };
+    u8::from(supported && h.runtime.bag().transform(action, wire))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn hpelab_solo_open_config(
+    support: *const c_char,
+    id: u64,
+    seed: i64,
+    radius: u8,
+    restore: *const f64,
+    count: usize,
+    flags: u8,
+) -> *mut NativeHandle {
     use crate::chunk_window::generated::Terrain;
     if support.is_null() || id == 0 || !(1..=4).contains(&radius) {
         return ptr::null_mut();
@@ -221,7 +286,9 @@ pub unsafe extern "C" fn hpelab_solo_open(
     let Ok(root) = CStr::from_ptr(support).to_str() else {
         return ptr::null_mut();
     };
-    let terrain = Terrain(seed);
+    let Some(terrain) = Terrain::configured(seed, flags) else {
+        return ptr::null_mut();
+    };
     let mut view = [0.5, f64::from(terrain.height(0, 0)) + 1., 0.5, 0., -0.55];
     if count != 0 {
         if count != 5 || restore.is_null() {

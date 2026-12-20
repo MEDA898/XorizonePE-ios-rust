@@ -133,3 +133,22 @@ pub unsafe extern "C" fn hpelab_pack_choice(pack:*const Pack,index:usize,row:*mu
     ptr::copy_nonoverlapping(entry.title.as_ptr(),label,entry.title.len());
     entry.title.len()
 }
+
+/// Bounded RGBA pixels borrowed until hpelab_pack_close.
+#[no_mangle]
+pub unsafe extern "C" fn hpelab_pack_title(
+    pack: *const Pack,
+    index: usize,
+    width: *mut usize,
+    height: *mut usize,
+) -> *const u8 {
+    if width.is_null() || height.is_null() { return ptr::null(); }
+    *width = 0;
+    *height = 0;
+    let Some(image) = pack.as_ref().and_then(|p| p.title.get(index)).and_then(Option::as_ref) else {
+        return ptr::null();
+    };
+    *width = image.width;
+    *height = image.height;
+    image.rgba.as_ptr()
+}

@@ -293,6 +293,17 @@ private struct BenchmarkLivePanel: View {
     }
 }
 
+#if HPE_NATIVE_LEGACY
+// Use the launcher's existing rotation controller without starting the 26.3 engine.
+// panelClosed restores the chosen launcher orientation on dismissal.
+@MainActor func orientForHorizonSolo(landscape: Bool) {
+    guard let window = launcherWindow, window.isKeyWindow, !window.isHidden,
+          let controller = window.rootViewController as? LauncherController,
+          controller.presentedViewController == nil else { return }
+    controller.rotate(landscape ? .landscape : .allButUpsideDown)
+}
+#endif
+
 @MainActor final class Feedback: ObservableObject {
     static let shared = Feedback()
     @Published var problem = ""

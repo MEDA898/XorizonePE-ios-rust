@@ -66,7 +66,7 @@ impl Animal {
 
     fn spawn(seed: i64, ground: &Ground<'_>) -> Option<Self> {
         let home = ground.home;
-        let hash = Terrain(seed).noise(home.0, home.1, 109);
+        let hash = Terrain(seed, 0).noise(home.0, home.1, 109);
         if hash % 4 != 0 && home != ChunkPos(0, 0) {
             return None;
         }

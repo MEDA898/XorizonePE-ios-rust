@@ -1,7 +1,7 @@
-name: Horizon PE personal Preview 33
+name: Horizon PE personal Preview 34
 on:
   push:
-    branches: [horizon-pe-preview33]
+    branches: [horizon-pe-preview34]
   workflow_dispatch:
 permissions:
   contents: read
@@ -1660,9 +1660,9 @@ jobs:
           edit(game, 'use horizon_client::{mod_list, text::{self, Text}};', 'use horizon_client::text::{self, Text};')
           edit(game, 'Self::game_dir().join(mod_list::DIR).join("orbital.hmod")', 'Self::game_dir().join(".orbital-pe").join("orbital.hmod")')
           edit(game, '            if path.is_file() {', '            if path.is_file() && super::voxel::verified_orbital_packages(&Self::game_dir()) {')
-          edit("scripts/verify_ipa.py",'CFBundleIdentifier="dev.horizonpe.ios"','CFBundleIdentifier="dev.horizonpe.ios.preview33"')
+          edit("scripts/verify_ipa.py",'CFBundleIdentifier="dev.horizonpe.ios"','CFBundleIdentifier="dev.horizonpe.ios.preview34"')
           edit("scripts/package.sh",'cp ios/Info.plist "$app/"','''cp ios/Info.plist "$app/"
-          plutil -replace CFBundleIdentifier -string dev.horizonpe.ios.preview33 "$app/Info.plist"
+          plutil -replace CFBundleIdentifier -string dev.horizonpe.ios.preview34 "$app/Info.plist"
           mkdir -p "$app/OrbitalPreview"
           cp -R "$HORIZON_ORBITAL_PACKAGES/runtime" "$app/OrbitalPreview/"
           cp "$HORIZON_ORBITAL_PACKAGES/package.json" "$app/OrbitalPreview/"
@@ -1701,12 +1701,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.16-Preview33.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.17-Preview34.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.16-Preview33-iPhone
-          path: dist/Horizon-PE-0.24.16-Preview33.ipa
+          name: Horizon-PE-0.24.17-Preview34-iPhone
+          path: dist/Horizon-PE-0.24.17-Preview34.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

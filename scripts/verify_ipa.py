@@ -26,7 +26,7 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
         print("IPA chat settings verified.")
     expected = dict(CFBundleIdentifier="dev.horizonpe.ios", CFBundleDisplayName="Horizon PE Preview",
                     CFBundleName="Horizon PE", CFBundleExecutable="HorizonPE",
-                    CFBundleShortVersionString="0.24.16", CFBundleVersion="33",
+                    CFBundleShortVersionString="0.24.17", CFBundleVersion="34",
                     HorizonReleaseChannel="alpha")
     assert any("dev.horizonpe.chat" in entry.get("CFBundleURLSchemes", []) for entry in info.get("CFBundleURLTypes", [])), "Missing Google callback scheme"
     for key, value in expected.items():
