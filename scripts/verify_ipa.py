@@ -24,7 +24,7 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
         assert info.get("HorizonChatURL") == chat_url, "IPA is missing the expected chat URL"
         assert info.get("HorizonChatPublishableKey") == chat_key, "IPA is missing the expected public chat key"
         print("IPA chat settings verified.")
-    expected = dict(CFBundleIdentifier="dev.horizonpe.ios", CFBundleDisplayName="Horizon PE Preview",
+    expected = dict(CFBundleIdentifier="dev.horizonpe.ios", CFBundleDisplayName="Horizon PE Preview 34",
                     CFBundleName="Horizon PE", CFBundleExecutable="HorizonPE",
                     CFBundleShortVersionString="0.24.17", CFBundleVersion="34",
                     HorizonReleaseChannel="alpha")
