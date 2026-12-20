@@ -49,7 +49,11 @@ private struct CatalogEntry: Identifiable {
     let id:String
     var source:CatalogSource = .modrinth
     var listID:String { "\(source.rawValue):\(id)" }
-    func canInstall(in tab:AddonTab) -> Bool { source == .modrinth && (tab == .textures || tab == .shaders) }
+    var horizonAsset: HorizonCatalogAsset? = nil
+    func canInstall(in tab:AddonTab) -> Bool {
+        (source == .modrinth && (tab == .textures || tab == .shaders))
+            || (source == .horizon && horizonAsset != nil && tab != .installed)
+    }
     let title:String
     let description:String
     let author:String?
@@ -58,6 +62,16 @@ private struct CatalogEntry: Identifiable {
     var downloads:Int? = nil
     var fixtureArtwork: Bool = false
     let page:URL?
+}
+private struct HorizonCatalogAsset: Decodable, Sendable {
+    let id:String
+    let title:String
+    let description:String
+    let author:String
+    let version:String
+    let hash:String
+    let filename:String
+    let installed:Bool
 }
 private struct CatalogPage {
     let entries:[CatalogEntry]
@@ -205,6 +219,54 @@ private enum AddonStore {
             .map { CatalogEntry(id:$0.id,source:.horizon,title:$0.name,description:$0.summary ?? "Дополнение Horizon",
                                 author:$0.authors?.joined(separator:", "),icon:nil,page:officialBrowseURL) }
     }
+
+    #if HORIZON_SIGNED_REGISTRY
+    private struct HorizonRequest: Encodable {
+        let tab:Int
+        var query:String = ""
+        var id:String = ""
+        var version:String = ""
+        var hash:String = ""
+    }
+
+    static func horizonVerified(_ tab:AddonTab,_ query:String) async throws -> [CatalogEntry] {
+        let request=HorizonRequest(tab:tab.rawValue,query:String(query.prefix(120)))
+        let cards = try await Task.detached(priority:.utility) {
+            try invokeHorizon(request,install:false)
+        }.value
+        return cards.map { asset in
+            CatalogEntry(id:asset.id,source:.horizon,horizonAsset:asset,title:asset.title,
+                         description:asset.description,author:asset.author.isEmpty ? nil : asset.author,
+                         icon:nil,page:nil)
+        }
+    }
+
+    static func installHorizon(_ asset:HorizonCatalogAsset,tab:AddonTab) async throws {
+        let request=HorizonRequest(tab:tab.rawValue,id:asset.id,version:asset.version,hash:asset.hash)
+        let cards=try await Task.detached(priority:.userInitiated) {
+            try invokeHorizon(request,install:true)
+        }.value
+        guard cards.count == 1, cards.first?.hash == asset.hash, cards.first?.installed == true
+        else { throw CatalogError("Не удалось подтвердить установку Horizon.") }
+    }
+
+    private static func invokeHorizon(_ request:HorizonRequest,install:Bool) throws -> [HorizonCatalogAsset] {
+        let dict=Thread.current.threadDictionary
+        dict.removeObject(forKey:addonFailureKey)
+        defer { dict.removeObject(forKey:addonFailureKey) }
+        let json=String(decoding:try JSONEncoder().encode(request),as:UTF8.self)
+        let result=json.withCString { command in
+            Resources.docs.path.withCString { root in
+                nativeAddonAction(install ? 9 : 8,command,root,nativeAddonError)
+            }
+        }
+        let reply=dict[addonFailureKey] as? String
+        guard result == 1, let reply else {
+            throw CatalogError(reply ?? "Не удалось проверить дополнения Horizon.")
+        }
+        return try JSONDecoder().decode([HorizonCatalogAsset].self,from:Data(reply.utf8))
+    }
+    #endif
 
     static func remove(_ entry:InstalledAddon) throws {
         guard nameIsSafe(entry.name),entry.tab != .installed else { throw CatalogError("Некорректное имя файла.") }
@@ -608,6 +670,10 @@ struct Catalog:View {
     }
 
     private func entryCard(_ item:CatalogEntry,orbital:Bool=false) -> some View {
+        let horizonInstalled = item.horizonAsset?.installed == true && installed.contains {
+            $0.tab == tab && $0.name == item.horizonAsset?.filename
+        }
+        let alreadyInstalled = (orbital && orbitalInstalled) || horizonInstalled
         let texture = tab == .textures
         let textureInstalling = texture && installingTextureID == item.id
         return VStack(alignment:.leading,spacing:0) {
@@ -656,7 +722,7 @@ struct Catalog:View {
                         Spacer(minLength:4)
                         if orbital || item.canInstall(in:tab) {
                         Button {
-                            if orbital && orbitalInstalled { changeTab(.installed) }
+                            if alreadyInstalled { changeTab(.installed) }
                             else { install(item) }
                         } label:{
                             Group {
@@ -666,8 +732,8 @@ struct Catalog:View {
                                         Text("Устанавливаю…")
                                     }
                                 } else {
-                                    Label(orbital && orbitalInstalled ? "Установлено" : "Установить",
-                                          systemImage:orbital && orbitalInstalled ? "checkmark.circle" : "plus.circle")
+                                    Label(alreadyInstalled ? "Установлено" : "Установить",
+                                          systemImage:alreadyInstalled ? "checkmark.circle" : "plus.circle")
                                 }
                             }
                             .font(.caption.weight(.semibold))
@@ -723,9 +789,14 @@ struct Catalog:View {
         var failures:[String]=[]
         async let modrinthPage:CatalogPage? = request.source == .horizon ? nil :
             AddonStore.fromModrinth(request.tab,request.query,offset:0)
+        #if HORIZON_SIGNED_REGISTRY
+        async let horizonVerified:[CatalogEntry] = request.source == .modrinth ? [] :
+            AddonStore.horizonVerified(request.tab,request.query)
+        #else
         let cached=registry
         async let horizonPayload:Data? = request.source == .modrinth ? nil :
             AddonStore.horizonDiscovery(cached)
+        #endif
         do {
             if let page=try await modrinthPage, !Task.isCancelled,key==request {
                 entries=page.entries
@@ -733,11 +804,16 @@ struct Catalog:View {
             }
         } catch { failures.append("Не удалось загрузить Modrinth.") }
         do {
+            #if HORIZON_SIGNED_REGISTRY
+            let hits=try await horizonVerified
+            if !Task.isCancelled,key==request { entries.append(contentsOf:hits) }
+            #else
             if let payload=try await horizonPayload, !Task.isCancelled,key==request {
                 let hits=try AddonStore.registryMatches(payload,request.tab,request.query)
                 registry=payload
                 entries.append(contentsOf:hits)
             }
+            #endif
         } catch { failures.append("Не удалось загрузить Horizon. Можно открыть официальный каталог.") }
         guard !Task.isCancelled,key==request else {return}
         status=failures.joined(separator:" ")
@@ -802,6 +878,13 @@ struct Catalog:View {
                     orbitalState = try await Task.detached(priority:.userInitiated) {
                         try await OrbitalPreview.apply(.install)
                     }.value
+                } else if entry.source == .horizon {
+                    #if HORIZON_SIGNED_REGISTRY
+                    guard let asset=entry.horizonAsset else { throw CatalogError("Пакет не проверен.") }
+                    try await AddonStore.installHorizon(asset,tab:category)
+                    #else
+                    throw CatalogError("Установка Horizon в этой сборке выключена.")
+                    #endif
                 } else {
                     try await AddonStore.downloadProject(id,tab:category)
                 }

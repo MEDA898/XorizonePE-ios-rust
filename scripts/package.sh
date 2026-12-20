@@ -19,7 +19,12 @@ cp engine/LICENSE "$app/Horizon-LICENSE.txt"
 cp engine/THIRD_PARTY_NOTICES.md "$app/"
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/iphoneos"
-xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI \
+registry_flags=(-parse-as-library)
+if [[ "${HORIZON_SIGNED_REGISTRY:-1}" == 1 ]]; then
+  registry_flags+=(-D HORIZON_SIGNED_REGISTRY)
+  (cd engine && cargo metadata --format-version 1 >/dev/null)
+fi
+xcrun --sdk iphoneos swiftc "${registry_flags[@]}" -module-name HorizonPEUI \
   -target arm64-apple-ios17.0 -swift-version 5 -O -whole-module-optimization \
   -emit-object ios/*.swift -o "$PWD/dist/HorizonPEUI.o"
 host="$PWD/dist/HorizonPEUI.o"

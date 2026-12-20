@@ -18,9 +18,14 @@ struct LauncherChatPanel<Handle: View>: View {
     @State private var nickname = ""
     @State private var shareSkin = true
     @State private var player: LauncherChatPlayerAppearance?
+    @State private var moderation: ChatAdminAction?
     @State private var unavailable = false
     @State private var selected: LauncherChatMessage?
     @FocusState private var composing: Bool
+    @AppStorage("chat.bubble.shape") private var bubbleShape: ChatBubbleShape = .round
+    @AppStorage("chat.bubble.tint") private var bubbleTint: ChatBubbleTint = .blue
+    @AppStorage("chat.bubble.shimmer") private var bubbleShimmer = false
+    @AppStorage("chat.bubble.shimmerRGB") private var shimmerRGB = 0x85CDF4
 
     var body: some View {
         VStack(spacing:0) {
@@ -38,7 +43,6 @@ struct LauncherChatPanel<Handle: View>: View {
             }
             content.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         }
-        .background { ChatBackdrop() }
         .foregroundStyle(.white)
         .tint(Lagoon.ice)
         .buttonStyle(FloatPress())
@@ -55,6 +59,11 @@ struct LauncherChatPanel<Handle: View>: View {
         .onChange(of:model.signedIn) { _,_ in
             route = .feed; nickname = ""; selected = nil; player = nil; shareSkin = true
         }
+        .onChange(of:model.chatBlocked) { _,blocked in if blocked { composing=false } }
+        .onChange(of:model.messages.map(\.id)) { _,available in
+            if let selected, !available.contains(selected.id) { self.selected=nil }
+            if let moderation, !available.contains(moderation.id) { self.moderation=nil }
+        }
         .task(id:model.profile?.avatar_mode) {
             while model.profile?.avatar_mode == "skin" && !Task.isCancelled {
                 await model.syncSkinIfEnabled()
@@ -68,7 +77,7 @@ struct LauncherChatPanel<Handle: View>: View {
                 guard !Task.isCancelled, route == .player(id) else { return }
                 if let info {
                     player = LauncherChatPlayerAppearance(nickname:info.nickname,prefix:info.prefix,
-                        skinFace:info.skin_face,bio:info.bio,custom:info.custom_avatar,admin:info.is_admin == true)
+                        skinFace:info.skin_face,bio:info.bio,custom:info.custom_avatar,admin:info.is_admin == true,tester:info.is_tester == true)
                 } else { unavailable = true }
             } catch is CancellationError {} catch {
                 if !Task.isCancelled && route == .player(id) { unavailable = true }
@@ -79,11 +88,22 @@ struct LauncherChatPanel<Handle: View>: View {
             titleVisibility:.visible,presenting:selected) { message in
                 Button("Скрыть для меня") { Task { await model.hide(message) } }
                 Button("Пожаловаться") { Task { await model.report(message) } }
-                Button("Заблокировать игрока",role:.destructive) { Task { await model.block(message) } }
+                Button("Скрыть игрока для меня") { Task { await model.block(message) } }
+                if model.allows(.hide) {
+                    Button("Скрыть для всех",role:.destructive) {
+                        moderation=ChatAdminAction(.hide,message:message)
+                    }
+                }
+                if model.allows(.block) && message.chat_blocked != true {
+                    Button("Заблокировать в чате",role:.destructive) {
+                        moderation=ChatAdminAction(.block,message:message)
+                    }
+                }
                 Button("Отмена",role:.cancel) {}
             } message: { message in
                 Text(verbatim:message.nickname + " · " + String(message.body.prefix(90)))
             }
+        .chatAdminConfirmation(model:model,action:$moderation)
     }
 
     private func back() {
@@ -156,12 +176,14 @@ struct LauncherChatPanel<Handle: View>: View {
                 ProgressView("Загрузка профиля…").padding()
             } else if model.profile == nil {
                 scroll { profileForm }
-            } else if model.profile?.avatar_mode == "pending" {
+            } else if model.profile?.avatar_mode == "pending" && !model.chatBlocked {
                 scroll { firstAvatar }
             } else {
                 VStack(spacing:0) {
                     transcript(model.messages,pending:model.pendingMessage)
-                    composer.layoutPriority(1)
+                    if model.chatBlocked {
+                        ChatBanNotice().layoutPriority(1)
+                    } else { composer.layoutPriority(1) }
                 }
             }
         }
@@ -200,8 +222,8 @@ struct LauncherChatPanel<Handle: View>: View {
                 }
             }
             if let profile=model.profile {
-                action("Скрытые сообщения","eye.slash") { route = .hidden }
-                action("Заблокированные игроки","hand.raised") { route = .blocked }
+                action("Скрыто мной","eye.slash") { route = .hidden }
+                action("Мои блокировки","hand.raised") { route = .blocked }
                 action("Изменить ник","person.text.rectangle") {
                     nickname = profile.nickname
                     route = .nickname
@@ -214,7 +236,11 @@ struct LauncherChatPanel<Handle: View>: View {
                 }
                 Divider()
             }
-            ChatBackdropSettings()
+            DisclosureGroup("Пузырьки сообщений") {
+                ChatBubbleSettings(shape:$bubbleShape,tint:$bubbleTint,shimmer:$bubbleShimmer,
+                    shimmerRGB:$shimmerRGB,mayShimmer:model.canModerate)
+            }
+            DisclosureGroup("Фон и частицы") { ChatBackdropSettings() }
         }
     }
 
@@ -306,7 +332,9 @@ struct LauncherChatPanel<Handle: View>: View {
                             .background(Lagoon.night.opacity(0.82),in:Capsule())
                     }
                     ForEach(messages) { message in
-                        row(message).id(message.id)
+                        if message.moderation_hidden == true {
+                            ChatModeratedPlaceholder().id(message.id)
+                        } else { row(message).id(message.id) }
                     }
                     if let pending {
                         VStack(alignment:.trailing,spacing:3) {
@@ -332,16 +360,17 @@ struct LauncherChatPanel<Handle: View>: View {
         let entry = message as? LauncherChatMessage
         let mine = entry != nil && entry?.user_id == model.myID
         let appearance = LauncherChatPlayerAppearance(nickname:message.nickname,prefix:message.prefix,
-            skinFace:message.skin_face,custom:message.custom_avatar,admin:message.is_admin == true)
+            skinFace:message.skin_face,custom:message.custom_avatar,admin:message.is_admin == true,tester:message.is_tester == true)
         return HStack(alignment:.top,spacing:4) {
             Button { openPlayer(message.id) } label: {
-                LauncherChatPlayerAvatar(appearance:appearance,side:36)
+                LauncherChatPlayerAvatar(appearance:appearance,side:type.isAccessibilitySize ? 36 : 28)
                     .frame(width:44,height:44).contentShape(Rectangle())
             }.accessibilityLabel("Профиль игрока \(appearance.nickname)")
-            VStack(alignment:.leading,spacing:4) {
+            VStack(alignment:.leading,spacing:type.isAccessibilitySize ? 4 : 2) {
                 Button { openPlayer(message.id) } label: {
-                    ChatIdentity(appearance:appearance).frame(minHeight:30).contentShape(Rectangle())
+                    ChatIdentity(appearance:appearance).contentShape(Rectangle())
                 }
+                if message.chat_blocked == true { ChatBanBadge() }
                 Text(verbatim:message.body).font(.subheadline.weight(.regular))
                     .fixedSize(horizontal:false,vertical:true)
                 Text(message.created_at,style:.time).font(.caption2).foregroundStyle(.white.opacity(0.76))
@@ -351,10 +380,12 @@ struct LauncherChatPanel<Handle: View>: View {
                 icon("ellipsis","Действия с сообщением") { composing=false; selected=entry }
             }
         }
-        .padding(7)
-        .background(mine ? Color(red:0.09,green:0.22,blue:0.48).opacity(0.95) : Lagoon.night.opacity(0.86),
-                    in:RoundedRectangle(cornerRadius:18,style:.continuous))
-        .overlay(RoundedRectangle(cornerRadius:18).strokeBorder(Lagoon.edge).allowsHitTesting(false))
+        .padding(.horizontal,7)
+        .padding(.vertical,type.isAccessibilitySize ? 7 : 3)
+        .background {
+            ChatBubbleSurface(shape:bubbleShape,tint:bubbleTint,mine:mine,
+                shimmer:mine && model.canModerate && bubbleShimmer,shimmerRGB:shimmerRGB)
+        }
         .padding(mine ? .leading : .trailing,type.isAccessibilitySize ? 0 : 16)
     }
 
@@ -364,7 +395,7 @@ struct LauncherChatPanel<Handle: View>: View {
 
     private var composer: some View {
         VStack(spacing:4) {
-            Text("Новые сообщения видны всем, включая гостей.").font(.caption2)
+            Text("Сообщения видны всем, включая гостей").font(.caption2)
                 .foregroundStyle(.white.opacity(0.86))
                 .lineLimit(full ? 3 : 2)
             HStack(spacing:6) {

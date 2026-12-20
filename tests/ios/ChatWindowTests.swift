@@ -12,6 +12,18 @@ import Foundation
             let layout=LauncherChatLayout(size:size,top:58,bottom:size.height-76,full:false)
             let first=layout.center(x:-1,y:-1)
             precondition(first.x == size.width/2)
+            precondition(first.y == size.height/2)
+            for x in [0.0,0.5,1.0] {
+                for delta in [-2000.0,-20,20,2000] {
+                    let result=layout.resizedWidth(x:x,delta:CGFloat(delta))
+                    let resized=LauncherChatLayout(size:size,top:58,bottom:size.height-76,
+                                                   full:false,width:result.width)
+                    let restored=resized.center(x:result.x,y:-1)
+                    let old=layout.center(x:x,y:-1)
+                    precondition(abs((old.x-layout.panel.width/2)-(restored.x-resized.panel.width/2))<0.001)
+                    precondition(restored.x+resized.panel.width/2 <= size.width)
+                }
+            }
             for x in [-1200,0,1200] {
                 for y in [-1200,0,1200] {
                     let drag=CGSize(width:x,height:y)

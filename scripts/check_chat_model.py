@@ -21,6 +21,15 @@ actor Wire {
     static let shared = Wire()
     var sockets = 0
     var revoked = false
+    var modern = false
+    var ban = false
+    var role = "owner"
+    var visible = true
+    let target = "d1030981-6ba0-4b13-9103-000000000089"
+    func upgrade() { modern=true; revoked=false }
+    func changeRole(_ next:String) { role=next }
+    func restrict(_ active:Bool) { ban=active }
+    func setVisible(_ active:Bool) { visible=active }
     func start() { sockets += 1 }
     func stop() { sockets -= 1 }
     func revoke() { revoked=true }
@@ -39,9 +48,48 @@ actor Wire {
         default:
             precondition(bearer == "fake")
             row["user_id"]=user
+            var profile:[String:Any]=["user_id":user, "nickname":"Sample","avatar_mode":"skin","is_admin":!revoked]
+            if modern {
+                profile["capabilities"]=role == "owner" ? ChatAdminRight.allCases.map(\.rawValue) :
+                    (role == "reader" ? ["reports"] : [])
+                profile["is_admin"]=role != "cosmetic"
+                profile["is_owner"]=role == "owner"
+                profile["prefix"]="Сооснователь"
+                if ban { profile["chat_blocked"]=true }
+            }
             switch name {
             case "chat_get_profile":
-                value = ["user_id":user, "nickname":"Sample","avatar_mode":"skin","is_admin":!revoked]
+                value=profile
+            case "chat_member_feed":
+                row["user_id"]=target
+                row["nickname"]="Target"
+                var redacted=row
+                redacted["id"]=2
+                redacted["user_id"]=user
+                redacted["body"]="Это сообщение скрыто модерацией"
+                redacted["moderation_hidden"]=true
+                if ban { redacted["chat_blocked"]=true }
+                value=["profile":profile,"messages":visible ? [row,redacted] : []]
+            case "chat_send_public_message":
+                if ban { throw ChatFailure.response(403,"chat_blocked") }
+                row["id"]=3
+                value=row
+            case "chat_admin_page":
+                switch body["p_section"] as? String {
+                case "stats": value=["players":3,"visible":3,"hidden":1,"open_reports":1,"blocked":2]
+                case "reports": value=[row]
+                default: fatalError("unexpected page")
+                }
+            case "chat_admin_people":
+                precondition(body["p_query"] as? String == "Tar" && body["p_staff_only"] as? Bool == false)
+                value=[["id":target,"nickname":"Target","capabilities":["reports"]]]
+            case "chat_admin_capability":
+                precondition((body["p_user_id"] as? String)?.lowercased()==target)
+                precondition(body["p_capability"] as? String=="reports" && body["p_enabled"] as? Bool == false)
+                value=true
+            case "chat_admin_action":
+                precondition(body.count==2 && body["p_action"] as? String=="block" && body["p_id"] as? Int == 1)
+                value=true
             case "chat_list_messages":
                 var historical=row
                 historical["body"]="Private"
@@ -94,6 +142,7 @@ fixture += section("    func decode<T:Decodable>", "private enum ChatKeychain")
 fixture += section("@MainActor final class LauncherChatModel", "            var bytes = Data(count:32)")
 fixture += '            let verifier="sample-verifier", challenge="sample-challenge"\n'
 fixture += source[source.index("            guard var request = URLComponents(url:transport.config.project"):]
+fixture += Path('ios/LauncherChatAdminService.swift').read_text()
 fixture += r'''
 @main struct ChatModelTests {
     @MainActor static func main() async throws {
@@ -137,6 +186,42 @@ fixture += r'''
             model.signOut()
             precondition(!model.signedIn && !model.canModerate && model.messages.isEmpty && model.draft.isEmpty)
         }
+        await Wire.shared.upgrade()
+        await model.authenticateGoogle { _,_ in URL(string:"dev.horizonpe.chat://oauth/callback?code=sample")! }
+        await model.refreshVisibleFeed()
+        precondition(model.managesPermissions && model.allows(.block) && !model.legacyModeration)
+        let stats=try await model.adminStats()
+        precondition(stats.blocked==2)
+        let people=try await model.adminPeople(search:"Tar",staffOnly:false,before:nil)
+        let revoked=try await model.moderate(.init(person:people[0],permission:.reports))
+        precondition(revoked)
+        let menu=ChatAdminAction(.block,message:model.messages[0])
+        precondition(menu.explanation.contains("Target") && menu.explanation.contains("Public"))
+        let fromMenu=try await model.moderate(menu)
+        let reports=try await model.adminEntries(.reports,before:nil)
+        let fromCard=try await model.moderate(.init(.block,entry:reports[0]))
+        precondition(fromCard && fromMenu)
+        await Wire.shared.changeRole("reader")
+        await model.refreshVisibleFeed()
+        precondition(model.canModerate && model.allows(.reports) && !model.managesPermissions && !model.allows(.block))
+        await Wire.shared.changeRole("cosmetic")
+        await model.refreshVisibleFeed()
+        precondition(model.profile?.prefix=="Сооснователь" && !model.canModerate)
+        await Wire.shared.restrict(true)
+        let denied=await model.send("race")
+        precondition(!denied && model.chatBlocked && model.pendingMessage==nil)
+        precondition(model.messages[1].moderation_hidden==true && model.messages[1].chat_blocked==true)
+        await Wire.shared.setVisible(false)
+        await model.refreshVisibleFeed()
+        precondition(model.messages.isEmpty && model.chatBlocked)
+        await Wire.shared.restrict(false)
+        await model.refreshVisibleFeed()
+        precondition(!model.chatBlocked)
+        let sent=await model.send("allowed")
+        precondition(sent)
+        model.signOut()
+        precondition(!model.chatBlocked && !model.managesPermissions)
+        print("PASS member status, empty room, block race, grants, role refresh, menu and report actions")
         print("PASS model with fake transport, Google callback, relogin, guest/member feeds, avatar, restoration, role revocation, cancellation and draft")
     }
 }

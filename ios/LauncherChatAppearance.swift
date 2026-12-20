@@ -16,7 +16,7 @@ private struct ChatPickedImage: Transferable {
     }
 }
 
-private struct ChatPhotoPicker: View {
+struct ChatPhotoPicker: View {
     let title: String
     let received: (Data) throws -> Void
     @State private var item: PhotosPickerItem?
@@ -153,13 +153,28 @@ struct ChatBackdropSettings: View {
             .accessibilityLabel("Затемнение фона чата")
             .accessibilityValue("\(Int(dimming*100)) %")
         Text("Частицы").font(.headline).accessibilityAddTraits(.isHeader)
-        ForEach(AmbientStyle.allCases,id:\.self) { effect in
-            Button { particles=effect } label: {
-                Label(effect.title,systemImage:particles == effect ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(particles == effect ? Lagoon.ice : .white)
-                    .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:110),spacing:8)],spacing:8) {
+            ForEach(AmbientStyle.allCases,id:\.self) { effect in
+                Button { particles=effect } label: {
+                    VStack(alignment:.leading,spacing:4) {
+                        ZStack {
+                            Lagoon.night
+                            if effect == .off {
+                                Image(systemName:"sparkles.slash").foregroundStyle(.white.opacity(0.65))
+                            } else {
+                                AmbientParticles(style:effect,animate:false,soft:false,preview:true,vivid:true)
+                            }
+                        }
+                        .frame(height:48).clipShape(RoundedRectangle(cornerRadius:8))
+                        .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(
+                            particles == effect ? Lagoon.ice : Lagoon.edge,lineWidth:particles == effect ? 2 : 1))
+                        .accessibilityHidden(true)
+                        Text(effect.title).font(.caption.bold())
+                    }.foregroundStyle(particles == effect ? Lagoon.ice : .white)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(particles == effect ? .isSelected : [])
             }
-            .accessibilityAddTraits(particles == effect ? .isSelected : [])
         }
     }
 }
@@ -253,5 +268,96 @@ struct ChatAvatarSettings: View {
 
     private func remove() {
         Task { if await model.setAvatar("off",pixels:nil) { preview=nil } }
+    }
+}
+
+
+/// Preferences describe rendering on this device only. A future remote appearance policy
+/// belongs at the message-to-style boundary, not in the RPC payload or these preferences.
+enum ChatBubbleShape: String, CaseIterable {
+    case round, soft, square
+    var radius: CGFloat { switch self { case .round: 18; case .soft: 11; case .square: 4 } }
+    var title: String { switch self { case .round: "Круглее"; case .soft: "Мягче"; case .square: "Прямее" } }
+}
+
+enum ChatBubbleTint: String, CaseIterable {
+    case blue, plum, moss
+    var title: String { switch self { case .blue: "Синий"; case .plum: "Сливовый"; case .moss: "Хвойный" } }
+    var fill: Color {
+        switch self {
+        case .blue: Color(red:0.09,green:0.22,blue:0.48)
+        case .plum: Color(red:0.29,green:0.13,blue:0.34)
+        case .moss: Color(red:0.09,green:0.26,blue:0.20)
+        }
+    }
+}
+
+struct ChatBubbleSurface: View {
+    let shape: ChatBubbleShape
+    let tint: ChatBubbleTint
+    var mine = true
+    var shimmer = false
+    var shimmerRGB = 0x85CDF4
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.launcherEffectsActive) private var active
+
+    static func color(_ rgb: Int) -> Color {
+        Color(red:Double((rgb >> 16) & 255)/255,
+              green:Double((rgb >> 8) & 255)/255,blue:Double(rgb & 255)/255)
+    }
+
+    var body: some View {
+        let contour = RoundedRectangle(cornerRadius:shape.radius,style:.continuous)
+        ZStack {
+            // Opaque dark base and capped highlight keep text legible over bright wallpapers.
+            contour.fill(mine ? tint.fill : Lagoon.night)
+            if shimmer && !reduced && active {
+                TimelineView(.animation(minimumInterval:1.0/18.0)) { frame in
+                    let phase = frame.date.timeIntervalSinceReferenceDate
+                        .truncatingRemainder(dividingBy:5)/5
+                    let x = CGFloat(phase * 2 - 0.5)
+                    contour.fill(LinearGradient(colors:[.clear,Self.color(shimmerRGB).opacity(0.20),.clear],
+                        startPoint:UnitPoint(x:x-0.42,y:0.15),endPoint:UnitPoint(x:x+0.42,y:0.85)))
+                }
+            }
+            contour.strokeBorder(Lagoon.edge)
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct ChatBubbleSettings: View {
+    @Binding var shape: ChatBubbleShape
+    @Binding var tint: ChatBubbleTint
+    @Binding var shimmer: Bool
+    @Binding var shimmerRGB: Int
+    let mayShimmer: Bool
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("Оформление видно только на этом устройстве.").font(.footnote)
+            Text("Пример сообщения").font(.subheadline)
+                .padding(9).frame(maxWidth:.infinity,alignment:.leading)
+                .background {
+                    ChatBubbleSurface(shape:shape,tint:tint,shimmer:mayShimmer && shimmer,shimmerRGB:shimmerRGB)
+                }
+            Picker("Форма",selection:$shape) {
+                ForEach(ChatBubbleShape.allCases,id:\.self) { Text($0.title).tag($0) }
+            }
+            Picker("Цвет своих сообщений",selection:$tint) {
+                ForEach(ChatBubbleTint.allCases,id:\.self) { Text($0.title).tag($0) }
+            }
+            if mayShimmer {
+                Toggle("Перелив моих сообщений",isOn:$shimmer)
+                ColorPicker("Цвет перелива",selection:Binding(
+                    get:{ ChatBubbleSurface.color(shimmerRGB) },
+                    set:{ value in
+                        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                        guard UIColor(value).getRed(&r,green:&g,blue:&b,alpha:&a) else { return }
+                        func byte(_ x: CGFloat) -> Int { Int((min(1,max(0,x))*255).rounded()) }
+                        shimmerRGB = (byte(r) << 16) | (byte(g) << 8) | byte(b)
+                    }),supportsOpacity:false)
+                    .disabled(!shimmer)
+            }
+        }
     }
 }

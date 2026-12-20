@@ -10,11 +10,13 @@ struct LauncherChatPlayerAppearance {
     let bio: String?
     let customImage: CGImage?
     let admin: Bool
+    let tester: Bool
 
     init(nickname: String, prefix: String? = nil, skinFace: String? = nil, bio: String? = nil,
-         custom: String? = nil, admin: Bool = false) {
+         custom: String? = nil, admin: Bool = false, tester: Bool = false) {
         self.customImage = custom.flatMap(ChatPhotoAvatar.image)
         self.admin = admin
+        self.tester = tester
         self.nickname = Self.label(nickname, limit: 24) ?? "Игрок"
         self.prefix = prefix.flatMap { Self.label($0, limit: 24) }
         self.skinFace = skinFace.flatMap(LauncherChatSkinFace.decode)

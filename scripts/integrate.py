@@ -4,6 +4,7 @@ from lifecycle import own_session
 from hud import install_hud
 from live_hud import install_live_hud
 import json
+import os
 import sys
 import shutil
 
@@ -65,6 +66,37 @@ shutil.copyfile(base/'scripts/bridge/phone_language.rs',src/'game/phone_language
 shutil.copyfile(base/'scripts/bridge/pe_input.rs',src/'game/pe_input.rs')
 shutil.copyfile(base/'scripts/bridge/voxel.rs',src/'game/voxel.rs')
 shutil.copyfile(base/'scripts/bridge/ios_ffi.rs',src/'ios_ffi.rs')
+if os.environ.get('HORIZON_SIGNED_REGISTRY', '1') == '1':
+    # Pin the official verifier separately; do not upgrade the game engine.
+    manifest = crates/'horizon-client/Cargo.toml'
+    patch(manifest, '[dependencies]\n', """[dependencies]
+pe_registry_sign = { package = "horizon-release-sign", git = "https://github.com/horizon-rust/horizon.git", rev = "aa3b2806e9b0b857774d1360fae760c90649a315" }
+pe_registry_url = { package = "url", version = "2" }
+pe_registry_tempfile = { package = "tempfile", version = "3" }
+""")
+    (src/'pe_registry_install.rs').write_text((base/'scripts/bridge/pe_registry_install.rs').read_text())
+    # Reuse the synchronous bridge callback; for these opcodes the callback's
+    # value is JSON on success and the normal diagnostic on failure.
+    ffi = src/'ios_ffi.rs'
+    patch(ffi, 'fn addon_action(op:i32,a:&str,b:&str) -> Result<(),String> {',
+          '#[path = "pe_registry_install.rs"]\nmod pe_registry_install;\n\n'
+          'fn addon_action(op:i32,a:&str,b:&str) -> Result<(),String> {')
+    patch(ffi, '    match std::panic::catch_unwind(|| addon_action(op,a,b)) {',
+          """    if matches!(op, 8 | 9) {
+        return match std::panic::catch_unwind(|| pe_registry_install::run(std::path::Path::new(b), a, op==9)) {
+            Ok(Ok(json)) => match CString::new(json) {
+                Ok(s) => { failure(s.as_ptr()); 1 }
+                Err(_) => 0,
+            },
+            Ok(Err(err)) => {
+                if let Ok(s)=CString::new(err.replace('\\0'," ")) { failure(s.as_ptr()); }
+                0
+            }
+            Err(_) => 0,
+        };
+    }
+    match std::panic::catch_unwind(|| addon_action(op,a,b)) {""")
+
 shutil.copyfile(base/'scripts/bridge/resource_zip.rs',src/'resource_zip.rs')
 # Use the same offline UUID implementation as the embedded client.
 bridge = (base/'src/lib.rs').read_text()

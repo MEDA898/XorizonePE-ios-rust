@@ -1,6 +1,6 @@
 import SwiftUI
 
-private enum PanoramaChatMark: Hashable { case header, actions }
+private enum PanoramaChatMark: Hashable { case header, actions, profile }
 private struct PanoramaChatBounds: PreferenceKey {
     static var defaultValue: [PanoramaChatMark:Anchor<CGRect>] { [:] }
     static func reduce(value:inout [PanoramaChatMark:Anchor<CGRect>],
@@ -33,7 +33,7 @@ struct PanoramaHome: View {
     @State private var skinYaw: Double = 0
     @GestureState private var skinYawPreview: Double = 0
     @State private var profileExpanded = false
-    @Namespace private var profileGlass
+    @State private var measuredProfileHeight: CGFloat = 142
     @State private var chatExpanded = false
     @State private var selection = SkinSelection.load()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -44,7 +44,7 @@ struct PanoramaHome: View {
             ScrollView {
                 VStack(alignment:.leading, spacing:0) {
                     header(wide:proxy.size.width > proxy.size.height)
-                        .anchorPreference(key:PanoramaChatBounds.self,value:.bounds) { [.header:$0] }
+                         .transformAnchorPreference(key:PanoramaChatBounds.self,value:.bounds) { $0[.header]=$1 }
                     Spacer(minLength:16)
                     HStack(alignment:.bottom, spacing:12) {
                         version(layout)
@@ -64,20 +64,19 @@ struct PanoramaHome: View {
             .scrollBounceBehavior(.basedOnSize)
             .overlayPreferenceValue(PanoramaChatBounds.self) { bounds in
                 GeometryReader { geo in
+                    ZStack(alignment:.topLeading) {
                     if chatExpanded && !profileExpanded && !loading && currentPage == nil,
                        let header = bounds[.header], let actions = bounds[.actions] {
                         LauncherChatWindow(look:.panorama,close:toggleChat,model:chatModel,
-                                           size:geo.size,top:geo[header].maxY+6,
+                                           size:geo.size,safeInsets:proxy.safeAreaInsets,top:geo[header].maxY+6,
                                            bottom:geo[actions].minY-6)
                             .transition(reduceMotion ? .identity : .opacity)
                     }
-                }
-            }
-            .overlay(alignment:.topLeading) {
-                if profileExpanded && !loading {
-                    profileOverlay(width:min(350,max(0,proxy.size.width-layout.inset*2)),
-                                   leading:layout.inset,top:layout.compact ? 8 : 12,
-                                   availableHeight:proxy.size.height)
+                    if !loading, let pill=bounds[.profile] {
+                        profileOverlay(pill:geo[pill],size:geo.size,inset:layout.inset)
+                    }
+                    }
+                    .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
                 }
             }
         }
@@ -121,13 +120,8 @@ struct PanoramaHome: View {
             profileButton(expanded:false)
                 .hidden()
                 .accessibilityHidden(true)
-                .overlay(alignment:.topLeading) {
-                    if !profileExpanded {
-                        profileButton(expanded:false)
-                            .profileMorph(in:profileGlass,enabled:!reduceMotion)
-                            .transition(reduceMotion ? .opacity : .identity)
-                    }
-                }
+                .allowsHitTesting(false)
+                .anchorPreference(key:PanoramaChatBounds.self,value:.bounds) { [.profile:$0] }
             Spacer(minLength:0)
             if wide {
                 Link(destination:URL(string:"https://t.me/HorizonePE")!) {
@@ -160,31 +154,62 @@ struct PanoramaHome: View {
         }
     }
 
-    private func profileOverlay(width: CGFloat, leading: CGFloat, top: CGFloat, availableHeight: CGFloat) -> some View {
-        ZStack(alignment:.topLeading) {
-            Button { expandProfile(false) } label: {
-                Color.black.opacity(0.15)
-                    .frame(maxWidth:.infinity,maxHeight:.infinity)
-                    .contentShape(Rectangle())
+    private func profileOverlay(pill:CGRect,size:CGSize,inset:CGFloat) -> some View {
+        let cardWidth=max(pill.width,min(350,size.width-pill.minX-inset))
+        let skinListHeight=min(138,max(44,size.height-pill.minY-151))
+        let width=profileExpanded ? cardWidth : pill.width
+        let height=profileExpanded ? measuredProfileHeight : pill.height
+        let shape=RoundedRectangle(cornerRadius:22,style:.continuous)
+        return ZStack(alignment:.topLeading) {
+            if profileExpanded {
+                Button { expandProfile(false) } label: {
+                    Color.black.opacity(0.15)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true)
+                .transition(.opacity)
             }
-            .buttonStyle(.plain)
-            .ignoresSafeArea()
-            .accessibilityHidden(true)
-            .transition(.opacity)
 
-            PanoramaQuickProfile(nick:$nick,validateNick:validateNick,selection:selection,
-                skinListHeight:min(138,max(44,availableHeight-top-151)),
-                toggle:{ profileButton(expanded:true) },
-                didChangeSkin:{ refreshSkin() },didSaveNick:{ expandProfile(false) },more:{
-                    expandProfile(false)
-                    open(.profile)
-                })
-            .frame(width:width,alignment:.leading)
-            .profileMorph(in:profileGlass,enabled:!reduceMotion)
-            .transition(reduceMotion ? .opacity : .identity)
-            .padding(.leading,leading)
-            .padding(.top,top)
-            .accessibilityAction(.escape) { expandProfile(false) }
+            // This surface is always the same view. Only its frame interpolates;
+            // controls can change without replacing the glass or its contour.
+            Color.clear
+                .frame(width:width,height:height)
+                .modifier(QuickProfileSurface(opaque:opaqueGlass))
+                .overlay(alignment:.topLeading) {
+                    ZStack(alignment:.topLeading) {
+                        profileButton(expanded:false)
+                            .fixedSize()
+                            .opacity(profileExpanded ? 0 : 1)
+                            .allowsHitTesting(!profileExpanded)
+                            .accessibilityHidden(profileExpanded)
+                        PanoramaQuickProfile(nick:$nick,validateNick:validateNick,selection:selection,
+                            skinListHeight:skinListHeight,embeddedExpanded:profileExpanded,
+                            toggle:{ profileButton(expanded:true) },
+                            didChangeSkin:{ refreshSkin() },didSaveNick:{ expandProfile(false) },more:{
+                                expandProfile(false)
+                                open(.profile)
+                            })
+                            .frame(width:cardWidth,alignment:.leading)
+                            .fixedSize(horizontal:false,vertical:true)
+                            .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { value in
+                                guard value >= 44 else { return }
+                                if profileExpanded {
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration:0.19)) {
+                                        measuredProfileHeight=value
+                                    }
+                                } else { measuredProfileHeight=value }
+                            }
+                            .opacity(profileExpanded ? 1 : 0)
+                            .allowsHitTesting(profileExpanded)
+                            .accessibilityHidden(!profileExpanded)
+                    }
+                }
+                .clipShape(shape)
+                .contentShape(shape)
+                .offset(x:pill.minX,y:pill.minY)
+                .accessibilityAction(.escape) { if profileExpanded { expandProfile(false) } }
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
     }
@@ -201,13 +226,9 @@ struct PanoramaHome: View {
                 }.frame(width:32,height:32).background(.white.opacity(0.16),in:Circle())
                     .clipShape(Circle()).accessibilityHidden(true)
                 Text(nick.isEmpty ? "Профиль" : nick).font(.subheadline.bold()).lineLimit(1)
-                if chatModel.signedIn, let prefix=chatModel.profile?.prefix, !prefix.isEmpty {
-                    Text(verbatim:prefix)
-                        .font(.caption2.weight(.bold)).lineLimit(1)
-                        .foregroundStyle(Color(red:0.72,green:0.94,blue:1))
-                        .padding(.horizontal,6).padding(.vertical,2)
-                        .background(Color(red:0.12,green:0.34,blue:0.50).opacity(0.82),in:Capsule())
-                        .accessibilityLabel("Префикс чата: \(prefix)")
+                if chatModel.signedIn, let profile=chatModel.profile,
+                   profile.prefix?.isEmpty == false || profile.is_tester == true {
+                    ChatPrefixLabels(prefix:profile.prefix,tester:profile.is_tester == true,compact:true)
                         .layoutPriority(1)
                 }
                 Image(systemName:"chevron.down").font(.caption.bold())
@@ -215,13 +236,11 @@ struct PanoramaHome: View {
                     .accessibilityHidden(true)
             }.padding(.leading,6).padding(.trailing,15).frame(minHeight:44)
                 .contentShape(Capsule())
-                .background { if !expanded { Color.clear.floatingBar() } }
         }.accessibilityHint(expanded ? "Свернуть быстрый профиль" : "Раскрыть быстрый профиль")
     }
 
     private func expandProfile(_ expanded: Bool) {
-        let motion: Animation = reduceMotion ? .easeOut(duration:0.12)
-            : expanded ? .spring(response:0.34,dampingFraction:0.79) : .easeOut(duration:0.17)
+        let motion: Animation? = reduceMotion ? nil : .spring(response:0.38,dampingFraction:0.88)
         withAnimation(motion) {
             if expanded { chatExpanded = false }
             profileExpanded = expanded
@@ -432,12 +451,24 @@ struct PanoramaLoading: View {
     }
 }
 
-private extension View {
-    @ViewBuilder func profileMorph(in namespace:Namespace.ID, enabled:Bool) -> some View {
-        if enabled {
-            matchedGeometryEffect(id:"quick-profile-glass",in:namespace,properties:.frame,anchor:.topLeading)
+private struct QuickProfileSurface: ViewModifier {
+    let opaque: Bool
+    private let shape = RoundedRectangle(cornerRadius:22,style:.continuous)
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if opaque {
+            content.background(Lagoon.night,in:shape)
+                .overlay { shape.strokeBorder(Lagoon.edge).allowsHitTesting(false) }
         } else {
-            self
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content.glassEffect(.regular.tint(Lagoon.night.opacity(0.45)),in:shape)
+            } else {
+                content.background { Frost(radius:22) }
+            }
+            #else
+            content.background { Frost(radius:22) }
+            #endif
         }
     }
 }

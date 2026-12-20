@@ -26,4 +26,6 @@ for (const file of fs.readdirSync('supabase/migrations').sort()){
 await test('cutover_smoke')
 await test('feed_revision_smoke')
 await test('controls_smoke')
+await test('moderation_smoke')
+await test('tester_badge_smoke')
 await db.close()

@@ -331,6 +331,7 @@ struct PanoramaQuickProfile<Header: View>: View {
     let validateNick: (String) -> String?
     let selection: SkinSelection
     var skinListHeight: CGFloat = 138
+    var embeddedExpanded: Bool? = nil
     @ViewBuilder var toggle: () -> Header
     let didChangeSkin: () -> Void
     let didSaveNick: () -> Void
@@ -416,7 +417,10 @@ struct PanoramaQuickProfile<Header: View>: View {
         .frame(maxWidth:.infinity,alignment:.leading)
         .onAppear { draft = nick }
         .onChange(of:nick) { previous, next in if draft == previous { draft = next } }
-        .modifier(PanoramaProfileGlass(opaque:opaque))
+        .onChange(of:embeddedExpanded) { _, visible in
+            if visible == false { editing = false; choosingSkin = false; issue = nil; draft = nick }
+        }
+        .modifier(PanoramaProfileGlass(opaque:opaque,enabled:embeddedExpanded == nil))
     }
 
     private func saveNick() {
@@ -442,9 +446,12 @@ struct PanoramaQuickProfile<Header: View>: View {
 
 private struct PanoramaProfileGlass: ViewModifier {
     let opaque: Bool
+    var enabled = true
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius:24,style:.continuous) }
     @ViewBuilder func body(content: Content) -> some View {
-        if opaque {
+        if !enabled {
+            content
+        } else if opaque {
             content.background(Lagoon.night,in:shape).overlay { shape.strokeBorder(Lagoon.edge).allowsHitTesting(false) }
         } else {
             #if compiler(>=6.2)

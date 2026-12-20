@@ -1,0 +1,422 @@
+import SwiftUI
+
+private enum AdminSection: String, CaseIterable, Identifiable {
+    case stats, reports, hidden, blocked, permissions, tools, wallpaper
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .stats: "Статистика"
+        case .reports: "Жалобы"
+        case .hidden: "Скрытые"
+        case .blocked: "Блокировки"
+        case .permissions: "Права"
+        case .tools: "Мой доступ"
+        case .wallpaper: "Обои"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .stats: "chart.bar.fill"
+        case .reports: "flag.fill"
+        case .hidden: "eye.slash.fill"
+        case .blocked: "lock.fill"
+        case .permissions: "person.badge.key.fill"
+        case .tools: "shield.lefthalf.filled"
+        case .wallpaper: "photo"
+        }
+    }
+}
+
+struct ChatAdminDesk<Handle: View>: View {
+    @ObservedObject var model: LauncherChatModel
+    let close: () -> Void
+    let handle: Handle
+    let size: CGSize
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var selected: AdminSection?
+    @State private var metrics: ChatAdminStats?
+    @State private var entries: [ChatAdminEntry] = []
+    @State private var people: [ChatAdminPerson] = []
+    @State private var person: ChatAdminPerson?
+    @State private var search=""
+    @State private var submitted=""
+    @State private var staffOnly=true
+    @State private var more=false
+    @State private var request: UUID?
+    @State private var issue: String?
+    @State private var status: String?
+    @State private var confirmation: ChatAdminAction?
+    @State private var changing=false
+    @FocusState private var searching: Bool
+
+    private var sections: [AdminSection] {
+        AdminSection.allCases.filter { item in
+            if item == .permissions { return model.managesPermissions }
+            if let right=ChatAdminRight(rawValue:item.rawValue) { return model.allows(right) }
+            return true
+        }
+    }
+    private var section: AdminSection { selected ?? sections.first ?? .tools }
+    private var busy: Bool { request != nil || changing }
+    private var compact: Bool { size.height < 330 || type.isAccessibilitySize }
+
+    var body: some View {
+        VStack(spacing:0) {
+            header.layoutPriority(2)
+            if !compact { tabs }
+            ScrollView {
+                LazyVStack(alignment:.leading,spacing:10) {
+                    if let issue {
+                        Text(issue).font(.footnote.weight(.medium)).padding(8)
+                            .background(Lagoon.night,in:RoundedRectangle(cornerRadius:12))
+                    }
+                    if let status {
+                        Label(status,systemImage:"checkmark.circle.fill").font(.footnote)
+                            .padding(8).background(Lagoon.night,in:RoundedRectangle(cornerRadius:12))
+                            .accessibilityAddTraits(.updatesFrequently)
+                    }
+                    content
+                    if busy {
+                        ProgressView("Обновление…").tint(.white).frame(maxWidth:.infinity)
+                    } else if more && person == nil {
+                        Button("Показать ещё") { Task { await load(append:true) } }
+                            .launcherAction(.panorama)
+                    }
+                }
+                .padding(12).padding(.bottom,40).frame(maxWidth:760)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .id(section.rawValue + (person?.id.uuidString ?? ""))
+            .refreshable { if !busy { await refresh() } }
+        }
+        .task(id:section) { await load() }
+        .alert(confirmation?.title ?? "",isPresented:Binding(get:{ confirmation != nil },
+            set:{ if !$0 { confirmation=nil } }),presenting:confirmation) { action in
+                Button(action.title,role:.destructive) { Task { await apply(action) } }
+                Button("Отмена",role:.cancel) {}
+            } message: { Text(verbatim:$0.explanation) }
+    }
+
+    private var header: some View {
+        HStack(spacing:2) {
+            Menu {
+                ForEach(sections) { item in
+                    Button { switchTo(item) } label: { Label(item.title,systemImage:item.symbol) }
+                }
+            } label: {
+                HStack(spacing:6) {
+                    Image(systemName:compact ? section.symbol : "shield.lefthalf.filled")
+                    if size.width > 330 && !type.isAccessibilitySize {
+                        Text(compact ? section.title : "Админ-панель").font(.headline).lineLimit(1)
+                    }
+                    Image(systemName:"chevron.down").font(.caption.bold())
+                }.frame(minWidth:44,minHeight:44)
+            }.disabled(changing).accessibilityLabel("Разделы админ-панели, \(section.title)")
+            Spacer(minLength:0)
+            handle
+            Spacer(minLength:0)
+            if searching {
+                Button { searching=false } label: {
+                    Image(systemName:"keyboard.chevron.compact.down").frame(width:44,height:44)
+                }.accessibilityLabel("Скрыть клавиатуру")
+            } else if section != .wallpaper {
+                Button { Task { await refresh() } } label: {
+                    Image(systemName:"arrow.clockwise").frame(width:44,height:44)
+                }.disabled(busy).accessibilityLabel("Обновить раздел")
+            }
+            Button(action:close) { Image(systemName:"xmark").frame(width:44,height:44) }
+                .accessibilityLabel("Закрыть админ-панель")
+        }.padding(.horizontal,10).background(Lagoon.night.opacity(0.9))
+    }
+
+    private var tabs: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal,showsIndicators:false) {
+                HStack(spacing:6) {
+                    ForEach(sections) { item in
+                        Button { switchTo(item) } label: {
+                            Label(item.title,systemImage:item.symbol).font(.subheadline.weight(.semibold))
+                                .padding(.horizontal,12).frame(minHeight:44)
+                                .background(item == section ? Lagoon.blue.opacity(0.78) : .clear,in:Capsule())
+                        }.accessibilityAddTraits(item == section ? .isSelected : [])
+                            .id(item)
+                    }
+                }.padding(.horizontal,8).padding(.vertical,4)
+            }.disabled(changing).onChange(of:section) { _,next in reader.scrollTo(next) }
+        }.background(Lagoon.night.opacity(0.78))
+    }
+
+    @ViewBuilder private var content: some View {
+        switch section {
+        case .stats:
+            if let metrics {
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:type.isAccessibilitySize ? 220 : 132))],spacing:10) {
+                    metric("Профили","person.2",metrics.players)
+                    metric("В ленте","bubble.left.and.bubble.right",metrics.visible)
+                    metric("Новые жалобы","flag",metrics.open_reports)
+                    metric("Скрыто","eye.slash",metrics.hidden)
+                    if let total=metrics.blocked { metric("Блокировки чата","lock",total) }
+                }
+            }
+        case .reports,.hidden,.blocked:
+            heading(section == .hidden ? "Скрыто модерацией" :
+                    (section == .blocked ? "Заблокированы в общем чате" : "Открытые жалобы"))
+            if entries.isEmpty && !busy && issue == nil {
+                Text(section == .reports ? "Новых жалоб нет" : "Список пуст")
+                    .padding(10).background(Lagoon.night.opacity(0.84),in:Capsule())
+            }
+            ForEach(entries) { entry in
+                moderationCard(entry).disabled(busy)
+            }
+        case .permissions:
+            if let person { permissionEditor(person) }
+            else {
+                if let profile=model.profile {
+                    badgeActions(id:profile.user_id,nickname:profile.nickname)
+                }
+                directory
+            }
+        case .wallpaper:
+            ChatAdminBackgroundSettings()
+        case .tools:
+            VStack(alignment:.leading,spacing:12) {
+                Text(model.managesPermissions ? "Владелец" : "Мои права").font(.headline)
+                if model.allows(.hide) || model.allows(.block) {
+                    Text("В общем чате откройте меню «…» у сообщения игрока и выберите действие модерации.")
+                }
+                ForEach(ChatAdminRight.allCases.filter { model.allows($0) }) { right in
+                    Label(right.title,systemImage:"checkmark.circle").font(.subheadline)
+                }
+                Text("Личные скрытия и блокировки в настройках чата меняют только вашу ленту.").font(.footnote)
+            }.adminCard()
+        }
+    }
+
+    private func heading(_ text:String) -> some View {
+        Text(text).font(.headline).accessibilityAddTraits(.isHeader)
+            .padding(.horizontal,10).padding(.vertical,6)
+            .background(Lagoon.night.opacity(0.85),in:RoundedRectangle(cornerRadius:12))
+    }
+
+    private func metric(_ title:String,_ symbol:String,_ value:Int) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Image(systemName:symbol).foregroundStyle(Lagoon.ice).accessibilityHidden(true)
+            Text(value,format:.number).font(.title.bold().monospacedDigit()).minimumScaleFactor(0.75)
+            Text(title).font(.footnote)
+        }.adminCard().accessibilityElement(children:.combine)
+    }
+
+    private func moderationCard(_ item:ChatAdminEntry) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text(verbatim:item.nickname).font(.headline).foregroundStyle(Lagoon.ice)
+            if item.chat_blocked == true { ChatBanBadge() }
+            if let body=item.body {
+                Text(verbatim:body).font(.body.weight(.regular)).fixedSize(horizontal:false,vertical:true)
+            }
+            Text(item.created_at,format:.dateTime.day().month().year().hour().minute()).font(.caption)
+            if let hidden=item.moderated_at {
+                Text("Скрыто \(hidden.formatted(date:.abbreviated,time:.shortened))").font(.footnote)
+                Text(item.guest_visible == true ? "Было доступно гостям" : "Только для вошедших игроков").font(.footnote)
+            }
+            if let total=item.total {
+                Text("Жалоб · \(total)").font(.subheadline.bold())
+                if let reason=item.reason {
+                    Text(verbatim:reason == "other" ? "Причина не указана" : reason).font(.footnote)
+                }
+            }
+            if item.mine == true {
+                Text("Жалобу на ваше сообщение должен рассмотреть другой модератор.").font(.footnote)
+            } else if section == .reports {
+                if model.allows(.review) {
+                    actionButton(.dismiss,item)
+                    if model.allows(.hideReported) || model.allows(.hide) { actionButton(.reviewHide,item) }
+                } else if model.allows(.hide) { actionButton(.hide,item) }
+                if model.allows(.block) && item.chat_blocked != true { actionButton(.block,item) }
+            } else if section == .hidden && model.allows(.restore) {
+                actionButton(.restore,item)
+            } else if section == .blocked && model.allows(.unblock) {
+                actionButton(.unblock,item)
+            }
+        }.adminCard()
+    }
+
+    private func actionButton(_ kind:ChatAdminAction.Kind,_ item:ChatAdminEntry) -> some View {
+        let request=ChatAdminAction(kind,entry:item)
+        return Button { confirmation=request } label: {
+            Text(request.title).font(.subheadline.bold())
+                .frame(maxWidth:.infinity,minHeight:44).background(Frost(radius:13))
+        }
+    }
+
+    private var directory: some View {
+        VStack(alignment:.leading,spacing:10) {
+            heading("Права модераторов")
+            VStack(alignment:.leading,spacing:8) {
+                Toggle("Только с правами",isOn:$staffOnly)
+                    .onChange(of:staffOnly) { _,_ in Task { await load() } }
+                HStack {
+                    TextField("Поиск по нику",text:$search)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never).focused($searching)
+                        .submitLabel(.search).onSubmit { findPeople() }
+                        .onChange(of:search) { _,value in
+                            if value.count>24 { search=String(value.prefix(24)) }
+                        }
+                    Button(action:findPeople) {
+                        Image(systemName:"magnifyingglass").frame(width:44,height:44)
+                    }.accessibilityLabel("Найти игрока")
+                }
+            }.adminCard().disabled(busy)
+            if people.isEmpty && !busy {
+                Text(staffOnly ? "Список пуст. Выключите фильтр, чтобы выбрать игрока." : "Игрок не найден.")
+                    .font(.subheadline).adminCard()
+            }
+            ForEach(people) { player in
+                Button {
+                    searching=false; person=player; status=nil
+                } label: {
+                    HStack {
+                        VStack(alignment:.leading) {
+                            Text(verbatim:player.nickname).font(.headline)
+                            Text("Прав · \(player.capabilities.count)").font(.footnote)
+                        }
+                        Spacer()
+                        Image(systemName:"chevron.right")
+                    }.adminCard()
+                }.disabled(busy)
+            }
+        }
+    }
+
+    private func permissionEditor(_ player:ChatAdminPerson) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            Button("К списку",systemImage:"chevron.left") {
+                person=nil; status=nil
+                Task { await load() }
+            }.frame(minHeight:44)
+            Text(verbatim:player.nickname).font(.headline)
+            Text(verbatim:player.id.uuidString).font(.caption.monospaced())
+            badgeActions(id:player.id,nickname:player.nickname)
+            ForEach(ChatAdminRight.allCases) { right in
+                let enabled=player.capabilities.contains(right.rawValue)
+                let missing=right.requires.filter { !player.capabilities.contains($0.rawValue) }
+                Button {
+                    confirmation=ChatAdminAction(person:player,permission:right)
+                } label: {
+                    HStack(spacing:10) {
+                        Image(systemName:enabled ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(enabled ? Lagoon.ice : .white)
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(right.title).font(.subheadline)
+                            if !missing.isEmpty {
+                                Text("Также нужно «\(missing.map(\.title).joined(separator:"», «"))»").font(.caption)
+                            }
+                        }
+                        Spacer(minLength:0)
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }
+                .accessibilityValue(enabled ? "Выдано" : "Не выдано")
+                .accessibilityHint(enabled ? "Отозвать право" : "Выдать право")
+                .accessibilityIdentifier("admin.right.\(right.rawValue)")
+            }
+        }.adminCard().disabled(busy)
+    }
+
+    private func badgeActions(id:UUID,nickname:String) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text("Значок «Тестер» · " + nickname).font(.footnote.weight(.semibold))
+            HStack(spacing:12) {
+                Button("Выдать",systemImage:"plus.circle") {
+                    Task { await changeTester(id:id,nickname:nickname,enabled:true) }
+                }
+                Button("Снять",systemImage:"minus.circle") {
+                    Task { await changeTester(id:id,nickname:nickname,enabled:false) }
+                }
+            }.frame(minHeight:44)
+        }.disabled(changing || busy)
+    }
+
+    private func changeTester(id:UUID,nickname:String,enabled:Bool) async {
+        guard model.managesPermissions,!changing,!busy else { return }
+        changing=true; issue=nil; status=nil
+        defer { changing=false }
+        do {
+            let changed=try await model.setTesterBadge(user:id,enabled:enabled)
+            status = changed ? "Значок обновлён · " + nickname : "Значок уже в нужном состоянии"
+        } catch is CancellationError {} catch { issue=error.localizedDescription }
+    }
+
+    private func switchTo(_ item:AdminSection) {
+        guard section != item else { return }
+        request=nil; person=nil; metrics=nil; entries=[]; people=[]; more=false
+        issue=nil; status=nil; confirmation=nil; searching=false
+        selected=item
+    }
+
+    private func findPeople() {
+        searching=false
+        Task { await load() }
+    }
+
+    private func refresh() async {
+        person=nil; status=nil; searching=false
+        await load()
+    }
+
+    private func load(append:Bool = false) async {
+        let ticket=UUID()
+        request=ticket; issue=nil
+        defer { if request == ticket { request=nil } }
+        do {
+            switch section {
+            case .stats:
+                let next=try await model.adminStats()
+                guard request == ticket else { return }
+                metrics=next
+            case .reports,.hidden,.blocked:
+                guard let right=ChatAdminRight(rawValue:section.rawValue) else { return }
+                let next=try await model.adminEntries(right,before:append ? entries.last?.id : nil)
+                guard request == ticket else { return }
+                entries=append ? entries+next : next
+                more=next.count == 40
+            case .permissions:
+                if !append { submitted=search.trimmingCharacters(in:.whitespacesAndNewlines) }
+                let next=try await model.adminPeople(search:submitted,staffOnly:staffOnly,before:append ? people.last?.id : nil)
+                guard request == ticket else { return }
+                people=append ? people+next : next
+                more=next.count == 40
+            case .wallpaper,.tools: break
+            }
+        } catch is CancellationError {} catch {
+            guard request == ticket else { return }
+            issue=error.localizedDescription
+            entries=[]; metrics=nil; people=[]; more=false
+        }
+    }
+
+    private func apply(_ action:ChatAdminAction) async {
+        guard !busy else { return }
+        changing=true; issue=nil; status=nil
+        defer { changing=false }
+        do {
+            let changed=try await model.moderate(action)
+            if case .permission(let uid,let permission,let enabled)=action.kind,
+               var current=person, current.id == uid, changed {
+                current.capabilities.removeAll { $0 == permission.rawValue }
+                if enabled { current.capabilities.append(permission.rawValue) }
+                person=current
+            } else {
+                person=nil
+                await load()
+            }
+            status=changed ? "Готово · \(action.nickname)" : "Данные уже изменились. Обновите список."
+        } catch is CancellationError {} catch { issue=error.localizedDescription }
+    }
+}
+
+private extension View {
+    func adminCard() -> some View {
+        padding(12).frame(maxWidth:.infinity,alignment:.leading)
+            .background(Lagoon.night.opacity(0.84),in:RoundedRectangle(cornerRadius:17,style:.continuous))
+            .overlay(RoundedRectangle(cornerRadius:17).strokeBorder(Lagoon.edge).allowsHitTesting(false))
+    }
+}

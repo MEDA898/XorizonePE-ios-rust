@@ -29,9 +29,13 @@ struct LauncherChatProfile: Decodable, Equatable, Sendable {
     let skin_face: String?
     let custom_avatar: String?
     let is_admin: Bool?
+    let is_tester: Bool?
     let avatar_mode: String?
     let bio: String?
     let prefix: String?
+    let is_owner: Bool?
+    let capabilities: [String]?
+    let chat_blocked: Bool?
 }
 
 struct LauncherChatPlayerCardData: Decodable, Sendable {
@@ -40,6 +44,7 @@ struct LauncherChatPlayerCardData: Decodable, Sendable {
     let skin_face: String?
     let custom_avatar: String?
     let is_admin: Bool?
+    let is_tester: Bool?
     let bio: String?
 }
 
@@ -49,8 +54,11 @@ protocol LauncherChatReadable: Identifiable where ID == Int64 {
     var skin_face: String? { get }
     var custom_avatar: String? { get }
     var is_admin: Bool? { get }
+    var is_tester: Bool? { get }
     var body: String { get }
     var created_at: Date { get }
+    var chat_blocked: Bool? { get }
+    var moderation_hidden: Bool? { get }
 }
 
 struct LauncherChatPublicMessage: Decodable, LauncherChatReadable, Sendable {
@@ -60,8 +68,11 @@ struct LauncherChatPublicMessage: Decodable, LauncherChatReadable, Sendable {
     let skin_face: String?
     let custom_avatar: String?
     let is_admin: Bool?
+    let is_tester: Bool?
     let body: String
     let created_at: Date
+    let chat_blocked: Bool?
+    let moderation_hidden: Bool?
 }
 
 struct LauncherChatMessage: Decodable, LauncherChatReadable, Sendable {
@@ -72,8 +83,11 @@ struct LauncherChatMessage: Decodable, LauncherChatReadable, Sendable {
     let skin_face: String?
     let custom_avatar: String?
     let is_admin: Bool?
+    let is_tester: Bool?
     let body: String
     let created_at: Date
+    let chat_blocked: Bool?
+    let moderation_hidden: Bool?
 }
 
 struct ChatListedMessage: Decodable, Identifiable, Sendable {
@@ -132,6 +146,10 @@ private enum ChatFailure: LocalizedError {
             "Изменить ник можно раз в сутки."
         case .response(_,"chat_avatar_cooldown"):
             "Аватар можно менять раз в 30 секунд. Удалить его можно сразу."
+        case .response(_,"chat_blocked"):
+            "Вы заблокированы в чате"
+        case .response(_,"chat_protected_target"):
+            "Для этого игрока действие недоступно."
         case .response(_,"chat_send_rate_limited"):
             "Отправляешь слишком быстро. Подожди немного."
         case .response(429,_), .response(_,"54000"), .response(_,"P0002"):
@@ -282,6 +300,8 @@ private enum ChatKeychain {
     private var feedRequest: UUID?
     @Published var draft = ""
     @Published private var adminDenied = false
+    @Published private var postingDenied = false
+    var chatBlocked: Bool { signedIn && (postingDenied || profile?.chat_blocked == true) }
     var canModerate: Bool { signedIn && !adminDenied && profile?.is_admin == true && profile?.user_id == myID }
     private var profileWrite = UUID()
     @Published var note: String?
@@ -511,7 +531,7 @@ private enum ChatKeychain {
         refresh=nil
         if let transport { ChatKeychain.clear(transport.config.service) }
         session=nil; signedIn=false; profile=nil; messages=[]; draft=""; problem=nil; note=nil
-        adminDenied=false; profileWrite=UUID()
+        adminDenied=false; postingDenied=false; profileWrite=UUID()
         guestFeed = .loading; feedIssue=nil; feedRequest=nil; feedRefreshing=false; profileResolved=false
         pendingMessage=nil; lastAcknowledgedWrite=nil
         if revoke, let oldSession, let transport {
@@ -545,9 +565,20 @@ private enum ChatKeychain {
         let write=profileWrite
         let next=try await rpc("chat_get_profile",body:[String:String](),as:LauncherChatProfile?.self)
         guard write == profileWrite, next == nil || next?.user_id == myID else { return }
+        acceptProfile(next)
+    }
+
+    private func acceptProfile(_ next:LauncherChatProfile?) {
+        if profile != next || adminDenied || postingDenied { profileWrite=UUID() }
         if profile != next { profile=next }
+        if postingDenied { postingDenied=false }
         if adminDenied { adminDenied=false }
         if !profileResolved { profileResolved=true }
+    }
+
+    func refreshAdminAccess() async throws {
+        guard signedIn else { throw CancellationError() }
+        try await loadProfile()
     }
 
     func keepHomeIdentityFresh() async {
@@ -754,16 +785,31 @@ private enum ChatKeychain {
         guestFeed = .ready(Array(page.sorted { $0.id < $1.id }.suffix(40)))
     }
 
+    private struct MemberFeed: Decodable {
+        let profile: LauncherChatProfile
+        let messages: [LauncherChatMessage]
+    }
+
     private func fetchMessages() async throws {
         let write=lastAcknowledgedWrite
-        let page=try await rpc("chat_list_messages",body:Page(p_limit:40),as:[LauncherChatMessage].self)
+        let page: [LauncherChatMessage]
+        if profile?.capabilities != nil {
+            let version=profileWrite
+            let snapshot=try await rpc("chat_member_feed",body:[String:String](),as:MemberFeed.self)
+            guard snapshot.profile.user_id == myID else { throw ChatFailure.signature }
+            if version == profileWrite { acceptProfile(snapshot.profile) }
+            page=snapshot.messages
+        } else {
+            // 008 and earlier servers still provide their original member feed.
+            page=try await rpc("chat_list_messages",body:Page(p_limit:40),as:[LauncherChatMessage].self)
+        }
         guard write == lastAcknowledgedWrite, pendingMessage == nil else { return } // A stale read must not undo an acknowledged send.
         messages=page.sorted { $0.id < $1.id }
     }
 
     func send(_ text:String) async -> Bool {
         let body=text.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !working, signedIn, profile != nil, (1...500).contains(body.count) else { return false }
+        guard !working, signedIn, !chatBlocked, profile != nil, (1...500).contains(body.count) else { return false }
         working=true; problem=nil; note=nil
         pendingMessage=body
         defer { pendingMessage=nil; working=false }
@@ -782,7 +828,12 @@ private enum ChatKeychain {
             return true
         } catch is CancellationError { return false }
         catch {
-            if let failure=error as? ChatFailure, case .response(404,_) = failure {
+            if let failure=error as? ChatFailure, case .response(_,"chat_blocked") = failure {
+                profileWrite=UUID()
+                postingDenied=true
+                pendingMessage=nil
+                try? await fetchMessages()
+            } else if let failure=error as? ChatFailure, case .response(404,_) = failure {
                 problem="Общая отправка ещё не включена. Сообщение не отправлено."
             } else if let failure=error as? ChatFailure, case .transport = failure {
                 problem="Не удалось подтвердить отправку. Обнови чат перед повтором."
@@ -814,7 +865,7 @@ private enum ChatKeychain {
             if try await rpc("chat_set_block",body:Block(p_user_id:entry.user_id,p_blocked:true),as:Bool.self) {
                 messages.removeAll { $0.user_id == entry.user_id }
                 lastAcknowledgedWrite=UUID()
-                note="Игрок заблокирован."
+                note="Сообщения игрока скрыты только для тебя."
             } else { note="Профиль больше недоступен." }
         } catch is CancellationError {} catch {problem=error.localizedDescription}
     }
@@ -857,12 +908,18 @@ private enum ChatKeychain {
         let p_hide: Bool
     }
 
-    private func adminRPC<T:Decodable,B:Encodable>(_ name:String, body:B, as type:T.Type) async throws -> T {
+    func invalidateModeratedFeed(removing id:Int64? = nil) async {
+        lastAcknowledgedWrite=UUID()
+        if let id { messages.removeAll { $0.id == id } }
+        try? await fetchMessages()
+    }
+
+    func adminRPC<T:Decodable,B:Encodable>(_ name:String, body:B, as type:T.Type) async throws -> T {
         guard canModerate else { throw ChatFailure.response(403,"") }
-        let epoch=generation
+        let epoch=generation, rights=profile?.capabilities, owner=profile?.is_owner
         do {
             let result=try await rpc(name,body:body,as:type)
-            guard canModerate else { throw CancellationError() }
+            guard canModerate, rights == profile?.capabilities, owner == profile?.is_owner else { throw CancellationError() }
             return result
         } catch let failure as ChatFailure {
             if epoch == generation, case .response(403,_) = failure {

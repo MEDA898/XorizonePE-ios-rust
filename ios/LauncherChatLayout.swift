@@ -6,20 +6,17 @@ struct LauncherChatLayout {
     let size: CGSize
     let panel: CGSize
     private let margin: CGFloat
-    private let initialY: CGFloat
 
-    init(size: CGSize, top: CGFloat, bottom: CGFloat, full: Bool) {
+    init(size: CGSize, top: CGFloat, bottom: CGFloat, full: Bool, width requestedWidth: CGFloat? = nil) {
         self.size = size
         margin = full ? 0 : min(6, max(0, min(size.width, size.height) / 8))
         let width = max(0, size.width - 2 * margin)
         let height = max(0, size.height - 2 * margin)
         let free = max(0, min(size.height - margin, bottom) - max(margin, top))
-        let compactWidth = min(458, max(286, size.width * 0.90))
+        let initialWidth = min(458, max(286, size.width * 0.90))
+        let compactWidth = max(min(266,width),requestedWidth ?? initialWidth)
         panel = full ? size : CGSize(width: min(compactWidth, width),
                                      height: min(height, min(340, max(182, free))))
-        let midpoint = (top + bottom) / 2
-        initialY = midpoint.isFinite && bottom > top && midpoint < size.height
-            ? midpoint : size.height / 2
     }
 
     private var travel: CGSize {
@@ -35,7 +32,19 @@ struct LauncherChatLayout {
             return min(start + distance, max(start, value + delta))
         }
         return CGPoint(x: point(x, drag.width, panel.width, travel.width, size.width / 2),
-                       y: point(y, drag.height, panel.height, travel.height, initialY))
+                       y: point(y, drag.height, panel.height, travel.height, size.height / 2))
+    }
+
+    /// A right-corner drag keeps the left edge fixed and stores the new
+    /// normalized center using the resized panel's travel, not the old travel.
+    func resizedWidth(x: Double, delta: CGFloat) -> (width: CGFloat, x: Double) {
+        let left = center(x:x,y:-1).x - panel.width / 2
+        let minWidth = min(266,max(0,size.width-2*margin))
+        let maxWidth = max(minWidth,size.width-margin-left)
+        let width = min(maxWidth,max(minWidth,panel.width+delta))
+        let travel = max(0,size.width-width-2*margin)
+        let fraction = travel > 0 ? min(1,max(0,Double((left-margin)/travel))) : x
+        return (width,fraction)
     }
 
     func saved(x: Double, y: Double, drag: CGSize) -> (Double, Double) {

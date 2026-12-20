@@ -242,7 +242,16 @@ struct Launcher:View {
                 await chatModel.keepHomeIdentityFresh()
             }
         }
-        .sheet(isPresented:$showingChatAdmin) { LauncherChatAdminPanel(model:chatModel) }
+        .accessibilityHidden(showingChatAdmin && chatModel.canModerate)
+        .allowsHitTesting(!showingChatAdmin || !chatModel.canModerate)
+        .overlay {
+            if showingChatAdmin && chatModel.canModerate {
+                LauncherChatAdminWindow(model:chatModel,close:{ showingChatAdmin=false },active:appIsActive)
+            }
+        }
+        .onChange(of:chatModel.canModerate) { _,allowed in
+            if !allowed { showingChatAdmin=false }
+        }
         .task { await checkReleaseAnnouncement() }
         .sheet(item: $releaseSheet) { ReleaseAnnouncementSheet(release: $0) }
         .sheet(item: $feedback.benchmarkResult) { result in
@@ -293,7 +302,7 @@ struct Launcher:View {
             .overlay {
                 if classicChatOpen && page == nil && !feedback.splash {
                     LauncherChatWindow(look:.classic,close:toggleClassicChat,model:chatModel,
-                                       size:geometry.size,top:60,bottom:geometry.size.height-20)
+                                       size:geometry.size,safeInsets:geometry.safeAreaInsets,top:60,bottom:geometry.size.height-20)
                         .transition(reduce ? .identity : .opacity)
                 }
             }
@@ -342,7 +351,7 @@ struct Launcher:View {
             .accessibilityLabel("Telegram Horizon PE")
             .accessibilityHint("Открыть канал")
             .accessibilityIdentifier("telegram-channel")
-            LauncherChatAdminButton(model:chatModel)
+            LauncherChatAdminButton(model:chatModel) { showingChatAdmin=true }
             if let release = announcedRelease {
                 Link(destination:release.postURL) {
                     Image(systemName:"arrow.down.circle.fill")

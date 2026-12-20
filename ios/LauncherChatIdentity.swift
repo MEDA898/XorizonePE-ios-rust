@@ -58,56 +58,98 @@ private struct ChatCodeMark: Shape {
     }
 }
 
-struct ChatIdentity: View {
-    let appearance: LauncherChatPlayerAppearance
-    var large = false
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.launcherEffectsActive) private var active
-    @Environment(\.dynamicTypeSize) private var type
-    @ScaledMetric(relativeTo:.caption) private var side: CGFloat = 17
+/// Decorative badges share one rendering path in the launcher and chat.
+struct ChatPrefixLabels: View {
+    let prefix: String?
+    let tester: Bool
+    var compact = false
 
-    private var badge: ChatBadge { ChatBadge(appearance.prefix) }
+    @ScaledMetric(relativeTo:.caption) private var side: CGFloat = 17
+    private var badge: ChatBadge { ChatBadge(prefix) }
 
     var body: some View {
-        let stack = type.isAccessibilitySize || large || appearance.admin || appearance.nickname.count > 14
-            ? AnyLayout(VStackLayout(alignment:.leading,spacing:4))
-            : AnyLayout(HStackLayout(alignment:.center,spacing:6))
-        stack {
-            if let prefix=appearance.prefix, !["admin","админ"].contains(prefix.lowercased()) {
-                HStack(spacing:4) {
-                    switch badge {
-                    case .creator, .cofounder:
-                        ChatCrown().fill(LinearGradient(colors:[.white,badge.tint,badge.tint],
-                                                        startPoint:.topLeading,endPoint:.bottomTrailing))
-                            .frame(width:side,height:side).accessibilityHidden(true)
-                    case .tester:
-                        ChatCodeMark().stroke(badge.tint,style:StrokeStyle(lineWidth:2,lineCap:.round,lineJoin:.round))
-                            .frame(width:side,height:side).accessibilityHidden(true)
-                    case .other: EmptyView()
-                    }
-                    Text(verbatim:prefix).font(.caption.weight(.bold)).fixedSize(horizontal:false,vertical:true)
-                }
-                .foregroundStyle(badge.tint)
+        HStack(spacing:6) {
+            if let prefix, !["admin","админ"].contains(prefix.lowercased()) {
+                badgeLabel(prefix, kind:badge)
             }
-            if appearance.admin {
-                Label("Админ",systemImage:"shield.fill").font(.caption.bold()).foregroundStyle(Lagoon.ice)
+            if tester && badge != .tester {
+                badgeLabel("Тестер",kind:.tester)
             }
-            nickname.font(large ? .title3.bold() : .subheadline.bold()).fixedSize(horizontal:false,vertical:true)
         }
         .accessibilityElement(children:.combine)
     }
 
-    @ViewBuilder private var nickname: some View {
-        if active && !reduced && (badge == .creator || badge == .cofounder) {
+    private func badgeLabel(_ title:String, kind:ChatBadge) -> some View {
+        HStack(spacing:4) {
+            switch kind {
+            case .creator, .cofounder:
+                ChatCrown().fill(LinearGradient(colors:[.white,kind.tint,kind.tint],
+                    startPoint:.topLeading,endPoint:.bottomTrailing))
+                    .frame(width:compact ? side*0.8 : side,height:compact ? side*0.8 : side)
+                    .accessibilityHidden(true)
+            case .tester:
+                ChatCodeMark().stroke(kind.tint,style:StrokeStyle(lineWidth:2,lineCap:.round,lineJoin:.round))
+                    .frame(width:compact ? side*0.8 : side,height:compact ? side*0.8 : side)
+                    .accessibilityHidden(true)
+            case .other:
+                EmptyView()
+            }
+            Text(verbatim:title)
+                .font((compact ? Font.caption2 : .caption).weight(.bold))
+                .lineLimit(compact ? 1 : nil)
+                .modifier(ChatAccent(tint:kind.tint,animate:kind != .other))
+        }
+    }
+}
+
+private struct ChatAccent: ViewModifier {
+    let tint: Color
+    let animate: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.launcherEffectsActive) private var active
+
+    func body(content: Content) -> some View {
+        if active && !reduced && animate {
             TimelineView(.animation(minimumInterval:1.0/20.0)) { frame in
                 let t=frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:4.5)/4.5
                 let x=CGFloat(t*2.2-0.6)
-                Text(verbatim:appearance.nickname)
-                    .foregroundStyle(LinearGradient(colors:[badge.tint,.white,badge.tint],
-                        startPoint:UnitPoint(x:x-0.48,y:0.2),endPoint:UnitPoint(x:x+0.48,y:0.8)))
+                content.foregroundStyle(LinearGradient(colors:[tint,.white,tint],
+                    startPoint:UnitPoint(x:x-0.48,y:0.2),endPoint:UnitPoint(x:x+0.48,y:0.2)))
             }
         } else {
-            Text(verbatim:appearance.nickname).foregroundStyle(badge.tint)
+            content.foregroundStyle(tint)
         }
+    }
+}
+
+struct ChatIdentity: View {
+    let appearance: LauncherChatPlayerAppearance
+    var large = false
+    @Environment(\.dynamicTypeSize) private var type
+    private var badge: ChatBadge { ChatBadge(appearance.prefix) }
+
+    var body: some View {
+        Group {
+            if large || type.isAccessibilitySize {
+                VStack(alignment:.leading,spacing:4) { labels }
+            } else {
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:7) { labels }.fixedSize(horizontal:true,vertical:false)
+                    VStack(alignment:.leading,spacing:4) { labels }
+                }
+            }
+        }
+        .accessibilityElement(children:.combine)
+    }
+
+    @ViewBuilder private var labels: some View {
+        ChatPrefixLabels(prefix:appearance.prefix,tester:appearance.tester)
+        if appearance.admin {
+            Label("Админ",systemImage:"shield.fill").font(.caption.bold()).foregroundStyle(Lagoon.ice)
+        }
+        Text(verbatim:appearance.nickname)
+            .font(large ? .title3.bold() : .subheadline.bold())
+            .modifier(ChatAccent(tint:badge.tint,animate:badge == .creator || badge == .cofounder))
+            .fixedSize(horizontal:false,vertical:true)
     }
 }
