@@ -101,7 +101,7 @@ struct ChatBackdrop: View {
             .clipped()
         }
         .allowsHitTesting(false).accessibilityHidden(true)
-        .task { if scene == .personal { await library.load() } }
+        .task(id:scene) { if scene == .personal { await library.load() } }
     }
 }
 
@@ -120,21 +120,7 @@ struct ChatBackdropSettings: View {
         LazyVGrid(columns:[GridItem(.adaptive(minimum:124),spacing:10)],spacing:12) {
             ForEach(Scenery.allCases,id:\.self) { choice in
                 if choice != .personal || library.hasCustom {
-                    Button { scene=choice } label: {
-                        VStack(alignment:.leading,spacing:4) {
-                            GeometryReader { geo in
-                                if let image=library.image(choice) {
-                                    Image(uiImage:image).resizable().scaledToFill()
-                                        .frame(width:geo.size.width,height:geo.size.height)
-                                }
-                            }.aspectRatio(2,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:12))
-                                .overlay(RoundedRectangle(cornerRadius:12)
-                                    .strokeBorder(scene == choice ? Lagoon.ice : Lagoon.edge,lineWidth:scene == choice ? 3 : 1))
-                            Text(choice.title).font(.caption.bold())
-                        }
-                    }
-                    .accessibilityAddTraits(scene == choice ? .isSelected : [])
-                    .accessibilityIdentifier("chat.wallpaper.\(choice.rawValue)")
+                    wallpaperTile(choice)
                 }
             }
         }
@@ -182,6 +168,49 @@ struct ChatBackdropSettings: View {
             }
         }
     }
+
+    private func wallpaperTile(_ choice: Scenery) -> some View {
+        let selected = scene == choice
+        let shape = RoundedRectangle(cornerRadius:12)
+        return Button {
+            scene = choice
+        } label: {
+            VStack(alignment:.leading,spacing:4) {
+                // A fixed-aspect base owns the tile geometry. The scaled art can crop
+                // inside it, but never extends the button's touch target.
+                shape.fill(Lagoon.night)
+                    .aspectRatio(2,contentMode:.fit)
+                    .overlay {
+                        GeometryReader { geo in
+                            if let image = library.image(choice) {
+                                Image(uiImage:image).resizable().scaledToFill()
+                                    .frame(width:geo.size.width,height:geo.size.height)
+                            }
+                        }
+                        .clipShape(shape)
+                    }
+                    .overlay { shape.strokeBorder(selected ? Lagoon.ice : Lagoon.edge,lineWidth:selected ? 3 : 1) }
+                    .overlay(alignment:.topTrailing) {
+                        if selected {
+                            Image(systemName:"checkmark.circle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white,Lagoon.blue)
+                                .padding(6)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                Text(choice.title).font(.caption.bold())
+            }
+            .foregroundStyle(selected ? Lagoon.ice : .white)
+            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+            .contentShape(.interaction,Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("chat.wallpaper.\(choice.rawValue)")
+    }
+
 }
 
 enum ChatPhotoAvatar {

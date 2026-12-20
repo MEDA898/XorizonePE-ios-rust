@@ -53,6 +53,10 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Микрофон нужен помощнику Horizon PE только для голосовой команды после нажатия кнопки.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Распознавание нужно для преобразования вашей голосовой команды в текст в помощнике Horizon PE.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Гироскоп поворачивает игровую камеру только если вы включили его в настройках Horizon PE.</string>
 	<key>MinimumOSVersion</key>

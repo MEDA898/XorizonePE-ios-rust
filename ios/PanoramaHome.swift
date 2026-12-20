@@ -25,6 +25,7 @@ struct PanoramaHome: View {
     let open: (Launcher.Page) -> Void
     let play: () -> Void
     var legacySelected = false
+    var assistantChatRequest: UUID? = nil
 
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceTransparency) private var opaqueGlass
@@ -110,6 +111,11 @@ struct PanoramaHome: View {
             if chatFeedKey != nil { await chatModel.readWhileOpen() }
         }
         .onChange(of:loading) { _, value in if value { chatExpanded = false; chatFull = false } }
+        .onChange(of:assistantChatRequest) { _, request in
+            guard request != nil, currentPage == nil, !loading else { return }
+            profileExpanded = false
+            chatExpanded = true
+        }
         .task(id:currentPage) {
             guard currentPage == nil else { profileExpanded = false; chatExpanded = false; chatFull = false; return }
             refreshSkin()
@@ -378,6 +384,7 @@ struct PanoramaHome: View {
             destination(.catalog)
             destination(.controls)
             destination(.settings)
+            destination(.assistant)
         }
         .padding(.horizontal,9).padding(.vertical,4)
         .frame(minHeight:layout.buttonHeight)

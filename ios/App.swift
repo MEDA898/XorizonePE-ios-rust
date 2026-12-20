@@ -70,6 +70,18 @@ struct Launcher:View {
     @State private var classicChatOpen = false
     @State private var chatFull = false
     @State private var showingChatAdmin = false
+    @State private var assistantOpenChat = false
+    @State private var assistantOpenChatAfterClosing = false
+    @State private var assistantChatRequest: UUID?
+    @State private var assistantDMRequest: LauncherAssistantDMRequest?
+    @State private var assistantControlRequest: LauncherAssistantControlRequest?
+    @State private var assistantControlAction: LauncherAssistantAction?
+    @State private var assistantControlHighlight: LauncherAssistantControl?
+    @AppStorage("launcherAssistant.enabled") private var assistantEnabled = false
+    @AppStorage("hpe.releaseTelemetry.consent") private var releaseTelemetryConsent = false
+    private var releaseTelemetryAvailable: Bool {
+        PanelLook.isRelease && (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseTelemetryEnabled") as? Bool == true)
+    }
 
     // In compact height the settings sheet owns the screen. Hand orientation
     // back to the launcher before requesting geometry for the chosen theme.
@@ -82,6 +94,14 @@ struct Launcher:View {
     }
 
     private func panelClosed() {
+        assistantControlRequest = nil
+        assistantControlAction = nil
+        assistantControlHighlight = nil
+        assistantDMRequest = nil
+        if assistantOpenChatAfterClosing {
+            assistantOpenChatAfterClosing = false
+            if assistantEnabled { assistantOpenChat = true }
+        }
         if let choice = nextLook {
             nextLook = nil
             look = choice
@@ -99,6 +119,7 @@ struct Launcher:View {
     enum Page: String, Identifiable {
         case controls = "Управление", catalog = "Дополнения", profile = "Профиль"
         case settings = "Настройки", resources = "Ресурсы игры", news = "Что нового"
+        case assistant = "Помощник", assistantDM = "Личные сообщения"
         var id: String { rawValue }
         var detail: (section:String,subtitle:String,icon:String) {
             switch self {
@@ -107,6 +128,8 @@ struct Launcher:View {
             case .profile: return ("ИГРОК","Офлайн-профиль и вид персонажа.","person.crop.circle")
             case .news: return ("HORIZON PE","Версия " + PanelLook.version,"info.circle")
             case .settings: return ("ЛАУНЧЕР","Экран и запуск игры.","gearshape")
+            case .assistant: return ("ЛАУНЧЕР","Справка и команды для Horizon PE.","sparkles")
+            case .assistantDM: return ("ЧАТ","Переписка с игроком.","bubble.left.and.bubble.right")
             case .resources: return ("ПАКЕТ РЕСУРСОВ","Подключи звуки и текстуры Java Edition.","shippingbox")
             }
         }
@@ -169,7 +192,7 @@ struct Launcher:View {
         let pack: LabResourcePack
     }
     private var legacyPreparing: Bool { pendingLegacyLaunch != nil }
-    private var legacySelected: Bool { legacy.selected }
+    private var legacySelected: Bool { !PanelLook.isRelease && legacy.selected }
     private var legacyReady: Bool { legacy.canPlay }
     #else
     private var legacySelected: Bool { false }
@@ -182,7 +205,7 @@ struct Launcher:View {
 
     func launch() {
         #if HPE_NATIVE_LEGACY
-        if legacy.selected {
+        if legacySelected {
             guard legacy.canPlay, let pack = legacy.pack else {
                 message = "Нужно загрузить ресурсы 1.12.2."
                 return
@@ -267,7 +290,8 @@ struct Launcher:View {
                                  loading:launchOverlay,particles:ambientStyle,animate:canAnimate && page == nil,
                                  chatForeground:appIsActive && !launchBusy,
                                  updatePostURL:announcedRelease?.postURL,openChatAdmin:chatModel.canModerate ? { showingChatAdmin=true } : nil,
-                                 open:{ page = $0 },play:launch,legacySelected:legacySelected)
+                                 open:{ page = $0 },play:launch,legacySelected:legacySelected,
+                                 assistantChatRequest:assistantChatRequest)
                 } else {
                     classicLauncher(wide)
                 }
@@ -352,12 +376,26 @@ struct Launcher:View {
                 LauncherChatAdminWindow(model:chatModel,close:{ showingChatAdmin=false },active:appIsActive)
             }
         }
+        .overlay {
+            if page == nil && !launchBusy && !showingChatAdmin {
+                LauncherAssistantOverlay(openSettings:{ page = .assistant },
+                                         perform:performLauncherAssistantAction,
+                                         externalOpenChat:$assistantOpenChat,
+                                         notice:{ message=$0 },
+                                         resolve:LauncherAssistantCloud.resolve)
+            }
+        }
         .onChange(of:chatModel.canModerate) { _,allowed in
             if !allowed { showingChatAdmin=false }
         }
         #if HPE_NATIVE_LEGACY
-        .task { legacy.restoreOnce() }
+        .task { if !PanelLook.isRelease { legacy.restoreOnce() } }
         #endif
+        .task(id:appIsActive && releaseTelemetryAvailable && releaseTelemetryConsent) {
+            if appIsActive && releaseTelemetryAvailable && releaseTelemetryConsent {
+                await ReleaseInstallReporter.shared.recordLaunchAndFlush()
+            }
+        }
         .task { await checkReleaseAnnouncement() }
         .sheet(item: $releaseSheet) { ReleaseAnnouncementSheet(release: $0) }
         .sheet(item: $feedback.benchmarkResult) { result in
@@ -393,6 +431,79 @@ struct Launcher:View {
             break
         }
 #endif
+    }
+
+    @MainActor private func performLauncherAssistantAction(_ action: LauncherAssistantAction) async -> String {
+        guard assistantEnabled, appIsActive, !launchBusy else { return "Сейчас лаунчер недоступен." }
+        switch action {
+        case .open(let section):
+            switch section {
+            case .settings, .graphics: page = .settings
+            case .controls: page = .controls
+            case .resources: page = .resources
+            case .catalog: page = .catalog
+            case .chat:
+                guard chatModel.configured else { return "Чат не настроен в этой сборке." }
+                if look == .panorama { assistantChatRequest = UUID() }
+                else { classicChatOpen = true }
+            case .admin:
+                guard chatModel.canModerate else { return "Нет доступа к админ-панели." }
+                showingChatAdmin = true
+            case .adminBlocks:
+                guard chatModel.canModerate, chatModel.allows(.blocked) else { return "Нет доступа к списку блокировок." }
+                showingChatAdmin = true
+            }
+            return ""
+        case .gyroEnabled:
+            guard MotionInput.shared.available else { return "На этом устройстве гироскоп недоступен." }
+            beginLauncherAssistantControl(.gyroEnabled, action:action, chapter:.hudControls, page:.controls)
+        case .deadzone(let value):
+            guard MotionInput.shared.available && gyroscope else { return "Сначала включи гироскоп." }
+            guard value.isFinite && (0...0.08).contains(value) else { return "Значение вне диапазона мёртвой зоны." }
+            beginLauncherAssistantControl(.deadzone, action:action, chapter:.hudControls, page:.controls)
+        case .renderScale(let value):
+            guard GameRenderScale(rawValue:value) != nil else { return "Этот масштаб рендера недоступен." }
+            beginLauncherAssistantControl(.renderScale, action:action, chapter:.display, page:.settings)
+        case .directMessage(let nickname,let body):
+            guard chatModel.signedIn, !chatModel.chatBlocked else { return "Для личных сообщений нужен доступ к чату." }
+            assistantDMRequest = LauncherAssistantDMRequest(nickname:nickname,draft:body)
+            page = .assistantDM
+        case .adminBlock, .adminUnblock:
+            guard chatModel.canModerate else { return "Нет доступа к модерации." }
+            return "Для блокировки или разблокировки открой админ-панель и выбери игрока вручную."
+        }
+        return ""
+    }
+
+    private func beginLauncherAssistantControl(_ control: LauncherAssistantControl,
+                                               action: LauncherAssistantAction,
+                                               chapter: PanelChapter, page target: Page) {
+        assistantControlHighlight = nil
+        assistantControlAction = action
+        assistantControlRequest = LauncherAssistantControlRequest(control:control,chapter:chapter)
+        page = target
+    }
+
+    @MainActor private func finishLauncherAssistantControl(_ request: LauncherAssistantControlRequest, _ revealed: Bool) {
+        guard assistantControlRequest?.id == request.id, let action=assistantControlAction else { return }
+        assistantControlAction = nil
+        assistantControlRequest = nil
+        guard revealed, assistantEnabled, appIsActive, !launchBusy else {
+            if page != nil { message = "Не удалось показать нужную настройку. Ничего не изменилось." }
+            return
+        }
+        assistantControlHighlight = request.control
+        withAnimation(reduce ? nil : .easeInOut(duration:0.22)) {
+            switch action {
+            case .gyroEnabled(let enabled) where request.control == .gyroEnabled && MotionInput.shared.available:
+                gyroscope = enabled
+            case .deadzone(let value) where request.control == .deadzone && gyroscope && value.isFinite && (0...0.08).contains(value):
+                gyroDeadzone = value
+            case .renderScale(let percent) where request.control == .renderScale:
+                if let scale = GameRenderScale(rawValue:percent) { renderScale = scale }
+            default: break
+            }
+        }
     }
 
     private func classicLauncher(_ wide: Bool) -> some View {
@@ -507,6 +618,10 @@ struct Launcher:View {
                     libraryPanel
                     ReleaseNotesCard(announcement: announcedRelease)
                 }
+                Button { page = .assistant } label: {
+                    Label("Помощник",systemImage:"sparkles")
+                        .frame(maxWidth:.infinity,minHeight:44)
+                }.launcherAction(look)
                 HStack {
                     Text("HORIZON PE")
                     Spacer()
@@ -682,9 +797,9 @@ struct Launcher:View {
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
     }
 
-    func slider(_ label:String,_ value:Binding<Double>,_ range:ClosedRange<Double>)->some View {
+    func slider(_ label:String,_ value:Binding<Double>,_ range:ClosedRange<Double>,step:Double = 5)->some View {
         VStack{HStack{Text(label);Spacer();Text("\(Int(value.wrappedValue)) %").foregroundStyle(look == .panorama ? Lagoon.ice : green)}
-            Slider(value:value,in:range,step:5)}
+            Slider(value:value,in:range,step:step)}
     }
     private var layoutCard: some View {
         Card {
@@ -770,6 +885,7 @@ struct Launcher:View {
                     Label("Гироскоп",systemImage:"rotate.3d").font(.headline)
                 }
                 .accessibilityIdentifier("gyro-enabled")
+                .launcherAssistantControl(.gyroEnabled, highlighted:assistantControlHighlight)
                 Text(MotionInput.shared.available ? "Поворачивай устройство, чтобы осматриваться в мире."
                      : "На этом устройстве гироскоп недоступен.")
                     .font(.footnote).foregroundStyle(PanelLook.dim)
@@ -781,15 +897,16 @@ struct Launcher:View {
                     Toggle(isOn:$gyroInvertVertical) {
                         Label("Инверсия по вертикали",systemImage:"arrow.up.and.down")
                     }.accessibilityIdentifier("gyro-invert-vertical")
-                    slider("Чувствительность по горизонтали",$gyroHorizontal,25...300)
+                    slider("Чувствительность по горизонтали",$gyroHorizontal,GyroTuning.sensitivityRange,step:1)
                         .accessibilityIdentifier("gyro-sensitivity-horizontal")
-                    slider("Чувствительность по вертикали",$gyroVertical,25...300)
+                    slider("Чувствительность по вертикали",$gyroVertical,GyroTuning.sensitivityRange,step:1)
                         .accessibilityIdentifier("gyro-sensitivity-vertical")
                     VStack(alignment:.leading,spacing:3) {
                         Text("Мёртвая зона · \(gyroDeadzone, specifier:"%.3f")°")
                         Slider(value:$gyroDeadzone,in:0...0.08,step:0.001)
                             .accessibilityLabel("Мёртвая зона гироскопа")
                             .accessibilityIdentifier("gyro-deadzone")
+                            .launcherAssistantControl(.deadzone, highlighted:assistantControlHighlight)
                     }
                     slider("Сглаживание",$gyroSmoothing,0...80).accessibilityIdentifier("gyro-smoothing")
                     Button("Сбросить настройки гироскопа") {
@@ -837,6 +954,8 @@ struct Launcher:View {
         HorizonPanel(title:item.rawValue,subtitle:item.detail.subtitle,icon:item.detail.icon,
                      section:item.detail.section,showsBanner:item != .catalog,chapters:item.chapters,
                      switchesChapters:item == .settings || item == .profile || item == .controls,
+                     assistantRequest:assistantControlRequest,
+                     assistantDidReveal:finishLauncherAssistantControl,
                      close:{page=nil}) {
             switch item {
             case .controls: controls
@@ -849,6 +968,18 @@ struct Launcher:View {
                     Label("Канал Horizon PE",systemImage:"paperplane.fill")
                         .frame(maxWidth:.infinity,minHeight:48)
                 }.background(Frost()).accessibilityIdentifier("telegram-channel")
+            case .assistant:
+                Card {
+                    LauncherAssistantSettingsView(remoteAvailable:LauncherAssistantCloud.endpoint != nil)
+                    Button("Открыть чат помощника") {
+                        assistantOpenChatAfterClosing = true
+                        page = nil
+                    }.launcherAction(look).disabled(!assistantEnabled)
+                }
+            case .assistantDM:
+                ChatSocialPane(model:chatModel,initial:nil,assistantRequest:assistantDMRequest) { id in
+                    if assistantDMRequest?.id == id { assistantDMRequest = nil }
+                }
             case .resources: EmptyView()
             }
         }
@@ -920,6 +1051,7 @@ struct Launcher:View {
                     Text(preset.title).tag(preset)
                 }
             }.launcherPicker(look)
+                .launcherAssistantControl(.renderScale, highlighted:assistantControlHighlight)
             Text("75% — по умолчанию. 100% — полное разрешение. Меняется только разрешение окна игры, не лаунчера. Применяется при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
@@ -982,6 +1114,13 @@ struct Launcher:View {
     }
 
     @ViewBuilder private var about: some View {
+        if releaseTelemetryAvailable {
+            Card {
+                Toggle("Статистика запусков",isOn:$releaseTelemetryConsent)
+                Text("При согласии отправляется случайный идентификатор установки и факт запуска. Вход не нужен; почта, ник и переписка не отправляются.")
+                    .font(.footnote).foregroundStyle(PanelLook.dim)
+            }
+        }
         Card {
             PanelHeading(title:"О приложении",icon:"info.circle")
             Link("Horizon PE  •  \(PanelLook.version)",

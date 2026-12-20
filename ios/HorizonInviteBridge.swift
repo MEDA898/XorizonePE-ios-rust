@@ -85,24 +85,35 @@ enum HorizonInviteFailure: LocalizedError {
   private let resolver: HorizonInviteResolver
   fileprivate let runtime: HorizonJoinRuntime
   private let now: () -> Date
+  private let waitForDeadline: @MainActor (TimeInterval) async throws -> Void
   private var revision: UInt64 = 0
   private var busy = false
   private var entering: UUID?
+  private var timedOut: UUID?
   private var used = [String: Date]()
 
   init(
     resolver: HorizonInviteResolver, runtime: HorizonJoinRuntime,
-    now: @escaping () -> Date = Date.init
+    now: @escaping () -> Date = Date.init,
+    waitForDeadline: @escaping @MainActor (TimeInterval) async throws -> Void = { remaining in
+      try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+    }
   ) {
     self.resolver = resolver
     self.runtime = runtime
     self.now = now
+    self.waitForDeadline = waitForDeadline
   }
 
   func invalidate() {
     revision &+= 1
-    if let attempt = entering { runtime.cancel(attempt: attempt) }
+    if let attempt = entering { stopEntering(attempt) }
+  }
+
+  private func stopEntering(_ attempt: UUID) {
+    guard entering == attempt else { return }
     entering = nil
+    runtime.cancel(attempt: attempt)
   }
 
   private func check(_ player: UUID, _ ticket: UInt64) throws {
@@ -156,15 +167,37 @@ enum HorizonInviteFailure: LocalizedError {
     guard offer.valid(at: now()) else { throw HorizonInviteFailure.expired }
     guard runtime.playing == nil, runtime.receiving.contains(kind), runtime.permits(admission)
     else { throw HorizonInviteFailure.unavailable }
+    // Wall-clock adjustments cannot extend the already validated lifetime.
+    let remaining = min(offer.expires.timeIntervalSince(now()), offer.expires.timeIntervalSince(offer.issued))
+    guard remaining > 0 else { throw HorizonInviteFailure.expired }
     used[reference] = offer.expires
-    entering = admission.attempt
+    let attempt = admission.attempt
+    entering = attempt
+    let expiry = Task { @MainActor [weak self, waitForDeadline] in
+      do { try await waitForDeadline(remaining) }
+      catch { return }
+      guard !Task.isCancelled, let self, self.entering == attempt else { return }
+      self.timedOut = attempt
+      self.stopEntering(attempt)
+    }
+    defer {
+      expiry.cancel()
+      if timedOut == attempt { timedOut = nil }
+    }
     do {
-      try await runtime.enter(admission)
+      try await withTaskCancellationHandler {
+        try await runtime.enter(admission)
+      } onCancel: { [weak self] in
+        Task { @MainActor in self?.stopEntering(attempt) }
+      }
       try check(player, ticket)
-      guard offer.valid(at: now()) else { throw HorizonInviteFailure.expired }
+      guard entering == attempt, offer.valid(at: now()) else {
+        throw HorizonInviteFailure.expired
+      }
       guard runtime.playing == admission else { throw HorizonInviteFailure.notJoined }
     } catch {
-      if entering == admission.attempt { runtime.cancel(attempt: admission.attempt) }
+      stopEntering(attempt)
+      if timedOut == attempt { throw HorizonInviteFailure.expired }
       throw error
     }
   }

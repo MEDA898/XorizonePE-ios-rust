@@ -9,11 +9,21 @@ for n in 2 3; do
   sips -z $((60*n)) $((60*n)) "$app/Icon.png" --out "$app/AppIcon60x60@${n}x.png"
 done
 cp ios/Info.plist "$app/"
-python3 experiments/horizon-original/make_assets.py "$app/LabResources"
+if [[ "${HPE_PUBLIC_RELEASE:-0}" == 1 ]]; then
+  test "${HPE_INTERNAL_LEGACY:-0}" == 0
+  python3 scripts/configure_release_package.py "$app/Info.plist"
+elif [[ "${HPE_PUBLIC_RELEASE:-0}" == 0 ]]; then
+  python3 experiments/horizon-original/make_assets.py "$app/LabResources"
+else
+  echo "HPE_PUBLIC_RELEASE must be 0 or 1" >&2
+  exit 1
+fi
+if [[ "${HPE_PUBLIC_RELEASE:-0}" == 0 ]]; then
 test -f "$app/LabResources/registries.json"
 for name in horizon-resources.json block-tags.json items.json registries.json facts.json cached-collision.nbt assets/minecraft/textures/block/stone.png data/minecraft/recipe/VOXEL-LAB-README.txt assets/minecraft/font/default.json assets/minecraft/font/lab.ttf assets/minecraft/font/LICENSE-DejaVu.txt assets/minecraft/textures/gui/sprites/widget/button.png assets/minecraft/textures/gui/container/inventory.png; do
   test -s "$app/LabResources/$name"
 done
+fi
 plutil -lint "$app/Info.plist"
 cp engine/LICENSE "$app/Horizon-LICENSE.txt"
 cp engine/THIRD_PARTY_NOTICES.md "$app/"
@@ -54,6 +64,9 @@ chmod 755 "$app/HorizonPE"
 test "$(lipo -archs "$app/HorizonPE")" = arm64
 nm -U "$app/HorizonPE" > dist/defined.txt
 nm -u "$app/HorizonPE" > dist/imports.txt
+if [[ "${HPE_PUBLIC_RELEASE:-0}" == 1 ]]; then
+  if grep -q "_hpelab_" dist/defined.txt; then echo "Legacy prototype linked into public release" >&2; exit 1; fi
+fi
 if [[ "${HPE_INTERNAL_LEGACY:-0}" == 1 ]]; then
   # Verify the linked entry points used by the streaming single-player route.
   for name in pack_open solo_open_config native_mesh native_save; do

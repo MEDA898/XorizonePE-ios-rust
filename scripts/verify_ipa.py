@@ -28,6 +28,15 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
                     CFBundleName="Horizon PE", CFBundleExecutable="HorizonPE",
                     CFBundleShortVersionString="0.24.17", CFBundleVersion="34",
                     HorizonReleaseChannel="alpha")
+    public_release = os.environ.get("HPE_PUBLIC_RELEASE", "0") == "1"
+    if public_release:
+        expected.update(CFBundleDisplayName="Horizon PE",
+                        CFBundleShortVersionString=os.environ["HPE_RELEASE_VERSION"],
+                        CFBundleVersion=os.environ["HPE_RELEASE_BUILD"],
+                        HorizonReleaseChannel="release")
+        assert not any(n.startswith(prefix+"LabResources/") for n in names)
+        assert info.get("HorizonAssistantEndpoint", "") == os.environ.get("HPE_ASSISTANT_ENDPOINT", "")
+        assert info.get("HorizonReleaseTelemetryEnabled", False) == (os.environ.get("HPE_RELEASE_TELEMETRY", "0") == "1")
     assert any("dev.horizonpe.chat" in entry.get("CFBundleURLSchemes", []) for entry in info.get("CFBundleURLTypes", [])), "Missing Google callback scheme"
     for key, value in expected.items():
         assert info[key] == value, key
@@ -54,7 +63,8 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
         assert w > 0 and h > 0, name
         digests.add(hashlib.sha256(art).digest())
     assert len(digests) == len(wallpapers), "Duplicate wallpaper presets"
-    assert json.loads(read("LabResources/horizon-resources.json"))["voxel_fixture"] == "render-loader-v1"
+    if not public_release:
+        assert json.loads(read("LabResources/horizon-resources.json"))["voxel_fixture"] == "render-loader-v1"
     assert not any(n.lower().endswith(".zip") or "/java-resources-" in n or "/saves/" in n for n in names)
     assert read("Horizon-LICENSE.txt") and read("THIRD_PARTY_NOTICES.md") and read("HorizonPE-LICENSE.txt") and read("self_cell-LICENSE.txt")
     print(json.dumps({**expected, "iconSHA256": hashlib.sha256(icon).hexdigest(),

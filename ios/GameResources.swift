@@ -553,6 +553,7 @@ private final class ResourceTransferModel: ObservableObject {
     func resetIssue() { issue = nil }
 
     func chooseLegacy(_ value: Bool) {
+        guard !PanelLook.isRelease else { return }
         selected = value
         UserDefaults.standard.set(value,forKey:Self.key)
     }
@@ -564,7 +565,7 @@ private final class ResourceTransferModel: ObservableObject {
     }
 
     func restoreOnce() {
-        guard !restored, !preparing, !LegacyResourceFixture.nativeDownload.busy else { return }
+        guard !PanelLook.isRelease, !restored, !preparing, !LegacyResourceFixture.nativeDownload.busy else { return }
         restored = true
         preparing = true
         Task {
@@ -578,7 +579,7 @@ private final class ResourceTransferModel: ObservableObject {
     }
 
     func importZIP(_ source: Result<URL,Error>) {
-        guard !preparing, !LegacyResourceFixture.nativeDownload.busy else { return }
+        guard !PanelLook.isRelease, !preparing, !LegacyResourceFixture.nativeDownload.busy else { return }
         preparing = true
         issue = nil
         Task {
@@ -710,6 +711,9 @@ struct GameResourcesView:View {
                      chapters:Launcher.Page.resources.chapters,switchesChapters:true,close:{dismiss()}) {
             PanoramaChapterContent(chapter:.package) {
                 packageCard
+                if PanelLook.isRelease {
+                    releaseVersionCard
+                } else {
                 #if HPE_NATIVE_LEGACY
                 LegacyPackageCard(busy: operation.busy || feedback.starting)
                 #elseif HORIZON_LEGACY_RESOURCE_FIXTURE
@@ -723,6 +727,7 @@ struct GameResourcesView:View {
                     if !legacyFixture.status.isEmpty { Text(legacyFixture.status).font(.footnote) }
                 }
                 #endif
+                }
             }
             // Keep active progress and errors visible even if the player switches sections.
             if operation.busy { transferCard }
@@ -735,7 +740,10 @@ struct GameResourcesView:View {
                 }
             }
             if !operation.busy {
-                PanoramaChapterContent(chapter:.source) { sourceCard }
+                PanoramaChapterContent(chapter:.source) {
+                    sourceCard
+                    if PanelLook.isRelease { unavailableLegacyPackage }
+                }
             }
         }
         .interactiveDismissDisabled(operation.busy)
@@ -817,9 +825,28 @@ struct GameResourcesView:View {
         Label("Генерация",systemImage:"mountain.2")
     }
 
+    private var releaseVersionCard: some View {
+        Card {
+            PanelHeading(title:"Выбрать версию",icon:"square.stack")
+            PanelOption(title:"26.3 Rust",subtitle:operation.installed ? "Выбрано" : "Нужно загрузить ресурсы",
+                        icon:"cube",selected:operation.installed,compact:true)
+            PanelOption(title:"1.12.2 Rust",subtitle:"В разработке, не поддерживается",
+                        icon:"lock",selected:false,compact:true)
+                .accessibilityIdentifier("legacy.releaseUnavailable")
+        }
+    }
+
+    private var unavailableLegacyPackage: some View {
+        Card {
+            PanelHeading(title:"Пакет 1.12.2",icon:"lock")
+            Text("В разработке, не поддерживается").font(.footnote).foregroundStyle(PanelLook.dim)
+        }
+    }
+
     private var sourceCard:some View {
         Card {
-            PanelHeading(title:operation.installed ? "Обновить пакет" : "Добавить пакет",icon:"tray.and.arrow.down")
+            let suffix = PanelLook.isRelease ? " 26.3" : ""
+            PanelHeading(title:(operation.installed ? "Обновить пакет" : "Добавить пакет") + suffix,icon:"tray.and.arrow.down")
             Button(action:download) {
                 PanelOption(title:"Загрузить",subtitle:"Скачать пакет из релиза Horizon PE.",icon:"arrow.down.circle.fill",
                             selected:false,compact:true)

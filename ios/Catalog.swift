@@ -369,17 +369,15 @@ private enum AddonStore {
 }
 
 struct Catalog:View {
-    @State private var target: AddonTarget
-    @State private var legacyAddonBusy=false
-    init(legacyMode: Bool = false) {
-        _target = State(initialValue: legacyMode ? .legacy : .modern)
-    }
+    // Kept during the release migration so older call sites stay source-compatible.
+    // The catalog always targets 26.3 here.
+    init(legacyMode _: Bool = false) {}
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     private var accent: Color { look == .panorama ? Lagoon.ice : green }
     @State private var tab:AddonTab = .textures
-    @State private var source:CatalogSource = .all
+    private var source:CatalogSource { tab == .mods ? .horizon : .modrinth }
     @State private var query=""
     @State private var entries:[CatalogEntry]=[]
     @State private var installed:[InstalledAddon]=[]
@@ -418,7 +416,7 @@ struct Catalog:View {
     }
     private var key:SearchKey { SearchKey(tab:tab,query:query.trimmingCharacters(in:.whitespacesAndNewlines),source:source,revision:revision) }
     private var showsPinnedOrbital:Bool {
-        tab == .mods && source == .all && key.query.isEmpty && OrbitalPreview.available
+        tab == .mods && key.query.isEmpty && OrbitalPreview.available
     }
     private var visibleInstalled:[InstalledAddon] {
         let text=key.query
@@ -434,43 +432,6 @@ struct Catalog:View {
     }
 
     var body: some View {
-        if target == .legacy {
-            legacyCatalogBody
-        } else {
-            catalogBody
-        }
-    }
-
-    private var targetSelector: some View {
-        VStack(alignment:.leading,spacing:5) {
-            Picker("Версия дополнений",selection:$target) {
-                ForEach(AddonTarget.allCases) { choice in
-                    Text(choice.rawValue).tag(choice)
-                }
-            }.pickerStyle(.segmented)
-                .accessibilityIdentifier("catalog.target-version")
-                .disabled(working != nil || importing || pendingRemoval != nil || legacyAddonBusy)
-            Text("Версия каталога не меняет версию игры.")
-                .font(.caption).foregroundStyle(PanelLook.dim)
-        }
-    }
-
-    @ViewBuilder private var legacyCatalogBody: some View {
-        if look == .panorama {
-            PanoramaWorkspace(title:Launcher.Page.catalog.rawValue,subtitle:"",close:{ dismiss() }) {
-                targetSelector
-            } content: {
-                LegacyAddonUnavailable(busy:$legacyAddonBusy)
-            }
-        } else {
-            VStack(spacing:16) {
-                targetSelector
-                LegacyAddonUnavailable(busy:$legacyAddonBusy)
-            }
-        }
-    }
-
-    private var catalogBody: some View {
         Group {
             if look == .panorama {
                 PanoramaWorkspace(title:Launcher.Page.catalog.rawValue,subtitle:"",close:{ dismiss() }) {
@@ -564,7 +525,6 @@ struct Catalog:View {
 
     private var selector:some View {
         VStack(alignment:.leading,spacing:10) {
-            targetSelector
             if look == .classic {
                 ZStack(alignment:.bottomLeading) {
                     if let background=Artwork.image("Valley") {
@@ -613,11 +573,6 @@ struct Catalog:View {
             tabs {
                 ForEach([AddonTab.textures,.shaders,.mods]) { tabTile($0) }
             }
-            if tab != .installed {
-                Picker("Источник",selection:$source) {
-                    ForEach(CatalogSource.allCases) { choice in Text(choice.rawValue).tag(choice) }
-                }.pickerStyle(.segmented).accessibilityIdentifier("catalog-source")
-            }
             Button { changeTab(.installed) } label: {
                 HStack(spacing:9) {
                     Image(systemName:"tray.full").foregroundStyle(accent)
@@ -658,7 +613,7 @@ struct Catalog:View {
         HStack {
             Text(key.query.isEmpty ? "Популярное" : "Результаты").font(.headline)
             Spacer()
-            Text(source.rawValue).font(.caption2.monospaced())
+            Text(tab == .mods ? "HORIZON REGISTRY" : "MODRINTH").font(.caption2.monospaced())
                 .foregroundStyle(PanelLook.dim)
         }.padding(.horizontal,3)
         if showsPinnedOrbital {
@@ -666,18 +621,7 @@ struct Catalog:View {
                 .accessibilityElement(children:.contain)
                 .accessibilityIdentifier("orbital-catalog-card")
         }
-        if tab == .mods && source == .modrinth {
-            Card {
-                Label("Нет модов Modrinth для Horizon PE",systemImage:"puzzlepiece")
-                Text("Java-моды из Modrinth требуют другого загрузчика. Для установки совместимых модов открой Horizon; текстуры и шейдеры Modrinth доступны в своих вкладках.")
-                    .font(.caption).foregroundStyle(PanelLook.dim)
-                Button("Открыть моды Horizon") {
-                    query=""
-                    source = .horizon
-                }.launcherAction(look)
-                    .accessibilityIdentifier("catalog-open-horizon-mods")
-            }
-        } else if fetching && entries.isEmpty {
+        if fetching && entries.isEmpty {
             Card { ProgressView("Загружаю \(tab.title.lowercased())…") }
         }
         if !status.isEmpty {
@@ -685,8 +629,7 @@ struct Catalog:View {
                 Text(status).font(.footnote)
                 Button("Повторить") { revision += 1 }.launcherAction(look)
             }
-        } else if entries.isEmpty && !fetching && !showsPinnedOrbital &&
-                    !(tab == .mods && source == .modrinth) {
+        } else if entries.isEmpty && !fetching && !showsPinnedOrbital {
             Card {
                 Label(key.query.isEmpty ? "Нет пакетов для Java 26.3" : "Ничего не найдено",
                       systemImage:"magnifyingglass").font(.subheadline)
@@ -694,16 +637,7 @@ struct Catalog:View {
                      "Попробуй другое название.").font(.caption).foregroundStyle(PanelLook.dim)
             }
         }
-        if source != .modrinth && !fetching {
-            Text("Horizon показывает только пакеты, прошедшие проверку формата и целостности. Поиск проверяет совпадения отдельно.")
-                .font(.caption).foregroundStyle(PanelLook.dim)
-        }
         ForEach(entries,id:\.listID) { item in entryCard(item) }
-        if source != .modrinth {
-            Link(destination:AddonStore.officialBrowseURL) {
-                Label("Официальный каталог Horizon",systemImage:"arrow.up.right")
-            }.launcherAction(look)
-        }
         if let more=nextOffset {
             Button { Task { await loadMore(more,for:key) } } label: {
                 if pageLoading { ProgressView() }
@@ -794,7 +728,6 @@ struct Catalog:View {
                         .accessibilityHidden(true)
                     VStack(alignment:.leading,spacing:3) {
                         Text(item.title).font(.subheadline.weight(.bold))
-                        if !orbital { Text(item.source.rawValue).font(.caption2.weight(.semibold)).foregroundStyle(accent) }
                         if let author=item.author { Text(author).font(.caption).foregroundStyle(PanelLook.dim) }
                     }
                     Spacer(minLength:2)

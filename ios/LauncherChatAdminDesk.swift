@@ -1,11 +1,12 @@
 import SwiftUI
 
 private enum AdminSection: String, CaseIterable, Identifiable {
-    case stats, reports, privateReports, hidden, blocked, permissions, tools, wallpaper
+    case stats, registeredAccounts, reports, privateReports, hidden, blocked, permissions, tools, wallpaper
     var id: String { rawValue }
     var title: String {
         switch self {
         case .stats: "Статистика"
+        case .registeredAccounts: "Аккаунты"
         case .reports: "Жалобы"
         case .privateReports: "Личные жалобы"
         case .hidden: "Скрытые"
@@ -18,6 +19,7 @@ private enum AdminSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .stats: "chart.bar.fill"
+        case .registeredAccounts: "person.crop.rectangle.stack"
         case .reports: "flag.fill"
         case .privateReports: "lock.bubble.fill"
         case .hidden: "eye.slash.fill"
@@ -42,7 +44,7 @@ struct ChatAdminDesk<Handle: View>: View {
     @State private var person: ChatAdminPerson?
     @State private var search=""
     @State private var submitted=""
-    @State private var staffOnly=true
+    @State private var staffOnly=false
     @State private var more=false
     @State private var request: UUID?
     @State private var issue: String?
@@ -69,7 +71,7 @@ struct ChatAdminDesk<Handle: View>: View {
 
     private var sections: [AdminSection] {
         AdminSection.allCases.filter { item in
-            if item == .permissions { return model.managesPermissions }
+            if item == .permissions || item == .registeredAccounts { return model.managesPermissions }
             if item == .privateReports { return privateReviewer }
             if let right=ChatAdminRight(rawValue:item.rawValue) { return model.allows(right) }
             return true
@@ -139,7 +141,7 @@ struct ChatAdminDesk<Handle: View>: View {
                 Button { searching=false } label: {
                     Image(systemName:"keyboard.chevron.compact.down").frame(width:44,height:44)
                 }.accessibilityLabel("Скрыть клавиатуру")
-            } else if section != .wallpaper {
+            } else if section != .wallpaper && section != .registeredAccounts {
                 Button { Task { await refresh() } } label: {
                     Image(systemName:"arrow.clockwise").frame(width:44,height:44)
                 }.disabled(busy).accessibilityLabel("Обновить раздел")
@@ -180,6 +182,9 @@ struct ChatAdminDesk<Handle: View>: View {
                     if let total=metrics.blocked { metric("Блокировки чата","lock",total) }
                 }
             }
+            if model.allows(.stats) { ReleaseLaunchStatsCard(model:model).id(model.myID) }
+        case .registeredAccounts:
+            if model.managesPermissions { ReleaseOwnerDirectory(model:model).id(model.myID) }
         case .privateReports:
             if privateReviewer { ChatDMReportQueue(model:model).id(model.myID) }
         case .reports,.hidden,.blocked:
@@ -437,7 +442,7 @@ struct ChatAdminDesk<Handle: View>: View {
                 guard request == ticket else { return }
                 people=append ? people+next : next
                 more=next.count == 40
-            case .wallpaper,.tools,.privateReports: break
+            case .wallpaper,.tools,.privateReports,.registeredAccounts: break
             }
         } catch is CancellationError {} catch {
             guard request == ticket else { return }

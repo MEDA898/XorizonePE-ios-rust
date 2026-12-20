@@ -5,7 +5,9 @@ enum PanelLook {
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
     static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.14"
-    static let isAlpha = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String) == "alpha"
+    private static let releaseChannel = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String)?.lowercased()
+    static let isAlpha = releaseChannel == "alpha"
+    static let isRelease = releaseChannel == "release"
     static let approvedReleaseNotes = Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseNotesApproved") as? Bool ?? false
 }
 
@@ -18,6 +20,8 @@ struct HorizonPanel<Content: View>: View {
     var chapters: [PanelChapter]
     var switchesChapters: Bool
     var closeEnabled = true
+    let assistantRequest: LauncherAssistantControlRequest?
+    let assistantDidReveal: (LauncherAssistantControlRequest, Bool) -> Void
     let close: () -> Void
     @ViewBuilder var content: Content
     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
@@ -27,7 +31,10 @@ struct HorizonPanel<Content: View>: View {
 
     init(title:String, subtitle:String, icon:String, section:String,
          closeEnabled:Bool = true, showsBanner:Bool = true, chapters:[PanelChapter] = [],
-         switchesChapters:Bool = false, close:@escaping () -> Void,
+         switchesChapters:Bool = false,
+         assistantRequest:LauncherAssistantControlRequest? = nil,
+         assistantDidReveal:@escaping (LauncherAssistantControlRequest, Bool) -> Void = { _,_ in },
+         close:@escaping () -> Void,
          @ViewBuilder content:() -> Content) {
         self.title = title
         self.subtitle = subtitle
@@ -37,6 +44,8 @@ struct HorizonPanel<Content: View>: View {
         self.showsBanner = showsBanner
         self.chapters = chapters
         self.switchesChapters = switchesChapters
+        self.assistantRequest = assistantRequest
+        self.assistantDidReveal = assistantDidReveal
         self.close = close
         self.content = content()
     }
@@ -44,7 +53,8 @@ struct HorizonPanel<Content: View>: View {
     var body: some View {
         if look == .panorama {
             PanoramaWorkspace(title:title,subtitle:subtitle,chapters:chapters,
-                              switchesChapters:switchesChapters,closeEnabled:closeEnabled,close:close) {
+                              switchesChapters:switchesChapters,closeEnabled:closeEnabled,
+                              assistantRequest:assistantRequest,assistantDidReveal:assistantDidReveal,close:close) {
                 EmptyView()
             } content: {
                 content
@@ -75,16 +85,20 @@ struct HorizonPanel<Content: View>: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 9)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if showsBanner { header }
-                    content
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if showsBanner { header }
+                        content
+                    }
+                    .frame(maxWidth: 650)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 24)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 650)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 24)
-                .frame(maxWidth: .infinity)
-            }.scrollBounceBehavior(.basedOnSize)
+                .scrollBounceBehavior(.basedOnSize)
+                .modifier(LauncherAssistantRevealScroll(request:assistantRequest,reader:reader,onRevealed:assistantDidReveal))
+            }
         }
         .background(PanelLook.canvas.ignoresSafeArea())
         .foregroundStyle(.white)
@@ -266,8 +280,8 @@ struct ReleaseNotesCard: View {
                         .background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:8))
                     VStack(alignment:.leading,spacing:3) {
                         ViewThatFits(in:.horizontal) {
-                            HStack(spacing:6) { label; if PanelLook.isAlpha { badge } }
-                            VStack(alignment:.leading,spacing:4) { label; if PanelLook.isAlpha { badge } }
+                            HStack(spacing:6) { label; if PanelLook.isAlpha || PanelLook.isRelease { badge } }
+                            VStack(alignment:.leading,spacing:4) { label; if PanelLook.isAlpha || PanelLook.isRelease { badge } }
                         }
                         Text(summary)
                             .font(.caption).foregroundStyle(PanelLook.dim)
@@ -304,7 +318,7 @@ struct ReleaseNotesCard: View {
         Text("Что нового · \(PanelLook.version)").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
     }
     private var badge: some View {
-        Text("Альфа-релиз")
+        Text(PanelLook.isRelease ? "Релиз" : "Альфа-релиз")
             .font(.caption2.weight(.semibold)).lineLimit(1)
             .padding(.horizontal,6).padding(.vertical,3).foregroundStyle(accent)
             .background(accent.opacity(0.13),in:Capsule())

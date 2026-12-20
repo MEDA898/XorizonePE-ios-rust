@@ -1138,6 +1138,22 @@ private enum ChatKeychain {
         }
     }
 
+    // Release endpoints are individually authorized. An optional migration
+    // missing or owner access changing must not disable the rest of the desk.
+    func releaseLaunchStats() async throws -> ReleaseLaunchStats {
+        guard allows(.stats) else { throw ChatFailure.response(403,"") }
+        let result=try await rpc("hpe_release_launch_stats",body:[String:String](),as:ReleaseLaunchStats.self)
+        guard allows(.stats) else { throw CancellationError() }
+        return result
+    }
+
+    func releaseOwnerAccounts(after:UUID?) async throws -> [ReleaseRegisteredAccount] {
+        guard managesPermissions else { throw ChatFailure.response(403,"") }
+        let result=try await rpc("hpe_release_owner_accounts",body:["p_after":after],as:[ReleaseRegisteredAccount].self)
+        guard managesPermissions else { throw CancellationError() }
+        return result
+    }
+
     func adminQueue(before:Int64?) async throws -> ChatAdminQueue {
         try await adminRPC("chat_admin_queue",body:["p_before_id":before],as:ChatAdminQueue.self)
     }

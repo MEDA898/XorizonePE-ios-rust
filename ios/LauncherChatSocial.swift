@@ -82,6 +82,9 @@ struct ChatSocialAuthorStyle: Decodable, Sendable {
     let is_admin:Bool?
     let is_tester:Bool?
     let bubble_style:ChatBubbleStyle?
+    let skin_face:String?
+    let custom_avatar:String?
+    let custom_avatar_hd:String?
 }
 
 struct ChatSocialHistoryPage: Decodable, Sendable {
@@ -90,9 +93,19 @@ struct ChatSocialHistoryPage: Decodable, Sendable {
     let peer:ChatSocialAuthorStyle?
 }
 
+/// A caller may provide this only after the user approves navigating to a
+/// private draft. This type says nothing about sending a message.
+struct LauncherAssistantDMRequest: Identifiable {
+    let id=UUID()
+    let nickname:String
+    let draft:String
+}
+
 struct ChatSocialPane: View {
     @ObservedObject var model: LauncherChatModel
     var initial: ChatSocialPeer?
+    var assistantRequest: LauncherAssistantDMRequest? = nil
+    var assistantRequestHandled: ((UUID) -> Void)? = nil
     @State private var peer: ChatSocialPeer?
     @State private var query=""
     @State private var results:[ChatSocialPeer]=[]
@@ -102,6 +115,17 @@ struct ChatSocialPane: View {
     @State private var issue:String?
     @State private var working=false
     @State private var older=false
+    @State private var loadedHistory=false
+    @State private var accessDenied=false
+    @State private var authoritativeTail:Int64?
+    @State private var historyEpoch=UUID()
+    @State private var historyRequest:UUID?
+    @State private var gaps:[(cursor:Int64,floor:Int64)]=[]
+    @State private var visiblePost:Int64?
+    @State private var scrollToLatest=UUID()
+    @State private var scrollRestore:Int64?
+    @State private var addingPlayer=false
+    @FocusState private var searchingPlayer:Bool
     @State private var reporting:ChatSocialPost?
     @State private var reportSent:String?
     @State private var stylesForPeer:UUID?
@@ -122,7 +146,7 @@ struct ChatSocialPane: View {
                 }
                 history(peer)
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
-                composer(peer).layoutPriority(1)
+                if !accessDenied { composer(peer).layoutPriority(1) }
             } else {
                 issueLine
                 directory
@@ -135,10 +159,20 @@ struct ChatSocialPane: View {
         .background(Color(red:0.045,green:0.065,blue:0.12))
         .clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
         .task {
-            if peer == nil { peer=initial }
+            if assistantRequest == nil,peer == nil, let initial { openPeer(initial) }
             do { try await model.refreshSocial() }
             catch is CancellationError {}
             catch { issue=error.localizedDescription }
+        }
+        .task(id:assistantRequest?.id) {
+            if let assistantRequest { await openAssistantDraft(assistantRequest) }
+        }
+        .onChange(of:model.profile?.user_id) { previous,next in
+            if previous != nil && previous != next {
+                openPeer(nil)
+                addingPlayer=false;query="";results=[];completedSearch=false
+                reporting=nil;reportSent=nil
+            }
         }
         .sheet(item:$reporting) { message in
             ChatDMReportForm(model:model,message:message) {
@@ -166,12 +200,14 @@ struct ChatSocialPane: View {
     private func dialogHeader(_ peer:ChatSocialPeer) -> some View {
         HStack(spacing:6) {
             Button {
-                self.peer=nil; draft=""; rows=[]; older=false
+                openPeer(nil)
             } label: {
                 Image(systemName:"chevron.left").frame(width:44,height:44)
             }.accessibilityLabel("К списку переписок")
-            Text(verbatim:peer.nickname).font(.headline).lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
+            let author=directAppearance(peer,mine:false)
+            LauncherChatPlayerAvatar(appearance:author,side:30)
+            ChatIdentity(appearance:author)
+                .lineLimit(1).accessibilityAddTraits(.isHeader)
             Spacer(minLength:4)
             Button {
                 Task { await load(peer,before:nil) }
@@ -195,10 +231,11 @@ struct ChatSocialPane: View {
                     }
                     ForEach(rows) { post in
                         let style = stylesForPeer==peer.id ? (post.mine ? mineStyle : peerStyle) : nil
-                        VStack(alignment:.leading,spacing:2) {
-                            if let style {
-                                ChatIdentity(appearance:.init(nickname:style.nickname,prefix:style.prefix,
-                                    admin:style.is_admin == true,tester:style.is_tester == true))
+                        let author=directAppearance(peer,mine:post.mine)
+                        VStack(alignment:.leading,spacing:4) {
+                            HStack(spacing:6) {
+                                LauncherChatPlayerAvatar(appearance:author,side:26)
+                                ChatIdentity(appearance:author)
                             }
                             Text(verbatim:post.body).font(.subheadline)
                                 .fixedSize(horizontal:false,vertical:true)
@@ -229,9 +266,10 @@ struct ChatSocialPane: View {
                         .id(post.id)
                     }
                     Color.clear.frame(height:1).id("dm-end")
-                }.frame(maxWidth:740)
+                }.scrollTargetLayout().frame(maxWidth:740)
                     .padding(8).frame(maxWidth:.infinity)
             }
+            .scrollPosition(id:$visiblePost,anchor:.top)
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .background {
@@ -241,7 +279,10 @@ struct ChatSocialPane: View {
                         .accessibilityHidden(true)
                 }
             }
-            .onChange(of:rows.last?.id) { _,_ in reader.scrollTo("dm-end",anchor:.bottom) }
+            .onChange(of:scrollToLatest) { _,_ in reader.scrollTo("dm-end",anchor:.bottom) }
+            .onChange(of:scrollRestore) { _,id in
+                if let id { reader.scrollTo(id,anchor:.top) }
+            }
         }
         .accessibilityIdentifier("launcher-dm-history")
     }
@@ -258,9 +299,11 @@ struct ChatSocialPane: View {
                 Task {
                     let text=draft
                     await work {
+                        let epoch=historyEpoch
                         let message:ChatSocialPost=try await model.social("send",peer:peer.id,text:text)
-                        guard self.peer?.id == peer.id else { return }
-                        if !rows.contains(where:{ $0.id==message.id }) { rows.append(message) }
+                        guard historyEpoch==epoch,self.peer?.id == peer.id else { return }
+                        merge([message])
+                        scrollToLatest=UUID()
                         if draft == text { draft="" }
                     }
                 }
@@ -280,22 +323,33 @@ struct ChatSocialPane: View {
         ScrollView {
             VStack(alignment:.leading,spacing:9) {
                 Text("Личные сообщения").font(.headline).accessibilityAddTraits(.isHeader)
+                Button {
+                    addingPlayer.toggle()
+                    searchingPlayer=addingPlayer
+                    if !addingPlayer { query="";results=[];completedSearch=false }
+                } label: {
+                    Label("Добавить игрока",systemImage:"person.badge.plus")
+                        .frame(maxWidth:.infinity,minHeight:44)
+                }
+                .launcherAction(.panorama,primary:true)
+                .accessibilityIdentifier("launcher-dm-add-player")
+                if addingPlayer {
                 HStack(spacing:8) {
                     Image(systemName:"magnifyingglass").foregroundStyle(Lagoon.ice)
                         .accessibilityHidden(true)
-                    TextField("Ник игрока",text:$query).textInputAutocapitalization(.never)
-                    Button("Найти") { Task { await work {
-                        let keyword=query.trimmingCharacters(in:.whitespacesAndNewlines)
-                        let found:[ChatSocialPeer]=try await model.social("find",text:keyword)
-                        guard query.trimmingCharacters(in:.whitespacesAndNewlines)==keyword else { return }
-                        results=found; completedSearch=true
-                    } } }.frame(minHeight:44).disabled(working)
+                    TextField("Ник игрока",text:$query)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .focused($searchingPlayer).submitLabel(.search)
+                        .onSubmit { Task { await findPlayer() } }
+                    Button("Найти") { Task { await findPlayer() } }
+                        .frame(minHeight:44).disabled(working || query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
                 .padding(.horizontal,9)
                 .background(Lagoon.night,in:RoundedRectangle(cornerRadius:9))
                 if completedSearch {
                     peerSection("Результаты поиска",people:results)
                     if results.isEmpty { Text("Игроки не найдены. Проверь ник.").font(.footnote) }
+                }
                 }
                 if let snapshot=model.socialSnapshot {
                     let threads=snapshot.people.filter { $0.thread == true }
@@ -340,7 +394,7 @@ struct ChatSocialPane: View {
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
             ForEach(people) { person in
                 Button {
-                    peer=person; draft=""; rows=[]; older=false
+                    openPeer(person)
                 } label: {
                     HStack {
                         Text(verbatim:person.nickname)
@@ -387,7 +441,7 @@ struct ChatSocialPane: View {
     private func requestCard(_ person:ChatSocialPeer,outgoing:Bool) -> some View {
         VStack(alignment:.leading,spacing:3) {
             Button {
-                peer=person; draft=""; rows=[]; older=false
+                openPeer(person)
             } label: {
                 Label(person.nickname,systemImage:outgoing ? "arrow.up.right" : "arrow.down.left")
                     .font(.subheadline.weight(.semibold))
@@ -475,34 +529,138 @@ struct ChatSocialPane: View {
         }
     }
 
-    private func load(_ peer:ChatSocialPeer,before:Int64?,quiet:Bool = false) async {
-        guard !working else { return }
+    private func directAppearance(_ peer:ChatSocialPeer,mine:Bool) -> LauncherChatPlayerAppearance {
+        let style=stylesForPeer==peer.id ? (mine ? mineStyle : peerStyle) : nil
+        let owned=mine ? model.profile : nil
+        return .init(nickname:style?.nickname ?? owned?.nickname ?? (mine ? "Вы" : peer.nickname),
+                     prefix:style?.prefix,
+                     skinFace:style?.skin_face ?? (owned?.avatar_mode=="skin" ? owned?.skin_face : nil),
+                     custom:style?.custom_avatar_hd ?? style?.custom_avatar
+                        ?? (owned?.avatar_mode=="custom" ? (owned?.custom_avatar_hd ?? owned?.custom_avatar) : nil),
+                     admin:style?.is_admin == true,tester:style?.is_tester == true)
+    }
+
+    private func openPeer(_ next:ChatSocialPeer?) {
+        historyEpoch=UUID();historyRequest=nil
+        peer=next;draft="";rows=[];older=false;loadedHistory=false;accessDenied=false;authoritativeTail=nil;gaps=[]
+        visiblePost=nil;scrollRestore=nil;searchingPlayer=false;composing=false
+        issue=nil;stylesForPeer=nil;mineStyle=nil;peerStyle=nil
+    }
+
+    @MainActor private func openAssistantDraft(_ request:LauncherAssistantDMRequest) async {
+        let target=request.nickname.trimmingCharacters(in:.whitespacesAndNewlines)
+        let epoch=historyEpoch
+        let caller=model.profile?.user_id
+        defer { if !Task.isCancelled { assistantRequestHandled?(request.id) } }
+        guard let caller, !target.isEmpty, target.utf8.count<=96, request.draft.count<=500 else {
+            issue="Не удалось открыть черновик. Проверь вход, точный ник и длину сообщения."
+            return
+        }
+        func current() -> Bool {
+            !Task.isCancelled && historyEpoch==epoch && model.profile?.user_id==caller
+        }
         do {
-            let response=try await model.styledSocialHistory(peer:peer.id,before:before)
-            guard !Task.isCancelled,self.peer?.id==peer.id else { return }
-            let page=response.messages
-            if !page.isEmpty || before == nil {
-                stylesForPeer=peer.id; mineStyle=response.mine; peerStyle=response.peer
+            let peers:[ChatSocialPeer]=try await model.social("find",text:target)
+            guard current() else { return }
+            // Never route an assistant request to a merely similar nickname.
+            let exact=peers.filter { $0.nickname==target }
+            guard exact.count==1,let recipient=exact.first else {
+                issue="Не нашёл игрока с таким точным ником."
+                return
             }
-            // A failed read never clears the visible list; permission denial does.
-            if before == nil {
-                let upper=rows.last?.id ?? 0
-                let newer=page.filter { $0.id > upper }
-                let current=Set(page.map(\.id))
-                if rows.count>24, let floor=page.last?.id {
-                    rows=rows.filter { $0.id<floor || current.contains($0.id) } + newer
-                } else { rows=Array(page.reversed()); older=page.count==24 }
-            } else {
-                rows=Array(page.reversed()) + rows
-                older=page.count==24
-            }
+            let history=try await model.styledSocialHistory(peer:recipient.id,before:nil)
+            guard current() else { return }
+            openPeer(recipient)
+            merge(history.messages)
+            loadedHistory=true;older=history.messages.count==24
+            authoritativeTail=rows.last?.id
+            stylesForPeer=recipient.id;mineStyle=history.mine;peerStyle=history.peer
+            draft=request.draft
+            scrollToLatest=UUID()
         } catch ChatSocialFailure.unavailable {
-            if self.peer?.id==peer.id {
-                rows=[]; older=false; issue="Переписка недоступна."
-                stylesForPeer=nil; mineStyle=nil; peerStyle=nil
+            if current() { issue="Личная переписка недоступна." }
+        } catch is CancellationError {} catch {
+            if current() { issue=error.localizedDescription }
+        }
+    }
+
+    private func findPlayer() async {
+        let keyword=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard addingPlayer,!keyword.isEmpty else { return }
+        let epoch=historyEpoch
+        await work {
+            let found:[ChatSocialPeer]=try await model.social("find",text:keyword)
+            guard historyEpoch==epoch,addingPlayer,
+                  query.trimmingCharacters(in:.whitespacesAndNewlines)==keyword else { return }
+            results=found;completedSearch=true;searchingPlayer=false
+        }
+    }
+
+    private func merge(_ page:[ChatSocialPost]) {
+        var unique=Dictionary(uniqueKeysWithValues:rows.map { ($0.id,$0) })
+        for row in page { unique[row.id]=row }
+        rows=unique.values.sorted { $0.id<$1.id }
+    }
+
+    private func load(_ target:ChatSocialPeer,before:Int64?,quiet:Bool = false) async {
+        guard historyRequest == nil,self.peer?.id==target.id, !(quiet && accessDenied) else { return }
+        let epoch=historyEpoch,token=UUID()
+        historyRequest=token
+        defer { if historyRequest==token { historyRequest=nil } }
+        func current() -> Bool {
+            !Task.isCancelled && historyEpoch==epoch && self.peer?.id==target.id
+        }
+        let initial = !loadedHistory
+        let anchor = visiblePost ?? rows.first?.id
+        let following = initial || (visiblePost.map { visible in
+            rows.suffix(4).contains { $0.id==visible }
+        } ?? false)
+        do {
+            // Recover any gap left by a burst larger than the server's 24-row page.
+            // Use one extra page per poll; don't reposition a reader viewing history.
+            if before == nil, let gap=gaps.first {
+                let recovered=try await model.styledSocialHistory(peer:target.id,before:gap.cursor).messages
+                guard current() else { return }
+                merge(recovered)
+                gaps.removeFirst()
+                if recovered.count==24,let low=recovered.map({$0.id}).min(),low>gap.floor,low<gap.cursor {
+                    gaps.insert((low,gap.floor),at:0)
+                }
+            }
+            let requestedThrough=rows.last?.id
+            let response=try await model.styledSocialHistory(peer:target.id,before:before)
+            guard current() else { return }
+            if accessDenied { accessDenied=false;issue=nil }
+            let page=response.messages
+            if !page.isEmpty {
+                stylesForPeer=target.id;mineStyle=response.mine;peerStyle=response.peer
+            }
+            if before == nil {
+                if let old=authoritativeTail,let low=page.map({$0.id}).min(),
+                   page.count==24,low>old { gaps.append((low,old)) }
+                authoritativeTail=page.map({$0.id}).max()
+            }
+            let previousLast=rows.last?.id
+            if before == nil,let high=requestedThrough {
+                // Compact only the range covered by this authoritative response;
+                // do not delete newer messages accepted while the read was in flight.
+                let low=page.count < 24 ? Int64.min : page.map({$0.id}).min() ?? Int64.max
+                let received=Set(page.map(\.id))
+                rows.removeAll { $0.id>=low && $0.id<=high && !received.contains($0.id) }
+                if page.count < 24 { older=false;gaps=[] }
+            }
+            merge(page)
+            if before != nil || initial { older=page.count==24 }
+            loadedHistory=true
+            if before != nil { scrollRestore=anchor }
+            else if initial || (following && rows.last?.id != previousLast) { scrollToLatest=UUID() }
+        } catch ChatSocialFailure.unavailable {
+            if current() {
+                rows=[];older=false;loadedHistory=false;accessDenied=true;authoritativeTail=nil;gaps=[];issue="Переписка недоступна."
+                stylesForPeer=nil;mineStyle=nil;peerStyle=nil
             }
         } catch is CancellationError {} catch {
-            if !quiet { issue=error.localizedDescription }
+            if current(),!quiet { issue=error.localizedDescription }
         }
     }
 

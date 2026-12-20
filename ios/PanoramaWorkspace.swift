@@ -39,7 +39,7 @@ extension Launcher.Page {
         case .settings: [.theme,.layout,.display,.memory,.benchmark,.about]
         case .profile: [.player,.skin]
         case .resources: [.package,.source]
-        case .news,.catalog: []
+        case .news,.catalog,.assistant,.assistantDM: []
         }
     }
 }
@@ -73,6 +73,8 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
     var chapters: [PanelChapter] = []
     var switchesChapters = false
     var closeEnabled = true
+    var assistantRequest: LauncherAssistantControlRequest? = nil
+    var assistantDidReveal: (LauncherAssistantControlRequest, Bool) -> Void = { _,_ in }
     @State private var selectedChapter: PanelChapter? = nil
     let close: () -> Void
     @ViewBuilder var rail: Rail
@@ -84,7 +86,7 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
         GeometryReader { geo in
             let sizes = LauncherLayout(size:geo.size, accessible:type.isAccessibilitySize)
             let split = sizes.split
-            let activeChapter: PanelChapter? = split && switchesChapters ? (selectedChapter ?? chapters.first) : nil
+            let activeChapter: PanelChapter? = split && switchesChapters ? (assistantRequest?.chapter ?? selectedChapter ?? chapters.first) : nil
             let layout = split ? AnyLayout(HStackLayout(alignment:.top,spacing:16))
                                : AnyLayout(VStackLayout(alignment:.leading,spacing:8))
             ScrollViewReader { scroll in
@@ -167,6 +169,10 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
                     .id(activeChapter)
                     .scrollBounceBehavior(.basedOnSize)
                     .scrollDismissesKeyboard(.interactively)
+                    .modifier(LauncherAssistantRevealScroll(request:assistantRequest,reader:scroll,onRevealed:assistantDidReveal))
+                    .onChange(of:assistantRequest?.id,initial:true) { _,_ in
+                        if let chapter=assistantRequest?.chapter, chapters.contains(chapter) { selectedChapter=chapter }
+                    }
                 }
                 .padding(.horizontal,sizes.inset)
                 .padding(.top,12).padding(.bottom,6)

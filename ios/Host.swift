@@ -82,6 +82,7 @@ struct GyroTuning {
     static let deadzoneKey = "gyroDeadzone"
     static let smoothingKey = "gyroSmoothing"
     static let defaultDeadzone = 0.012
+    static let sensitivityRange: ClosedRange<Double> = 25...400
 
     let horizontal: Double
     let vertical: Double
@@ -95,8 +96,8 @@ struct GyroTuning {
             let value = defaults.object(forKey:key) == nil ? fallback : defaults.double(forKey:key)
             return value.isFinite ? min(range.upperBound,max(range.lowerBound,value)) : fallback
         }
-        horizontal = read(Self.horizontalKey,100,25...300) / 100
-        vertical = read(Self.verticalKey,100,25...300) / 100
+        horizontal = read(Self.horizontalKey,100,Self.sensitivityRange) / 100
+        vertical = read(Self.verticalKey,100,Self.sensitivityRange) / 100
         deadzone = read(Self.deadzoneKey,Self.defaultDeadzone,0...0.08)
         smoothing = read(Self.smoothingKey,0,0...80) / 100
     }
