@@ -55,7 +55,8 @@ test "$(lipo -archs "$app/HorizonPE")" = arm64
 nm -U "$app/HorizonPE" > dist/defined.txt
 nm -u "$app/HorizonPE" > dist/imports.txt
 if [[ "${HPE_INTERNAL_LEGACY:-0}" == 1 ]]; then
-  for name in pack_open open_named mesh save; do
+  # Verify the linked entry points used by the streaming single-player route.
+  for name in pack_open solo_open native_mesh native_save; do
     grep -m1 " _hpelab_${name}$" dist/defined.txt
   done
 fi
