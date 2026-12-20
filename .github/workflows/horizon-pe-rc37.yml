@@ -1,4 +1,4 @@
-name: Horizon PE 0.24.18 RC3 Gemma compile
+name: Horizon PE 0.24.18 Release compile
 on:
   push:
     branches: [horizon-pe-rc37]
@@ -17,7 +17,7 @@ jobs:
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
       HPE_RELEASE_VERSION: '0.24.18'
-      HPE_RELEASE_BUILD: '38'
+      HPE_RELEASE_BUILD: '39'
       HPE_ASSISTANT_ENDPOINT: 'https://horizon-assistant.akulicevt.workers.dev/v1/assistant'
     steps:
       - name: Pin Rust for the signed catalogue verifier
@@ -1656,9 +1656,9 @@ jobs:
           edit(game, 'use horizon_client::{mod_list, text::{self, Text}};', 'use horizon_client::text::{self, Text};')
           edit(game, 'Self::game_dir().join(mod_list::DIR).join("orbital.hmod")', 'Self::game_dir().join(".orbital-pe").join("orbital.hmod")')
           edit(game, '            if path.is_file() {', '            if path.is_file() && super::voxel::verified_orbital_packages(&Self::game_dir()) {')
-          edit("scripts/verify_ipa.py",'CFBundleIdentifier="dev.horizonpe.ios"','CFBundleIdentifier="dev.horizonpe.ios.rc37"')
+          edit("scripts/verify_ipa.py",'CFBundleIdentifier="dev.horizonpe.ios"','CFBundleIdentifier="dev.horizonpe.ios.orbitalalpha"')
           edit("scripts/package.sh",'cp ios/Info.plist "$app/"','''cp ios/Info.plist "$app/"
-          plutil -replace CFBundleIdentifier -string dev.horizonpe.ios.rc37 "$app/Info.plist"
+          plutil -replace CFBundleIdentifier -string dev.horizonpe.ios.orbitalalpha "$app/Info.plist"
           mkdir -p "$app/OrbitalPreview"
           cp -R "$HORIZON_ORBITAL_PACKAGES/runtime" "$app/OrbitalPreview/"
           cp "$HORIZON_ORBITAL_PACKAGES/package.json" "$app/OrbitalPreview/"
@@ -1698,12 +1698,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.18-RC3-Gemma.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.18-Release.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.18-RC3-Gemma-iPhone
-          path: dist/Horizon-PE-0.24.18-RC3-Gemma.ipa
+          name: Horizon-PE-0.24.18-Release-iPhone
+          path: dist/Horizon-PE-0.24.18-Release.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
