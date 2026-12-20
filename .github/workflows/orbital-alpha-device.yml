@@ -25,6 +25,8 @@ jobs:
           persist-credentials: false
       - name: Verify iPhone gyroscope input mapping
         run: bash scripts/test-gyro.sh
+      - name: Verify launcher chat layouts and controls
+        run: bash scripts/test-chat-controls.sh
       - name: Require chat configuration
         run: python3 scripts/configure_chat.py --require-chat
       - uses: actions/checkout@v4
