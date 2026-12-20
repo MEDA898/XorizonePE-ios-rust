@@ -33,6 +33,8 @@ struct Card {
     version: String,
     hash: String,
     filename: String,
+    icon: Option<String>,
+    screenshots: Vec<String>,
     installed: bool,
 }
 
@@ -193,6 +195,11 @@ pub(super) fn run(documents: &Path, request: &str, install: bool) -> Result<Stri
         }).ok_or("Не удалось подтвердить содержимое каталога Horizon.")?;
         let index = serde_json::from_slice(&index).map_err(|e| e.to_string())?;
         let candidates = candidates(&index,&request)?;
+        // This JSON has already been checked against the signed registry pin.
+        // Extract optional artwork without widening the package capability.
+        let artwork = index["projects"].as_array().into_iter().flatten()
+            .filter_map(|p| Some((p["id"].as_str()?,p)))
+            .collect::<std::collections::BTreeMap<_,_>>();
         let mut cards = Vec::new();
         let mut total = 0_usize;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -259,9 +266,15 @@ pub(super) fn run(documents: &Path, request: &str, install: bool) -> Result<Stri
                 Ok(install)
             })();
             let installed=if install { result? } else if let Ok(value)=result { value } else { continue; };
+            let image_meta = artwork.get(p.id.as_str()).copied();
+            let icon = image_meta.and_then(|m| m["icon"].as_str())
+                .filter(|url| url.len() <= 350).map(str::to_owned);
+            let screenshots = image_meta.and_then(|m| m["screenshots"].as_array())
+                .into_iter().flatten().take(8).filter_map(Value::as_str)
+                .filter(|url| url.len() <= 350).map(str::to_owned).collect();
             cards.push(Card { id:p.id.clone(),title:p.name.clone(),description:p.summary.clone(),
                 author:p.authors.join(", "),version:v.version.clone(),hash:v.file.sha256.clone(),
-                filename,installed });
+                filename,icon,screenshots,installed });
         }
         if install && cards.len()!=1 { return Err("Проверенная версия больше недоступна.".into()); }
         serde_json::to_string(&cards).map_err(|e| e.to_string())

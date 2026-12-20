@@ -22,10 +22,6 @@ struct LauncherChatPanel<Handle: View>: View {
     @State private var unavailable = false
     @State private var selected: LauncherChatMessage?
     @FocusState private var composing: Bool
-    @AppStorage("chat.bubble.shape") private var bubbleShape: ChatBubbleShape = .round
-    @AppStorage("chat.bubble.tint") private var bubbleTint: ChatBubbleTint = .blue
-    @AppStorage("chat.bubble.shimmer") private var bubbleShimmer = false
-    @AppStorage("chat.bubble.shimmerRGB") private var shimmerRGB = 0x85CDF4
 
     var body: some View {
         VStack(spacing:0) {
@@ -77,7 +73,7 @@ struct LauncherChatPanel<Handle: View>: View {
                 guard !Task.isCancelled, route == .player(id) else { return }
                 if let info {
                     player = LauncherChatPlayerAppearance(nickname:info.nickname,prefix:info.prefix,
-                        skinFace:info.skin_face,bio:info.bio,custom:info.custom_avatar,admin:info.is_admin == true,tester:info.is_tester == true)
+                        skinFace:info.skin_face,bio:info.bio,custom:info.custom_avatar_hd ?? info.custom_avatar,admin:info.is_admin == true,tester:info.is_tester == true)
                 } else { unavailable = true }
             } catch is CancellationError {} catch {
                 if !Task.isCancelled && route == .player(id) { unavailable = true }
@@ -228,17 +224,19 @@ struct LauncherChatPanel<Handle: View>: View {
                     nickname = profile.nickname
                     route = .nickname
                 }
-                Divider()
-                ChatAvatarSettings(model:model,profile:profile)
-                Divider()
-                LauncherChatBioEditor(saved:profile.bio,working:model.working,look:.panorama) { bio in
-                    Task { await model.setBio(bio) }
+                DisclosureGroup("Аватар и профиль") {
+                    ChatAvatarSettings(model:model,profile:profile)
+                    LauncherChatBioEditor(saved:profile.bio,working:model.working,look:.panorama) { bio in
+                        Task { await model.setBio(bio) }
+                    }
                 }
-                Divider()
             }
-            DisclosureGroup("Пузырьки сообщений") {
-                ChatBubbleSettings(shape:$bubbleShape,tint:$bubbleTint,shimmer:$bubbleShimmer,
-                    shimmerRGB:$shimmerRGB,mayShimmer:model.canModerate)
+            if let profile=model.profile {
+                DisclosureGroup("Пузырьки сообщений") {
+                    ChatBubbleSettings(saved:profile.bubble_style,mayShimmer:model.canModerate,
+                        working:model.working,save:model.saveBubbleStyle)
+                        .id(profile.user_id)
+                }
             }
             DisclosureGroup("Фон и частицы") { ChatBackdropSettings() }
         }
@@ -360,20 +358,31 @@ struct LauncherChatPanel<Handle: View>: View {
         let entry = message as? LauncherChatMessage
         let mine = entry != nil && entry?.user_id == model.myID
         let appearance = LauncherChatPlayerAppearance(nickname:message.nickname,prefix:message.prefix,
-            skinFace:message.skin_face,custom:message.custom_avatar,admin:message.is_admin == true,tester:message.is_tester == true)
+            skinFace:message.skin_face,custom:message.custom_avatar_hd ?? message.custom_avatar,admin:message.is_admin == true,tester:message.is_tester == true)
         return HStack(alignment:.top,spacing:4) {
             Button { openPlayer(message.id) } label: {
                 LauncherChatPlayerAvatar(appearance:appearance,side:type.isAccessibilitySize ? 36 : 28)
                     .frame(width:44,height:44).contentShape(Rectangle())
             }.accessibilityLabel("Профиль игрока \(appearance.nickname)")
             VStack(alignment:.leading,spacing:type.isAccessibilitySize ? 4 : 2) {
-                Button { openPlayer(message.id) } label: {
-                    ChatIdentity(appearance:appearance).contentShape(Rectangle())
+                if type.isAccessibilitySize {
+                    messageIdentity(appearance,id:message.id)
+                    messageTime(message.created_at)
+                } else {
+                    ViewThatFits(in:.horizontal) {
+                        HStack(spacing:6) {
+                            messageIdentity(appearance,id:message.id).fixedSize(horizontal:true,vertical:false)
+                            messageTime(message.created_at).fixedSize()
+                        }
+                        VStack(alignment:.leading,spacing:2) {
+                            messageIdentity(appearance,id:message.id)
+                            messageTime(message.created_at)
+                        }
+                    }
                 }
                 if message.chat_blocked == true { ChatBanBadge() }
                 Text(verbatim:message.body).font(.subheadline.weight(.regular))
                     .fixedSize(horizontal:false,vertical:true)
-                Text(message.created_at,style:.time).font(.caption2).foregroundStyle(.white.opacity(0.76))
             }
             .frame(maxWidth:.infinity,alignment:.leading)
             if let entry, !mine {
@@ -383,10 +392,20 @@ struct LauncherChatPanel<Handle: View>: View {
         .padding(.horizontal,7)
         .padding(.vertical,type.isAccessibilitySize ? 7 : 3)
         .background {
-            ChatBubbleSurface(shape:bubbleShape,tint:bubbleTint,mine:mine,
-                shimmer:mine && model.canModerate && bubbleShimmer,shimmerRGB:shimmerRGB)
+            ChatBubbleSurface(style:message.bubble_style,mine:mine,
+                              mayShimmer:message.is_admin == true)
         }
         .padding(mine ? .leading : .trailing,type.isAccessibilitySize ? 0 : 16)
+    }
+
+    private func messageIdentity(_ appearance:LauncherChatPlayerAppearance,id:Int64) -> some View {
+        Button { openPlayer(id) } label: {
+            ChatIdentity(appearance:appearance).contentShape(Rectangle())
+        }
+    }
+
+    private func messageTime(_ date:Date) -> some View {
+        Text(date,style:.time).font(.caption2).foregroundStyle(.white.opacity(0.76))
     }
 
     private func openPlayer(_ id:Int64) {

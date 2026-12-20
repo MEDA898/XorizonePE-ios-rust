@@ -47,6 +47,7 @@ struct ChatAdminDesk<Handle: View>: View {
     @State private var status: String?
     @State private var confirmation: ChatAdminAction?
     @State private var changing=false
+    @State private var savedCrowns: [UUID:ChatOwnerCrown] = [:]
     @FocusState private var searching: Bool
 
     private var sections: [AdminSection] {
@@ -58,12 +59,11 @@ struct ChatAdminDesk<Handle: View>: View {
     }
     private var section: AdminSection { selected ?? sections.first ?? .tools }
     private var busy: Bool { request != nil || changing }
-    private var compact: Bool { size.height < 330 || type.isAccessibilitySize }
 
     var body: some View {
         VStack(spacing:0) {
             header.layoutPriority(2)
-            if !compact { tabs }
+            tabs.layoutPriority(1)
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:10) {
                     if let issue {
@@ -99,19 +99,11 @@ struct ChatAdminDesk<Handle: View>: View {
 
     private var header: some View {
         HStack(spacing:2) {
-            Menu {
-                ForEach(sections) { item in
-                    Button { switchTo(item) } label: { Label(item.title,systemImage:item.symbol) }
-                }
-            } label: {
-                HStack(spacing:6) {
-                    Image(systemName:compact ? section.symbol : "shield.lefthalf.filled")
-                    if size.width > 330 && !type.isAccessibilitySize {
-                        Text(compact ? section.title : "Админ-панель").font(.headline).lineLimit(1)
-                    }
-                    Image(systemName:"chevron.down").font(.caption.bold())
-                }.frame(minWidth:44,minHeight:44)
-            }.disabled(changing).accessibilityLabel("Разделы админ-панели, \(section.title)")
+            Text("Админ-панель")
+                .font(.headline)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength:0)
             handle
             Spacer(minLength:0)
@@ -136,13 +128,15 @@ struct ChatAdminDesk<Handle: View>: View {
                     ForEach(sections) { item in
                         Button { switchTo(item) } label: {
                             Label(item.title,systemImage:item.symbol).font(.subheadline.weight(.semibold))
+                                .fixedSize(horizontal:true,vertical:false)
                                 .padding(.horizontal,12).frame(minHeight:44)
                                 .background(item == section ? Lagoon.blue.opacity(0.78) : .clear,in:Capsule())
+                                .contentShape(Rectangle())
                         }.accessibilityAddTraits(item == section ? .isSelected : [])
                             .id(item)
                     }
                 }.padding(.horizontal,8).padding(.vertical,4)
-            }.disabled(changing).onChange(of:section) { _,next in reader.scrollTo(next) }
+            }.disabled(changing).accessibilityIdentifier("launcher-chat-admin-tabs").onChange(of:section) { _,next in reader.scrollTo(next) }
         }.background(Lagoon.night.opacity(0.78))
     }
 
@@ -172,7 +166,7 @@ struct ChatAdminDesk<Handle: View>: View {
             if let person { permissionEditor(person) }
             else {
                 if let profile=model.profile {
-                    badgeActions(id:profile.user_id,nickname:profile.nickname)
+                    badgeActions(id:profile.user_id,nickname:profile.nickname,prefix:profile.prefix)
                 }
                 directory
             }
@@ -295,7 +289,7 @@ struct ChatAdminDesk<Handle: View>: View {
             }.frame(minHeight:44)
             Text(verbatim:player.nickname).font(.headline)
             Text(verbatim:player.id.uuidString).font(.caption.monospaced())
-            badgeActions(id:player.id,nickname:player.nickname)
+            badgeActions(id:player.id,nickname:player.nickname,prefix:player.prefix)
             ForEach(ChatAdminRight.allCases) { right in
                 let enabled=player.capabilities.contains(right.rawValue)
                 let missing=right.requires.filter { !player.capabilities.contains($0.rawValue) }
@@ -321,8 +315,23 @@ struct ChatAdminDesk<Handle: View>: View {
         }.adminCard().disabled(busy)
     }
 
-    private func badgeActions(id:UUID,nickname:String) -> some View {
+    private func badgeActions(id:UUID,nickname:String,prefix:String?) -> some View {
         VStack(alignment:.leading,spacing:4) {
+            Text("Префикс · " + nickname).font(.footnote.weight(.semibold))
+            Menu {
+                ForEach(ChatOwnerCrown.allCases,id:\.self) { crown in
+                    Button(crown.rawValue) {
+                        Task { await changeCrown(id:id,nickname:nickname,crown:crown) }
+                    }
+                }
+            } label: {
+                Label(savedCrowns[id]?.rawValue ?? prefix ?? "Текущий префикс не указан",
+                      systemImage:"crown")
+                    .frame(minHeight:44)
+            }
+            .accessibilityLabel("Префикс игрока " + nickname)
+            .accessibilityValue(savedCrowns[id]?.rawValue ?? prefix ?? "Не указан")
+            .accessibilityIdentifier("admin.player.prefix")
             Text("Значок «Тестер» · " + nickname).font(.footnote.weight(.semibold))
             HStack(spacing:12) {
                 Button("Выдать",systemImage:"plus.circle") {
@@ -333,6 +342,18 @@ struct ChatAdminDesk<Handle: View>: View {
                 }
             }.frame(minHeight:44)
         }.disabled(changing || busy)
+    }
+
+    private func changeCrown(id:UUID,nickname:String,crown:ChatOwnerCrown) async {
+        guard model.managesPermissions,!changing,!busy else { return }
+        changing=true; issue=nil; status=nil
+        defer { changing=false }
+        do {
+            let changed=try await model.setOwnerCrown(user:id,crown:crown)
+            guard model.managesPermissions else { return }
+            savedCrowns[id]=crown
+            status = changed ? "Префикс обновлён · " + nickname : "Префикс уже в нужном состоянии"
+        } catch is CancellationError {} catch { issue=error.localizedDescription }
     }
 
     private func changeTester(id:UUID,nickname:String,enabled:Bool) async {

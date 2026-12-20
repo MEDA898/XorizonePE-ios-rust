@@ -3,6 +3,7 @@ from pathlib import Path
 from lifecycle import own_session
 from hud import install_hud
 from live_hud import install_live_hud
+from server_keyboard import install_server_keyboard
 import json
 import os
 import sys
@@ -11,6 +12,7 @@ import shutil
 base = Path(__file__).resolve().parents[1]
 crates = Path(sys.argv[1]) / 'crates'
 src = crates / 'horizon-client/src'
+install_server_keyboard(src)
 
 def once(s, before, after):
     if s.count(before) != 1:

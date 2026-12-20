@@ -14,7 +14,7 @@ begin
     begin delete from horizon_chat_private.owners; raise exception 'removed last owner';
     exception when sqlstate 'PT409' then null; end;
     begin delete from auth.users where id='00000000-0000-4000-8000-000000000091';
-        raise exception 'owner cascade'; exception when foreign_key_violation then null; end;
+        raise exception 'owner cascade'; exception when foreign_key_violation or sqlstate '23001' then null; end;
     if has_function_privilege('authenticated','horizon_chat_private.is_owner(uuid)','execute')
        or has_function_privilege('anon','public.chat_admin_page(text,bigint)','execute')
        or has_function_privilege('service_role','public.chat_admin_capability(uuid,text,boolean)','execute')

@@ -59,6 +59,7 @@ private struct CatalogEntry: Identifiable {
     let author:String?
     let icon:URL?
     var preview:URL? = nil
+    var horizonArtwork: [HorizonArtworkSource] = []
     var downloads:Int? = nil
     var fixtureArtwork: Bool = false
     let page:URL?
@@ -71,6 +72,8 @@ private struct HorizonCatalogAsset: Decodable, Sendable {
     let version:String
     let hash:String
     let filename:String
+    let icon:String?
+    let screenshots:[String]?
     let installed:Bool
 }
 private struct CatalogPage {
@@ -237,7 +240,8 @@ private enum AddonStore {
         return cards.map { asset in
             CatalogEntry(id:asset.id,source:.horizon,horizonAsset:asset,title:asset.title,
                          description:asset.description,author:asset.author.isEmpty ? nil : asset.author,
-                         icon:nil,page:nil)
+                         icon:nil,horizonArtwork:HorizonArtworkSource.verifiedProject(id:asset.id,
+                             icon:asset.icon,screenshots:asset.screenshots),page:nil)
         }
     }
 
@@ -335,11 +339,17 @@ private enum AddonStore {
         let versions=try JSONDecoder().decode([ModrinthVersion].self,from:payload)
         let files=versions
             .filter { $0.game_versions.contains(gameVersion) && !($0.dependencies ?? []).contains(where:{$0.dependency_type=="required"}) }
-            .flatMap { $0.files.sorted { $0.primary && !$1.primary } }
+            .flatMap { version in
+                version.files.filter(\.primary) + version.files.filter { !$0.primary }
+            }
         guard let file=files.first(where:{ f in
-            tab.extensions.contains((f.filename as NSString).pathExtension.lowercased()) &&
-            f.size > 0 && f.size <= limit && f.hashes["sha512"]?.count == 128 &&
-            f.url.scheme == "https" && f.url.host == "cdn.modrinth.com"
+            nameIsSafe(f.filename) && tab.extensions.contains((f.filename as NSString).pathExtension.lowercased()) &&
+            f.size > 0 && f.size <= limit && f.hashes["sha512"].map { digest in
+                digest.utf8.count == 128 && digest.utf8.allSatisfy {
+                    (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+                }
+            } == true && f.url.scheme == "https" && f.url.host == "cdn.modrinth.com" &&
+            f.url.user == nil && f.url.password == nil && (f.url.port == nil || f.url.port == 443)
         }) else { throw CatalogError("Нет самостоятельного файла для Java 26.3 в поддерживаемом формате.") }
 
         let (download,response)=try await URLSession.shared.download(for:request(file.url))
@@ -373,6 +383,7 @@ struct Catalog:View {
     @State private var working: String?
     @State private var installingTextureID: String?
     @State private var textureInstallFailure: (id: String, message: String)?
+    @State private var catalogInstallAlert: String?
     @State private var registry:Data?
     @State private var importing=false
     @State private var importTab:AddonTab = .textures
@@ -452,11 +463,23 @@ struct Catalog:View {
                             try AddonStore.save(file,as:file.lastPathComponent,tab:category)
                         }.value
                         finishInstall()
-                    } catch { status=error.localizedDescription }
+                    } catch {
+                        catalogInstallAlert = "\(file.lastPathComponent)\n\n\(error.localizedDescription)"
+                    }
                 }
             } catch {
-                if (error as NSError).code != NSUserCancelledError { status=error.localizedDescription }
+                if (error as NSError).code != NSUserCancelledError {
+                    catalogInstallAlert = error.localizedDescription
+                }
             }
+        }
+        .alert("Не удалось установить пакет", isPresented: Binding(
+            get: { catalogInstallAlert != nil },
+            set: { if !$0 { catalogInstallAlert = nil } }
+        )) {
+            Button("Понятно", role: .cancel) { catalogInstallAlert = nil }
+        } message: {
+            Text(catalogInstallAlert ?? "")
         }
         .confirmationDialog("Удалить дополнение?",isPresented:Binding(
             get:{pendingRemoval != nil},set:{if !$0 { pendingRemoval=nil }}),
@@ -484,7 +507,9 @@ struct Catalog:View {
     private var importTypes:[UTType] {
         switch importTab {
         case .shaders: [.zip,UTType(filenameExtension:"hshader") ?? .data]
-        case .mods: [UTType(filenameExtension:"hmod") ?? .data]
+        // Some Files providers advertise .hmod as generic data or a ZIP.
+        // AddonStore.save still checks the exact extension and native format.
+        case .mods: [.data]
         default: [.zip]
         }
     }
@@ -613,6 +638,10 @@ struct Catalog:View {
                      "Попробуй другое название.").font(.caption).foregroundStyle(PanelLook.dim)
             }
         }
+        if source != .modrinth && !fetching {
+            Text("Horizon показывает только пакеты, прошедшие проверку формата и целостности. Поиск проверяет совпадения отдельно.")
+                .font(.caption).foregroundStyle(PanelLook.dim)
+        }
         ForEach(entries,id:\.listID) { item in entryCard(item) }
         if source != .modrinth {
             Link(destination:AddonStore.officialBrowseURL) {
@@ -677,16 +706,20 @@ struct Catalog:View {
         let texture = tab == .textures
         let textureInstalling = texture && installingTextureID == item.id
         return VStack(alignment:.leading,spacing:0) {
-            if item.preview != nil || item.fixtureArtwork {
+            if item.source == .horizon || item.preview != nil || item.fixtureArtwork {
                 GeometryReader { geo in
                     Group {
-                        #if HORIZON_CATALOG_TEST
-                        if item.fixtureArtwork, let art=Artwork.image("Valley") {
-                            Image(uiImage:art).resizable().scaledToFill()
-                        } else { previewImage(item.preview) }
-                        #else
-                        previewImage(item.preview)
-                        #endif
+                        if item.source == .horizon {
+                            HorizonArtworkView(sources:item.horizonArtwork) { catalogPlaceholder }
+                        } else {
+                            #if HORIZON_CATALOG_TEST
+                            if item.fixtureArtwork, let art=Artwork.image("Valley") {
+                                Image(uiImage:art).resizable().scaledToFill()
+                            } else { previewImage(item.preview) }
+                            #else
+                            previewImage(item.preview)
+                            #endif
+                        }
                     }.frame(width:geo.size.width,height:geo.size.height).clipped()
                 }
                 .frame(height:115)
@@ -741,13 +774,13 @@ struct Catalog:View {
                             .foregroundStyle(look == .panorama ? Color.white : green)
                             .background(look == .panorama ? Lagoon.blue : green.opacity(0.15),in:Capsule())
                             .contentShape(Capsule())
-                        }.buttonStyle(ChoicePress()).disabled(working != nil || (!orbital && fetching))
+                        }.buttonStyle(ChoicePress()).disabled(working != nil)
                             .accessibilityIdentifier(orbital ? "orbital-install" : "catalog-install-\(item.id)")
                         } else {
                             Text("Только просмотр").font(.caption).foregroundStyle(PanelLook.dim)
                         }
                 }
-                if texture, let failure = textureInstallFailure, failure.id == item.id {
+                if texture, let failure = textureInstallFailure, failure.id == item.listID {
                     Label(failure.message,systemImage:"exclamationmark.triangle")
                         .font(.footnote).foregroundStyle(.orange)
                         .fixedSize(horizontal:false,vertical:true)
@@ -761,12 +794,15 @@ struct Catalog:View {
         AsyncImage(url:url) { phase in
             switch phase {
             case .success(let image):image.resizable().scaledToFill()
-            default:
-                LinearGradient(colors:[green.opacity(0.25),PanelLook.canvas],
-                               startPoint:.topTrailing,endPoint:.bottomLeading)
-                    .overlay { Image(systemName:tab.icon).foregroundStyle(accent) }
+            default:catalogPlaceholder
             }
         }
+    }
+
+    private var catalogPlaceholder: some View {
+        LinearGradient(colors:[green.opacity(0.25),PanelLook.canvas],
+                       startPoint:.topTrailing,endPoint:.bottomLeading)
+            .overlay { Image(systemName:tab.icon).foregroundStyle(accent) }
     }
 
     private func changeTab(_ choice:AddonTab) {
@@ -890,8 +926,11 @@ struct Catalog:View {
                 }
                 finishInstall()
             } catch {
+                if entry.source == .modrinth && id != Self.orbitalEntry.id {
+                    catalogInstallAlert = "\(entry.title)\n\n\(error.localizedDescription)"
+                }
                 if category == .textures {
-                    textureInstallFailure = (id, error.localizedDescription)
+                    textureInstallFailure = (entry.listID, error.localizedDescription)
                 } else {
                     status = error.localizedDescription
                 }

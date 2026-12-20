@@ -22,7 +22,14 @@ private enum AdminScene: String, CaseIterable {
 @MainActor private final class AdminWallpapers: ObservableObject {
     static let shared = AdminWallpapers()
     private let disk=LocalWallpaper(directory:URL.applicationSupportDirectory.appendingPathComponent("AdminScenery"))
+    @Published private(set) var scene = AdminScene(rawValue: UserDefaults.standard.string(forKey:"admin.scene") ?? "") ?? .polar
     @Published private(set) var image: UIImage?
+
+    func select(_ value: AdminScene) {
+        guard value != scene else { return }
+        scene = value
+        UserDefaults.standard.set(value.rawValue,forKey:"admin.scene")
+    }
     private var loaded=false
 
     func load() async {
@@ -59,7 +66,6 @@ private struct AdminSurface: View {
 }
 
 struct ChatAdminBackdrop: View {
-    @AppStorage("admin.scene") private var scene: AdminScene = .polar
     @AppStorage("admin.dimming") private var dimming = 0.42
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @ObservedObject private var library = AdminWallpapers.shared
@@ -67,16 +73,15 @@ struct ChatAdminBackdrop: View {
         ZStack {
             Lagoon.night
             if !opaque {
-                AdminSurface(scene:scene,photo:library.image)
+                AdminSurface(scene:library.scene,photo:library.image)
                 Color.black.opacity(min(0.9,max(0.22,dimming)))
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
-            .task { if scene == .personal { await library.load() } }
+            .task(id:library.scene) { if library.scene == .personal { await library.load() } }
     }
 }
 
 struct ChatAdminBackgroundSettings: View {
-    @AppStorage("admin.scene") private var scene: AdminScene = .polar
     @AppStorage("admin.dimming") private var dimming = 0.42
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @ObservedObject private var library = AdminWallpapers.shared
@@ -91,17 +96,21 @@ struct ChatAdminBackgroundSettings: View {
             LazyVGrid(columns:[GridItem(.adaptive(minimum:118),spacing:10)],spacing:12) {
                 ForEach(AdminScene.allCases,id:\.self) { choice in
                     if choice != .personal || library.image != nil {
-                        Button { scene=choice } label: {
+                        Button { library.select(choice) } label: {
                             VStack(spacing:4) {
                                 AdminSurface(scene:choice,photo:library.image)
                                     .aspectRatio(1.9,contentMode:.fit)
                                     .clipShape(RoundedRectangle(cornerRadius:13))
                                     .overlay(RoundedRectangle(cornerRadius:13)
-                                        .strokeBorder(scene == choice ? Lagoon.ice : Lagoon.edge,
-                                                      lineWidth:scene == choice ? 3 : 1))
+                                        .strokeBorder(library.scene == choice ? Lagoon.ice : Lagoon.edge,
+                                                      lineWidth:library.scene == choice ? 3 : 1))
                                 Text(choice.title).font(.caption.bold())
                             }
-                        }.accessibilityAddTraits(scene == choice ? .isSelected : [])
+                            .frame(maxWidth:.infinity)
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                            .accessibilityIdentifier("launcher-chat-admin-wallpaper-\(choice.rawValue)")
+                            .accessibilityAddTraits(library.scene == choice ? .isSelected : [])
                     }
                 }
             }.task { await library.load() }
@@ -112,7 +121,7 @@ struct ChatAdminBackgroundSettings: View {
                 Button("Применить обои") {
                     do {
                         try library.save(candidate)
-                        scene = .personal
+                        library.select(.personal)
                         self.candidate=nil
                     } catch { problem=error.localizedDescription }
                 }.launcherAction(.panorama,primary:true)

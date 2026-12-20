@@ -82,18 +82,18 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
     private var previous: TimeInterval?
     var available: Bool { motion.isGyroAvailable }
 
-    func start(_ enabled: Bool) {
+    func start(_ enabled: Bool, invertHorizontal: Bool, invertVertical: Bool) {
         stop()
         guard enabled, available else { return }
         motion.gyroUpdateInterval = 1.0 / 60.0
         motion.startGyroUpdates(to: .main) { [weak self] data, _ in
             guard let data else { return }
             // Core Motion dispatches this callback on .main.
-            DispatchQueue.main.async { self?.sample(data) }
+            DispatchQueue.main.async { self?.sample(data,invertHorizontal:invertHorizontal,invertVertical:invertVertical) }
         }
     }
 
-    private func sample(_ data: CMGyroData) {
+    private func sample(_ data: CMGyroData, invertHorizontal: Bool, invertVertical: Bool) {
         guard motion.isGyroActive, UIApplication.shared.applicationState == .active else {
             previous = nil
             return
@@ -105,12 +105,19 @@ private func gyroMotion(_ yaw: Double, _ pitch: Double)
         let degrees = dt * 180 / Double.pi
         let rates = data.rotationRate
         let scene = UIApplication.shared.windows.first(where:{ $0.isKeyWindow })?.windowScene
+        // UIKit landscapeLeft has the home button on the left. Device +X
+        // points down and +Y points right. The engine adds positive yaw
+        // to turn right and positive pitch to look down.
+        let yaw: Double, pitch: Double
         switch scene?.interfaceOrientation ?? UIApplication.shared.statusBarOrientation {
-        case .landscapeLeft: gyroMotion(-rates.x * degrees, -rates.y * degrees)
-        case .landscapeRight: gyroMotion(rates.x * degrees, rates.y * degrees)
-        case .portraitUpsideDown: gyroMotion(rates.y * degrees, -rates.x * degrees)
-        default: gyroMotion(-rates.y * degrees, rates.x * degrees)
+        case .landscapeLeft: (yaw,pitch) = (rates.x,-rates.y)
+        case .landscapeRight: (yaw,pitch) = (-rates.x,rates.y)
+        case .portraitUpsideDown: (yaw,pitch) = (rates.y,rates.x)
+        case .portrait: (yaw,pitch) = (-rates.y,-rates.x)
+        default: return
         }
+        gyroMotion(yaw * degrees * (invertHorizontal ? -1 : 1),
+                   pitch * degrees * (invertVertical ? -1 : 1))
     }
 
     func stop() { motion.stopGyroUpdates(); previous = nil }
@@ -256,6 +263,7 @@ private struct BenchmarkLivePanel: View {
 
     func start(_ nickname: String, delay: Int32, landscape: Bool, highRefresh: Bool,
                inventoryMode: Int32, showHUD: Bool, gyroscope: Bool,
+               invertHorizontal: Bool, invertVertical: Bool,
                renderScale: GameRenderScale, memoryProfile: GameMemoryProfile,
                atlasBudget: GameAtlasBudget, benchmark: Bool = false) {
         guard !starting, let window = launcherWindow,
@@ -291,7 +299,8 @@ private struct BenchmarkLivePanel: View {
                             memoryProfile.audioCacheMiB(physicalBytes: ProcessInfo.processInfo.physicalMemory),
                             Int32(atlasBudget.rawValue))
             inputPreferences(inventoryMode, showHUD && !benchmark ? 1 : 0)
-            MotionInput.shared.start(gyroscope && !benchmark)
+            MotionInput.shared.start(gyroscope && !benchmark,
+                                     invertHorizontal:invertHorizontal,invertVertical:invertVertical)
             if nickname.withCString({ playWorld($0, benchmark ? 3 : 2, delay) }) == 0 {
                 showLauncher("Horizon не принял запрос запуска.")
             }

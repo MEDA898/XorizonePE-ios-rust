@@ -59,9 +59,12 @@ struct Launcher:View {
     @AppStorage("inventoryMode") var inventoryMode = 0
     @AppStorage("touchHUD") var showTouchHUD = true
     @AppStorage("gyroEnabled") var gyroscope = false
+    @AppStorage("gyroInvertHorizontal") private var gyroInvertHorizontal = false
+    @AppStorage("gyroInvertVertical") private var gyroInvertVertical = false
     @State var page: Page?
     @State private var nextLook: LauncherLook?
     @State private var classicChatOpen = false
+    @State private var chatFull = false
     @State private var showingChatAdmin = false
 
     // In compact height the settings sheet owns the screen. Hand orientation
@@ -168,6 +171,7 @@ struct Launcher:View {
             if !benchmark && FileManager.default.fileExists(atPath:marker.path){try FileManager.default.removeItem(at:marker)}
             feedback.start(nick,delay:hold ? Int32(delay):0,landscape:landscape,highRefresh:fast,
                            inventoryMode:Int32(inventoryMode),showHUD:showTouchHUD,gyroscope:gyroscope,
+                           invertHorizontal:gyroInvertHorizontal,invertVertical:gyroInvertVertical,
                            renderScale:renderScale,memoryProfile:memoryProfile,atlasBudget:atlasBudget,benchmark:benchmark)
         } catch {message=error.localizedDescription}
     }
@@ -299,11 +303,14 @@ struct Launcher:View {
                 home(wide)
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity)
+            .opacity(chatFull ? 0 : 1)
+            .allowsHitTesting(!chatFull)
+            .accessibilityHidden(chatFull)
             .overlay {
                 if classicChatOpen && page == nil && !feedback.splash {
                     LauncherChatWindow(look:.classic,close:toggleClassicChat,model:chatModel,
-                                       size:geometry.size,safeInsets:geometry.safeAreaInsets,top:60,bottom:geometry.size.height-20)
-                        .transition(reduce ? .identity : .opacity)
+                                       size:geometry.size,safeInsets:geometry.safeAreaInsets,top:60,bottom:geometry.size.height-20,full:$chatFull)
+                        .transition(.identity)
                 }
             }
         }
@@ -313,6 +320,7 @@ struct Launcher:View {
                 AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true,vivid:true)
             }.ignoresSafeArea()
         }
+        .onChange(of:classicChatOpen) { _, open in if !open { chatFull=false } }
         .task(id:classicFeedKey) {
             if classicFeedKey != nil { await chatModel.readWhileOpen() }
         }
@@ -649,10 +657,29 @@ struct Launcher:View {
             Text("Скрывает джойстик и кнопки действий. Хотбар и Esc остаются доступны.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Divider()
-            Toggle("Гироскоп",isOn:$gyroscope).disabled(!MotionInput.shared.available)
-            Text(MotionInput.shared.available ? "Камера реагирует на повороты телефона только в мире."
-                 : "На этом устройстве гироскоп недоступен.")
-                .font(.footnote).foregroundStyle(PanelLook.dim)
+            VStack(alignment:.leading,spacing:6) {
+                Toggle(isOn:$gyroscope) {
+                    Label("Гироскоп",systemImage:"rotate.3d").font(.headline)
+                }
+                .accessibilityIdentifier("gyro-enabled")
+                Text(MotionInput.shared.available ? "Поворачивай устройство, чтобы осматриваться в мире."
+                     : "На этом устройстве гироскоп недоступен.")
+                    .font(.footnote).foregroundStyle(PanelLook.dim)
+                if gyroscope && MotionInput.shared.available {
+                    Divider()
+                    Toggle(isOn:$gyroInvertHorizontal) {
+                        Label("Инверсия по горизонтали",systemImage:"arrow.left.and.right")
+                    }.accessibilityIdentifier("gyro-invert-horizontal")
+                    Toggle(isOn:$gyroInvertVertical) {
+                        Label("Инверсия по вертикали",systemImage:"arrow.up.and.down")
+                    }.accessibilityIdentifier("gyro-invert-vertical")
+                }
+            }
+            .font(.subheadline)
+            .tint(Lagoon.ice)
+            .padding(12)
+            .background(Lagoon.ice.opacity(0.08),in:RoundedRectangle(cornerRadius:16,style:.continuous))
+            .disabled(!MotionInput.shared.available)
         }.id(PanelChapter.camera)
     }
 

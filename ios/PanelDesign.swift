@@ -4,7 +4,7 @@ enum PanelLook {
     static let canvas = Color(red:0.051,green:0.055,blue:0.075)
     static let stroke = Color.white.opacity(0.10)
     static let dim = Color(red:0.69,green:0.70,blue:0.76)
-    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.13"
+    static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.14"
     static let isAlpha = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String) == "alpha"
     static let approvedReleaseNotes = Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseNotesApproved") as? Bool ?? false
 }
@@ -173,6 +173,17 @@ struct ReleaseNotesCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     private var lines: [(String, String)] {
         switch PanelLook.version {
+        case "0.24.14":
+            return [
+                ("arrow.up.left.and.arrow.down.right", "Чат раскрывается из центра. Полноэкранный режим скрывает лаунчер, размер окна меняется за нижний угол."),
+                ("gyroscope", "Исправлено направление камеры при наклоне iPhone; добавлена инверсия по двум осям."),
+                ("bubble.left.and.bubble.right", "Форма, цвет и админский перелив принадлежат автору сообщения. Для общего оформления нужно обновление сервера."),
+                ("person.crop.square", "Загруженные аватарки в чате стали чётче."),
+                ("shield", "Вкладки админ-панели всегда сверху; обновлено переключение обоев. Выдача префиксов из лаунчера требует обновления сервера."),
+                ("shippingbox", "Доработаны установка из Modrinth, импорт модов из «Файлов» и обложки каталога Horizon."),
+                ("keyboard.chevron.compact.down", "Клавиатуру при добавлении сервера можно убрать, не отправляя форму."),
+                ("app.dashed", "Новая иконка Horizon PE."),
+            ]
         case "0.22.2":
             return [
                 ("square.grid.3x1.below.line.grid.1x2", "Новая витрина текстур, шейдеров и модов"),
@@ -230,6 +241,7 @@ struct ReleaseNotesCard: View {
         }
     }
     private var summary: String {
+        if PanelLook.version == "0.24.14" { return "Чат, админ-панель и дополнения" }
         if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
         if PanelLook.version == "0.24.1" && PanelLook.approvedReleaseNotes { return "Горизонтальная Панорама и редактор в мире" }
         if PanelLook.version == "0.24.0" && PanelLook.approvedReleaseNotes { return "Панорама и свои фоны" }

@@ -14,16 +14,28 @@ import Foundation
             precondition(first.x == size.width/2)
             precondition(first.y == size.height/2)
             for x in [0.0,0.5,1.0] {
-                for delta in [-2000.0,-20,20,2000] {
-                    let result=layout.resizedWidth(x:x,delta:CGFloat(delta))
-                    let resized=LauncherChatLayout(size:size,top:58,bottom:size.height-76,
-                                                   full:false,width:result.width)
-                    let restored=resized.center(x:result.x,y:-1)
-                    let old=layout.center(x:x,y:-1)
-                    precondition(abs((old.x-layout.panel.width/2)-(restored.x-resized.panel.width/2))<0.001)
-                    precondition(restored.x+resized.panel.width/2 <= size.width)
+                for y in [0.0,0.5,1.0] {
+                    let old=layout.center(x:x,y:y)
+                    for dx in [-2000,-20,0,20,2000] {
+                        for dy in [-2000,-20,0,20,2000] {
+                            let result=layout.resized(x:x,y:y,delta:CGSize(width:dx,height:dy))
+                            let resized=LauncherChatLayout(size:size,top:58,bottom:size.height-76,
+                                full:false,width:result.panel.width,height:result.panel.height)
+                            let restored=resized.center(x:result.x,y:result.y)
+                            precondition(resized.panel == result.panel)
+                            precondition(abs((old.x-layout.panel.width/2)-(restored.x-resized.panel.width/2))<0.001)
+                            precondition(abs((old.y-layout.panel.height/2)-(restored.y-resized.panel.height/2))<0.001)
+                            precondition(restored.x+resized.panel.width/2+26 <= size.width)
+                            precondition(restored.y+resized.panel.height/2+6 <= size.height)
+                            if dx == 0 { precondition(result.panel.width == layout.panel.width && result.x == x) }
+                            if dy == 0 { precondition(result.panel.height == layout.panel.height && result.y == y) }
+                        }
+                    }
                 }
             }
+            let small=LauncherChatLayout(size:CGSize(width:900,height:600),top:0,bottom:600,
+                                         full:false,width:300,height:200)
+            precondition(small.resized(x:0,y:0,delta:CGSize(width:60,height:100)).panel == CGSize(width:360,height:300))
             for x in [-1200,0,1200] {
                 for y in [-1200,0,1200] {
                     let drag=CGSize(width:x,height:y)

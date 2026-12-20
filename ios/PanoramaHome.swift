@@ -35,6 +35,7 @@ struct PanoramaHome: View {
     @State private var profileExpanded = false
     @State private var measuredProfileHeight: CGFloat = 142
     @State private var chatExpanded = false
+    @State private var chatFull = false
     @State private var selection = SkinSelection.load()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -62,6 +63,9 @@ struct PanoramaHome: View {
                 .frame(maxWidth:.infinity,minHeight:proxy.size.height)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .opacity(chatFull ? 0 : 1)
+            .allowsHitTesting(!chatFull && !profileExpanded)
+            .accessibilityHidden(chatFull || profileExpanded)
             .overlayPreferenceValue(PanoramaChatBounds.self) { bounds in
                 GeometryReader { geo in
                     ZStack(alignment:.topLeading) {
@@ -69,10 +73,11 @@ struct PanoramaHome: View {
                        let header = bounds[.header], let actions = bounds[.actions] {
                         LauncherChatWindow(look:.panorama,close:toggleChat,model:chatModel,
                                            size:geo.size,safeInsets:proxy.safeAreaInsets,top:geo[header].maxY+6,
-                                           bottom:geo[actions].minY-6)
-                            .transition(reduceMotion ? .identity : .opacity)
+                                           bottom:geo[actions].minY-6,full:$chatFull)
+                            .transition(.identity)
+                            .zIndex(2)
                     }
-                    if !loading, let pill=bounds[.profile] {
+                    if !loading, !chatFull, let pill=bounds[.profile] {
                         profileOverlay(pill:geo[pill],size:geo.size,inset:layout.inset)
                     }
                     }
@@ -99,6 +104,7 @@ struct PanoramaHome: View {
             }.ignoresSafeArea().allowsHitTesting(false)
         }
         .buttonStyle(FloatPress())
+        .onChange(of:chatExpanded) { _, open in if !open { chatFull=false } }
         .task(id:chatFeedKey) {
             if chatFeedKey != nil { await chatModel.readWhileOpen() }
         }
@@ -178,33 +184,27 @@ struct PanoramaHome: View {
                 .frame(width:width,height:height)
                 .modifier(QuickProfileSurface(opaque:opaqueGlass))
                 .overlay(alignment:.topLeading) {
-                    ZStack(alignment:.topLeading) {
-                        profileButton(expanded:false)
-                            .fixedSize()
-                            .opacity(profileExpanded ? 0 : 1)
-                            .allowsHitTesting(!profileExpanded)
-                            .accessibilityHidden(profileExpanded)
-                        PanoramaQuickProfile(nick:$nick,validateNick:validateNick,selection:selection,
-                            skinListHeight:skinListHeight,embeddedExpanded:profileExpanded,
-                            toggle:{ profileButton(expanded:true) },
-                            didChangeSkin:{ refreshSkin() },didSaveNick:{ expandProfile(false) },more:{
-                                expandProfile(false)
-                                open(.profile)
-                            })
-                            .frame(width:cardWidth,alignment:.leading)
-                            .fixedSize(horizontal:false,vertical:true)
-                            .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { value in
-                                guard value >= 44 else { return }
-                                if profileExpanded {
-                                    withAnimation(reduceMotion ? nil : .easeInOut(duration:0.19)) {
-                                        measuredProfileHeight=value
-                                    }
-                                } else { measuredProfileHeight=value }
-                            }
-                            .opacity(profileExpanded ? 1 : 0)
-                            .allowsHitTesting(profileExpanded)
-                            .accessibilityHidden(!profileExpanded)
-                    }
+                    PanoramaQuickProfile(nick:$nick,validateNick:validateNick,selection:selection,
+                        skinListHeight:skinListHeight,embeddedExpanded:profileExpanded,
+                        toggle:{
+                            profileButton(expanded:profileExpanded)
+                                .frame(width:profileExpanded ? cardWidth-20 : pill.width,alignment:.leading)
+                                .offset(x:profileExpanded ? 0 : -10)
+                        },
+                        didChangeSkin:{ refreshSkin() },didSaveNick:{ expandProfile(false) },more:{
+                            expandProfile(false)
+                            open(.profile)
+                        })
+                        .frame(width:cardWidth,alignment:.leading)
+                        .fixedSize(horizontal:false,vertical:true)
+                        .onGeometryChange(for:CGFloat.self) { $0.size.height } action: { value in
+                            guard value >= 44 else { return }
+                            if profileExpanded {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration:0.19)) {
+                                    measuredProfileHeight=value
+                                }
+                            } else { measuredProfileHeight=value }
+                        }
                 }
                 .clipShape(shape)
                 .contentShape(shape)

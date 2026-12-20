@@ -180,9 +180,16 @@ struct ChatBackdropSettings: View {
 }
 
 enum ChatPhotoAvatar {
-    private static let side = 32
+    struct Prepared {
+        let legacy: String
+        let hd: String
+    }
 
-    static func prepare(_ jpeg:Data) throws -> String {
+    static func prepare(_ jpeg:Data) throws -> Prepared {
+        try Prepared(legacy:render(jpeg,side:32),hd:render(jpeg,side:64))
+    }
+
+    private static func render(_ jpeg:Data,side:Int) throws -> String {
         guard let source=UIImage(data:jpeg)?.cgImage,
               let space=CGColorSpace(name:CGColorSpace.sRGB) else { throw WallpaperDecoder.Problem.damaged }
         let length=min(source.width,source.height)
@@ -203,7 +210,10 @@ enum ChatPhotoAvatar {
     }
 
     static func image(_ base64:String) -> CGImage? {
-        guard base64.utf8.count == 5464, let data=Data(base64Encoded:base64),
+        let count=base64.utf8.count
+        guard count == 5464 || count == 21848 else { return nil }
+        let side=count == 21848 ? 64 : 32
+        guard let data=Data(base64Encoded:base64),
               data.count == side*side*4,
               stride(from:3,to:data.count,by:4).contains(where:{ data[$0] > 0 }),
               let provider=CGDataProvider(data:data as CFData),
@@ -217,7 +227,7 @@ enum ChatPhotoAvatar {
 struct ChatAvatarSettings: View {
     @ObservedObject var model: LauncherChatModel
     let profile: LauncherChatProfile
-    @State private var preview: String?
+    @State private var preview: ChatPhotoAvatar.Prepared?
 
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
@@ -226,7 +236,7 @@ struct ChatAvatarSettings: View {
                 .font(.footnote)
             HStack {
                 LauncherChatPlayerAvatar(appearance:.init(nickname:profile.nickname,
-                    skinFace:profile.skin_face,custom:profile.custom_avatar),side:56)
+                    skinFace:profile.skin_face,custom:profile.custom_avatar_hd ?? profile.custom_avatar),side:56)
                 Text(profile.custom_avatar != nil ? "Своя картинка" : (profile.skin_face != nil ? "Лицо скина" : "Значок профиля"))
             }
             if profile.avatar_mode != nil {
@@ -240,11 +250,11 @@ struct ChatAvatarSettings: View {
                 }
                 ChatPhotoPicker(title:"Выбрать картинку") { preview=try ChatPhotoAvatar.prepare($0) }
                 if let preview {
-                    Text("Предпросмотр · 32 × 32").font(.caption.bold())
-                    LauncherChatPlayerAvatar(appearance:.init(nickname:profile.nickname,custom:preview),side:96)
+                    Text("Предпросмотр · 64 × 64").font(.caption.bold())
+                    LauncherChatPlayerAvatar(appearance:.init(nickname:profile.nickname,custom:preview.hd),side:96)
                     Button("Опубликовать аватар") {
                         Task {
-                            if await model.setAvatar("custom",pixels:preview) { self.preview=nil }
+                            if await model.publishPhoto(preview) { self.preview=nil }
                         }
                     }.launcherAction(.panorama,primary:true)
                     Button("Отмена",role:.cancel) { self.preview=nil }.frame(minHeight:44)
@@ -272,52 +282,53 @@ struct ChatAvatarSettings: View {
 }
 
 
-/// Preferences describe rendering on this device only. A future remote appearance policy
-/// belongs at the message-to-style boundary, not in the RPC payload or these preferences.
-enum ChatBubbleShape: String, CaseIterable {
-    case round, soft, square
-    var radius: CGFloat { switch self { case .round: 18; case .soft: 11; case .square: 4 } }
-    var title: String { switch self { case .round: "Круглее"; case .soft: "Мягче"; case .square: "Прямее" } }
+enum ChatBubbleShape: String, CaseIterable, Codable, Sendable {
+    case round, soft, square, orbit
+    var radius: CGFloat { switch self { case .round: 18; case .soft: 11; case .square: 4; case .orbit: 24 } }
+    var title: String {
+        switch self { case .round: "Круглее"; case .soft: "Мягче"; case .square: "Прямее"; case .orbit: "Орбита" }
+    }
 }
 
-enum ChatBubbleTint: String, CaseIterable {
-    case blue, plum, moss
-    var title: String { switch self { case .blue: "Синий"; case .plum: "Сливовый"; case .moss: "Хвойный" } }
-    var fill: Color {
-        switch self {
-        case .blue: Color(red:0.09,green:0.22,blue:0.48)
-        case .plum: Color(red:0.29,green:0.13,blue:0.34)
-        case .moss: Color(red:0.09,green:0.26,blue:0.20)
-        }
-    }
+struct ChatBubbleStyle: Codable, Equatable, Sendable {
+    var shape: ChatBubbleShape = .round
+    var fillRGB = 0x183878
+    var shimmerRGB: Int? = nil
 }
 
 struct ChatBubbleSurface: View {
-    let shape: ChatBubbleShape
-    let tint: ChatBubbleTint
+    let style: ChatBubbleStyle?
     var mine = true
-    var shimmer = false
-    var shimmerRGB = 0x85CDF4
+    var mayShimmer = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.launcherEffectsActive) private var active
 
-    static func color(_ rgb: Int) -> Color {
-        Color(red:Double((rgb >> 16) & 255)/255,
-              green:Double((rgb >> 8) & 255)/255,blue:Double(rgb & 255)/255)
+    static func color(_ rgb: Int, brightness:Double = 1) -> Color {
+        Color(red:Double((rgb >> 16) & 255)/255*brightness,
+              green:Double((rgb >> 8) & 255)/255*brightness,
+              blue:Double(rgb & 255)/255*brightness)
     }
 
     var body: some View {
-        let contour = RoundedRectangle(cornerRadius:shape.radius,style:.continuous)
+        let shape=style?.shape ?? .round
+        let contour = UnevenRoundedRectangle(topLeadingRadius:shape.radius,
+            bottomLeadingRadius:shape == .orbit ? 5 : shape.radius,
+            bottomTrailingRadius:shape.radius,
+            topTrailingRadius:shape == .orbit ? 5 : shape.radius)
+        let fill=style.map { Self.color($0.fillRGB,brightness:0.45) }
+            ?? (mine ? Self.color(0x183878) : Lagoon.night)
         ZStack {
-            // Opaque dark base and capped highlight keep text legible over bright wallpapers.
-            contour.fill(mine ? tint.fill : Lagoon.night)
-            if shimmer && !reduced && active {
-                TimelineView(.animation(minimumInterval:1.0/18.0)) { frame in
-                    let phase = frame.date.timeIntervalSinceReferenceDate
-                        .truncatingRemainder(dividingBy:5)/5
-                    let x = CGFloat(phase * 2 - 0.5)
-                    contour.fill(LinearGradient(colors:[.clear,Self.color(shimmerRGB).opacity(0.20),.clear],
-                        startPoint:UnitPoint(x:x-0.42,y:0.15),endPoint:UnitPoint(x:x+0.42,y:0.85)))
+            contour.fill(fill)
+            if mayShimmer, let rgb=style?.shimmerRGB {
+                if reduced || !active {
+                    contour.fill(Self.color(rgb).opacity(0.09))
+                } else {
+                    TimelineView(.animation(minimumInterval:1.0/18.0)) { frame in
+                        let phase=frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:5)/5
+                        let x=CGFloat(phase * 2 - 0.5)
+                        contour.fill(LinearGradient(colors:[.clear,Self.color(rgb).opacity(0.14),.clear],
+                            startPoint:UnitPoint(x:x-0.42,y:0.15),endPoint:UnitPoint(x:x+0.42,y:0.85)))
+                    }
                 }
             }
             contour.strokeBorder(Lagoon.edge)
@@ -326,38 +337,54 @@ struct ChatBubbleSurface: View {
 }
 
 struct ChatBubbleSettings: View {
-    @Binding var shape: ChatBubbleShape
-    @Binding var tint: ChatBubbleTint
-    @Binding var shimmer: Bool
-    @Binding var shimmerRGB: Int
+    let saved: ChatBubbleStyle?
     let mayShimmer: Bool
+    let working: Bool
+    let save: (ChatBubbleStyle) async -> Bool
+    @State private var draft = ChatBubbleStyle()
+    @State private var shimmerRGB = 0x85CDF4
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text("Оформление видно только на этом устройстве.").font(.footnote)
-            Text("Пример сообщения").font(.subheadline)
+            Text("Стиль твоих сообщений видят все, включая гостей.").font(.footnote)
+            Text("Пример сообщения").font(.subheadline).foregroundStyle(.white)
                 .padding(9).frame(maxWidth:.infinity,alignment:.leading)
-                .background {
-                    ChatBubbleSurface(shape:shape,tint:tint,shimmer:mayShimmer && shimmer,shimmerRGB:shimmerRGB)
-                }
-            Picker("Форма",selection:$shape) {
+                .background { ChatBubbleSurface(style:draft,mayShimmer:mayShimmer) }
+            Picker("Форма",selection:$draft.shape) {
                 ForEach(ChatBubbleShape.allCases,id:\.self) { Text($0.title).tag($0) }
             }
-            Picker("Цвет своих сообщений",selection:$tint) {
-                ForEach(ChatBubbleTint.allCases,id:\.self) { Text($0.title).tag($0) }
-            }
+            ColorPicker("Цвет заливки",selection:rgbBinding($draft.fillRGB),supportsOpacity:false)
             if mayShimmer {
-                Toggle("Перелив моих сообщений",isOn:$shimmer)
-                ColorPicker("Цвет перелива",selection:Binding(
-                    get:{ ChatBubbleSurface.color(shimmerRGB) },
-                    set:{ value in
-                        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-                        guard UIColor(value).getRed(&r,green:&g,blue:&b,alpha:&a) else { return }
-                        func byte(_ x: CGFloat) -> Int { Int((min(1,max(0,x))*255).rounded()) }
-                        shimmerRGB = (byte(r) << 16) | (byte(g) << 8) | byte(b)
-                    }),supportsOpacity:false)
-                    .disabled(!shimmer)
+                Toggle("Перелив",isOn:Binding(get:{ draft.shimmerRGB != nil },set:{
+                    draft.shimmerRGB = $0 ? shimmerRGB : nil
+                }))
+                ColorPicker("Цвет перелива",selection:rgbBinding($shimmerRGB),supportsOpacity:false)
+                    .disabled(draft.shimmerRGB == nil)
+                    .onChange(of:shimmerRGB) { _, next in if draft.shimmerRGB != nil { draft.shimmerRGB=next } }
             }
+            Button("Сохранить оформление") {
+                var style=draft
+                if !mayShimmer { style.shimmerRGB=nil }
+                Task { _ = await save(style) }
+            }.launcherAction(.panorama,primary:true)
+                .disabled(working || draft == (saved ?? ChatBubbleStyle()) && saved != nil)
         }
+        .onAppear { reload() }
+        .onChange(of:saved) { _,_ in reload() }
+        .disabled(working)
+    }
+
+    private func reload() {
+        draft=saved ?? ChatBubbleStyle()
+        shimmerRGB=draft.shimmerRGB ?? 0x85CDF4
+    }
+
+    private func rgbBinding(_ value: Binding<Int>) -> Binding<Color> {
+        Binding(get:{ ChatBubbleSurface.color(value.wrappedValue) },set:{ color in
+            var r:CGFloat=0, g:CGFloat=0, b:CGFloat=0, a:CGFloat=0
+            guard UIColor(color).getRed(&r,green:&g,blue:&b,alpha:&a) else { return }
+            func byte(_ x:CGFloat) -> Int { Int((min(1,max(0,x))*255).rounded()) }
+            value.wrappedValue=(byte(r) << 16) | (byte(g) << 8) | byte(b)
+        })
     }
 }

@@ -1,7 +1,7 @@
 name: Horizon PE next feature alpha
 on:
   push:
-    branches: [horizon-pe-02413-combined]
+    branches: [horizon-pe-02414-combined]
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,6 +23,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify iPhone gyroscope input mapping
+        run: bash scripts/test-gyro.sh
       - name: Require chat configuration
         run: python3 scripts/configure_chat.py --require-chat
       - uses: actions/checkout@v4
@@ -1699,12 +1701,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.13-Alpha.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.14-Alpha.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.13-Alpha-iPhone
-          path: dist/Horizon-PE-0.24.13-Alpha.ipa
+          name: Horizon-PE-0.24.14-Alpha-iPhone
+          path: dist/Horizon-PE-0.24.14-Alpha.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

@@ -28,7 +28,9 @@ struct LauncherChatProfile: Decodable, Equatable, Sendable {
     let nickname: String
     let skin_face: String?
     let custom_avatar: String?
+    let custom_avatar_hd: String?
     let is_admin: Bool?
+    let bubble_style: ChatBubbleStyle?
     let is_tester: Bool?
     let avatar_mode: String?
     let bio: String?
@@ -43,6 +45,7 @@ struct LauncherChatPlayerCardData: Decodable, Sendable {
     let prefix: String?
     let skin_face: String?
     let custom_avatar: String?
+    let custom_avatar_hd: String?
     let is_admin: Bool?
     let is_tester: Bool?
     let bio: String?
@@ -53,8 +56,10 @@ protocol LauncherChatReadable: Identifiable where ID == Int64 {
     var prefix: String? { get }
     var skin_face: String? { get }
     var custom_avatar: String? { get }
+    var custom_avatar_hd: String? { get }
     var is_admin: Bool? { get }
     var is_tester: Bool? { get }
+    var bubble_style: ChatBubbleStyle? { get }
     var body: String { get }
     var created_at: Date { get }
     var chat_blocked: Bool? { get }
@@ -67,7 +72,9 @@ struct LauncherChatPublicMessage: Decodable, LauncherChatReadable, Sendable {
     let prefix: String?
     let skin_face: String?
     let custom_avatar: String?
+    let custom_avatar_hd: String?
     let is_admin: Bool?
+    let bubble_style: ChatBubbleStyle?
     let is_tester: Bool?
     let body: String
     let created_at: Date
@@ -82,7 +89,9 @@ struct LauncherChatMessage: Decodable, LauncherChatReadable, Sendable {
     let prefix: String?
     let skin_face: String?
     let custom_avatar: String?
+    let custom_avatar_hd: String?
     let is_admin: Bool?
+    let bubble_style: ChatBubbleStyle?
     let is_tester: Bool?
     let body: String
     let created_at: Date
@@ -648,6 +657,28 @@ private enum ChatKeychain {
         }
     }
 
+    private struct BubbleStyleRequest: Encodable {
+        let p_style: ChatBubbleStyle
+    }
+
+    func saveBubbleStyle(_ style: ChatBubbleStyle) async -> Bool {
+        guard signedIn, profile != nil, !working else { return false }
+        let epoch=generation
+        working=true; problem=nil
+        defer { working=false }
+        do {
+            let next=try await rpc("chat_set_bubble_style",body:BubbleStyleRequest(p_style:style),
+                                   as:LauncherChatProfile.self)
+            guard generation == epoch, next.user_id == myID else { return false }
+            acceptProfile(next)
+            await invalidateModeratedFeed()
+            return true
+        } catch is CancellationError {} catch {
+            if generation == epoch { problem=error.localizedDescription }
+        }
+        return false
+    }
+
     private struct AvatarRequest: Encodable {
         let p_mode: String
         let p_pixels: String?
@@ -679,6 +710,24 @@ private enum ChatKeychain {
             return true
         } catch is CancellationError {} catch {
             if generation == epoch && !sync { problem=error.localizedDescription }
+        }
+        return false
+    }
+
+    func publishPhoto(_ photo: ChatPhotoAvatar.Prepared) async -> Bool {
+        guard signedIn, profile != nil, !working else { return false }
+        let epoch=generation
+        working=true; problem=nil; note=nil
+        defer { working=false }
+        do {
+            let updated=try await rpc("chat_set_photo_hd",
+                body:["p_legacy":photo.legacy,"p_hd":photo.hd],as:LauncherChatProfile.self)
+            guard epoch == generation, updated.user_id == myID else { return false }
+            acceptProfile(updated)
+            await invalidateModeratedFeed()
+            return true
+        } catch is CancellationError {} catch {
+            if epoch == generation { problem=error.localizedDescription }
         }
         return false
     }

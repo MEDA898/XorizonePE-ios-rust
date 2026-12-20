@@ -130,6 +130,9 @@ struct LauncherChatRealtime {
     }
 }
 '''
+appearance = Path("ios/LauncherChatAppearance.swift").read_text()
+fixture += appearance[appearance.index("enum ChatBubbleShape:"):appearance.index("struct ChatBubbleSurface:")]
+fixture += appearance[appearance.index("enum ChatPhotoAvatar {"):appearance.index("    static func prepare(")] + "}\n"
 fixture += section("struct LauncherChatConfiguration", "private final class ChatNoRedirect")
 fixture += '''
 private struct ChatTransport: Sendable {

@@ -50,10 +50,19 @@ struct ChatAdminEntry: Decodable, Identifiable, Sendable {
     let guest_visible: Bool?
 }
 
+enum ChatOwnerCrown: String, CaseIterable, Sendable {
+    case creator = "Создатель"
+    case cofounder = "Сооснователь"
+    case none = "Без короны"
+
+    var prefix: String? { self == .none ? nil : rawValue }
+}
+
 struct ChatAdminPerson: Decodable, Identifiable, Sendable {
     let id: UUID
     let nickname: String
     var capabilities: [String]
+    let prefix: String?
 }
 
 struct ChatAdminAction: Sendable {
@@ -155,6 +164,27 @@ extension LauncherChatModel {
     func adminPeople(search:String, staffOnly:Bool, before:UUID?) async throws -> [ChatAdminPerson] {
         let query=Directory(p_query:search,p_before_id:before,p_staff_only:staffOnly)
         return try await adminRPC("chat_admin_people",body:query,as:[ChatAdminPerson].self)
+    }
+
+    private struct CrownChange: Encodable {
+        let p_user_id: UUID
+        let p_prefix: String?
+
+        enum CodingKeys: String, CodingKey { case p_user_id, p_prefix }
+        func encode(to encoder: Encoder) throws {
+            var body=encoder.container(keyedBy:CodingKeys.self)
+            try body.encode(p_user_id,forKey:.p_user_id)
+            if let p_prefix { try body.encode(p_prefix,forKey:.p_prefix) }
+            else { try body.encodeNil(forKey:.p_prefix) }
+        }
+    }
+
+    func setOwnerCrown(user:UUID,crown:ChatOwnerCrown) async throws -> Bool {
+        guard managesPermissions else { throw CancellationError() }
+        let changed=try await adminRPC("chat_owner_set_prefix",
+            body:CrownChange(p_user_id:user,p_prefix:crown.prefix),as:Bool.self)
+        if changed { await invalidateModeratedFeed(removing:nil) }
+        return changed
     }
 
     private struct TesterChange: Encodable {
