@@ -179,12 +179,26 @@ struct AmbientParticles: View {
         petal.addQuadCurve(to: CGPoint(x: -1.02, y: 0.02), control: CGPoint(x: 0.35, y: 1.00))
         petal.closeSubpath()
 
+        // Keep one particle per horizontal band, but scramble its vertical start,
+        // speed and rotation independently so adjacent bands do not travel as a wave.
+        func sample(_ index: Int, _ salt: UInt64) -> Double {
+            var n = UInt64(index) &+ salt
+            n = (n ^ (n >> 30)) &* 0xbf58476d1ce4e5b9
+            n = (n ^ (n >> 27)) &* 0x94d049bb133111eb
+            n ^= n >> 31
+            return Double(n >> 11) / 9_007_199_254_740_992
+        }
+        let band = width / Double(count)
+        let margin = 12.0
         for i in 0..<count {
             let seed = Double(i)
-            let variant = unit(seed * 0.7548776662 + 0.37)
-            let phase = unit(time * (0.075 + 0.035 * variant) + seed * 0.618) * 2 * Double.pi
-            let x = unit(seed * 0.6180339887 + 0.043) * width + sin(phase) * (4 + 8 * variant)
-            let y = unit(seed * 0.4142135624 + 0.21 + time * (0.018 + 0.016 * variant)) * (height + 16) - 8
+            let variant = sample(i,0x243f6a8885a308d3)
+            let phase = unit(time * (0.075 + 0.035 * variant) + sample(i,0x13198a2e03707344)) * 2 * Double.pi
+            let x = (seed + 0.28 + 0.44 * sample(i,0xa4093822299f31d0)) * band
+                + sin(phase) * min(6,band * 0.22)
+            let speed = 16 + 17 * sample(i,0x082efa98ec4e6c89)
+            let travel = height + margin * 2
+            let y = unit(sample(i,0x452821e638d01377) + time * speed / travel) * travel - margin
             let radius = CGFloat(vivid ? 4.1 + 3.25 * variant : 2.2 + 1.7 * variant)
             let angle = phase + 0.34 * sin(phase * 2 + seed)
             let c = CGFloat(cos(angle))

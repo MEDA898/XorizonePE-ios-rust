@@ -1,5 +1,7 @@
 # Owner-only cosmetic chat badges
 
+In 000008 the shield and admin label come only from the private server role. The display labels Создатель, Сооснователь and Тестер are cosmetic.
+
 Apply migration 000003 only after 000001 and 000002. In the project owner's SQL Editor, replace the example UUID with the existing chat profile's exact Auth User UID from Authentication → Users. The account must have already chosen a nickname. Do not copy users' email addresses to public fields.
 
 ```sql
@@ -9,7 +11,7 @@ from horizon_chat_private.profiles
 where user_id = '00000000-0000-0000-0000-000000000000'::uuid;
 
 -- Grant or replace a decorative badge.
-update horizon_chat_private.profiles set chat_prefix = 'АДМИН'
+update horizon_chat_private.profiles set chat_prefix = 'Тестер'
 where user_id = '00000000-0000-0000-0000-000000000000'::uuid
 returning user_id, nickname, chat_prefix;
 

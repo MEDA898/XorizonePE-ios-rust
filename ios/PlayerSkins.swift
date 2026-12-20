@@ -85,6 +85,7 @@ struct PlayerSkinPanel: View {
     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     @State private var selection = SkinSelection.load()
     @State private var importing = false
+    @State private var pickedSkin: URL?
     @State private var issue: String?
     @State private var nonce = 0
     @Environment(\.accessibilityReduceTransparency) private var opaqueGlass
@@ -100,15 +101,27 @@ struct PlayerSkinPanel: View {
                 Card { skinContents }
             }
         }
-        .fileImporter(isPresented:$importing,allowedContentTypes:[.png]) { result in
-            do {
-                try SkinSelection.importPNG(result.get())
-                selection = .load()
-                nonce += 1
-                issue = nil
-            } catch {
-                if (error as NSError).code != NSUserCancelledError { issue = error.localizedDescription }
+        .sheet(isPresented:$importing,onDismiss:applyPickedSkin) {
+            SkinPNGPicker { file in
+                pickedSkin = file
+                importing = false
             }
+        }
+    }
+
+    private func applyPickedSkin() {
+        guard let file = pickedSkin else { return }
+        pickedSkin = nil
+        defer { SkinPNGPicker.removeImportedCopy(file) }
+        do {
+            try SkinSelection.importPNG(file)
+            selection = .load()
+            nonce += 1
+            issue = nil
+        } catch let error as SkinSelection.LocalFailure {
+            issue = error.localizedDescription
+        } catch {
+            issue = "Не удалось открыть или сохранить выбранный скин. Скачай PNG в «Файлы» и попробуй снова."
         }
     }
 
@@ -320,6 +333,7 @@ struct PanoramaQuickProfile<Header: View>: View {
     var skinListHeight: CGFloat = 138
     @ViewBuilder var toggle: () -> Header
     let didChangeSkin: () -> Void
+    let didSaveNick: () -> Void
     let more: () -> Void
     @State private var draft = ""
     @State private var choosingSkin = false
@@ -343,7 +357,7 @@ struct PanoramaQuickProfile<Header: View>: View {
                         .frame(width:44,height:44)
                         .background(Lagoon.blue.opacity(0.30),in:RoundedRectangle(cornerRadius:12))
                         .contentShape(Rectangle())
-                }.accessibilityLabel("Сохранить ник").disabled(draft == nick)
+                }.accessibilityLabel("Сохранить ник")
             }
             HStack(spacing:6) {
                 Button {
@@ -413,6 +427,7 @@ struct PanoramaQuickProfile<Header: View>: View {
         nick = draft
         issue = nil
         editing = false
+        didSaveNick()
     }
 
     private func saveSkin(_ preset: SkinPreset) {
@@ -478,5 +493,50 @@ struct PanoramaProfileIdentity: View {
                 .fixedSize(horizontal:false,vertical:true)
         }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
             .modifier(PanoramaProfileGlass(opaque:opaqueGlass))
+    }
+}
+
+
+/// Request a local copy. Some providers report PNG files as generic data;
+/// SkinSelection validates the actual contents before replacing the custom skin.
+private struct SkinPNGPicker: UIViewControllerRepresentable {
+    let finish: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish:finish) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes:[.png,.data],asCopy:true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {
+        context.coordinator.finish = finish
+    }
+
+    static func removeImportedCopy(_ url: URL) {
+        guard url.isFileURL else { return }
+        let roots = [FileManager.default.temporaryDirectory, Resources.docs.appendingPathComponent("Inbox")]
+            .map { $0.standardizedFileURL.resolvingSymlinksInPath() }
+        let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+        guard roots.contains(where:{ resolved.path.hasPrefix($0.path + "/") }),
+              (try? resolved.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true else { return }
+        try? FileManager.default.removeItem(at:resolved)
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var finish: (URL?) -> Void
+        private var finished = false
+        init(finish: @escaping (URL?) -> Void) { self.finish = finish }
+        func documentPicker(_ controller: UIDocumentPickerViewController,didPickDocumentsAt urls: [URL]) {
+            complete(urls.first)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { complete(nil) }
+        private func complete(_ file: URL?) {
+            guard !finished else { return }
+            finished = true
+            finish(file)
+        }
     }
 }

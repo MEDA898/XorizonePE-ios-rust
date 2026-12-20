@@ -62,6 +62,7 @@ struct Launcher:View {
     @State var page: Page?
     @State private var nextLook: LauncherLook?
     @State private var classicChatOpen = false
+    @State private var showingChatAdmin = false
 
     // In compact height the settings sheet owns the screen. Hand orientation
     // back to the launcher before requesting geometry for the chosen theme.
@@ -179,6 +180,7 @@ struct Launcher:View {
                     PanoramaHome(nick:$nick,chatModel:chatModel,validateNick:{ rust($0) },currentPage:page,ready:available,starting:feedback.starting,
                                  loading:feedback.splash,particles:ambientStyle,animate:canAnimate && page == nil,
                                  chatForeground:appIsActive && !feedback.starting,
+                                 updatePostURL:announcedRelease?.postURL,openChatAdmin:chatModel.canModerate ? { showingChatAdmin=true } : nil,
                                  open:{ page = $0 },play:launch)
                 } else {
                     classicLauncher(wide)
@@ -240,6 +242,7 @@ struct Launcher:View {
                 await chatModel.keepHomeIdentityFresh()
             }
         }
+        .sheet(isPresented:$showingChatAdmin) { LauncherChatAdminPanel(model:chatModel) }
         .task { await checkReleaseAnnouncement() }
         .sheet(item: $releaseSheet) { ReleaseAnnouncementSheet(release: $0) }
         .sheet(item: $feedback.benchmarkResult) { result in
@@ -284,16 +287,16 @@ struct Launcher:View {
                     .frame(maxWidth:850)
                     .padding(.horizontal,wide ? 25 : 18)
                     .padding(.top,7)
-                if classicChatOpen && page == nil && !feedback.splash {
-                    LauncherChatPanel(look:.classic,close:toggleClassicChat,model:chatModel)
-                        .frame(maxWidth:440)
-                        .frame(height:max(1,min(238,geometry.size.height*0.52)))
-                        .padding(.horizontal,wide ? 25 : 18)
-                        .transition(reduce ? .identity : .opacity.combined(with:.scale(scale:0.97,anchor:.top)))
-                }
                 home(wide)
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity)
+            .overlay {
+                if classicChatOpen && page == nil && !feedback.splash {
+                    LauncherChatWindow(look:.classic,close:toggleClassicChat,model:chatModel,
+                                       size:geometry.size,top:60,bottom:geometry.size.height-20)
+                        .transition(reduce ? .identity : .opacity)
+                }
+            }
         }
         .background {
             ZStack {
@@ -339,6 +342,18 @@ struct Launcher:View {
             .accessibilityLabel("Telegram Horizon PE")
             .accessibilityHint("Открыть канал")
             .accessibilityIdentifier("telegram-channel")
+            LauncherChatAdminButton(model:chatModel)
+            if let release = announcedRelease {
+                Link(destination:release.postURL) {
+                    Image(systemName:"arrow.down.circle.fill")
+                        .frame(width:44,height:44)
+                        .background(.white.opacity(0.065),in:RoundedRectangle(cornerRadius:10))
+                }
+                .buttonStyle(PixelPress())
+                .accessibilityLabel("Доступно обновление")
+                .accessibilityHint("Открыть пост о релизе")
+                .accessibilityIdentifier("launcher-release-update")
+            }
             Button(action:toggleClassicChat) {
                 Image(systemName:classicChatOpen ? "chevron.up" : "bubble.left.and.bubble.right")
                     .frame(width:44,height:44)

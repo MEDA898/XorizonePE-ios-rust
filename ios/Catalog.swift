@@ -32,11 +32,24 @@ private enum AddonTab: Int, CaseIterable, Identifiable {
     var extensions:Set<String> {
         switch self { case .textures:["zip"]; case .shaders:["zip","hshader"]; case .mods:["hmod"]; case .installed:[] }
     }
-    var projectType:String { self == .textures ? "resourcepack" : "shader" }
+    var projectType:String {
+        switch self { case .textures:"resourcepack"; case .shaders:"shader"; case .mods:"mod"; case .installed:"" }
+    }
+    var horizonKinds:Set<String> {
+        switch self { case .textures:["resourcepack"]; case .shaders:["shader","shaderpack"]; case .mods:["mod","native-mod"]; case .installed:[] }
+    }
+}
+
+private enum CatalogSource:String,CaseIterable,Identifiable {
+    case all="Все", modrinth="Modrinth", horizon="Horizon"
+    var id:String { rawValue }
 }
 
 private struct CatalogEntry: Identifiable {
     let id:String
+    var source:CatalogSource = .modrinth
+    var listID:String { "\(source.rawValue):\(id)" }
+    func canInstall(in tab:AddonTab) -> Bool { source == .modrinth && (tab == .textures || tab == .shaders) }
     let title:String
     let description:String
     let author:String?
@@ -89,6 +102,7 @@ private struct HorizonRegistry:Decodable {
         let versions:[Version]?
         struct Version:Decodable { let game:String }
     }
+    let schema:Int
     let projects:[Entry]
 }
 private struct InstalledAddon:Identifiable {
@@ -132,6 +146,14 @@ private enum AddonStore {
         request.setValue("HorizonPE/0.23.0 (github.com/MEDA898/XorizonePE-ios-rust)",forHTTPHeaderField:"User-Agent")
         return request
     }
+    static func horizonDiscovery(_ cached:Data?) async throws -> Data {
+        if let cached { return cached }
+        #if HORIZON_CATALOG_TEST
+        return Data("{\"schema\":1,\"projects\":[]}".utf8)
+        #else
+        return try await fetchSmall(indexURL,maxBytes:16*1024*1024)
+        #endif
+    }
     static func fetchSmall(_ url:URL,maxBytes:Int) async throws -> Data {
         let (data,reply)=try await URLSession.shared.data(for:request(url))
         guard (reply as? HTTPURLResponse)?.statusCode == 200 else { throw CatalogError("Сервис не ответил на запрос.") }
@@ -166,29 +188,22 @@ private enum AddonStore {
         return url
     }
 
-    static func registryMatches(_ payload:Data,_ query:String) throws -> [CatalogEntry] {
-        try JSONDecoder().decode(HorizonRegistry.self,from:payload).projects
-            .filter { $0.kind=="mod" && ($0.versions ?? []).contains(where:{$0.game==gameVersion}) }
+    static let officialBrowseURL = URL(string:"https://playhorizon.dev/mods")!
+
+    static func registryMatches(_ payload:Data,_ tab:AddonTab,_ query:String) throws -> [CatalogEntry] {
+        let index = try JSONDecoder().decode(HorizonRegistry.self,from:payload)
+        guard index.schema == 1 else { throw CatalogError("Формат каталога Horizon пока не поддерживается.") }
+        var seen=Set<String>()
+        // This feed is unverified discovery metadata only: no media, links or
+        // downloads come from it. Neither this view nor its install handler
+        // grants permission to run a package from this feed.
+        return index.projects
+            .filter { tab.horizonKinds.contains($0.kind) && ($0.versions ?? []).contains(where:{$0.game==gameVersion}) }
             .filter { !(OrbitalPreview.available && $0.id.lowercased() == "orbital") }
             .filter { query.isEmpty || ($0.name+" "+$0.id).localizedCaseInsensitiveContains(query) }
-            .map { CatalogEntry(id:$0.id,title:$0.name,description:$0.summary ?? "Мод Horizon (.hmod)",
-                         author:$0.authors?.joined(separator:", "),icon:registryImage($0.icon),
-                         preview:$0.screenshots?.compactMap { registryImage($0) }.first,
-                         page:URL(string:"https://horizon-rust.github.io/horizon-mods/")) }
-    }
-
-    private static func registryImage(_ raw:String?) -> URL? {
-        guard let raw,!raw.isEmpty else {return nil}
-        if let url=URL(string:raw),url.scheme == "https",
-           ["horizon-rust.github.io","raw.githubusercontent.com","cdn.modrinth.com","github.com","user-images.githubusercontent.com"].contains(url.host ?? "") {
-            return url
-        }
-        let parts=raw.split(separator:"/",omittingEmptySubsequences:false)
-        guard !parts.isEmpty,parts.allSatisfy({!$0.isEmpty && $0 != ".." && $0 != "."}),
-              !raw.contains(":") && !raw.contains("\\") && (raw.hasPrefix("icons/") || raw.hasPrefix("screenshots/"))
-        else {return nil}
-        return URL(string:"https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/")?
-            .appendingPathComponent(raw)
+            .filter { seen.insert($0.id).inserted }
+            .map { CatalogEntry(id:$0.id,source:.horizon,title:$0.name,description:$0.summary ?? "Дополнение Horizon",
+                                author:$0.authors?.joined(separator:", "),icon:nil,page:officialBrowseURL) }
     }
 
     static func remove(_ entry:InstalledAddon) throws {
@@ -221,13 +236,6 @@ private enum AddonStore {
             throw CatalogError(dict[addonFailureKey] as? String ?? "Horizon не принял этот пакет.")
         }
     }
-    static func installRegistry(_ bytes:Data,id:String) throws {
-        let temporary=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".json")
-        defer { try? FileManager.default.removeItem(at:temporary) }
-        try bytes.write(to:temporary,options:.atomic)
-        try checked(3,temporary,id)
-    }
-
     static func save(_ source:URL,as name:String,tab:AddonTab) throws {
         let ext=(name as NSString).pathExtension.lowercased()
         guard nameIsSafe(name),tab.extensions.contains(ext),tab != .installed else {
@@ -293,6 +301,7 @@ struct Catalog:View {
     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     private var accent: Color { look == .panorama ? Lagoon.ice : green }
     @State private var tab:AddonTab = .textures
+    @State private var source:CatalogSource = .all
     @State private var query=""
     @State private var entries:[CatalogEntry]=[]
     @State private var installed:[InstalledAddon]=[]
@@ -325,11 +334,12 @@ struct Catalog:View {
     private struct SearchKey:Equatable {
         let tab:AddonTab
         let query:String
+        let source:CatalogSource
         let revision:Int
     }
-    private var key:SearchKey { SearchKey(tab:tab,query:query.trimmingCharacters(in:.whitespacesAndNewlines),revision:revision) }
+    private var key:SearchKey { SearchKey(tab:tab,query:query.trimmingCharacters(in:.whitespacesAndNewlines),source:source,revision:revision) }
     private var showsPinnedOrbital:Bool {
-        tab == .mods && key.query.isEmpty && OrbitalPreview.available
+        tab == .mods && source == .all && key.query.isEmpty && OrbitalPreview.available
     }
     private var visibleInstalled:[InstalledAddon] {
         let text=key.query
@@ -472,6 +482,11 @@ struct Catalog:View {
             tabs {
                 ForEach([AddonTab.textures,.shaders,.mods]) { tabTile($0) }
             }
+            if tab != .installed {
+                Picker("Источник",selection:$source) {
+                    ForEach(CatalogSource.allCases) { choice in Text(choice.rawValue).tag(choice) }
+                }.pickerStyle(.segmented).accessibilityIdentifier("catalog-source")
+            }
             Button { changeTab(.installed) } label: {
                 HStack(spacing:9) {
                     Image(systemName:"tray.full").foregroundStyle(accent)
@@ -512,7 +527,7 @@ struct Catalog:View {
         HStack {
             Text(key.query.isEmpty ? "Популярное" : "Результаты").font(.headline)
             Spacer()
-            Text(tab == .mods ? "HORIZON REGISTRY" : "MODRINTH").font(.caption2.monospaced())
+            Text(source.rawValue).font(.caption2.monospaced())
                 .foregroundStyle(PanelLook.dim)
         }.padding(.horizontal,3)
         if showsPinnedOrbital {
@@ -536,7 +551,12 @@ struct Catalog:View {
                      "Попробуй другое название.").font(.caption).foregroundStyle(PanelLook.dim)
             }
         }
-        ForEach(entries) { item in entryCard(item) }
+        ForEach(entries,id:\.listID) { item in entryCard(item) }
+        if source != .modrinth {
+            Link(destination:AddonStore.officialBrowseURL) {
+                Label("Официальный каталог Horizon",systemImage:"arrow.up.right")
+            }.launcherAction(look)
+        }
         if let more=nextOffset {
             Button { Task { await loadMore(more,for:key) } } label: {
                 if pageLoading { ProgressView() }
@@ -619,6 +639,7 @@ struct Catalog:View {
                         .accessibilityHidden(true)
                     VStack(alignment:.leading,spacing:3) {
                         Text(item.title).font(.subheadline.weight(.bold))
+                        if !orbital { Text(item.source.rawValue).font(.caption2.weight(.semibold)).foregroundStyle(accent) }
                         if let author=item.author { Text(author).font(.caption).foregroundStyle(PanelLook.dim) }
                     }
                     Spacer(minLength:2)
@@ -630,9 +651,10 @@ struct Catalog:View {
                 Text(item.description).font(.caption).foregroundStyle(PanelLook.dim).lineLimit(2)
                 HStack {
                         if let url=item.page { Link(destination:url) {
-                            Label("О проекте",systemImage:"arrow.up.right").font(.caption)
+                            Label(item.source == .horizon ? "Каталог Horizon" : "О проекте",systemImage:"arrow.up.right").font(.caption)
                         }.foregroundStyle(PanelLook.dim) }
                         Spacer(minLength:4)
+                        if orbital || item.canInstall(in:tab) {
                         Button {
                             if orbital && orbitalInstalled { changeTab(.installed) }
                             else { install(item) }
@@ -655,6 +677,9 @@ struct Catalog:View {
                             .contentShape(Capsule())
                         }.buttonStyle(ChoicePress()).disabled(working != nil || (!orbital && fetching))
                             .accessibilityIdentifier(orbital ? "orbital-install" : "catalog-install-\(item.id)")
+                        } else {
+                            Text("Только просмотр").font(.caption).foregroundStyle(PanelLook.dim)
+                        }
                 }
                 if texture, let failure = textureInstallFailure, failure.id == item.id {
                     Label(failure.message,systemImage:"exclamationmark.triangle")
@@ -690,42 +715,48 @@ struct Catalog:View {
         fetching=true
         status=""
         nextOffset=nil
+        entries=[]
         do {
-            if !request.query.isEmpty {try await Task.sleep(nanoseconds:320_000_000)}
+            if !request.query.isEmpty { try await Task.sleep(nanoseconds:320_000_000) }
             try Task.checkCancellation()
-            if request.tab == .mods {
-                let payload:Data
-                if let registry {payload=registry}
-                else {payload=try await AddonStore.fetchSmall(AddonStore.indexURL,maxBytes:16*1024*1024)}
-                let hits=try AddonStore.registryMatches(payload,request.query)
-                guard !Task.isCancelled,key==request else {return}
-                registry=payload
-                entries=hits
-            } else {
-                let page=try await AddonStore.fromModrinth(request.tab,request.query,offset:0)
-                guard !Task.isCancelled,key==request else {return}
-                entries=page.entries;nextOffset=page.next
+        } catch { return }
+        var failures:[String]=[]
+        async let modrinthPage:CatalogPage? = request.source == .horizon ? nil :
+            AddonStore.fromModrinth(request.tab,request.query,offset:0)
+        let cached=registry
+        async let horizonPayload:Data? = request.source == .modrinth ? nil :
+            AddonStore.horizonDiscovery(cached)
+        do {
+            if let page=try await modrinthPage, !Task.isCancelled,key==request {
+                entries=page.entries
+                nextOffset=page.next
             }
-            fetching=false
-            #if HORIZON_CATALOG_TEST
-            NotificationCenter.default.post(name:Notification.Name("catalogTestResult"),
-                object:"\(request.tab.rawValue):\(request.query):\(entries.count)")
-            #endif
-        } catch {
-            guard !Task.isCancelled,key==request else {return}
-            entries=[];fetching=false;status=error.localizedDescription
-        }
+        } catch { failures.append("Не удалось загрузить Modrinth.") }
+        do {
+            if let payload=try await horizonPayload, !Task.isCancelled,key==request {
+                let hits=try AddonStore.registryMatches(payload,request.tab,request.query)
+                registry=payload
+                entries.append(contentsOf:hits)
+            }
+        } catch { failures.append("Не удалось загрузить Horizon. Можно открыть официальный каталог.") }
+        guard !Task.isCancelled,key==request else {return}
+        status=failures.joined(separator:" ")
+        fetching=false
+        #if HORIZON_CATALOG_TEST
+        NotificationCenter.default.post(name:Notification.Name("catalogTestResult"),
+            object:"\(request.tab.rawValue):\(request.query):\(entries.count)")
+        #endif
     }
 
     @MainActor private func loadMore(_ offset:Int,for request:SearchKey) async {
-        guard !pageLoading,request.tab == .textures || request.tab == .shaders else {return}
+        guard !pageLoading,!fetching,request.source != .horizon,request.tab != .installed else {return}
         pageLoading=true
         defer {pageLoading=false}
         do {
             let page=try await AddonStore.fromModrinth(request.tab,request.query,offset:offset)
-            guard key==request else {return}
-            let known=Set(entries.map(\.id))
-            entries.append(contentsOf:page.entries.filter{!known.contains($0.id)})
+            guard !Task.isCancelled,key==request else {return}
+            let known=Set(entries.map(\.listID))
+            entries.append(contentsOf:page.entries.filter{!known.contains($0.listID)})
             nextOffset=page.next
         } catch { if key==request {status=error.localizedDescription} }
     }
@@ -755,8 +786,8 @@ struct Catalog:View {
     }
 
     private func install(_ entry:CatalogEntry) {
-        guard working == nil else { return }
-        let category=tab, bytes=registry, id=entry.id
+        guard working == nil, entry.id == Self.orbitalEntry.id || entry.canInstall(in:tab) else { return }
+        let category=tab, id=entry.id
         working="Скачиваю и проверяю пакет…"
         status=""
         textureInstallFailure=nil
@@ -771,9 +802,6 @@ struct Catalog:View {
                     orbitalState = try await Task.detached(priority:.userInitiated) {
                         try await OrbitalPreview.apply(.install)
                     }.value
-                } else if category == .mods {
-                    guard let bytes else { throw CatalogError("Сначала загрузи каталог Horizon.") }
-                    try await Task.detached(priority:.userInitiated) { try AddonStore.installRegistry(bytes,id:id) }.value
                 } else {
                     try await AddonStore.downloadProject(id,tab:category)
                 }

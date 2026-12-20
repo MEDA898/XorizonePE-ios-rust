@@ -8,8 +8,13 @@ struct LauncherChatPlayerAppearance {
     let prefix: String?
     let skinFace: [UInt8]?
     let bio: String?
+    let customImage: CGImage?
+    let admin: Bool
 
-    init(nickname: String, prefix: String? = nil, skinFace: String? = nil, bio: String? = nil) {
+    init(nickname: String, prefix: String? = nil, skinFace: String? = nil, bio: String? = nil,
+         custom: String? = nil, admin: Bool = false) {
+        self.customImage = custom.flatMap(ChatPhotoAvatar.image)
+        self.admin = admin
         self.nickname = Self.label(nickname, limit: 24) ?? "Игрок"
         self.prefix = prefix.flatMap { Self.label($0, limit: 24) }
         self.skinFace = skinFace.flatMap(LauncherChatSkinFace.decode)
@@ -40,7 +45,7 @@ enum LauncherChatSkinFace {
         return stride(from: 3, to: rawCount, by: 4).contains(where: { bytes[$0] != 0 }) ? bytes : nil
     }
 
-    /// Call only from the user's explicit "Share skin avatar" action.
+    /// Used for the local preview and for accounts with face sync enabled.
     /// This reads locally; it never sends anything itself.
     static func selectedBase64() -> String? {
         let selection = SkinSelection.load()
@@ -86,7 +91,9 @@ struct LauncherChatPlayerAvatar: View {
 
     var body: some View {
         Group {
-            if let bytes = appearance.skinFace {
+            if let image = appearance.customImage {
+                Image(decorative:image,scale:1).resizable().scaledToFill()
+            } else if let bytes = appearance.skinFace {
                 Canvas { context, size in
                     let pixel = min(size.width, size.height) / 8
                     for y in 0..<8 {
@@ -104,7 +111,7 @@ struct LauncherChatPlayerAvatar: View {
                     }
                 }
             } else {
-                Text(verbatim: String(appearance.nickname.prefix(1)).uppercased())
+                Image(systemName:"person.fill")
                     .font(.system(size: side * 0.41, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -112,7 +119,7 @@ struct LauncherChatPlayerAvatar: View {
         }
         .frame(width: side, height: side)
         .background(Lagoon.blue.opacity(0.28))
-        .clipShape(RoundedRectangle(cornerRadius: side * 0.12))
+        .clipShape(RoundedRectangle(cornerRadius: side * 0.3))
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
@@ -144,19 +151,9 @@ struct LauncherChatPlayerCard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     arrangement {
                         LauncherChatPlayerAvatar(appearance: appearance, side: 64)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: appearance.nickname)
-                                .font(.title3.bold())
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let prefix = appearance.prefix {
-                                Text(verbatim: prefix)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(look == .panorama ? Lagoon.ice : green)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .accessibilityLabel("Префикс: \(prefix)")
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        ChatIdentity(appearance:appearance,large:true)
+                            .fixedSize(horizontal:false,vertical:true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let bio = appearance.bio {
                         VStack(alignment: .leading, spacing: 3) {
@@ -173,7 +170,7 @@ struct LauncherChatPlayerCard: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
-        .frame(maxWidth: 360, maxHeight: 208, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
             if look == .panorama { Frost(radius: 18) }
             else { RoundedRectangle(cornerRadius: 14).fill(panel) }

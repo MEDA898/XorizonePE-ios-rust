@@ -1,395 +1,396 @@
 import AuthenticationServices
 import SwiftUI
 
-struct LauncherChatPanel: View {
+struct LauncherChatPanel<Handle: View>: View {
     let look: LauncherLook
     let close: () -> Void
     @ObservedObject var model: LauncherChatModel
-    @Environment(\.webAuthenticationSession) private var browser
-    @State private var nickname = ""
-    @State private var draft = ""
-    @State private var editNickname = false
-    @State private var showSettings = false
-    @State private var playerMessage: Int64?
-    @State private var playerAppearance: LauncherChatPlayerAppearance?
-    @State private var playerUnavailable = false
-    @State private var pendingModeration: Moderation?
+    let full: Bool
+    let toggleSize: () -> Void
+    let handle: Handle
 
-    private struct Moderation: Identifiable {
-        let message: LauncherChatMessage
-        let isBlock: Bool
-        var id: String { "\(message.id):\(isBlock)" }
+    private enum Route: Equatable {
+        case feed, settings, nickname, hidden, blocked, player(Int64)
     }
+    @Environment(\.webAuthenticationSession) private var browser
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var route: Route = .feed
+    @State private var nickname = ""
+    @State private var shareSkin = true
+    @State private var player: LauncherChatPlayerAppearance?
+    @State private var unavailable = false
+    @State private var selected: LauncherChatMessage?
+    @FocusState private var composing: Bool
 
     var body: some View {
-        VStack(alignment:.leading,spacing:9) {
-            HStack(spacing:8) {
-                Image(systemName:"bubble.left.and.bubble.right.fill")
-                    .foregroundStyle(look == .panorama ? Lagoon.ice : green)
-                    .accessibilityHidden(true)
-                Text("Общий чат Horizon PE").font(.headline).lineLimit(1).minimumScaleFactor(0.75)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength:4)
-                if model.signedIn {
-                    Menu {
-                        if model.profile != nil {
-                            Button("Настройки чата",systemImage:"gearshape") {
-                                closePlayer()
-                                editNickname=false
-                                showSettings=true
-                            }
-                        }
-                        if model.lastBlocked != nil {
-                            Button("Снять последнюю блокировку",systemImage:"arrow.uturn.backward") {
-                                Task { await model.undoLastBlock() }
-                            }
-                        }
-                        Button(role:.destructive) {
-                            model.signOut(revoke:true)
-                            draft=""
-                            nickname=""
-                            showSettings=false
-                            editNickname=false
-                            closePlayer()
-                        } label: { Label("Выйти",systemImage:"rectangle.portrait.and.arrow.right") }
-                    } label: {
-                        Image(systemName:"ellipsis.circle")
-                            .frame(width:44,height:44)
-                            .contentShape(Rectangle())
-                    }.accessibilityLabel("Настройки аккаунта чата")
+        VStack(spacing:0) {
+            header.layoutPriority(2)
+            if let error = model.problem ?? model.feedIssue ?? model.note {
+                HStack(spacing:4) {
+                    Text(error).font(.footnote.weight(.medium)).foregroundStyle(.white)
+                        .lineLimit(full ? 4 : 2).accessibilityAddTraits(.updatesFrequently)
+                    Spacer(minLength:0)
+                    if model.problem != nil || model.note != nil {
+                        icon("xmark.circle","Скрыть уведомление") { model.problem=nil; model.note=nil }
+                    }
                 }
-                if model.configured {
-                    Button {
-                        Task { await model.refreshVisibleFeed() }
-                    } label: {
-                        Image(systemName:"arrow.clockwise").font(.subheadline.bold()).frame(width:44,height:44)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(ChoicePress()).disabled(model.feedRefreshing || model.working)
-                     .accessibilityLabel("Обновить сообщения")
-                }
-                Button(action:close) {
-                    Image(systemName:"xmark").font(.subheadline.bold()).frame(width:44,height:44)
-                        .contentShape(Rectangle())
-                }.buttonStyle(ChoicePress()).accessibilityLabel("Свернуть чат")
+                .padding(.leading,10).background(Lagoon.night.opacity(0.92))
             }
-
-            ScrollView {
-                VStack(alignment:.leading,spacing:9) {
-                    if let error=model.problem {
-                        Text(error).font(.footnote).foregroundStyle(.orange).accessibilityAddTraits(.updatesFrequently)
-                    }
-                    if let issue=model.feedIssue {
-                        Text(issue).font(.footnote).foregroundStyle(.orange).accessibilityAddTraits(.updatesFrequently)
-                    }
-                    if let note=model.note {
-                        Text(note).font(.footnote).foregroundStyle(.mint).accessibilityAddTraits(.updatesFrequently)
-                    }
-        
-                    if !model.configured {
-                        Text("Чат пока не подключён. Игра доступна как обычно.")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    } else if playerMessage != nil {
-                        playerCard
-                    } else if !model.signedIn {
-                        guestView
-                    } else if !model.profileResolved {
-                        ProgressView("Загрузка профиля…").font(.footnote)
-                    } else if model.profile == nil || editNickname {
-                        profileForm
-                    } else if showSettings {
-                        settings
-                    } else {
-                        transcript(model.messages,empty:"Пока сообщений нет. Напиши первым.",
-                                   pending:model.pendingMessage,row:messageRow)
-                        Text("Новые сообщения публичные: их видят и гости без аккаунта.")
-                            .font(.footnote).foregroundStyle(PanelLook.dim)
-                        composer
-                    }
-                }
-                .frame(maxWidth:.infinity,alignment:.leading)
-                .padding(.bottom,10)
+            content.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+        }
+        .background { ChatBackdrop() }
+        .foregroundStyle(.white)
+        .tint(Lagoon.ice)
+        .buttonStyle(FloatPress())
+        .clipShape(RoundedRectangle(cornerRadius:full ? 0 : 23,style:.continuous))
+        .overlay {
+            if !full {
+                RoundedRectangle(cornerRadius:23,style:.continuous)
+                    .strokeBorder(.white.opacity(0.28)).allowsHitTesting(false)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollDismissesKeyboard(.interactively)
         }
-        .padding(.horizontal,13)
-        .frame(maxWidth:.infinity,alignment:.leading)
-        .background {
-            if look == .panorama { Frost(radius:18) }
-            else { RoundedRectangle(cornerRadius:14).fill(panel) }
-        }
-        .clipShape(RoundedRectangle(cornerRadius:look == .panorama ? 18 : 14))
-        .contentShape(RoundedRectangle(cornerRadius:look == .panorama ? 18 : 14))
-        .accessibilityAction(.escape) { close() }
+        .shadow(color:.black.opacity(0.28),radius:full ? 0 : 14,y:5)
         .accessibilityIdentifier("launcher-chat-panel")
-        .task(id:playerMessage) {
-            guard let id=playerMessage else { return }
+        .accessibilityAction(.escape) { if route == .feed { close() } else { back() } }
+        .onChange(of:model.signedIn) { _,_ in
+            route = .feed; nickname = ""; selected = nil; player = nil; shareSkin = true
+        }
+        .task(id:model.profile?.avatar_mode) {
+            while model.profile?.avatar_mode == "skin" && !Task.isCancelled {
+                await model.syncSkinIfEnabled()
+                do { try await Task.sleep(for:.seconds(35)) } catch { return }
+            }
+        }
+        .task(id:route) {
+            guard case .player(let id) = route else { return }
             do {
                 let info = try await model.playerCard(id)
-                guard !Task.isCancelled, playerMessage == id else { return }
+                guard !Task.isCancelled, route == .player(id) else { return }
                 if let info {
-                    playerAppearance=LauncherChatPlayerAppearance(nickname:info.nickname,prefix:info.prefix,
-                                                                 skinFace:info.skin_face,bio:info.bio)
-                } else { playerUnavailable=true }
+                    player = LauncherChatPlayerAppearance(nickname:info.nickname,prefix:info.prefix,
+                        skinFace:info.skin_face,bio:info.bio,custom:info.custom_avatar,admin:info.is_admin == true)
+                } else { unavailable = true }
             } catch is CancellationError {} catch {
-                if !Task.isCancelled && playerMessage == id { playerUnavailable=true }
+                if !Task.isCancelled && route == .player(id) { unavailable = true }
             }
         }
-        .onChange(of:model.signedIn) { _, _ in
-            closePlayer(); showSettings=false; editNickname=false; pendingModeration=nil
+        .confirmationDialog("Действия с сообщением",
+            isPresented:Binding(get:{ selected != nil },set:{ if !$0 { selected=nil } }),
+            titleVisibility:.visible,presenting:selected) { message in
+                Button("Скрыть для меня") { Task { await model.hide(message) } }
+                Button("Пожаловаться") { Task { await model.report(message) } }
+                Button("Заблокировать игрока",role:.destructive) { Task { await model.block(message) } }
+                Button("Отмена",role:.cancel) {}
+            } message: { message in
+                Text(verbatim:message.nickname + " · " + String(message.body.prefix(90)))
+            }
+    }
+
+    private func back() {
+        switch route {
+        case .hidden, .blocked, .nickname: route = .settings
+        default: route = .feed
         }
-        .confirmationDialog("Действие с сообщением",
-            isPresented:Binding(get:{ pendingModeration != nil },set:{ if !$0 { pendingModeration=nil } }),
-            titleVisibility:.visible,presenting:pendingModeration) { request in
-                Button(request.isBlock ? "Заблокировать" : "Отправить жалобу",role:.destructive) {
-                    pendingModeration=nil
-                    Task {
-                        if request.isBlock { await model.block(request.message) }
-                        else { await model.report(request.message) }
-                    }
+        player = nil
+    }
+
+    private var header: some View {
+        HStack(spacing:0) {
+            if route == .feed {
+                icon("gearshape","Настройки чата") {
+                    composing = false
+                    route = .settings
+                }.accessibilityIdentifier("launcher-chat-settings")
+            } else {
+                icon("chevron.left","Назад",back)
+            }
+            if full {
+                Text("Общий чат").font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+                Spacer(minLength:0)
+            } else {
+                icon("arrow.clockwise","Обновить сообщения") {
+                    Task { await model.refreshVisibleFeed() }
+                }.disabled(!model.configured || model.working || model.feedRefreshing)
+                Spacer(minLength:0)
+                handle
+                Spacer(minLength:0)
+            }
+            icon(full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                 full ? "Уменьшить окно" : "На весь экран", toggleSize)
+                .accessibilityIdentifier("launcher-chat-resize")
+            icon("xmark","Свернуть чат",close)
+        }
+        .padding(.horizontal,6)
+        .background(Lagoon.night.opacity(0.78))
+        .overlay(alignment:.bottom) { Divider().overlay(Lagoon.edge).allowsHitTesting(false) }
+    }
+
+    private func icon(_ symbol:String, _ label:String, _ action:@escaping ()->Void) -> some View {
+        Button(action:action) {
+            Image(systemName:symbol).font(.body.weight(.medium))
+                .frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel(label)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch route {
+        case .settings:
+            settings
+        case .hidden, .blocked:
+            ChatRestorationList(model:model,blocked:route == .blocked)
+                .id(route == .blocked)
+        case .nickname:
+            scroll { profileForm }
+        case .player:
+            if let player {
+                LauncherChatPlayerCard(appearance:player,look:look,close:back)
+            } else if unavailable {
+                Text("Профиль пока недоступен.").padding()
+            } else { ProgressView("Загрузка профиля…").padding() }
+        case .feed:
+            if !model.configured {
+                scroll { Text("Чат пока не подключён. Игра доступна как обычно.") }
+            } else if !model.signedIn {
+                guest
+            } else if !model.profileResolved {
+                ProgressView("Загрузка профиля…").padding()
+            } else if model.profile == nil {
+                scroll { profileForm }
+            } else if model.profile?.avatar_mode == "pending" {
+                scroll { firstAvatar }
+            } else {
+                VStack(spacing:0) {
+                    transcript(model.messages,pending:model.pendingMessage)
+                    composer.layoutPriority(1)
                 }
-                Button("Отмена",role:.cancel) { pendingModeration=nil }
-            } message: { request in
-                Text(request.isBlock ? "Ты перестанешь видеть сообщения этого игрока." :
-                     "Сообщение будет отправлено на проверку.")
-            }
-    }
-
-    @ViewBuilder private var guestView: some View {
-        switch model.guestFeed {
-        case .loading:
-            ProgressView("Загрузка сообщений…").font(.footnote)
-        case .retry:
-            Text("Лента чата пока недоступна. Повторяем подключение…")
-                .font(.footnote).foregroundStyle(PanelLook.dim)
-        case .ready(let messages):
-            transcript(messages,empty:"Пока сообщений нет.") { message in
-                readableRow(message) { EmptyView() }
-            }
-        case .unavailable:
-            Text("Лента пока недоступна.").font(.footnote).foregroundStyle(PanelLook.dim)
-        }
-        googleSignIn
-    }
-
-    private var googleSignIn: some View {
-        Button {
-            Task {
-                await model.authenticateGoogle { url, scheme in
-                    do {
-                        return try await browser.authenticate(using:url,callbackURLScheme:scheme)
-                    } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
-                        throw CancellationError()
-                    }
-                }
-            }
-        } label: {
-            Label("Войти через Google",systemImage:"person.crop.circle.badge.checkmark")
-        }
-        .launcherAction(look,primary:true).disabled(model.working)
-        .accessibilityIdentifier("launcher-chat-google-sign-in")
-    }
-
-    private func closePlayer() {
-        playerMessage=nil; playerAppearance=nil; playerUnavailable=false
-    }
-
-    private func openPlayer(_ id:Int64) {
-        guard id != playerMessage else { return }
-        playerAppearance=nil; playerUnavailable=false; playerMessage=id
-    }
-
-    @ViewBuilder private var playerCard: some View {
-        if let appearance=playerAppearance {
-            LauncherChatPlayerCard(appearance:appearance,look:look,close:closePlayer)
-        } else {
-            VStack(alignment:.leading,spacing:9) {
-                Button("Назад к чату",systemImage:"chevron.left",action:closePlayer).launcherAction(look)
-                if playerUnavailable {
-                    Text("Профиль пока недоступен.").foregroundStyle(PanelLook.dim)
-                } else {
-                    ProgressView("Загрузка профиля…")
-                }
             }
         }
+    }
+
+    private func scroll<Body: View>(@ViewBuilder _ body:()->Body) -> some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:14) { body() }
+                .frame(maxWidth:620,alignment:.leading).padding(14).frame(maxWidth:.infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Lagoon.night.opacity(0.82))
     }
 
     private var settings: some View {
-        VStack(alignment:.leading,spacing:10) {
-            Button("Назад к чату",systemImage:"chevron.left") {
-                showSettings=false
-            }.launcherAction(look)
-            Button("Изменить ник",systemImage:"person.text.rectangle") {
-                nickname=model.profile?.nickname ?? ""
-                editNickname=true
-            }.launcherAction(look)
-            LauncherChatBioEditor(saved:model.profile?.bio,working:model.working,look:look) { bio in
-                Task { await model.setBio(bio) }
-            }
-            Divider()
-            Text("Скин в чате").font(.subheadline.bold())
-            Text("По кнопке ниже в чате появится только аватар текущего скина. Его увидят и гости.")
-                .font(.footnote).foregroundStyle(PanelLook.dim)
-            Button(model.profile?.skin_face == nil ? "Показать мой скин" : "Обновить аватар",
-                   systemImage:"person.crop.square") {
-                guard let face=LauncherChatSkinFace.selectedBase64() else {
-                    model.problem="Не удалось прочитать текущий скин."
-                    return
+        scroll {
+            HStack {
+                Text("Настройки чата").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if model.signedIn {
+                    Button(role:.destructive) {
+                        route = .feed
+                        model.signOut(revoke:true)
+                    } label: {
+                        Label("Выйти",systemImage:"rectangle.portrait.and.arrow.right")
+                            .foregroundStyle(Color(red:1,green:0.73,blue:0.69))
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("launcher-chat-sign-out")
                 }
-                Task { await model.setSkinFace(face) }
-            }.launcherAction(look).disabled(model.working)
-            if model.profile?.skin_face != nil {
-                Button("Скрыть мой скин",role:.destructive) {
-                    Task { await model.setSkinFace(nil) }
-                }.launcherAction(look).disabled(model.working)
             }
+            if model.configured && full {
+                action("Обновить сообщения","arrow.clockwise") {
+                    route = .feed
+                    Task { await model.refreshVisibleFeed() }
+                }
+            }
+            if let profile=model.profile {
+                action("Скрытые сообщения","eye.slash") { route = .hidden }
+                action("Заблокированные игроки","hand.raised") { route = .blocked }
+                action("Изменить ник","person.text.rectangle") {
+                    nickname = profile.nickname
+                    route = .nickname
+                }
+                Divider()
+                ChatAvatarSettings(model:model,profile:profile)
+                Divider()
+                LauncherChatBioEditor(saved:profile.bio,working:model.working,look:.panorama) { bio in
+                    Task { await model.setBio(bio) }
+                }
+                Divider()
+            }
+            ChatBackdropSettings()
+        }
+    }
+
+    private func action(_ label:String,_ symbol:String,_ perform:@escaping ()->Void) -> some View {
+        Button(action:perform) {
+            Label(label,systemImage:symbol)
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                .padding(.horizontal,12).background(Frost(radius:14)).contentShape(Rectangle())
         }
     }
 
     private var profileForm: some View {
-        VStack(alignment:.leading,spacing:7) {
-            if editNickname {
-                Button("Назад к настройкам",systemImage:"chevron.left") { editNickname=false }
-                    .launcherAction(look)
-            }
-            Text("Ник в чате").font(.subheadline.bold())
-            Text("3–24 символа. Ник чата не меняет имя в Minecraft.")
-                .font(.footnote).foregroundStyle(PanelLook.dim)
-            TextField("Ник",text:$nickname)
-                .autocorrectionDisabled().textFieldStyle(.roundedBorder)
+        Group {
+            Text("Ник в чате").font(.headline)
+            Text("3–24 символа. Ник чата не меняет имя в Minecraft.").font(.footnote)
+            TextField("Ник",text:$nickname).autocorrectionDisabled()
+                .textInputAutocapitalization(.never).padding(12)
+                .background(.white.opacity(0.1),in:RoundedRectangle(cornerRadius:14))
             Button("Сохранить ник") {
                 Task {
                     await model.setNickname(nickname)
-                    if model.problem == nil && model.profile != nil { editNickname=false }
+                    if model.problem == nil && model.profile != nil {
+                        route = route == .nickname ? .settings : .feed
+                    }
                 }
-            }.launcherAction(look,primary:true)
+            }.launcherAction(.panorama,primary:true)
                 .disabled(model.working || !(3...24).contains(nickname.trimmingCharacters(in:.whitespacesAndNewlines).count))
         }
     }
 
-    private func transcript<Message:LauncherChatReadable, Row:View>(
-        _ messages:[Message], empty:String, pending:String? = nil,
-        @ViewBuilder row:@escaping (Message)->Row
-    ) -> some View {
-        let pendingID="horizon-chat-pending"
-        return ScrollViewReader { reader in
+    private var firstAvatar: some View {
+        let face = LauncherChatSkinFace.selectedBase64()
+        return VStack(alignment:.leading,spacing:12) {
+            Text("Аватар в общем чате").font(.headline)
+            Text("Лицо скина увидят все, включая гостей. Когда ты меняешь скин, лицо обновится при открытии чата. Весь скин остаётся на устройстве.")
+                .font(.subheadline)
+            Toggle(isOn:$shareSkin) {
+                HStack {
+                    LauncherChatPlayerAvatar(appearance:.init(nickname:"Игрок",skinFace:shareSkin ? face : nil),side:40)
+                    Text("Показывать лицо скина")
+                }
+            }.disabled(face == nil)
+            if face == nil { Text("Скин недоступен. Пока будет виден значок профиля.").font(.footnote) }
+            Button("Продолжить") {
+                let pixels = shareSkin ? face : nil
+                Task { await model.setAvatar(pixels == nil ? "off" : "skin",pixels:pixels) }
+            }.launcherAction(.panorama,primary:true).disabled(model.working)
+        }
+    }
+
+    private var guest: some View {
+        VStack(spacing:0) {
+            switch model.guestFeed {
+            case .loading: ProgressView("Загрузка сообщений…").frame(maxHeight:.infinity)
+            case .retry: Text("Повторяем подключение…").frame(maxHeight:.infinity)
+            case .ready(let messages): transcript(messages)
+            case .unavailable: Text("Лента пока недоступна.").frame(maxHeight:.infinity)
+            }
+            Button {
+                Task {
+                    await model.authenticateGoogle { url,scheme in
+                        do {
+                            return try await browser.authenticate(using:url,callbackURLScheme:scheme)
+                        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+                            throw CancellationError()
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing:10) {
+                    if model.working { ProgressView().tint(.black) }
+                    Text("Войти через Google").font(.subheadline.weight(.semibold))
+                    Image(systemName:"arrow.right").font(.caption.bold())
+                }
+                .foregroundStyle(Lagoon.night)
+                .frame(maxWidth:360,minHeight:44).background(.white,in:Capsule())
+            }
+            .disabled(model.working).accessibilityIdentifier("launcher-chat-google-sign-in")
+            .padding(8).frame(maxWidth:.infinity).background(Lagoon.night.opacity(0.76))
+        }
+    }
+
+    private func transcript<Message:LauncherChatReadable>(_ messages:[Message], pending:String? = nil) -> some View {
+        ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment:.leading,spacing:7) {
+                LazyVStack(alignment:.leading,spacing:8) {
                     if messages.isEmpty && pending == nil {
-                        Text(empty)
-                            .font(.subheadline).foregroundStyle(PanelLook.dim)
-                            .padding(9).frame(maxWidth:.infinity,alignment:.leading)
+                        Text("Пока сообщений нет.").font(.subheadline).padding(10)
+                            .background(Lagoon.night.opacity(0.82),in:Capsule())
                     }
                     ForEach(messages) { message in
                         row(message).id(message.id)
                     }
                     if let pending {
-                        VStack(alignment:.leading,spacing:2) {
-                            Text("Отправляется…").font(.caption.bold()).foregroundStyle(Lagoon.ice)
+                        VStack(alignment:.trailing,spacing:3) {
+                            Text("Отправляется…").font(.caption).foregroundStyle(Lagoon.ice)
                             Text(verbatim:pending).font(.subheadline)
-                        }
-                        .padding(5)
-                        .accessibilityElement(children:.combine)
-                        .accessibilityIdentifier("launcher-chat-pending")
-                        .id(pendingID)
+                        }.padding(10).background(Lagoon.night.opacity(0.9),in:RoundedRectangle(cornerRadius:16))
+                            .frame(maxWidth:.infinity,alignment:.trailing)
+                            .accessibilityIdentifier("launcher-chat-pending")
                     }
+                    Color.clear.frame(height:1).id("end")
                 }
-                .padding(8)
+                .frame(maxWidth:740).padding(.horizontal,10).padding(.top,8).frame(maxWidth:.infinity)
             }
-            .frame(height:132)
-            .background(.black.opacity(0.19),in:RoundedRectangle(cornerRadius:12))
-            .onAppear {
-                if pending != nil { reader.scrollTo(pendingID,anchor:.bottom) }
-                else if let last=messages.last?.id { reader.scrollTo(last,anchor:.bottom) }
-            }
-            .onChange(of:messages.last?.id) { _, last in
-                if pending != nil { reader.scrollTo(pendingID,anchor:.bottom) }
-                else if let last { reader.scrollTo(last,anchor:.bottom) }
-            }
-            .onChange(of:pending) { _, next in
-                if next != nil { reader.scrollTo(pendingID,anchor:.bottom) }
-                else if let last=messages.last?.id { reader.scrollTo(last,anchor:.bottom) }
-            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable { await model.refreshVisibleFeed() }
+            .onChange(of:messages.last?.id) { _,_ in reader.scrollTo("end",anchor:.bottom) }
+            .onChange(of:pending) { _,_ in reader.scrollTo("end",anchor:.bottom) }
         }
     }
 
-    private func readableRow<Message:LauncherChatReadable, Actions:View>(
-        _ message:Message, @ViewBuilder actions:()->Actions
-    ) -> some View {
-        let appearance=LauncherChatPlayerAppearance(nickname:message.nickname,prefix:message.prefix,
-                                                    skinFace:message.skin_face)
-        return HStack(alignment:.top,spacing:8) {
+    private func row<Message:LauncherChatReadable>(_ message:Message) -> some View {
+        let entry = message as? LauncherChatMessage
+        let mine = entry != nil && entry?.user_id == model.myID
+        let appearance = LauncherChatPlayerAppearance(nickname:message.nickname,prefix:message.prefix,
+            skinFace:message.skin_face,custom:message.custom_avatar,admin:message.is_admin == true)
+        return HStack(alignment:.top,spacing:4) {
             Button { openPlayer(message.id) } label: {
-                LauncherChatPlayerAvatar(appearance:appearance,side:29)
-                    .frame(minWidth:36,minHeight:40)
-                    .contentShape(Rectangle())
-            }.buttonStyle(.plain)
-             .accessibilityLabel("Профиль: \(appearance.nickname)")
-            VStack(alignment:.leading,spacing:2) {
-                HStack(spacing:7) {
-                    if let prefix=message.prefix, !prefix.isEmpty {
-                        Text(verbatim:prefix)
-                            .font(.caption2.weight(.bold)).lineLimit(1)
-                            .foregroundStyle(look == .panorama ? Color(red:0.72,green:0.94,blue:1) : .white)
-                            .padding(.horizontal,6).padding(.vertical,2)
-                            .background(look == .panorama ? Color(red:0.12,green:0.34,blue:0.50).opacity(0.82) : Color(red:0.22,green:0.31,blue:0.46),in:Capsule())
-                            .accessibilityLabel("Префикс: \(prefix)")
-                    }
-                    Button { openPlayer(message.id) } label: {
-                        Text(verbatim:appearance.nickname).font(.caption.bold()).foregroundStyle(Lagoon.ice)
-                            .lineLimit(1)
-                    }.buttonStyle(.plain)
-                     .accessibilityLabel("Профиль: \(appearance.nickname)")
-                    Text(message.created_at,style:.time).font(.caption2).foregroundStyle(PanelLook.dim)
+                LauncherChatPlayerAvatar(appearance:appearance,side:36)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.accessibilityLabel("Профиль игрока \(appearance.nickname)")
+            VStack(alignment:.leading,spacing:4) {
+                Button { openPlayer(message.id) } label: {
+                    ChatIdentity(appearance:appearance).frame(minHeight:30).contentShape(Rectangle())
                 }
-                Text(verbatim:message.body).font(.subheadline)
+                Text(verbatim:message.body).font(.subheadline.weight(.regular))
                     .fixedSize(horizontal:false,vertical:true)
+                Text(message.created_at,style:.time).font(.caption2).foregroundStyle(.white.opacity(0.76))
             }
-            Spacer(minLength:2)
-            actions()
+            .frame(maxWidth:.infinity,alignment:.leading)
+            if let entry, !mine {
+                icon("ellipsis","Действия с сообщением") { composing=false; selected=entry }
+            }
         }
-        .padding(5)
+        .padding(7)
+        .background(mine ? Color(red:0.09,green:0.22,blue:0.48).opacity(0.95) : Lagoon.night.opacity(0.86),
+                    in:RoundedRectangle(cornerRadius:18,style:.continuous))
+        .overlay(RoundedRectangle(cornerRadius:18).strokeBorder(Lagoon.edge).allowsHitTesting(false))
+        .padding(mine ? .leading : .trailing,type.isAccessibilitySize ? 0 : 16)
     }
 
-    private func messageRow(_ message:LauncherChatMessage) -> some View {
-        readableRow(message) {
-            if model.myID != message.user_id {
-                Menu {
-                    Button("Пожаловаться",systemImage:"flag") {
-                        pendingModeration=Moderation(message:message,isBlock:false)
-                    }
-                    Button("Скрыть для меня",systemImage:"eye.slash") {
-                        Task { await model.hide(message) }
-                    }
-                    Button(role:.destructive) {
-                        pendingModeration=Moderation(message:message,isBlock:true)
-                    } label: { Label("Заблокировать",systemImage:"hand.raised") }
-                } label: {
-                    Image(systemName:"ellipsis").frame(width:36,height:40)
-                        .contentShape(Rectangle())
-                }.accessibilityLabel("Действия с сообщением")
-            }
-        }
+    private func openPlayer(_ id:Int64) {
+        composing=false; player=nil; unavailable=false; route = .player(id)
     }
 
     private var composer: some View {
-        HStack(spacing:8) {
-            TextField("Написать сообщение…",text:$draft,axis:.vertical)
-                .lineLimit(1...3)
-                .textFieldStyle(.roundedBorder)
-                .onChange(of:draft) { _, text in if text.count > 500 { draft=String(text.prefix(500)) } }
-            Button {
-                let message=draft
-                Task {
-                    if await model.send(message), draft == message { draft="" }
+        VStack(spacing:4) {
+            Text("Новые сообщения видны всем, включая гостей.").font(.caption2)
+                .foregroundStyle(.white.opacity(0.86))
+                .lineLimit(full ? 3 : 2)
+            HStack(spacing:6) {
+                TextField("Сообщение",text:$model.draft,axis:.vertical)
+                    .focused($composing).lineLimit(1...2)
+                    .font(.body.weight(.regular)).textFieldStyle(.plain)
+                    .onChange(of:model.draft) { _, text in
+                        if text.count > 500 { model.draft=String(text.prefix(500)) }
+                    }
+                    .padding(.horizontal,14).frame(minHeight:44)
+                    .background(.white.opacity(0.12),in:RoundedRectangle(cornerRadius:22))
+                    .accessibilityIdentifier("launcher-chat-draft")
+                Button {
+                    let message=model.draft
+                    Task {
+                        if await model.send(message), model.draft == message { model.draft="" }
+                    }
+                } label: {
+                    Image(systemName:"arrow.up").font(.headline.bold())
+                        .frame(width:44,height:44).background(Lagoon.play,in:Circle())
                 }
-            } label: {
-                Image(systemName:"paperplane.fill").font(.subheadline.bold())
-                    .frame(width:44,height:44).contentShape(Rectangle())
+                .accessibilityLabel("Отправить сообщение")
+                .disabled(model.working || model.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
-            .launcherAction(look,primary:true)
-            .accessibilityLabel("Отправить сообщение")
-            .disabled(model.working || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
         }
+        .padding(.horizontal,10).padding(.vertical,6)
+        .background(Lagoon.night.opacity(0.92))
     }
 }

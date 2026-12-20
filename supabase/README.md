@@ -1,4 +1,8 @@
-# Global chat backend (draft, not deployed)
+# Global chat backend
+
+For the current local schema, privacy cutover and moderation tests, see [Chat controls](CHAT_CONTROLS.md). The original setup notes below describe 000001 only and predate guest reading, Realtime and in-launcher moderation.
+
+## Original 000001 design
 
 One text channel for confirmed Horizon PE launcher users. Supabase Auth manages email/password and session refresh. The application gets only the project URL and publishable key, with the signed-in user's access token. Do not bundle the service role key, a database URL, SMTP credentials, or test users in the app. No Minecraft connection, attachments, DMs, presence, or Realtime subscriptions are part of this migration.
 

@@ -27,6 +27,9 @@ struct LauncherChatProfile: Decodable, Equatable, Sendable {
     let user_id: UUID
     let nickname: String
     let skin_face: String?
+    let custom_avatar: String?
+    let is_admin: Bool?
+    let avatar_mode: String?
     let bio: String?
     let prefix: String?
 }
@@ -35,6 +38,8 @@ struct LauncherChatPlayerCardData: Decodable, Sendable {
     let nickname: String
     let prefix: String?
     let skin_face: String?
+    let custom_avatar: String?
+    let is_admin: Bool?
     let bio: String?
 }
 
@@ -42,6 +47,8 @@ protocol LauncherChatReadable: Identifiable where ID == Int64 {
     var nickname: String { get }
     var prefix: String? { get }
     var skin_face: String? { get }
+    var custom_avatar: String? { get }
+    var is_admin: Bool? { get }
     var body: String { get }
     var created_at: Date { get }
 }
@@ -51,6 +58,8 @@ struct LauncherChatPublicMessage: Decodable, LauncherChatReadable, Sendable {
     let nickname: String
     let prefix: String?
     let skin_face: String?
+    let custom_avatar: String?
+    let is_admin: Bool?
     let body: String
     let created_at: Date
 }
@@ -61,8 +70,32 @@ struct LauncherChatMessage: Decodable, LauncherChatReadable, Sendable {
     let nickname: String
     let prefix: String?
     let skin_face: String?
+    let custom_avatar: String?
+    let is_admin: Bool?
     let body: String
     let created_at: Date
+}
+
+struct ChatListedMessage: Decodable, Identifiable, Sendable {
+    let id: Int64
+    let nickname: String
+    let body: String
+    let created_at: Date
+    let total: Int?
+    let reason: String?
+}
+
+struct ChatBlockedPlayer: Decodable, Identifiable, Sendable {
+    let id: UUID
+    let nickname: String
+}
+
+struct ChatAdminQueue: Decodable, Sendable {
+    let players: Int
+    let visible: Int
+    let hidden: Int
+    let open_reports: Int
+    let reports: [ChatListedMessage]
 }
 
 private struct ChatAuthReply: Decodable, Sendable {
@@ -97,6 +130,8 @@ private enum ChatFailure: LocalizedError {
             "Сначала подтверди почту по письму, затем войди."
         case .response(_,"chat_nickname_cooldown"):
             "Изменить ник можно раз в сутки."
+        case .response(_,"chat_avatar_cooldown"):
+            "Аватар можно менять раз в 30 секунд. Удалить его можно сразу."
         case .response(_,"chat_send_rate_limited"):
             "Отправляешь слишком быстро. Подожди немного."
         case .response(429,_), .response(_,"54000"), .response(_,"P0002"):
@@ -245,7 +280,10 @@ private enum ChatKeychain {
     @Published private(set) var feedRefreshing = false
     @Published private(set) var feedIssue: String?
     private var feedRequest: UUID?
-    @Published private(set) var lastBlocked: UUID?
+    @Published var draft = ""
+    @Published private var adminDenied = false
+    var canModerate: Bool { signedIn && !adminDenied && profile?.is_admin == true && profile?.user_id == myID }
+    private var profileWrite = UUID()
     @Published var note: String?
     @Published var problem: String?
     private var session: ChatSession?
@@ -472,7 +510,8 @@ private enum ChatKeychain {
         refresh?.cancel()
         refresh=nil
         if let transport { ChatKeychain.clear(transport.config.service) }
-        session=nil; signedIn=false; profile=nil; messages=[]; lastBlocked=nil; problem=nil; note=nil
+        session=nil; signedIn=false; profile=nil; messages=[]; draft=""; problem=nil; note=nil
+        adminDenied=false; profileWrite=UUID()
         guestFeed = .loading; feedIssue=nil; feedRequest=nil; feedRefreshing=false; profileResolved=false
         pendingMessage=nil; lastAcknowledgedWrite=nil
         if revoke, let oldSession, let transport {
@@ -490,15 +529,24 @@ private enum ChatKeychain {
         let key=try await access()
         try Task.checkCancellation()
         guard epoch == generation else { throw CancellationError() }
-        let bytes=try await transport.request(["rest","v1","rpc",name],body:JSONEncoder().encode(body),bearer:key)
+        let bytes: Data
+        do {
+            bytes=try await transport.request(["rest","v1","rpc",name],body:JSONEncoder().encode(body),bearer:key)
+        } catch {
+            guard epoch == generation else { throw CancellationError() }
+            throw error
+        }
         try Task.checkCancellation()
         guard epoch == generation else { throw CancellationError() }
         return try transport.decode(type,from:bytes)
     }
 
     private func loadProfile() async throws {
+        let write=profileWrite
         let next=try await rpc("chat_get_profile",body:[String:String](),as:LauncherChatProfile?.self)
+        guard write == profileWrite, next == nil || next?.user_id == myID else { return }
         if profile != next { profile=next }
+        if adminDenied { adminDenied=false }
         if !profileResolved { profileResolved=true }
     }
 
@@ -520,7 +568,11 @@ private enum ChatKeychain {
         working=true; problem=nil; note=nil
         defer { working=false }
         do {
-            profile=try await rpc("chat_set_nickname",body:["p_nickname":nick],as:LauncherChatProfile.self)
+            let updated=try await rpc("chat_set_nickname",body:["p_nickname":nick],as:LauncherChatProfile.self)
+            profileWrite=UUID()
+            profile=updated
+            profileResolved=true
+            try await loadProfile()
         } catch is CancellationError {} catch { problem=error.localizedDescription }
     }
 
@@ -557,14 +609,57 @@ private enum ChatKeychain {
         do {
             // An explicit JSON null clears a facet; do not omit it.
             let body: [String:String?] = [field:value]
-            profile = try await rpc(endpoint,body:body,as:LauncherChatProfile.self)
+            _ = try await rpc(endpoint,body:body,as:LauncherChatProfile.self)
+            profileWrite=UUID()
+            try await loadProfile()
         } catch is CancellationError {} catch {
             if epoch == generation { problem="Не удалось сохранить профиль. Попробуй ещё раз." }
         }
     }
 
-    func setSkinFace(_ value:String?) async {
-        await setProfileFacet("chat_set_skin_face",field:"p_skin_face",value:value)
+    private struct AvatarRequest: Encodable {
+        let p_mode: String
+        let p_pixels: String?
+        let p_sync: Bool
+
+        enum CodingKeys: String, CodingKey { case p_mode, p_pixels, p_sync }
+        func encode(to encoder: Encoder) throws {
+            var fields=encoder.container(keyedBy:CodingKeys.self)
+            try fields.encode(p_mode,forKey:.p_mode)
+            try fields.encode(p_pixels,forKey:.p_pixels) // Explicit null clears both images.
+            try fields.encode(p_sync,forKey:.p_sync)
+        }
+    }
+
+    @discardableResult
+    func setAvatar(_ mode:String, pixels:String?, sync:Bool = false) async -> Bool {
+        guard signedIn, profile != nil, !working else { return false }
+        let epoch=generation
+        working=true
+        if !sync { problem=nil; note=nil }
+        defer { working=false }
+        do {
+            let body=AvatarRequest(p_mode:mode,p_pixels:pixels,p_sync:sync)
+            let updated=try await rpc("chat_set_avatar",body:body,as:LauncherChatProfile.self)
+            profileWrite=UUID()
+            profile=updated
+            lastAcknowledgedWrite=UUID()
+            try? await fetchMessages()
+            return true
+        } catch is CancellationError {} catch {
+            if generation == epoch && !sync { problem=error.localizedDescription }
+        }
+        return false
+    }
+
+    func syncSkinIfEnabled() async {
+        guard profile?.avatar_mode == "skin", let pixels=LauncherChatSkinFace.selectedBase64(),
+              pixels != profile?.skin_face else { return }
+        await setAvatar("skin",pixels:pixels,sync:true)
+    }
+
+    func clearLegacySkin() async {
+        await setProfileFacet("chat_set_skin_face",field:"p_skin_face",value:nil)
     }
 
     func setBio(_ value:String?) async {
@@ -718,7 +813,7 @@ private enum ChatKeychain {
         do {
             if try await rpc("chat_set_block",body:Block(p_user_id:entry.user_id,p_blocked:true),as:Bool.self) {
                 messages.removeAll { $0.user_id == entry.user_id }
-                lastBlocked=entry.user_id
+                lastAcknowledgedWrite=UUID()
                 note="Игрок заблокирован."
             } else { note="Профиль больше недоступен." }
         } catch is CancellationError {} catch {problem=error.localizedDescription}
@@ -730,23 +825,64 @@ private enum ChatKeychain {
         defer { working=false }
         do {
             if try await rpc("chat_hide_message",body:Hide(p_message_id:entry.id),as:Bool.self) {
+                lastAcknowledgedWrite=UUID()
                 messages.removeAll { $0.id == entry.id }
                 note="Сообщение скрыто для тебя."
             }
         } catch is CancellationError {} catch { problem=error.localizedDescription }
     }
 
-    func undoLastBlock() async {
-        guard !working, signedIn, let lastBlocked else { return }
-        working=true; problem=nil; note=nil
-        defer { working=false }
-        do {
-            if try await rpc("chat_set_block",body:Block(p_user_id:lastBlocked,p_blocked:false),as:Bool.self) {
-                self.lastBlocked=nil
-                note="Последняя блокировка снята."
-                try await fetchMessages()
-            }
-        } catch is CancellationError {} catch { problem=error.localizedDescription }
+    func hidden(before:Int64?) async throws -> [ChatListedMessage] {
+        try await rpc("chat_list_hidden",body:["p_before_id":before],as:[ChatListedMessage].self)
     }
 
+    func blocked(before:UUID?) async throws -> [ChatBlockedPlayer] {
+        try await rpc("chat_list_blocked",body:["p_before_id":before],as:[ChatBlockedPlayer].self)
+    }
+
+    func restore(_ id:Int64) async throws {
+        _ = try await rpc("chat_restore_message",body:Hide(p_message_id:id),as:Bool.self)
+        lastAcknowledgedWrite=UUID()
+        try await fetchMessages()
+    }
+
+    func unblock(_ id:UUID) async throws {
+        _ = try await rpc("chat_set_block",body:Block(p_user_id:id,p_blocked:false),as:Bool.self)
+        lastAcknowledgedWrite=UUID()
+        try await fetchMessages()
+    }
+
+    private struct Review: Encodable {
+        let p_message_id: Int64
+        let p_hide: Bool
+    }
+
+    private func adminRPC<T:Decodable,B:Encodable>(_ name:String, body:B, as type:T.Type) async throws -> T {
+        guard canModerate else { throw ChatFailure.response(403,"") }
+        let epoch=generation
+        do {
+            let result=try await rpc(name,body:body,as:type)
+            guard canModerate else { throw CancellationError() }
+            return result
+        } catch let failure as ChatFailure {
+            if epoch == generation, case .response(403,_) = failure {
+                profileWrite=UUID()
+                adminDenied=true
+            }
+            throw failure
+        }
+    }
+
+    func adminQueue(before:Int64?) async throws -> ChatAdminQueue {
+        try await adminRPC("chat_admin_queue",body:["p_before_id":before],as:ChatAdminQueue.self)
+    }
+
+    func review(_ id:Int64, hide:Bool) async throws -> Bool {
+        let done=try await adminRPC("chat_admin_review",body:Review(p_message_id:id,p_hide:hide),as:Bool.self)
+        if done && hide {
+            lastAcknowledgedWrite=UUID()
+            messages.removeAll { $0.id == id }
+        }
+        return done
+    }
 }

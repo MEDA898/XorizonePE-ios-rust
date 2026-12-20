@@ -1,5 +1,6 @@
 """Run the production response parser in Swift with synthetic callback URLs."""
 from pathlib import Path
+import shutil
 import tempfile
 import subprocess
 
@@ -52,4 +53,5 @@ print("PASS: Google callback parser accepted five valid responses and refused tw
 with tempfile.TemporaryDirectory() as tmp:
     script = Path(tmp) / "main.swift"
     script.write_text(harness)
-    subprocess.run(["xcrun", "swift", str(script)], check=True)
+    swift = ["xcrun", "swift"] if shutil.which("xcrun") else ["swift"]
+    subprocess.run([*swift, str(script)], check=True)
