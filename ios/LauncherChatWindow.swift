@@ -63,7 +63,7 @@ struct LauncherChatWindow: View {
             horizontal:safeInsets.leading+safeInsets.trailing,vertical:safeInsets.top+safeInsets.bottom)
         let dx = (safeInsets.trailing-safeInsets.leading)/2
         let dy = (safeInsets.bottom-safeInsets.top)/2
-        ZStack {
+        return ZStack {
             // Only the wallpaper extends under the notch and home indicator.
             ChatBackdrop(particleField:field)
                 .frame(width:layout.panel.width + (full ? safeInsets.leading + safeInsets.trailing : 0),
