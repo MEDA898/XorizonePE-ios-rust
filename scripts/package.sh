@@ -100,5 +100,18 @@ cd dist
 ditto -c -k --keepParent Payload Horizon-PE.ipa
 unzip -tq Horizon-PE.ipa
 python3 ../scripts/verify_ipa.py Horizon-PE.ipa | tee verification.json
+# Verify the delivered notices against the exact upstream references.
+notice_args=()
+if [[ -f ../engine/crates/horizon-core/src/jmath/fdlibm.rs ]]; then
+  notice_args+=(--require-sun-notice)
+fi
+if [[ -n "${HORIZON_ORBITAL_PACKAGES:-}" ]]; then
+  notice_args+=(--expect-orbital
+    --orbital-mod-license ../orbital-source/LICENSE
+    --orbital-runtime-license ../licenses/horizon-orbital-runtime.txt
+    --orbital-content "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod"
+    --wasmtime-license ../licenses/wasmtime-36.0.25.txt)
+fi
+python3 ../scripts/verify_release_notices.py Horizon-PE.ipa "${notice_args[@]}"
 shasum -a 256 Horizon-PE.ipa | tee SHA256SUMS
 shasum -a 256 -c SHA256SUMS
