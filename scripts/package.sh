@@ -69,6 +69,13 @@ chmod 755 "$app/HorizonPE"
 test "$(lipo -archs "$app/HorizonPE")" = arm64
 nm -U "$app/HorizonPE" > dist/defined.txt
 nm -u "$app/HorizonPE" > dist/imports.txt
+# Horizon retired this Iris-derived crate; do not ship a build containing it.
+if [[ -d engine/crates/horizon-shaderpack ]] ||
+   [[ -n "${HORIZON_ORBITAL_PACKAGES:-}" && -d orbital-engine/crates/horizon-shaderpack ]] ||
+   grep -Eq 'horizon[-_]shaderpack' dist/defined.txt; then
+  echo "Retired horizon-shaderpack detected; stop this package for provenance review" >&2
+  exit 1
+fi
 if [[ "${HPE_PUBLIC_RELEASE:-0}" == 1 ]]; then
   if grep -q "_hpelab_" dist/defined.txt; then echo "Legacy prototype linked into public release" >&2; exit 1; fi
 fi
