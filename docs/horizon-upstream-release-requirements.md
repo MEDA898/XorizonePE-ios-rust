@@ -11,3 +11,10 @@ This release checklist applies to the selected historical iOS engine and replace
 5. **Do not silently rebase onto today's Horizon.** [Current license](https://github.com/horizon-rust/horizon/blob/main/LICENSE) is LGPL v3 or later; [historical code](https://github.com/horizon-rust/horizon/blob/main/LICENSES/MIT.txt) remains MIT. Incorporating current LGPL code requires a separate release review (including LGPL section 4 notices, both license texts and a valid source/relinking path for combined works where applicable). An IPA with a notice alone is not a substitute for those conditions. [Contribution rules](https://github.com/horizon-rust/horizon/blob/main/CONTRIBUTING.md) concern contributions to Horizon and are not an extra MIT condition for a separate historical fork.
 
 Retain the component versions, notice inventory, verification result and release checksum. No change to public release, name, or download is authorized by this checklist alone.
+
+## Branding migration, once a name is accepted
+
+- Keep the original avatar composition (sun, mountain and petals) if its asset provenance is confirmed; replace the wordmark, not the illustration or interface layout. Check for any copied logo before approval.
+- Change the visible app name in both `ios/Info.plist` and `scripts/configure_release_package.py` (which overwrites the display name for release), then update user-facing labels in `ios/App.swift`. Do not change the bundle identifier as part of branding.
+- Update the Telegram channel title, avatar lettering, description and pinned introduction. Leave `@HorizonePE` until the shipped launcher links and external download references are migrated. `ios/App.swift` has direct links to that handle.
+- Update the GitHub project title/README and download instructions before changing any repository URL. Keep Horizon attribution and complete license texts. Use a distinct brand, not an assertion that MIT grants the Horizon name. No public setting is changed simply by committing this checklist.
