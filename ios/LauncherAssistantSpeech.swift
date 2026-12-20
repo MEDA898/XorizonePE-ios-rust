@@ -4,136 +4,140 @@ import SwiftUI
 import UIKit
 
 @MainActor
-final class LauncherAssistantSpeech: ObservableObject {
-    @Published private(set) var listening = false
-    @Published private(set) var requesting = false
-    @Published private(set) var status: String?
-    var transcription: ((String) -> Void)?
-    var finalTranscription: ((String) -> Void)?
+final class LauncherAssistantSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+    private static weak var currentSpeaker: LauncherAssistantSpeech?
+    @Published private(set) var speaking = false
+    struct Transcript: Identifiable {
+        let id = UUID()
+        let text: String
+        let final: Bool
+    }
 
-    private let engine = AVAudioEngine()
+    @Published private var capture = AssistantCapture()
+    @Published private(set) var status: String?
+    @Published private(set) var partial = ""
+    @Published private(set) var result: Transcript?
+    var phase: AssistantCapture.Phase { capture.phase }
+    var busy: Bool { phase != .idle }
+
+    private var engine: AVAudioEngine?
     private var activeRecognizer: SFSpeechRecognizer?
     private var activeRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var timeout: Task<Void, Never>?
+    private var silence: Task<Void, Never>?
     private var tapped = false
     private var activeAudio = false
     private var oldAudio: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
-    private var generation = UUID()
-    private var partial = ""
+    private var speaker: AVSpeechSynthesizer?
+    private var active: Bool { UIApplication.shared.applicationState == .active }
 
-    func toggle() {
-        if listening {
-            let text = partial
-            cancel()
-            if !text.isEmpty { transcription?(text) }
-            return
-        }
-        if requesting {
-            cancel()
-            return
-        }
-
-        status = nil
+    func begin() {
+        Self.currentSpeaker?.stopSpeaking()
+        cancel()
         guard ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"].allSatisfy({
             !(Bundle.main.object(forInfoDictionaryKey: $0) as? String ?? "").isEmpty
-        }),
-        let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ru-RU")),
-        recognizer.supportsOnDeviceRecognition else {
-            status = "Локальное распознавание русского недоступно. Можно написать сообщение."
+        }) else {
+            status = "В этой сборке нет разрешений для голоса. Напиши сообщение."
             return
         }
+        let effect = capture.begin(active: active)
+        apply(effect)
+    }
 
-        let id = UUID()
-        generation = id
-        requesting = true
-        SFSpeechRecognizer.requestAuthorization { [weak self] authorization in
-            let granted = authorization == .authorized
-            Task { @MainActor [weak self] in
-                guard let self, self.generation == id else { return }
-                if !granted {
-                    self.fail("Разреши распознавание речи в настройках iPhone или напиши сообщение.")
-                    return
-                }
-                AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.generation == id else { return }
-                        guard granted else {
-                            self.fail("Микрофон недоступен. Можно написать сообщение.")
-                            return
-                        }
-                        self.start(id: id)
-                    }
-                }
+    func becameActive() {
+        let effect = capture.advance(active: active)
+        apply(effect)
+    }
+
+    private func apply(_ effect: AssistantCapture.Effect?) {
+        let id = capture.id
+        switch effect {
+        case .askMicrophone:
+            AVAudioApplication.requestRecordPermission { [weak self] granted in
+                Task { @MainActor in self?.permission(id, .microphone, granted) }
             }
+        case .askRecognition:
+            SFSpeechRecognizer.requestAuthorization { [weak self] authorization in
+                let granted = authorization == .authorized
+                Task { @MainActor in self?.permission(id, .recognition, granted) }
+            }
+        case .deniedMicrophone:
+            fail("Нет доступа к микрофону. Разреши его в настройках iPhone или напиши сообщение.")
+        case .deniedRecognition:
+            fail("Распознавание речи запрещено. Проверь доступ в настройках iPhone или напиши сообщение.")
+        case .start: start(id: id)
+        case nil: break
         }
     }
 
+    private func permission(_ id: UUID, _ phase: AssistantCapture.Phase, _ granted: Bool) {
+        let effect = capture.permission(id: id, for: phase, granted: granted, active: active)
+        apply(effect)
+    }
+
     private func start(id: UUID) {
-        guard UIApplication.shared.applicationState != .background else { cancel(); return }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ru-RU")),
+        guard active, let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ru-RU")),
               recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
-            fail("Локальное распознавание сейчас недоступно. Можно написать сообщение.")
+            fail("Локальное распознавание русского сейчас недоступно. Напиши сообщение.")
             return
         }
-
         let session = AVAudioSession.sharedInstance()
         oldAudio = (session.category, session.mode, session.categoryOptions)
         do {
             try session.setCategory(.playAndRecord, mode: .measurement, options: [.mixWithOthers, .defaultToSpeaker])
             try session.setActive(true)
             activeAudio = true
+            let engine = AVAudioEngine()
+            self.engine = engine
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
-                fail("Не удалось открыть микрофон.")
+            guard session.isInputAvailable, format.sampleRate > 0, format.channelCount > 0 else {
+                fail("Не удалось открыть микрофон. Проверь подключение гарнитуры.")
                 return
             }
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = true
-            activeRequest = request
             request.shouldReportPartialResults = true
+            activeRequest = request
+            recognizer.queue = .main
+            activeRecognizer = recognizer
             Self.install(input, format: format, request: request)
             tapped = true
             engine.prepare()
             try engine.start()
-            requesting = false
-            listening = true
-
-            activeRecognizer = recognizer
-            recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                let transcript = result?.bestTranscription.formattedString
-                let final = result?.isFinal == true
+            recognition = recognizer.recognitionTask(with: request) { [weak self] response, error in
+                let text = response?.bestTranscription.formattedString
+                let final = response?.isFinal == true
                 let failed = error != nil
                 Task { @MainActor [weak self] in
-                    guard let self, self.generation == id else { return }
-                    if let transcript { self.partial = transcript }
-                    if final {
-                        let draft = self.partial
-                        self.cancel()
-                        if !draft.isEmpty {
-                            if let handler = self.finalTranscription { handler(draft) }
-                            else { self.transcription?(draft) }
-                        } else { self.status = "Речь не распознана." }
-                    } else if failed {
-                        self.fail("Не удалось распознать речь. Можно написать сообщение.")
+                    guard let self, self.capture.id == id else { return }
+                    if let text, !text.isEmpty, text != self.partial {
+                        self.partial = text
+                        if self.phase == .listening { self.finishAfterPause(id) }
                     }
+                    if final || failed { self.complete(final: final && !failed) }
                 }
             }
             timeout = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
-                guard !Task.isCancelled, let self, self.generation == id else { return }
-                let draft = self.partial
-                self.cancel()
-                if !draft.isEmpty { self.transcription?(draft) }
-                else { self.status = "Речь не распознана." }
+                do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                guard let self, self.capture.id == id else { return }
+                self.finishCapture()
             }
         } catch {
             fail("Не удалось запустить микрофон. Можно написать сообщение.")
         }
     }
 
-    // Audio tap deliberately does not inherit the UI actor.
+    private func finishAfterPause(_ id: UUID) {
+        silence?.cancel()
+        silence = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1800)) } catch { return }
+            guard let self, self.capture.id == id else { return }
+            self.finishCapture()
+        }
+    }
+
     private nonisolated static func install(_ input: AVAudioInputNode, format: AVAudioFormat,
                                             request: SFSpeechAudioBufferRecognitionRequest) {
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
@@ -141,50 +145,98 @@ final class LauncherAssistantSpeech: ObservableObject {
         }
     }
 
-    func finishCapture() {
-        guard listening, let request = activeRequest else { cancel(); return }
-        if engine.isRunning { engine.stop() }
+    private func stopInput() {
+        if let engine, engine.isRunning { engine.stop() }
         if tapped {
-            engine.inputNode.removeTap(onBus: 0)
+            engine?.inputNode.removeTap(onBus: 0)
             tapped = false
-        }
-        request.endAudio()
-        listening = false
-        requesting = true
-        timeout?.cancel()
-        let id = generation
-        timeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard !Task.isCancelled, let self, self.generation == id else { return }
-            let draft = self.partial
-            self.cancel()
-            if !draft.isEmpty { self.transcription?(draft) }
-            else { self.status = "Речь не распознана." }
         }
     }
 
+    func finishCapture() {
+        guard phase == .listening else { return }
+        capture.finish()
+        stopInput()
+        activeRequest?.endAudio()
+        silence?.cancel()
+        timeout?.cancel()
+        let id = capture.id
+        timeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.capture.id == id else { return }
+            self.complete(final: false)
+        }
+    }
+
+    private func complete(final: Bool) {
+        let text = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        cancel()
+        guard active, !text.isEmpty else {
+            status = "Речь не распознана. Попробуй ещё раз или напиши сообщение."
+            return
+        }
+        // Never execute or upload an unfinished transcription.
+        result = Transcript(text: text, final: final)
+    }
+
+    func speak(_ text: String) {
+        guard active, !busy, let voice = AVSpeechSynthesisVoice(language: "ru-RU") else {
+            status = "Озвучка на русском недоступна."
+            return
+        }
+        stopSpeaking()
+        Self.currentSpeaker?.stopSpeaking()
+        Self.currentSpeaker = self
+        let synth = AVSpeechSynthesizer()
+        synth.delegate = self
+        speaking = true
+        synth.usesApplicationAudioSession = false
+        speaker = synth
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = voice
+        synth.speak(utterance)
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor [weak self] in
+            if self?.speaker === synthesizer { self?.speaking = false }
+        }
+    }
+
+    func stopSpeaking() {
+        if Self.currentSpeaker === self { Self.currentSpeaker = nil }
+        speaking = false
+        speaker?.stopSpeaking(at: .immediate)
+        speaker = nil
+    }
+
+    func interrupt() {
+        stopSpeaking()
+        if busy { fail("Голосовой ввод прерван. Нажми микрофон, чтобы начать заново.") }
+    }
+
     func cancel() {
-        generation = UUID()
-        listening = false
-        requesting = false
+        capture.cancel()
+        stopSpeaking()
         partial = ""
+        status = nil
+        result = nil
+        silence?.cancel()
+        silence = nil
         timeout?.cancel()
         timeout = nil
-        if engine.isRunning { engine.stop() }
-        if tapped {
-            engine.inputNode.removeTap(onBus: 0)
-            tapped = false
-        }
+        stopInput()
         recognition?.cancel()
         recognition = nil
         activeRecognizer = nil
         activeRequest = nil
-        let session = AVAudioSession.sharedInstance()
-        if activeAudio { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
-        activeAudio = false
+        engine = nil
         if let (category, mode, options) = oldAudio {
+            let session = AVAudioSession.sharedInstance()
+            if activeAudio { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
             try? session.setCategory(category, mode: mode, options: options)
         }
+        activeAudio = false
         oldAudio = nil
     }
 

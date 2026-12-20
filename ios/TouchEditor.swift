@@ -33,6 +33,7 @@ private struct HUDItem: Identifiable {
 
 struct TouchEditor: View {
     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
+    @Environment(\.assistantInLauncher) private var editingInLauncher
     let previewSpeed: (Double) -> Void
     let finish: (Bool) -> Void
     @State private var drafts: [TouchProfile: HUDDraft] = [:]
@@ -103,7 +104,7 @@ struct TouchEditor: View {
                 drafts[profile]?.put(value)
                 selected = value.id
                 editing = nil
-            }
+            }.modifier(LauncherAssistantLayer(visible:editingInLauncher))
         }
         .alert("Не удалось сохранить или прочитать HUD", isPresented: Binding(
             get: { failure != nil }, set: { if !$0 { failure = nil } })) {

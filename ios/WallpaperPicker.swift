@@ -146,6 +146,7 @@ struct WallpaperImportHost<Content: View>: View {
                 }.ignoresSafeArea()
             }
             .preferredColorScheme(.dark)
+            .modifier(LauncherAssistantLayer())
         }
     }
 }

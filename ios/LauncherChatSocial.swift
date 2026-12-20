@@ -158,6 +158,7 @@ struct ChatSocialPane: View {
         .tint(Lagoon.ice)
         .background(Color(red:0.045,green:0.065,blue:0.12))
         .clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
+        .assistantKeepOpen(!draft.isEmpty || working || reporting != nil)
         .task {
             if assistantRequest == nil,peer == nil, let initial { openPeer(initial) }
             do { try await model.refreshSocial() }
@@ -177,7 +178,7 @@ struct ChatSocialPane: View {
         .sheet(item:$reporting) { message in
             ChatDMReportForm(model:model,message:message) {
                 reportSent=$0 ? "Жалоба отправлена." : "На это сообщение уже отправлена жалоба."
-            }
+            }.modifier(LauncherAssistantLayer())
         }
         .task(id:peer?.id) {
             reportSent=nil

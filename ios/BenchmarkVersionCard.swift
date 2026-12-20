@@ -55,6 +55,7 @@ struct BenchmarkVersionCard: View {
                 Label("Запустить бенчмарк",systemImage:"play.fill")
             }.launcherAction(look,primary:true).disabled(!canStart)
                 .accessibilityIdentifier("benchmark.start")
+                .assistantTarget(.control(.benchmark))
         }
     }
 

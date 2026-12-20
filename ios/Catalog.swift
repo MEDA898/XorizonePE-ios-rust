@@ -19,6 +19,9 @@ private struct CatalogError: LocalizedError {
 
 private enum AddonTab: Int, CaseIterable, Identifiable {
     case textures, shaders, mods, installed
+    var assistantTab: AssistantAddon {
+        switch self { case .textures: .textures; case .shaders: .shaders; case .mods: .mods; case .installed: .installed }
+    }
     var id:Int { rawValue }
     var title:String {
         switch self { case .textures:"Текстуры"; case .shaders:"Шейдеры"; case .mods:"Моды"; case .installed:"Установлено" }
@@ -379,6 +382,15 @@ struct Catalog:View {
     @State private var tab:AddonTab = .textures
     private var source:CatalogSource { tab == .mods ? .horizon : .modrinth }
     @State private var query=""
+    @Environment(\.assistantInstall) private var requestInstall
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage("launcherAssistant.enabled") private var assistantEnabled = false
+    @State private var assistantSearch: AssistantSearch?
+    @State private var typed: String?
+    @State private var selectedResult: String?
+    @State private var assistantOutcome: String?
+    @State private var confirmedKey: SearchKey?
+    @State private var searchToken: UUID?
     @State private var entries:[CatalogEntry]=[]
     @State private var installed:[InstalledAddon]=[]
     @State private var status=""
@@ -416,7 +428,8 @@ struct Catalog:View {
     }
     private var key:SearchKey { SearchKey(tab:tab,query:query.trimmingCharacters(in:.whitespacesAndNewlines),source:source,revision:revision) }
     private var showsPinnedOrbital:Bool {
-        tab == .mods && key.query.isEmpty && OrbitalPreview.available
+        tab == .mods && OrbitalPreview.available &&
+            (key.query.isEmpty || Self.orbitalEntry.title.localizedCaseInsensitiveContains(key.query))
     }
     private var visibleInstalled:[InstalledAddon] {
         let text=key.query
@@ -426,7 +439,118 @@ struct Catalog:View {
         }
     }
 
+    private var assistantQuery: Binding<String> {
+        Binding(get:{ typed ?? query },set:{ value in
+            cancelAssistantSearch()
+            query = value
+        })
+    }
+
+    private func cancelAssistantSearch() {
+        searchToken = nil
+        assistantSearch = nil
+        selectedResult = nil
+        confirmedKey = nil
+        assistantOutcome = nil
+        typed = nil
+    }
+
+    private func beginAssistantSearch(_ action:LauncherAssistantAction) -> String? {
+        guard case .search(let request) = action, tab.assistantTab == request.tab, query.isEmpty,
+              working == nil, !importing else { return "Поиск уже изменился." }
+        cancelAssistantSearch()
+        assistantSearch = request
+        typed = ""
+        searchToken = UUID()
+        return nil
+    }
+
+    // Only the final query changes SearchKey. Editing or leaving during the
+    // animation cancels it, without a network request for each character.
+    private func typeSearch() async {
+        guard let request = assistantSearch, let token = searchToken else { return }
+        if !reduced {
+            for length in 1...request.query.count {
+                do { try await Task.sleep(for:.milliseconds(45)) } catch { return }
+                guard searchToken == token, assistantEnabled, tab.assistantTab == request.tab else { return }
+                typed = String(request.query.prefix(length))
+            }
+        }
+        guard !Task.isCancelled, searchToken == token, assistantEnabled else { return }
+        typed = nil
+        query = request.query
+        fetching = true
+    }
+
+    private var candidates: [CatalogEntry] {
+        (showsPinnedOrbital ? [Self.orbitalEntry] : []) + entries
+    }
+
+    private func sourceLabel(_ item:CatalogEntry) -> String {
+        item.id == Self.orbitalEntry.id ? "Horizon PE · Orbital Preview" : item.source.rawValue
+    }
+
+    private func installedAlready(_ item:CatalogEntry) -> Bool {
+        if item.id == Self.orbitalEntry.id { return orbitalInstalled }
+        guard let asset = item.horizonAsset else { return false }
+        return asset.installed && installed.contains { $0.tab == tab && $0.name == asset.filename }
+    }
+
+    private func assistantInstall(_ item:CatalogEntry, _ action:LauncherAssistantAction) -> String? {
+        guard case .installSelected(let id) = action, item.listID == id, selectedResult == id,
+              assistantSearch?.install == true, confirmedKey == key, working == nil,
+              !fetching, !pageLoading, !installedAlready(item), !importing, assistantEnabled,
+              candidates.filter({ $0.listID == id }).count == 1,
+              item.id == Self.orbitalEntry.id ? (showsPinnedOrbital && orbitalState == .missing) : item.canInstall(in:tab)
+        else { return "Вариант изменился или больше недоступен. Проверь каталог." }
+        cancelAssistantSearch()
+        install(item)
+        return working == nil ? "Установка не началась." : nil
+    }
+
+    @ViewBuilder private var assistantMatches: some View {
+        if let request = assistantSearch {
+            Card {
+                if fetching || typed != nil || pageLoading {
+                    Label("Ищу " + request.query + "…",systemImage:"magnifyingglass")
+                } else if candidates.isEmpty {
+                    Text(status.isEmpty ? "Совместимых вариантов не найдено." : "Не удалось получить результаты.")
+                } else {
+                    Text("Вариантов на экране · " + String(candidates.count)).font(.headline)
+                    if request.install {
+                        if let current = candidates.first(where:{ $0.listID == selectedResult }) {
+                            Text(current.title + " · " + sourceLabel(current))
+                            if installedAlready(current) {
+                                Text("Пакет уже установлен.")
+                            } else if current.id == Self.orbitalEntry.id && orbitalState != .missing {
+                                Text("Не удалось подтвердить состояние мода. Проверь «Установлено».")
+                            } else if current.id == Self.orbitalEntry.id || current.canInstall(in:tab) {
+                                Text("Пакет будет скачан и проверен. Совпадающие файлы могут быть заменены.")
+                                    .font(.footnote)
+                                Button("Подтвердить установку") {
+                                    confirmedKey = key
+                                    requestInstall?(current.listID)
+                                }.launcherAction(look,primary:true)
+                                    .disabled(requestInstall == nil || working != nil)
+                                    .accessibilityIdentifier("assistant.install.confirm")
+                            } else { Text("Для этого пакета доступен только просмотр.") }
+                        } else {
+                            Text("Выбери пакет и источник. Установка начнётся после подтверждения.")
+                            ForEach(candidates, id: \.listID) { item in
+                                Button(item.title + " · " + sourceLabel(item)) { selectedResult = item.listID }
+                                    .launcherAction(look)
+                            }
+                        }
+                    }
+                }
+                Button("Закрыть подсказку",action:cancelAssistantSearch).launcherAction(look)
+            }
+        }
+        if let assistantOutcome { Text(assistantOutcome).font(.subheadline) }
+    }
+
     @ViewBuilder private var listings: some View {
+        assistantMatches
         if let working { ProgressView(working).font(.footnote) }
         if tab == .installed { installedList } else { results }
     }
@@ -446,7 +570,13 @@ struct Catalog:View {
                 }
             }
         }
+        .assistantKeepOpen(working != nil || importing || pendingRemoval != nil || !query.isEmpty)
         .onAppear { installed=AddonStore.installed() }
+        .task(id:searchToken) { await typeSearch() }
+        .onChange(of:assistantEnabled) { _, enabled in if !enabled { cancelAssistantSearch() } }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) { _ in
+            cancelAssistantSearch()
+        }
         .task(id:key) { await reload(key) }
         .task {
             guard OrbitalPreview.available else { return }
@@ -547,11 +677,12 @@ struct Catalog:View {
             HStack(spacing:8) {
                 HStack(spacing:7) {
                     Image(systemName:"magnifyingglass").foregroundStyle(accent)
-                    TextField(tab == .installed ? "Поиск в установленных" : "Поиск дополнений",text:$query)
+                    TextField(tab == .installed ? "Поиск в установленных" : "Поиск дополнений",text:assistantQuery)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
                         .accessibilityIdentifier("catalog-search")
+                        .assistantEndpoint(.catalogSearch,beginAssistantSearch)
                     if !query.isEmpty {
-                        Button { query="" } label:{Image(systemName:"xmark.circle.fill")}
+                        Button { assistantQuery.wrappedValue="" } label:{Image(systemName:"xmark.circle.fill")}
                             .buttonStyle(.plain).foregroundStyle(PanelLook.dim).accessibilityLabel("Очистить поиск")
                     }
                 }
@@ -588,7 +719,19 @@ struct Catalog:View {
                     .modifier(ThemeTile(selected:tab == .installed,fill:tab == .installed ? green.opacity(0.14):panel,
                                         edge:tab == .installed ? green.opacity(0.6):PanelLook.stroke,radius:10))
             }.buttonStyle(ChoicePress()).accessibilityAddTraits(tab == .installed ? .isSelected : [])
+                .assistantEndpoint(.addon(.installed)) { selectAssistantTab(.installed,$0) }
         }.disabled(working != nil)
+    }
+
+    private func selectAssistantTab(_ choice:AddonTab, _ action:LauncherAssistantAction) -> String? {
+        let matches: Bool
+        if case .search(let search) = action { matches = search.tab == choice.assistantTab }
+        else { matches = action == .addon(choice.assistantTab) }
+        guard matches, query.isEmpty, working == nil, !importing else {
+            return "Сначала заверши работу в каталоге."
+        }
+        changeTab(choice)
+        return tab == choice ? nil : "Не удалось переключить вкладку."
     }
 
     private func tabTile(_ choice:AddonTab) -> some View {
@@ -607,6 +750,7 @@ struct Catalog:View {
               .modifier(ThemeTile(selected:active,fill:active ? green.opacity(0.19):panel,
                                   edge:active ? green.opacity(0.72):PanelLook.stroke,radius:10))
         }.buttonStyle(PixelPress()).accessibilityAddTraits(active ? .isSelected : [])
+            .assistantEndpoint(.addon(choice.assistantTab)) { selectAssistantTab(choice,$0) }
     }
 
     @ViewBuilder private var results:some View {
@@ -764,6 +908,7 @@ struct Catalog:View {
                             .background(look == .panorama ? Lagoon.blue : green.opacity(0.15),in:Capsule())
                             .contentShape(Capsule())
                         }.buttonStyle(ChoicePress()).disabled(working != nil)
+                            .assistantEndpoint(.install(item.listID)) { assistantInstall(item,$0) }
                             .accessibilityIdentifier(orbital ? "orbital-install" : "catalog-install-\(item.id)")
                         } else {
                             Text("Только просмотр").font(.caption).foregroundStyle(PanelLook.dim)
@@ -796,6 +941,7 @@ struct Catalog:View {
 
     private func changeTab(_ choice:AddonTab) {
         guard choice != tab else {return}
+        cancelAssistantSearch()
         entries=[];status="";query="";nextOffset=nil;tab=choice
         fetching=choice != .installed
         if choice == .installed { installed=AddonStore.installed() }
@@ -845,6 +991,10 @@ struct Catalog:View {
         guard !Task.isCancelled,key==request else {return}
         status=failures.joined(separator:" ")
         fetching=false
+        if let search = assistantSearch, search.query == request.query, search.tab == request.tab.assistantTab {
+            selectedResult = candidates.count == 1 && nextOffset == nil && failures.isEmpty &&
+                candidates.first?.title.caseInsensitiveCompare(search.query) == .orderedSame ? candidates.first?.listID : nil
+        }
         #if HORIZON_CATALOG_TEST
         NotificationCenter.default.post(name:Notification.Name("catalogTestResult"),
             object:"\(request.tab.rawValue):\(request.query):\(entries.count)")
@@ -928,6 +1078,7 @@ struct Catalog:View {
                     try await AddonStore.downloadProject(id,tab:category)
                 }
                 finishInstall()
+                assistantOutcome = "Установка завершена · " + entry.title
             } catch {
                 if entry.source == .modrinth && id != Self.orbitalEntry.id {
                     catalogInstallAlert = "\(entry.title)\n\n\(error.localizedDescription)"

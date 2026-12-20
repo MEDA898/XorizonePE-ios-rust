@@ -695,6 +695,8 @@ struct GameResourcesView:View {
     #endif
     private let accent = Color.mint
     let didInstall:()->Void
+    var assistantRequest: LauncherAssistantControlRequest? = nil
+    var assistantDidReveal: (LauncherAssistantControlRequest,Bool) -> Void = { _,_ in }
 
     private func download() {
         let urls = bundledReleases.compactMap { PersonalResources.releaseLink($0) }
@@ -708,7 +710,8 @@ struct GameResourcesView:View {
     var body:some View {
         HorizonPanel(title:"Ресурсы игры",subtitle:"Текстуры, звуки и данные мира",
                      icon:"shippingbox",section:catalogSection,closeEnabled:!operation.busy,
-                     chapters:Launcher.Page.resources.chapters,switchesChapters:true,close:{dismiss()}) {
+                     chapters:Launcher.Page.resources.chapters,switchesChapters:true,
+                     assistantRequest:assistantRequest,assistantDidReveal:assistantDidReveal,close:{dismiss()}) {
             PanoramaChapterContent(chapter:.package) {
                 packageCard
                 if PanelLook.isRelease {
@@ -747,6 +750,7 @@ struct GameResourcesView:View {
             }
         }
         .interactiveDismissDisabled(operation.busy)
+        .assistantKeepOpen(operation.busy || choosing || confirmingRemoval)
         .alert("Удалить ресурсы игры?",isPresented:$confirmingRemoval) {
             Button("Отмена",role:.cancel) {}
             Button("Удалить пакет",role:.destructive) {
@@ -851,6 +855,13 @@ struct GameResourcesView:View {
                 PanelOption(title:"Загрузить",subtitle:"Скачать пакет из релиза Horizon PE.",icon:"arrow.down.circle.fill",
                             selected:false,compact:true)
             }.buttonStyle(ChoicePress())
+            .assistantEndpoint(.control(.download)) { action in
+                guard action == .downloadResources, !operation.busy, !choosing, !feedback.starting else {
+                    return "Загрузка сейчас недоступна."
+                }
+                download()
+                return operation.busy ? nil : "Не удалось начать загрузку."
+            }
             Button { choosing = true } label:{
                 PanelOption(title:"Импорт ZIP",subtitle:"Выбрать совместимый архив в приложении «Файлы».",
                             icon:"folder",selected:false,compact:true)

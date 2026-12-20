@@ -81,7 +81,7 @@ struct HorizonPanel<Content: View>: View {
                 }
                 .buttonStyle(PixelPress())
                 .accessibilityLabel("Закрыть")
-                .disabled(!closeEnabled)
+                .disabled(!closeEnabled).assistantTarget(.close)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 9)

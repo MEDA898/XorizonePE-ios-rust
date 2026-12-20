@@ -34,6 +34,7 @@ struct PanoramaHome: View {
     @State private var slim = false
     @State private var skinYaw: Double = 0
     @GestureState private var skinYawPreview: Double = 0
+    @Environment(\.assistantGuiding) private var guiding
     @State private var profileExpanded = false
     @State private var measuredProfileHeight: CGFloat = 142
     @State private var chatExpanded = false
@@ -111,6 +112,9 @@ struct PanoramaHome: View {
             if chatFeedKey != nil { await chatModel.readWhileOpen() }
         }
         .onChange(of:loading) { _, value in if value { chatExpanded = false; chatFull = false } }
+        .onChange(of:guiding) { _, active in
+            if active { profileExpanded = false; chatExpanded = false; chatFull = false }
+        }
         .onChange(of:assistantChatRequest) { _, request in
             guard request != nil, currentPage == nil, !loading else { return }
             profileExpanded = false
@@ -145,14 +149,14 @@ struct PanoramaHome: View {
             Button { open(.news) } label: {
                 Image(systemName:"info.circle").font(.title3.weight(.medium))
                     .frame(width:44,height:44).floatingBar()
-            }.accessibilityLabel("Что нового")
+            }.accessibilityLabel("Что нового").assistantTarget(.page(.news))
             if let openChatAdmin {
                 Button(action:openChatAdmin) {
                     Image(systemName:"shield.lefthalf.filled").font(.title3.weight(.medium))
                         .frame(width:44,height:44).floatingBar()
                 }
                 .accessibilityLabel("Админ-панель")
-                .accessibilityIdentifier("launcher-chat-admin")
+                .accessibilityIdentifier("launcher-chat-admin").assistantTarget(.admin)
             }
             if let updatePostURL {
                 Link(destination:updatePostURL) {
@@ -206,6 +210,10 @@ struct PanoramaHome: View {
                         skinListHeight:skinListHeight,embeddedExpanded:profileExpanded,
                         toggle:{
                             profileButton(expanded:profileExpanded)
+                                .assistantEndpoint(.profileMenu) { _ in
+                                    expandProfile(true)
+                                    return nil
+                                }
                                 .frame(width:profileExpanded ? cardWidth-20 : pill.width,alignment:.leading)
                                 .offset(x:profileExpanded ? 0 : -10)
                         },
@@ -331,7 +339,7 @@ struct PanoramaHome: View {
                 .background { Color.clear.floatingBar() }
             }
             .padding(.top,5)
-            .accessibilityIdentifier("resources")
+            .accessibilityIdentifier("resources").assistantTarget(.page(.resources))
         }
         .shadow(color:.black.opacity(0.72),radius:4,y:2)
         .padding(.bottom,layout.compact ? 4 : 10)
@@ -360,7 +368,7 @@ struct PanoramaHome: View {
                 }
                 .opacity(ready ? 1 : 0.76)
                 .shadow(color:.black.opacity(0.25),radius:10,y:4)
-        }.disabled(!ready || starting).accessibilityIdentifier("play")
+        }.disabled(!ready || starting).accessibilityIdentifier("play").assistantTarget(.play)
     }
 
     @ViewBuilder private func homeActions(_ layout: LauncherLayout) -> some View {
@@ -413,7 +421,7 @@ struct PanoramaHome: View {
                 .floatingBar()
         }
         .accessibilityLabel(chatExpanded ? "Свернуть чат" : "Открыть общий чат")
-        .accessibilityIdentifier("launcher-chat-toggle")
+        .accessibilityIdentifier("launcher-chat-toggle").assistantTarget(.chat)
     }
 
     private func toggleChat() {
@@ -428,7 +436,7 @@ struct PanoramaHome: View {
                 Text(item.rawValue).font(.caption.weight(.semibold))
                     .minimumScaleFactor(0.8).multilineTextAlignment(.center)
             }.frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
-        }
+        }.assistantTarget(.page(item))
     }
 }
 

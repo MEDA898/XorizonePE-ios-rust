@@ -18,6 +18,7 @@ struct LauncherChatPanel<Handle: View>: View {
     @State private var socialOpen=false
     @State private var socialPeer:ChatSocialPeer?
     @State private var nickname = ""
+    @State private var assistantNick: String?
     @State private var shareSkin = true
     @State private var player: LauncherChatPlayerAppearance?
     @State private var moderation: ChatAdminAction?
@@ -53,6 +54,7 @@ struct LauncherChatPanel<Handle: View>: View {
             }
         }
         .shadow(color:.black.opacity(0.28),radius:full ? 0 : 14,y:5)
+        .assistantKeepOpen(route != .feed || socialOpen || model.working || moderation != nil)
         .accessibilityIdentifier("launcher-chat-panel")
         .accessibilityAction(.escape) { if route == .feed { close() } else { back() } }
         .onChange(of:model.signedIn) { _,_ in
@@ -124,6 +126,14 @@ struct LauncherChatPanel<Handle: View>: View {
                     composing = false
                     route = .settings
                 }.accessibilityIdentifier("launcher-chat-settings")
+                    .assistantEndpoint(.chatSettings) { action in
+                        guard case .renameChat = action, route == .feed, !socialOpen, model.signedIn else {
+                            return "Настройки чата недоступны."
+                        }
+                        composing = false
+                        route = .settings
+                        return nil
+                    }
             } else {
                 icon("chevron.left","Назад",back)
             }
@@ -242,6 +252,11 @@ struct LauncherChatPanel<Handle: View>: View {
                 action("Изменить ник","person.text.rectangle") {
                     nickname = profile.nickname
                     route = .nickname
+                }.assistantEndpoint(.nickname) { action in
+                    guard case .renameChat = action, route == .settings, !model.working else { return "Профиль недоступен." }
+                    nickname = profile.nickname
+                    route = .nickname
+                    return nil
                 }
                 DisclosureGroup("Аватар и профиль") {
                     ChatAvatarSettings(model:model,profile:profile)
@@ -276,10 +291,20 @@ struct LauncherChatPanel<Handle: View>: View {
             TextField("Ник",text:$nickname).autocorrectionDisabled()
                 .textInputAutocapitalization(.never).padding(12)
                 .background(.white.opacity(0.1),in:RoundedRectangle(cornerRadius:14))
-            Button("Сохранить ник") {
+                .assistantEndpoint(.nickField) { action in
+                    guard case .renameChat(let name) = action, route == .nickname,
+                          nickname == model.profile?.nickname, !model.working else { return "Поле ника изменилось." }
+                    nickname = name
+                    assistantNick = name
+                    return nil
+                }
+            Button(assistantNick == nickname ? "Подтвердить ник «" + nickname + "»" : "Сохранить ник") {
                 Task {
-                    await model.setNickname(nickname)
-                    if model.problem == nil && model.profile != nil {
+                    let proposed = nickname.trimmingCharacters(in:.whitespacesAndNewlines)
+                    await model.setNickname(proposed)
+                    if model.problem == nil && model.profile?.nickname == proposed {
+                        if assistantNick == proposed { model.note = "Ник в чате сохранён · " + proposed }
+                        assistantNick = nil
                         route = route == .nickname ? .settings : .feed
                     }
                 }
@@ -511,6 +536,13 @@ struct LauncherChatPanel<Handle: View>: View {
                     .padding(.horizontal,14).frame(minHeight:44)
                     .background(.white.opacity(0.12),in:RoundedRectangle(cornerRadius:22))
                     .accessibilityIdentifier("launcher-chat-draft")
+                    .assistantEndpoint(.composer) { action in
+                        guard case .publicChat(let body,_) = action, model.draft.isEmpty,
+                              !model.working, model.signedIn, !model.chatBlocked, model.beforePageID == nil,
+                              route == .feed, !socialOpen else { return "Черновик или состояние чата изменились." }
+                        model.draft = body
+                        return nil
+                    }
                 Button {
                     let message=model.draft
                     Task {
@@ -521,6 +553,24 @@ struct LauncherChatPanel<Handle: View>: View {
                         .frame(width:44,height:44).background(Lagoon.play,in:Circle())
                 }
                 .accessibilityLabel("Отправить сообщение")
+                .assistantEndpoint(.send) { action in
+                    guard case .publicChat(let body,true) = action, model.draft == body,
+                          !model.working, model.signedIn, !model.chatBlocked, model.beforePageID == nil,
+                          model.profile != nil, route == .feed, !socialOpen else { return "Отправка недоступна. Проверь черновик." }
+                    let owner = model.myID
+                    Task { @MainActor in
+                        guard model.myID == owner, model.draft == body, UIApplication.shared.applicationState == .active else { return }
+                        let accepted = await model.send(body)
+                        guard model.myID == owner else { return }
+                        if accepted {
+                            if model.draft == body { model.draft = "" }
+                            model.note = "Сообщение отправлено в общий чат."
+                        } else if model.problem == nil {
+                            model.note = "Отправка не подтверждена. Проверь ленту перед повтором."
+                        }
+                    }
+                    return nil
+                }
                 .disabled(model.working || model.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
         }

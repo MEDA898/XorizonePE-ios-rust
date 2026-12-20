@@ -75,6 +75,8 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
     var closeEnabled = true
     var assistantRequest: LauncherAssistantControlRequest? = nil
     var assistantDidReveal: (LauncherAssistantControlRequest, Bool) -> Void = { _,_ in }
+    @Environment(\.assistantPointer) private var pointer
+    @State private var guidedChapter: UUID?
     @State private var selectedChapter: PanelChapter? = nil
     let close: () -> Void
     @ViewBuilder var rail: Rail
@@ -86,7 +88,8 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
         GeometryReader { geo in
             let sizes = LauncherLayout(size:geo.size, accessible:type.isAccessibilitySize)
             let split = sizes.split
-            let activeChapter: PanelChapter? = split && switchesChapters ? (assistantRequest?.chapter ?? selectedChapter ?? chapters.first) : nil
+            let activeChapter: PanelChapter? = split && switchesChapters ? (selectedChapter ?? chapters.first) : nil
+            let guiding = split && switchesChapters && assistantRequest?.id != guidedChapter && assistantRequest != nil
             let layout = split ? AnyLayout(HStackLayout(alignment:.top,spacing:16))
                                : AnyLayout(VStackLayout(alignment:.leading,spacing:8))
             ScrollViewReader { scroll in
@@ -98,7 +101,7 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
                                     .frame(width:44,height:44).floatingBar()
                             }
                             .accessibilityLabel("На главную").disabled(!closeEnabled)
-                            .buttonStyle(FloatPress())
+                            .buttonStyle(FloatPress()).assistantTarget(.close)
                             Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                                 .minimumScaleFactor(0.82)
                         }
@@ -111,7 +114,9 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
                                             ForEach(chapters,id:\.self) { chapter in
                                                 let active = activeChapter == chapter
                                                 Button {
-                                                    if switchesChapters {
+                                                    if let request = assistantRequest {
+                                                        assistantDidReveal(request,false)
+                                                    } else if switchesChapters {
                                                         selectedChapter = chapter
                                                     } else {
                                                         withAnimation(reduced ? nil : .easeInOut(duration:0.22)) {
@@ -139,6 +144,7 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
                                                 }
                                                 .buttonStyle(FloatPress())
                                                 .accessibilityAddTraits(active ? .isSelected : [])
+                                                .assistantTarget(.chapter(chapter))
                                                 .accessibilityIdentifier("panorama.chapter.\(chapter.symbol)")
                                             }
                                         }.padding(.vertical,4).background(Frost())
@@ -150,6 +156,15 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
                                     }
                                 }
                             }
+                            .modifier(AssistantGuide(step: guiding ? assistantRequest.map {
+                                AssistantStep(id:$0.id,target:.chapter($0.chapter))
+                            } : nil, reader:scroll) { id, visible in
+                                guard let request = assistantRequest, request.id == id else { return }
+                                guard visible else { assistantDidReveal(request,false); return }
+                                pointer?.click()
+                                selectedChapter = request.chapter
+                                guidedChapter = id
+                            })
                             .frame(maxWidth:.infinity)
                             .scrollBounceBehavior(.basedOnSize)
                         }
@@ -169,10 +184,8 @@ struct PanoramaWorkspace<Rail: View, Content: View>: View {
                     .id(activeChapter)
                     .scrollBounceBehavior(.basedOnSize)
                     .scrollDismissesKeyboard(.interactively)
-                    .modifier(LauncherAssistantRevealScroll(request:assistantRequest,reader:scroll,onRevealed:assistantDidReveal))
-                    .onChange(of:assistantRequest?.id,initial:true) { _,_ in
-                        if let chapter=assistantRequest?.chapter, chapters.contains(chapter) { selectedChapter=chapter }
-                    }
+                    .modifier(LauncherAssistantRevealScroll(request:guiding ? nil : assistantRequest,reader:scroll,onRevealed:assistantDidReveal))
+
                 }
                 .padding(.horizontal,sizes.inset)
                 .padding(.top,12).padding(.bottom,6)

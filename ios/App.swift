@@ -70,8 +70,17 @@ struct Launcher:View {
     @State private var classicChatOpen = false
     @State private var chatFull = false
     @State private var showingChatAdmin = false
-    @State private var assistantOpenChat = false
-    @State private var assistantOpenChatAfterClosing = false
+    @StateObject private var pointer = AssistantPointer()
+    @State private var panelStep: AssistantStep?
+    @State private var assistantRoutePage: Page?
+    @State private var assistantNotice = ""
+    @State private var assistantTimer: Task<Void,Never>?
+    @State private var assistantAccount: UUID?
+    @State private var assistantDeferred: LauncherAssistantAction?
+    @State private var assistantStep: AssistantStep?
+    @State private var assistantDestination: LauncherAssistantAction?
+    @State private var assistantHint = false
+    @AppStorage("launcherAssistant.hintSeen") private var assistantHintSeen = false
     @State private var assistantChatRequest: UUID?
     @State private var assistantDMRequest: LauncherAssistantDMRequest?
     @State private var assistantControlRequest: LauncherAssistantControlRequest?
@@ -94,14 +103,14 @@ struct Launcher:View {
     }
 
     private func panelClosed() {
+        if panelStep != nil || assistantControlRequest != nil {
+            stopAssistant("Окно закрыто. Действие отменено.")
+        }
         assistantControlRequest = nil
         assistantControlAction = nil
         assistantControlHighlight = nil
         assistantDMRequest = nil
-        if assistantOpenChatAfterClosing {
-            assistantOpenChatAfterClosing = false
-            if assistantEnabled { assistantOpenChat = true }
-        }
+        resumeAssistantNavigation()
         if let choice = nextLook {
             nextLook = nil
             look = choice
@@ -282,6 +291,57 @@ struct Launcher:View {
     }
 
     var body: some View {
+        ScrollViewReader { reader in
+            launcherHome
+                .environment(\.assistantGuiding,assistantStep?.target.isHome == true)
+                .modifier(AssistantGuide(step:assistantStep,reader:reader,reached:assistantHomeReached))
+        }
+        .assistantRouteLock(guiding)
+        .safeAreaInset(edge:.top, alignment:.trailing, spacing:0) {
+            if page == nil && guiding { assistantCancel }
+        }
+        .overlay(alignment:.topTrailing) { if page == nil && !guiding { assistantCancel } }
+        .modifier(LauncherAssistantLayer(visible:assistantHomeVisible, perform:routeAssistant))
+        .environment(\.assistantPointer,pointer)
+        .environment(\.assistantAccount,chatModel.myID)
+        .onDisappear { if !guiding { pointer.remove() } }
+        .onChange(of:guiding) { _, working in
+            if !working { assistantTimer?.cancel(); assistantTimer = nil }
+        }
+        .onChange(of:assistantEnabled) { _, enabled in if !enabled { cancelAssistantNavigation() } }
+        .onChange(of:launchBusy) { _, busy in if busy { cancelAssistantNavigation() } }
+        .onChange(of:look) { _, _ in
+            if guiding { stopAssistant("Оформление сменилось. Переход отменён.") }
+        }
+        .onChange(of:page) { _, next in
+            if (next != nil && assistantStep != nil) ||
+                ((assistantControlRequest != nil || panelStep != nil) && next != assistantRoutePage) {
+                stopAssistant("Экран сменился. Переход отменён.")
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) { _ in
+            if guiding { stopAssistant("Лаунчер приостановлен. Действие отменено.") }
+        }
+        .onAppear {
+            if !assistantHintSeen && !assistantEnabled { assistantHint = true }
+        }
+        .alert("Помощник Horizon PE", isPresented:$assistantHint) {
+            Button("Настройки") { assistantHintSeen = true; page = .assistant }
+            Button("Не сейчас", role:.cancel) { assistantHintSeen = true }
+        } message: {
+            Text("По желанию включи локального помощника для подсказок и настроек лаунчера.")
+        }
+    }
+
+    private var assistantHomeVisible: Bool {
+        #if HPE_NATIVE_LEGACY
+        if legacyRoute != nil { return false }
+        #endif
+        return page == nil && releaseSheet == nil && feedback.benchmarkResult == nil
+            && !launchBusy && !guiding && message.isEmpty
+    }
+
+    private var launcherHome: some View {
         GeometryReader { geo in
             let wide = geo.size.width > geo.size.height
             Group {
@@ -341,19 +401,34 @@ struct Launcher:View {
         }
         #endif
         .sheet(item:$page, onDismiss:panelClosed) { item in
-            if item == .resources {
-                GameResourcesView(didInstall:refresh)
-            } else if look == .panorama && item == .catalog {
-                Catalog(legacyMode:legacySelected)
-            } else {
-                if item == .settings && look == .panorama {
-                    WallpaperImportHost { decoding, issue, importing in
-                        launcherPanel(item,decoding:decoding,wallpaperIssue:issue,
-                                      chooseWallpaper:{ importing.wrappedValue = true })
+            ScrollViewReader { reader in
+                Group {
+                    if item == .resources {
+                        GameResourcesView(didInstall:refresh,assistantRequest:assistantControlRequest,
+                                          assistantDidReveal:finishLauncherAssistantControl)
+                    } else if look == .panorama && item == .catalog {
+                        Catalog(legacyMode:legacySelected)
+                    } else if item == .settings && look == .panorama {
+                        WallpaperImportHost { decoding, issue, importing in
+                            launcherPanel(item,decoding:decoding,wallpaperIssue:issue,
+                                          chooseWallpaper:{ importing.wrappedValue = true })
+                        }
+                    } else {
+                        launcherPanel(item)
                     }
-                } else {
-                    launcherPanel(item)
                 }
+                .environment(\.assistantInstall,beginAssistantInstall)
+                .modifier(AssistantGuide(step:panelStep,reader:reader,reached:assistantPanelReached))
+                .assistantRouteLock(guiding)
+                .safeAreaInset(edge:.top, alignment:.trailing, spacing:0) {
+                    if guiding { assistantCancel }
+                }
+                .overlay(alignment:.topTrailing) { if !guiding { assistantCancel } }
+                .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) { _ in
+                    if guiding { stopAssistant("Лаунчер приостановлен. Действие отменено.") }
+                }
+                .modifier(LauncherAssistantLayer(visible:!launchBusy && !editingLayout && !guiding,
+                                                 perform:routeAssistant))
             }
         }
         .environmentObject(panorama)
@@ -376,15 +451,6 @@ struct Launcher:View {
                 LauncherChatAdminWindow(model:chatModel,close:{ showingChatAdmin=false },active:appIsActive)
             }
         }
-        .overlay {
-            if page == nil && !launchBusy && !showingChatAdmin {
-                LauncherAssistantOverlay(openSettings:{ page = .assistant },
-                                         perform:performLauncherAssistantAction,
-                                         externalOpenChat:$assistantOpenChat,
-                                         notice:{ message=$0 },
-                                         resolve:LauncherAssistantCloud.resolve)
-            }
-        }
         .onChange(of:chatModel.canModerate) { _,allowed in
             if !allowed { showingChatAdmin=false }
         }
@@ -397,9 +463,12 @@ struct Launcher:View {
             }
         }
         .task { await checkReleaseAnnouncement() }
-        .sheet(item: $releaseSheet) { ReleaseAnnouncementSheet(release: $0) }
-        .sheet(item: $feedback.benchmarkResult) { result in
-            benchmarkResults(result)
+        .sheet(item: $releaseSheet, onDismiss: resumeAssistantNavigation) { release in
+            ReleaseAnnouncementSheet(release:release)
+                .modifier(LauncherAssistantLayer(perform:routeAssistant))
+        }
+        .sheet(item: $feedback.benchmarkResult, onDismiss: resumeAssistantNavigation) { result in
+            benchmarkResults(result).modifier(LauncherAssistantLayer(perform:routeAssistant))
         }
         .alert("Horizon PE",isPresented:Binding(get:{!message.isEmpty},set:{if !$0 {message="";feedback.problem=""}})){
             Button("OK"){message="";feedback.problem=""}
@@ -420,7 +489,7 @@ struct Launcher:View {
         case let .available(release, json):
             cachedReleaseJSON = json
             announcedRelease = release
-            guard page == nil, !launchBusy, feedback.benchmarkResult == nil,
+            guard page == nil, !launchBusy, !guiding, feedback.benchmarkResult == nil,
                   message.isEmpty, !Self.didPresentReleaseThisProcess else { return }
             Self.didPresentReleaseThisProcess = true
             releaseSheet = release
@@ -433,12 +502,240 @@ struct Launcher:View {
 #endif
     }
 
-    @MainActor private func performLauncherAssistantAction(_ action: LauncherAssistantAction) async -> String {
+    private var guiding: Bool {
+        assistantStep != nil || panelStep != nil || assistantDeferred != nil || assistantControlRequest != nil
+    }
+
+    @ViewBuilder private var assistantCancel: some View {
+        if guiding || !assistantNotice.isEmpty {
+            AssistantRouteNotice(text:routeStatus, working:guiding) {
+                if guiding { pauseAssistant() }
+                else { assistantNotice = "" }
+            }.padding(.top,4).padding(.trailing,8)
+        }
+    }
+
+    private var routeStatus: String {
+        if panelStep?.target == .close { return "Возвращаюсь на главную…" }
+        if case .page(let target) = assistantStep?.target { return "Открываю «" + target.rawValue + "»…" }
+        if let request = assistantControlRequest { return "Ищу раздел «" + request.chapter.rawValue + "»…" }
+        return guiding ? "Перехожу к действию…" : assistantNotice
+    }
+
+    private func cancelAssistantNavigation() {
+        assistantTimer?.cancel()
+        assistantTimer = nil
+        pointer.remove()
+        assistantStep = nil
+        panelStep = nil
+        assistantRoutePage = nil
+        assistantDeferred = nil
+        assistantDestination = nil
+        assistantControlAction = nil
+        assistantControlRequest = nil
+        assistantControlHighlight = nil
+        assistantNotice = ""
+    }
+
+    private func stopAssistant(_ reason: String) {
+        cancelAssistantNavigation()
+        assistantNotice = reason
+    }
+
+    private func pauseAssistant() {
+        guard guiding else { return }
+        let status: String
+        if assistantStep?.target == .send {
+            status = "Приостановил. Текст остался в черновике общего чата. Ничего не отправлял."
+        } else if assistantControlAction != nil {
+            status = "Приостановил. Настройку ещё не менял."
+        } else {
+            status = "Приостановил. Следующих шагов не будет."
+        }
+        stopAssistant(status)
+    }
+
+    private func startAssistantTimer() {
+        assistantTimer = Task { @MainActor in
+            do { try await Task.sleep(for:.seconds(10)) } catch { return }
+            if guiding { stopAssistant("Время перехода истекло. Действие остановлено.") }
+        }
+    }
+
+    private func routeAssistant(_ action: LauncherAssistantAction) -> String {
+        guard assistantEnabled, appIsActive, !launchBusy, !guiding else { return "Сейчас лаунчер недоступен." }
+        if showingChatAdmin { return "Заверши работу в админ-панели и закрой её перед переходом." }
+        if let error = assistantValidation(action) { return error }
+        cancelAssistantNavigation()
+        assistantAccount = chatModel.myID
+        startAssistantTimer()
+        if page != nil {
+            assistantDestination = action
+            assistantRoutePage = page
+            panelStep = AssistantStep(id:UUID(),target:.close)
+            return ""
+        }
+        if releaseSheet != nil || feedback.benchmarkResult != nil {
+            assistantDeferred = action
+            if releaseSheet != nil { releaseSheet = nil }
+            else { feedback.benchmarkResult = nil }
+            return ""
+        }
+        return startAssistantNavigation(action)
+    }
+
+    private func assistantPanelReached(_ id: UUID, _ visible: Bool) {
+        guard panelStep?.id == id, let step = panelStep, let action = assistantDestination else { return }
+        guard visible, page != nil, page == assistantRoutePage, appIsActive, !launchBusy, assistantEnabled, !editingLayout else {
+            stopAssistant("Элемент недоступен. Переход отменён.")
+            return
+        }
+        panelStep = nil
+        assistantDestination = nil
+        if step.target == .close {
+            assistantDeferred = action
+            pointer.click()
+            page = nil
+        } else if let problem = pointer.invoke(step.target,action:action) {
+            stopAssistant(problem)
+        } else if case .search = action, case .addon = step.target {
+            pointer.click()
+            assistantDestination = action
+            panelStep = AssistantStep(id:UUID(),target:.catalogSearch)
+        } else {
+            pointer.click()
+            pointer.finish()
+            if case .addon(let tab) = action { assistantNotice = "Открыто · " + tab.rawValue }
+        }
+    }
+
+    private func beginAssistantInstall(_ id:String) {
+        guard !guiding, appIsActive, assistantEnabled, page == .catalog, !launchBusy else { return }
+        cancelAssistantNavigation()
+        assistantRoutePage = .catalog
+        assistantDestination = .installSelected(id)
+        panelStep = AssistantStep(id:UUID(),target:.install(id))
+        startAssistantTimer()
+    }
+
+    private func resumeAssistantNavigation() {
+        guard let action = assistantDeferred else { return }
+        assistantDeferred = nil
+        let issue = startAssistantNavigation(action)
+        if !issue.isEmpty { stopAssistant(issue) }
+    }
+
+    private func assistantValidation(_ action: LauncherAssistantAction) -> String? {
+        switch action {
+        case .benchmark(true), .launch:
+            if action == .launch && legacySelected { return legacyReady ? nil : "Сначала подготовь ресурсы выбранной версии." }
+            guard PersonalResources.isInstalled else { return "Сначала загрузи ресурсы Java 26.3." }
+            guard rust(nick) != nil else { return "Проверь имя игрока в профиле." }
+        case .fps(120):
+            guard UIScreen.main.maximumFramesPerSecond >= 120 else { return "На этом экране недоступны 120 Гц." }
+        case .alex:
+            guard SkinSelection.url(.alex,slim:true) != nil else { return "В пакете ресурсов нет скина Алекс." }
+            guard chatModel.profile?.avatar_mode != "skin" else {
+                return "Аватар чата синхронизируется со скином. Сначала отключи эту связь в настройках чата."
+            }
+        case .renameChat, .publicChat:
+            guard chatModel.signedIn, chatModel.profile != nil, !chatModel.working else { return "Войди в профиль чата и дождись загрузки." }
+            if case .publicChat = action {
+                guard !chatModel.chatBlocked, chatModel.beforePageID == nil else { return "Отправка недоступна на этой странице чата." }
+                guard chatModel.draft.isEmpty else { return "В общем чате есть черновик. Сначала сохрани или убери его." }
+            }
+        case .sensitivity100(let kind) where kind != .swipe:
+            guard gyroscope && MotionInput.shared.available else { return "Сначала включи гироскоп." }
+        case .open(.adminBlocks):
+            return "Список блокировок открывается вручную в админ-панели."
+        case .adminBlock, .adminUnblock:
+            return "Модерация доступна только вручную в админ-панели."
+        default: break
+        }
+        return nil
+    }
+
+    private func startAssistantNavigation(_ action: LauncherAssistantAction) -> String {
+        guard assistantEnabled, appIsActive, !launchBusy, page == nil else { return "Переход прерван." }
+        if let issue = assistantValidation(action) { return issue }
+        let target: AssistantTarget
+        switch action {
+        case .showGyroscope, .gyroEnabled, .deadzone, .sensitivity100, .hud:
+            target = .page(look == .panorama ? .settings : .controls)
+        case .atlas, .audioCache, .renderScale, .open(.settings), .open(.graphics), .benchmark, .memory, .fps: target = .page(.settings)
+        case .open(.controls): target = .page(.controls)
+        case .open(.catalog), .addon, .search: target = .page(.catalog)
+        case .open(.resources), .downloadResources: target = .page(.resources)
+        case .open(.profile), .alex: target = look == .panorama ? .profileMenu : .page(.profile)
+        case .open(.news): target = .page(.news)
+        case .open(.assistant): target = .page(.assistant)
+        case .open(.chat), .publicChat, .renameChat: target = .chat
+        case .open(.admin): target = .admin
+        case .launch: target = .play
+        default:
+            pointer.finish()
+            return performLauncherAssistantAction(action)
+        }
+        classicChatOpen = false
+        chatFull = false
+        assistantDestination = action
+        assistantStep = AssistantStep(id:UUID(),target:target)
+        return ""
+    }
+
+    private func assistantHomeReached(_ id: UUID, _ visible: Bool) {
+        guard let step = assistantStep, step.id == id, let action = assistantDestination else { return }
+        guard visible, page == nil, !showingChatAdmin, assistantEnabled, appIsActive, !launchBusy else {
+            stopAssistant("Цель больше недоступна. Действие отменено.")
+            return
+        }
+        guard !action.requiresAccount || assistantAccount == chatModel.myID else {
+            stopAssistant("Аккаунт чата изменился. Действие отменено.")
+            return
+        }
+        if step.target.isHome, let issue = assistantValidation(action) { stopAssistant(issue); return }
+        assistantStep = nil
+        assistantDestination = nil
+        if step.target == .profileMenu || !step.target.isHome {
+            if let issue = pointer.invoke(step.target,action:action) { stopAssistant(issue); return }
+            pointer.click()
+            let next: AssistantTarget?
+            switch step.target {
+            case .profileMenu: next = .page(.profile)
+            case .chatSettings: next = .nickname
+            case .nickname: next = .nickField
+            case .composer where action.requestsPublicSend: next = .send
+            default: next = nil
+            }
+            if let next {
+                assistantDestination = action
+                assistantStep = AssistantStep(id:UUID(),target:next)
+            } else {
+                pointer.finish()
+                if step.target == .composer { assistantNotice = "Черновик готов. Сообщение не отправлено." }
+                if step.target == .nickField { assistantNotice = "Проверь ник и подтверди сохранение в профиле." }
+            }
+            return
+        }
+        let issue = performLauncherAssistantAction(action)
+        guard issue.isEmpty else { stopAssistant(issue); return }
+        pointer.click()
+        if !guiding {
+            pointer.finish()
+            if let page { assistantNotice = "Открыто · " + page.rawValue }
+        }
+    }
+
+    @MainActor private func performLauncherAssistantAction(_ action: LauncherAssistantAction) -> String {
         guard assistantEnabled, appIsActive, !launchBusy else { return "Сейчас лаунчер недоступен." }
         switch action {
         case .open(let section):
             switch section {
-            case .settings, .graphics: page = .settings
+            case .settings: page = .settings
+            case .graphics: beginLauncherAssistantControl(.renderScale,action:action,chapter:.display,page:.settings)
+            case .assistant: page = .assistant
+            case .profile: page = .profile
+            case .news: page = .news
             case .controls: page = .controls
             case .resources: page = .resources
             case .catalog: page = .catalog
@@ -454,13 +751,49 @@ struct Launcher:View {
                 showingChatAdmin = true
             }
             return ""
-        case .gyroEnabled:
-            guard MotionInput.shared.available else { return "На этом устройстве гироскоп недоступен." }
-            beginLauncherAssistantControl(.gyroEnabled, action:action, chapter:.hudControls, page:.controls)
+        case .launch:
+            launch()
+            if !launchBusy { return message.isEmpty ? "Не удалось начать запуск." : message }
+        case .renameChat, .publicChat:
+            guard assistantAccount == chatModel.myID, chatModel.configured else { return "Аккаунт чата изменился." }
+            if look == .panorama { assistantChatRequest = UUID() }
+            else { classicChatOpen = true }
+            assistantDestination = action
+            if case .renameChat = action { assistantStep = AssistantStep(id:UUID(),target:.chatSettings) }
+            else { assistantStep = AssistantStep(id:UUID(),target:.composer) }
+        case .installSelected: return "Сначала выбери результат в каталоге."
+        case .search(let search):
+            page = .catalog
+            assistantDestination = action
+            assistantRoutePage = .catalog
+            panelStep = AssistantStep(id:UUID(),target:.addon(search.tab))
+        case .addon(let tab):
+            page = .catalog
+            assistantDestination = action
+            assistantRoutePage = .catalog
+            panelStep = AssistantStep(id:UUID(),target:.addon(tab))
+        case .downloadResources:
+            beginLauncherAssistantControl(.download,action:action,chapter:.source,page:.resources)
+        case .alex:
+            beginLauncherAssistantControl(.alex,action:action,chapter:.skin,page:.profile)
+        case .benchmark:
+            refresh()
+            beginLauncherAssistantControl(.benchmark,action:action,chapter:.benchmark,page:.settings)
+        case .audioCache: beginLauncherAssistantControl(.audio,action:action,chapter:.memory,page:.settings)
+        case .memory, .atlas: beginLauncherAssistantControl(.memory,action:action,chapter:.memory,page:.settings)
+        case .fps: beginLauncherAssistantControl(.fps,action:action,chapter:.display,page:.settings)
+        case .hud:
+            beginLauncherAssistantControl(.hud,action:action,chapter:look == .panorama ? .layout : .hudControls,page:look == .panorama ? .settings : .controls)
+        case .sensitivity100(let kind):
+            let target: LauncherAssistantControl = kind == .swipe ? .swipe : (kind == .horizontal ? .horizontal : .vertical)
+            beginLauncherAssistantControl(target,action:action,chapter:look == .panorama ? .layout : .hudControls,page:look == .panorama ? .settings : .controls)
+        case .showGyroscope, .gyroEnabled:
+            guard action == .showGyroscope || MotionInput.shared.available else { return "На этом устройстве гироскоп недоступен." }
+            beginLauncherAssistantControl(.gyroEnabled, action:action, chapter:look == .panorama ? .layout : .hudControls, page:look == .panorama ? .settings : .controls)
         case .deadzone(let value):
             guard MotionInput.shared.available && gyroscope else { return "Сначала включи гироскоп." }
             guard value.isFinite && (0...0.08).contains(value) else { return "Значение вне диапазона мёртвой зоны." }
-            beginLauncherAssistantControl(.deadzone, action:action, chapter:.hudControls, page:.controls)
+            beginLauncherAssistantControl(.deadzone, action:action, chapter:look == .panorama ? .layout : .hudControls, page:look == .panorama ? .settings : .controls)
         case .renderScale(let value):
             guard GameRenderScale(rawValue:value) != nil else { return "Этот масштаб рендера недоступен." }
             beginLauncherAssistantControl(.renderScale, action:action, chapter:.display, page:.settings)
@@ -479,6 +812,7 @@ struct Launcher:View {
                                                action: LauncherAssistantAction,
                                                chapter: PanelChapter, page target: Page) {
         assistantControlHighlight = nil
+        assistantRoutePage = target
         assistantControlAction = action
         assistantControlRequest = LauncherAssistantControlRequest(control:control,chapter:chapter)
         page = target
@@ -488,21 +822,66 @@ struct Launcher:View {
         guard assistantControlRequest?.id == request.id, let action=assistantControlAction else { return }
         assistantControlAction = nil
         assistantControlRequest = nil
-        guard revealed, assistantEnabled, appIsActive, !launchBusy else {
-            if page != nil { message = "Не удалось показать нужную настройку. Ничего не изменилось." }
+        guard revealed, assistantEnabled, appIsActive, !launchBusy, page != nil, page == assistantRoutePage, !editingLayout else {
+            stopAssistant("Элемент недоступен. Ничего не изменилось.")
             return
         }
+        if let issue = assistantValidation(action) { stopAssistant(issue); return }
+        let result: String
+        switch (request.control,action) {
+        case (.gyroEnabled,.showGyroscope): result = "Гироскоп · " + (gyroscope ? "включён" : "выключен")
+        case (.gyroEnabled,.gyroEnabled(let enabled)) where MotionInput.shared.available:
+            gyroscope = enabled
+            result = gyroscope ? "Гироскоп включён." : "Гироскоп выключен."
+        case (.deadzone,.deadzone(let value)) where gyroscope && MotionInput.shared.available && (0...0.08).contains(value):
+            gyroDeadzone = value
+            result = "Мёртвая зона · " + gyroDeadzone.formatted() + "°"
+        case (.renderScale,.open(.graphics)): result = "Масштаб рендера · " + String(renderScale.rawValue) + "%"
+        case (.renderScale,.renderScale(let percent)):
+            guard let scale = GameRenderScale(rawValue:percent) else { stopAssistant("Недоступный масштаб."); return }
+            renderScale = scale
+            result = "Рендер · " + String(renderScale.rawValue) + "% при следующем запуске"
+        case (.swipe,.sensitivity100(.swipe)) where TouchProfile.validSpeed(100):
+            swipeSpeed = 100
+            result = "Обзор пальцем · " + swipeSpeed.formatted() + "%"
+        case (.horizontal,.sensitivity100(.horizontal)) where GyroTuning.sensitivityRange.contains(100):
+            gyroHorizontal = 100
+            result = "Гироскоп по горизонтали · " + gyroHorizontal.formatted() + "%"
+        case (.vertical,.sensitivity100(.vertical)) where GyroTuning.sensitivityRange.contains(100):
+            gyroVertical = 100
+            result = "Гироскоп по вертикали · " + gyroVertical.formatted() + "%"
+        case (.hud,.hud(let value)):
+            showTouchHUD = value
+            result = showTouchHUD ? "Кнопки HUD включены." : "Кнопки HUD скрыты."
+        case (.fps,.fps(let limit)) where limit == 60 || limit == 120:
+            fast = limit == 120
+            result = fast ? "Лимит · 120 FPS" : "Лимит · 60 FPS"
+        case (.memory,.atlas(let budget)):
+            guard budget > 0, let preset = GameAtlasBudget(rawValue:budget) else { stopAssistant("Недоступный бюджет."); return }
+            atlasBudget = preset
+            result = "Память атласа · " + atlasBudget.title
+        case (.audio,.audioCache(let budget)):
+            guard budget > 0, let preset = GameMemoryProfile(rawValue:budget) else { stopAssistant("Недоступный размер кэша."); return }
+            memoryProfile = preset
+            result = "Кэш звуков · " + memoryProfile.title
+        case (.memory,.memory): result = "Открыты настройки памяти."
+        case (.benchmark,.benchmark(false)): result = "Бенчмарк открыт без запуска."
+        case (.benchmark,.benchmark(true)) where available:
+            launchGame(benchmark:true)
+            guard feedback.starting else { stopAssistant("Не удалось запустить бенчмарк."); return }
+            result = ""
+        case (.alex,.alex), (.download,.downloadResources):
+            if let error = pointer.invoke(.control(request.control),action:action) { stopAssistant(error); return }
+            result = action == .alex ? "Выбран скин «Алекс»." : "Загрузка ресурсов началась."
+        default: stopAssistant("Настройка больше недоступна. Действие отменено."); return
+        }
+        if !action.readOnly { pointer.click() }
+        pointer.finish()
+        assistantNotice = result
         assistantControlHighlight = request.control
-        withAnimation(reduce ? nil : .easeInOut(duration:0.22)) {
-            switch action {
-            case .gyroEnabled(let enabled) where request.control == .gyroEnabled && MotionInput.shared.available:
-                gyroscope = enabled
-            case .deadzone(let value) where request.control == .deadzone && gyroscope && value.isFinite && (0...0.08).contains(value):
-                gyroDeadzone = value
-            case .renderScale(let percent) where request.control == .renderScale:
-                if let scale = GameRenderScale(rawValue:percent) { renderScale = scale }
-            default: break
-            }
+        Task { @MainActor in
+            try? await Task.sleep(for:.milliseconds(950))
+            if assistantControlHighlight == request.control { assistantControlHighlight = nil }
         }
     }
 
@@ -572,7 +951,7 @@ struct Launcher:View {
             .accessibilityLabel("Telegram Horizon PE")
             .accessibilityHint("Открыть канал")
             .accessibilityIdentifier("telegram-channel")
-            LauncherChatAdminButton(model:chatModel) { showingChatAdmin=true }
+            LauncherChatAdminButton(model:chatModel) { showingChatAdmin=true }.assistantTarget(.admin)
             if let release = announcedRelease {
                 Link(destination:release.postURL) {
                     Image(systemName:"arrow.down.circle.fill")
@@ -591,13 +970,14 @@ struct Launcher:View {
             }.buttonStyle(PixelPress())
             .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
             .accessibilityLabel(classicChatOpen ? "Свернуть чат" : "Открыть общий чат")
-            .accessibilityIdentifier("launcher-chat-toggle")
+            .accessibilityIdentifier("launcher-chat-toggle").assistantTarget(.chat)
             Button { page = .settings } label: {
                 Image(systemName: "gearshape").frame(width: 44, height: 44)
                     .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
             }.buttonStyle(PixelPress())
             .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
             .accessibilityLabel("Настройки")
+            .assistantTarget(.page(.settings))
         }.foregroundStyle(.white)
     }
 
@@ -618,10 +998,13 @@ struct Launcher:View {
                     libraryPanel
                     ReleaseNotesCard(announcement: announcedRelease)
                 }
+                Button { page = .news } label: {
+                    Label("Что нового",systemImage:"newspaper").frame(maxWidth:.infinity,minHeight:44)
+                }.launcherAction(look).assistantTarget(.page(.news))
                 Button { page = .assistant } label: {
                     Label("Помощник",systemImage:"sparkles")
                         .frame(maxWidth:.infinity,minHeight:44)
-                }.launcherAction(look)
+                }.launcherAction(look).assistantTarget(.page(.assistant))
                 HStack {
                     Text("HORIZON PE")
                     Spacer()
@@ -711,7 +1094,7 @@ struct Launcher:View {
                 .foregroundStyle(readyForPlay ? Self.canvas : Color.white.opacity(0.62))
             }.buttonStyle(PixelPress())
              .disabled(!readyForPlay)
-             .accessibilityIdentifier("play")
+             .accessibilityIdentifier("play").assistantTarget(.play)
             if !readyForPlay {
                 Button { page = .resources } label: {
                     Label("Открыть ресурсы игры", systemImage: "square.and.arrow.down")
@@ -731,7 +1114,7 @@ struct Launcher:View {
                 .padding(.horizontal, 4).padding(.bottom, 4)
             Button { page = .resources } label: {
                 utilityRow("Ресурсы игры", "Импорт или загрузка ZIP", "shippingbox")
-            }.buttonStyle(PixelPress()).accessibilityIdentifier("resources")
+            }.buttonStyle(PixelPress()).accessibilityIdentifier("resources").assistantTarget(.page(.resources))
             HStack(spacing: 8) {
                 utilityTile(.profile, "person.crop.circle")
                 utilityTile(.controls, "gamecontroller")
@@ -764,7 +1147,7 @@ struct Launcher:View {
             }
             .frame(maxWidth: .infinity, minHeight: 67)
             .pixelFrame(panel).contentShape(Rectangle())
-        }.buttonStyle(PixelPress())
+        }.buttonStyle(PixelPress()).assistantTarget(.page(item))
     }
 
     private func splash(_ wide:Bool,legacy:Bool = false) -> some View {
@@ -804,7 +1187,11 @@ struct Launcher:View {
     private var layoutCard: some View {
         Card {
             PanelHeading(title:"Камера и раскладка",icon:"move.3d")
-            Text("\(touchProfile.rawValue) · Сенса \(swipeSpeed.formatted()) %")
+            Text("\(touchProfile.rawValue) · Обзор пальцем \(swipeSpeed.formatted()) %")
+            Button("Обзор пальцем · 100%") {
+                if TouchProfile.validSpeed(100) { swipeSpeed = 100 }
+            }.launcherAction(look)
+                .launcherAssistantControl(.swipe,highlighted:assistantControlHighlight)
                 .font(.subheadline).foregroundStyle(PanelLook.dim)
             Button {
                 do {
@@ -816,7 +1203,7 @@ struct Launcher:View {
                 Label("Редактор HUD",systemImage:"slider.horizontal.3")
             }.launcherAction(look,primary:true)
             .fullScreenCover(isPresented:$editingLayout) {
-                TouchEditor(finish: { _ in editingLayout = false })
+                TouchEditor(finish: { _ in editingLayout = false }).modifier(LauncherAssistantLayer())
             }
             if !layoutError.isEmpty { Text(layoutError).foregroundStyle(.red) }
         }.id(PanelChapter.layout)
@@ -877,6 +1264,7 @@ struct Launcher:View {
         Card {
             PanelHeading(title:"Экран и камера",icon:"viewfinder")
             Toggle("Наэкранные кнопки HUD",isOn:$showTouchHUD)
+                .launcherAssistantControl(.hud,highlighted:assistantControlHighlight)
             Text("Скрывает джойстик и кнопки действий. Хотбар и Esc остаются доступны.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Divider()
@@ -899,8 +1287,10 @@ struct Launcher:View {
                     }.accessibilityIdentifier("gyro-invert-vertical")
                     slider("Чувствительность по горизонтали",$gyroHorizontal,GyroTuning.sensitivityRange,step:1)
                         .accessibilityIdentifier("gyro-sensitivity-horizontal")
+                        .launcherAssistantControl(.horizontal,highlighted:assistantControlHighlight)
                     slider("Чувствительность по вертикали",$gyroVertical,GyroTuning.sensitivityRange,step:1)
                         .accessibilityIdentifier("gyro-sensitivity-vertical")
+                        .launcherAssistantControl(.vertical,highlighted:assistantControlHighlight)
                     VStack(alignment:.leading,spacing:3) {
                         Text("Мёртвая зона · \(gyroDeadzone, specifier:"%.3f")°")
                         Slider(value:$gyroDeadzone,in:0...0.08,step:0.001)
@@ -969,13 +1359,7 @@ struct Launcher:View {
                         .frame(maxWidth:.infinity,minHeight:48)
                 }.background(Frost()).accessibilityIdentifier("telegram-channel")
             case .assistant:
-                Card {
-                    LauncherAssistantSettingsView(remoteAvailable:LauncherAssistantCloud.endpoint != nil)
-                    Button("Открыть чат помощника") {
-                        assistantOpenChatAfterClosing = true
-                        page = nil
-                    }.launcherAction(look).disabled(!assistantEnabled)
-                }
+                LauncherAssistantSettingsView(remoteAvailable:LauncherAssistantCloud.endpoint != nil)
             case .assistantDM:
                 ChatSocialPane(model:chatModel,initial:nil,assistantRequest:assistantDMRequest) { id in
                     if assistantDMRequest?.id == id { assistantDMRequest = nil }
@@ -1065,6 +1449,7 @@ struct Launcher:View {
                     Text(preset.title).tag(preset)
                 }
             }.launcherPicker(look)
+                .launcherAssistantControl(.memory,highlighted:assistantControlHighlight)
             Text(atlasBudget.detail)
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Text("Меньший бюджет может снизить чёткость крупных текстур. Это не лимит всей памяти игры. Применяется при следующем запуске.")
@@ -1077,6 +1462,7 @@ struct Launcher:View {
                     Text(preset.title).tag(preset)
                 }
             }.launcherPicker(look)
+                .launcherAssistantControl(.audio,highlighted:assistantControlHighlight)
             let budget = memoryProfile.audioCacheMiB(physicalBytes:ProcessInfo.processInfo.physicalMemory)
             Text("Декодированные звуки: до \(budget) МБ. При меньшем лимите звуки чаще загружаются заново. Применяется при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
@@ -1087,6 +1473,7 @@ struct Launcher:View {
         Card {
             PanelHeading(title:"Плавность",icon:"speedometer")
             Toggle("ProMotion 120 Hz",isOn:$fast)
+                .launcherAssistantControl(.fps,highlighted:assistantControlHighlight)
             Text("Лимит \(fast ? 120:60) FPS. Фактическая частота зависит от устройства и мира.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }

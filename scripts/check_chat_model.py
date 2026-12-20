@@ -260,6 +260,8 @@ fixture += r'''
 with tempfile.TemporaryDirectory() as tmp:
     swift = Path(tmp) / "ChatModel.swift"
     binary = Path(tmp) / "ChatModel"
-    swift.write_text(fixture)
+    # The model's release dashboard methods also reference these production DTOs.
+    reporter = Path("ios/ReleaseInstallReporter.swift").read_text()
+    swift.write_text(fixture + "\n" + reporter[reporter.index("struct ReleaseLaunchStats:"):])
     subprocess.run(["swiftc", "-swift-version", "5", "-parse-as-library", str(swift), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

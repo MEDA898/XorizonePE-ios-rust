@@ -150,6 +150,15 @@ struct PlayerSkinPanel: View {
                         .modifier(ThemeTile(selected:active == preset,fill:active == preset ? green.opacity(0.15) : PanelLook.canvas,
                                             edge:active == preset ? green.opacity(0.7) : PanelLook.stroke,radius:8))
                 }.buttonStyle(ChoicePress()).accessibilityAddTraits(active == preset ? .isSelected : [])
+                    .background {
+                        if preset == .alex {
+                            Color.clear.assistantEndpoint(.control(.alex)) { action in
+                                guard action == .alex, !importing else { return "Выбор скина недоступен." }
+                                choose(.alex,slim:SkinPreset.alex.slim)
+                                return issue ?? (SkinSelection.load().preset == SkinPreset.alex.rawValue ? nil : "Не удалось сохранить скин.")
+                            }
+                        }
+                    }
             }
         }
         if active == .custom {
@@ -353,6 +362,7 @@ struct PanoramaQuickProfile<Header: View>: View {
         }
         .padding(.horizontal,10).padding(.bottom,5)
         .frame(maxWidth:.infinity,alignment:.leading)
+        .assistantKeepOpen(embeddedExpanded == true && draft != nick)
         .onAppear { draft = nick }
         .onChange(of:nick) { previous, next in if draft == previous { draft = next } }
         .onChange(of:embeddedExpanded) { _, visible in
@@ -396,6 +406,7 @@ struct PanoramaQuickProfile<Header: View>: View {
                 Label("Больше",systemImage:"chevron.right").lineLimit(1)
                     .frame(minHeight:44).contentShape(Rectangle())
             }.accessibilityHint("Открыть полный профиль")
+                .assistantTarget(.page(.profile))
         }.font(.subheadline.bold()).padding(.horizontal,4)
         if choosingSkin {
             ScrollView {

@@ -76,6 +76,34 @@ struct LauncherAssistantCloud {
         }
     }
 
+    static func fetchQuota() async -> AssistantCloudQuota? {
+        guard let endpoint, var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
+        parts.path = "/v1/quota"
+        guard let url = parts.url else { return nil }
+        var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:8)
+        request.setValue("application/json",forHTTPHeaderField:"Accept")
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForResource = 8
+        let session = URLSession(configuration:config,delegate:NoRedirect(),delegateQueue:nil)
+        defer { session.invalidateAndCancel() }
+        do {
+            let (bytes,response) = try await session.bytes(for:request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.mimeType == "application/json" else { return nil }
+            var buffer = Data()
+            for try await byte in bytes {
+                if buffer.count >= 4096 { return nil }
+                buffer.append(byte)
+            }
+            guard !Task.isCancelled else { return nil }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let snapshot = try decoder.decode(AssistantCloudQuota.self,from:buffer)
+            return snapshot.balance(at:Date()) == nil ? nil : snapshot
+        } catch { return nil }
+    }
+
     static func resolve(_ input: String) async -> LauncherAssistantReply? {
         let defaults=UserDefaults.standard
         guard defaults.bool(forKey:enabledKey), defaults.bool(forKey:preferenceKey),

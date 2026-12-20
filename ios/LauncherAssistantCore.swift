@@ -3,12 +3,55 @@ import Foundation
 enum LauncherAssistantSection: String, CaseIterable {
     case settings = "настройки", controls = "управление", graphics = "графика"
     case resources = "ресурсы", catalog = "дополнения", chat = "чат"
+    case profile = "профиль", news = "что нового", assistant = "помощник"
     case admin = "админ-панель", adminBlocks = "блокировки чата"
     var title: String { rawValue.capitalized }
 }
 
+enum AssistantSensitivity: String, CaseIterable {
+    case swipe = "обзор пальцем", horizontal = "гироскоп по горизонтали", vertical = "гироскоп по вертикали"
+    var command: String { "Поставь " + rawValue + " на 100%" }
+}
+
+enum AssistantAddon: String, CaseIterable {
+    case textures = "текстуры", mods = "моды", shaders = "шейдеры", installed = "установленные дополнения"
+}
+
+struct AssistantSearch: Equatable {
+    let tab: AssistantAddon
+    let query: String
+    let install: Bool
+
+    static func parse(_ input:String) -> LauncherAssistantReply? {
+        let lower = input.lowercased()
+        let verbs = ["найди ", "введи в поиск ", "установи "]
+        guard let verb = verbs.first(where:lower.hasPrefix) else { return nil }
+        var name = String(input.dropFirst(verb.count)).trimmingCharacters(in:CharacterSet(charactersIn:" .!?«»"))
+        let categories: [(String,AssistantAddon)] = [("мод ",.mods),("текстуры ",.textures),("шейдер ",.shaders),("шейдеры ",.shaders)]
+        let kind = categories.first { name.lowercased().hasPrefix($0.0) }
+        if let kind { name = String(name.dropFirst(kind.0.count)).trimmingCharacters(in:CharacterSet(charactersIn:" «»")) }
+        let orbital = ["orbital laser","орбитал лазер","орбитал лейзер"].contains(name.lowercased())
+        if orbital { name = "Orbital Laser" }
+        guard kind != nil || orbital || verb != "установи " else { return nil }
+        guard (1...72).contains(name.count), name.unicodeScalars.allSatisfy({
+            CharacterSet.alphanumerics.contains($0) || CharacterSet(charactersIn:" -_+.'").contains($0)
+        }), !name.contains("..") else { return .answer("Назови пакет без ссылок и специальных символов.") }
+        guard let tab = kind?.1 ?? (orbital ? .mods : nil) else {
+            return .clarify("В какой вкладке искать?",["мод ", "текстуры ", "шейдер "].map { verb + $0 + name })
+        }
+        let search = AssistantSearch(tab:tab,query:name,install:verb == "установи ")
+        return .propose(.init(action:.search(search),summary:"Найти «" + name + "» в разделе «" + tab.rawValue + "»? Установка требует отдельного подтверждения."))
+    }
+}
+
 enum LauncherAssistantAction: Equatable {
+    case search(AssistantSearch), installSelected(String)
+    case atlas(Int), audioCache(Int)
+    case launch, downloadResources, addon(AssistantAddon), hud(Bool), fps(Int), memory
+    case benchmark(start: Bool), sensitivity100(AssistantSensitivity)
+    case renameChat(String), publicChat(text: String, send: Bool), alex
     case open(LauncherAssistantSection)
+    case showGyroscope
     case gyroEnabled(Bool), deadzone(Double), renderScale(Int)
     case directMessage(recipient: String, body: String)
     case adminBlock(nickname: String), adminUnblock(nickname: String)
@@ -55,22 +98,138 @@ enum LauncherAssistantCore {
               name.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
         return name
     }
+    private static func personalRequest(_ text: String) -> LauncherAssistantReply? {
+        let lower = text.lowercased()
+        let nickPrefix = "поменяй мой ник на "
+        if lower.hasPrefix(nickPrefix) {
+            let name = String(text.dropFirst(nickPrefix.count)).trimmingCharacters(in:.whitespaces)
+            guard (3...24).contains(name.count), safeText(name) else {
+                return .answer("Для ника чата нужно от 3 до 24 символов.")
+            }
+            return propose(.renameChat(name),"Открыть профиль чата и подставить ник «" + name + "»? Сохранение нужно подтвердить в профиле.")
+        }
+        let send = lower.hasPrefix("отправь ")
+        guard send || lower.hasPrefix("напиши ") else { return nil }
+        let endings = send ? [" в общий чат"] : [" в общий чат, но не отправляй", " в общий чат но не отправляй", " в общий чат"]
+        let trimmed = text.trimmingCharacters(in:CharacterSet(charactersIn:".!"))
+        guard let suffix = endings.first(where: { trimmed.lowercased().hasSuffix($0) }) else { return nil }
+        let body = String(trimmed.dropFirst(send ? "отправь ".count : "напиши ".count).dropLast(suffix.count))
+            .trimmingCharacters(in:.whitespaces)
+        guard (1...500).contains(body.count), safeText(body) else { return .answer("Укажи от 1 до 500 символов для общего чата.") }
+        let summary = send ? "Отправить всем, включая гостей? Общий чат\n" : "Общий чат · только черновик, без отправки\n"
+        return propose(.publicChat(text:body,send:send),summary + body)
+    }
+
+    private static func safeText(_ text: String) -> Bool {
+        !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || $0.properties.isBidiControl }
+    }
+
+    static func localOnly(_ input: String) -> Bool {
+        let words = clean(input)
+        return ["лс ", "напиши ", "отправь ", "админ ", "поменяй мой ник ", "поставь сенсу ",
+                "открой настройки и поставь сенсу "].contains(where:words.hasPrefix)
+    }
+
+    static func safeProposal(_ action: LauncherAssistantAction) -> LauncherAssistantProposal? {
+        let summary: String
+        switch action {
+        case .open(let section):
+            switch section {
+            case .settings, .controls, .graphics, .resources, .catalog:
+                summary = "Открыть раздел «\(section.title)»?"
+            default: return nil
+            }
+        case .gyroEnabled(let enabled):
+            summary = enabled ? "Включить гироскоп?" : "Выключить гироскоп?"
+        case .deadzone(let value):
+            guard value.isFinite, (0...0.08).contains(value) else { return nil }
+            let milli = value * 1000
+            let rounded = milli.rounded()
+            guard abs(milli - rounded) < 1e-8 else { return nil }
+            let amount = String(format: "%.3f", locale: Locale(identifier: "ru_RU"), rounded / 1000)
+            return .init(action: .deadzone(rounded / 1000), summary: "Установить мёртвую зону \(amount)°?")
+        case .renderScale(let value):
+            guard [50,65,75,100].contains(value) else { return nil }
+            summary = "Установить масштаб рендера \(value)%?"
+        default:
+            return nil
+        }
+        // Never display provider-authored confirmation wording or reuse its identity.
+        return .init(action: action, summary: summary)
+    }
+
     static func resolve(_ input: String) -> LauncherAssistantReply {
         guard input.utf8.count <= 8_192 else { return .clarify("Запрос слишком длинный.",examples) }
         let original=input.trimmingCharacters(in:.whitespacesAndNewlines)
         let normalized=clean(original)
         let words=normalized.trimmingCharacters(in:CharacterSet(charactersIn:".?!"))
+        // Match complete commands only. Keep the payload's case, punctuation
+        // and spacing. A message body must never become a second command.
+        if let personal = personalRequest(original) { return personal }
+        if let search = AssistantSearch.parse(original) { return search }
+        let command = words.replacingOccurrences(of:", ",with:" ").replacingOccurrences(of:"кэш",with:"кеш")
+        for tab in AssistantAddon.allCases where command == "открой " + tab.rawValue {
+            return propose(.addon(tab),"Открыть «" + tab.rawValue + "» в дополнениях?")
+        }
+        for (prefix, allowed) in [("поставь память атласа на ",[64,128,256]), ("поставь кеш звуков на ",[16,32,64])] where command.hasPrefix(prefix) {
+            let atlas = prefix.contains("атласа")
+            let options = allowed.map { String($0) + " мб" }
+            let value = String(command.dropFirst(prefix.count))
+            guard let index = options.firstIndex(of:value) else {
+                return .clarify("Укажи размер в МБ.",options.map { prefix + $0 })
+            }
+            let size = allowed[index]
+            return propose(atlas ? .atlas(size) : .audioCache(size),
+                (atlas ? "Память атласа" : "Кэш звуков") + " · " + String(size) + " МБ со следующего запуска?")
+        }
+        switch command {
+        case "запусти игру", "открой игру": return propose(.launch,"Запустить выбранную версию игры?")
+        case "загрузи ресурсы", "скачай ресурсы игры":
+            return propose(.downloadResources,"Начать загрузку ресурсов Java 26.3 из релиза Horizon PE? Установленный пакет может быть заменён.")
+        case "открой память", "покажи настройки памяти": return propose(.memory,"Показать настройки памяти?")
+        case "включи hud", "покажи кнопки hud": return propose(.hud(true),"Показать наэкранные кнопки HUD?")
+        case "выключи hud", "скрой кнопки hud": return propose(.hud(false),"Скрыть наэкранные кнопки HUD?")
+        case "поставь 60 fps", "установи 60 фпс": return propose(.fps(60),"Установить лимит 60 FPS?")
+        case "поставь 120 fps", "установи 120 фпс", "включи promotion", "включи 120 fps", "включи 120 фпс", "включи про моушен": return propose(.fps(120),"Установить лимит 120 FPS, если устройство поддерживает его?")
+        default: break
+        }
+        if ["открой бенчмарк","покажи бенчмарк"].contains(command) {
+            return propose(.benchmark(start:false),"Показать бенчмарк без запуска?")
+        }
+        if ["запусти бенчмарк","открой настройки найди бенчмарк и запусти",
+            "открой настройки найди бенчмарк и запусти его"].contains(command) {
+            return propose(.benchmark(start:true),"Запустить бенчмарк Java 26.3 в отдельном временном мире?")
+        }
+        if ["поменяй скин на алекс","смени скин на алекс","поставь скин алекс"].contains(command) {
+            return propose(.alex,"Выбрать игровой скин «Алекс» для следующего запуска?")
+        }
+        let percent = command.replacingOccurrences(of:"сто процентов",with:"100%")
+            .replacingOccurrences(of:"100 процентов",with:"100%").replacingOccurrences(of:"100 %",with:"100%")
+        if ["открой настройки и поставь сенсу на 100%", "поставь сенсу на 100%",
+            "поставь чувствительность на 100%","установи чувствительность на 100%"].contains(percent) {
+            return .clarify("Какую чувствительность установить на 100%?",AssistantSensitivity.allCases.map(\.command))
+        }
+        for kind in AssistantSensitivity.allCases where percent == clean(kind.command) {
+            return propose(.sensitivity100(kind),"Установить 100% для «" + kind.rawValue + "»?")
+        }
         if ["помощь","справка","что ты умеешь"].contains(words) {
-            return .answer("Помогу найти раздел и объясню настройки. Действия предлагаю отдельно и выполняю только после подтверждения.")
+            return .answer("Помогу найти раздел и объясню настройки. Для точных локальных команд действуют твои настройки подтверждения.")
         }
         if ["что такое мертвая зона","зачем нужна мертвая зона","как работает мертвая зона","что такое мертвая зона гироскопа"].contains(words) { return .answer(gyroHelp) }
         if ["как включить гироскоп","где включить гироскоп","где настроить гироскоп"].contains(words) { return .answer(gyroEnableHelp) }
+        if ["почему картинка не совсем четкая", "почему картинка нечеткая", "почему картинка размытая"].contains(words) {
+            return .answer("Проверь «Настройки → Запуск и экран → Масштаб рендера». При значении ниже 100% игра рисует меньше пикселей. Попробуй 100% и перезапусти игру. Это может снизить FPS.")
+        }
         if ["что такое масштаб рендера","как работает масштаб рендера","что такое масштаб отрисовки"].contains(words) { return .answer(renderHelp) }
+        if ["открой гироскоп", "покажи гироскоп", "открой настройки гироскопа"].contains(words) {
+            return propose(.showGyroscope,"Показать гироскоп без изменения настройки?")
+        }
         if ["включи гироскоп","включить гироскоп"].contains(words) { return propose(.gyroEnabled(true),"Включить гироскоп?") }
         if ["выключи гироскоп","выключить гироскоп","отключи гироскоп","отключить гироскоп"].contains(words) { return propose(.gyroEnabled(false),"Выключить гироскоп?") }
         let routes: [(String,LauncherAssistantSection)] = [
             ("настройки", .settings), ("управление", .controls), ("графику", .graphics),
             ("графика", .graphics), ("ресурсы", .resources), ("ресурсы игры", .resources),
+            ("профиль",.profile), ("помощника",.assistant), ("новости",.news), ("общий чат",.chat),
             ("каталог", .catalog), ("дополнения", .catalog), ("чат", .chat),
             ("админ-панель", .admin), ("админ панель", .admin),
             ("блокировки", .adminBlocks), ("блокировки чата", .adminBlocks),
@@ -136,5 +295,26 @@ enum LauncherAssistantCore {
             return .clarify("Объяснить масштаб рендера или изменить его?",["Что такое масштаб рендера?","Поставь рендер на 75%"])
         }
         return .clarify("Не понял запрос. Выбери пример или назови нужный раздел.",examples)
+    }
+}
+
+extension LauncherAssistantAction {
+    var requestsPublicSend: Bool {
+        if case .publicChat(_,true) = self { return true }
+        return false
+    }
+
+    var readOnly: Bool {
+        switch self {
+        case .showGyroscope, .benchmark(false), .open(.graphics), .memory: true
+        default: false
+        }
+    }
+
+    var requiresAccount: Bool {
+        switch self {
+        case .publicChat, .renameChat, .directMessage: true
+        default: false
+        }
     }
 }
