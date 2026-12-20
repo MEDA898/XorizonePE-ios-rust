@@ -24,6 +24,7 @@ struct LauncherChatPanel<Handle: View>: View {
     @State private var unavailable = false
     @State private var selected: LauncherChatMessage?
     @FocusState private var composing: Bool
+    @State private var loadingOlderPage=false
 
     var body: some View {
         VStack(spacing:0) {
@@ -85,9 +86,8 @@ struct LauncherChatPanel<Handle: View>: View {
             isPresented:Binding(get:{ selected != nil },set:{ if !$0 { selected=nil } }),
             titleVisibility:.visible,presenting:selected) { message in
                 Button("Написать лично") {
-                    socialPeer=ChatSocialPeer(id:message.user_id,nickname:message.nickname,
-                        friends:nil,outgoing:nil,thread:nil)
-                    socialOpen=true; route = .feed; composing=false
+                    openPrivateChat(.init(id:message.user_id,nickname:message.nickname,
+                        friends:nil,outgoing:nil,thread:nil))
                 }
                 Button("Скрыть для меня") { Task { await model.hide(message) } }
                 Button("Пожаловаться") { Task { await model.report(message) } }
@@ -164,9 +164,9 @@ struct LauncherChatPanel<Handle: View>: View {
                 .id(route == .blocked)
         case .nickname:
             scroll { profileForm }
-        case .player:
+        case .player(let id):
             if let player {
-                LauncherChatPlayerCard(appearance:player,look:look,close:back)
+                LauncherChatPlayerCard(appearance:player,look:look,close:back,socialActions:playerActions(id))
             } else if unavailable {
                 Text("Профиль пока недоступен.").padding()
             } else { ProgressView("Загрузка профиля…").padding() }
@@ -347,7 +347,36 @@ struct LauncherChatPanel<Handle: View>: View {
                     if model.hasOlderPage || model.beforePageID != nil {
                         HStack {
                             if model.hasOlderPage {
-                                Button("Загрузить более ранние") { Task { await model.loadOlderPage() } }
+                                Button {
+                                    guard !loadingOlderPage else { return }
+                                    loadingOlderPage=true
+                                    Task {
+                                        defer { loadingOlderPage=false }
+                                        await model.loadOlderPage()
+                                    }
+                                } label: {
+                                    HStack(spacing:7) {
+                                        if loadingOlderPage {
+                                            ProgressView().tint(.white).accessibilityHidden(true)
+                                        } else {
+                                            Image(systemName:"clock.arrow.circlepath").accessibilityHidden(true)
+                                        }
+                                        Text(loadingOlderPage ? "Загрузка…" : "Загрузить более ранние")
+                                            .fixedSize(horizontal:false,vertical:true)
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal,10).padding(.vertical,4)
+                                    .frame(minHeight:44)
+                                    .background(Lagoon.night,in:RoundedRectangle(cornerRadius:10))
+                                    .overlay(RoundedRectangle(cornerRadius:10)
+                                        .strokeBorder(Lagoon.ice.opacity(0.65)).allowsHitTesting(false))
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(ChoicePress())
+                                .disabled(loadingOlderPage)
+                                .accessibilityLabel("Загрузить более ранние")
+                                .accessibilityValue(loadingOlderPage ? "Загрузка" : "")
+                                .accessibilityIdentifier("launcher-chat-load-older")
                             }
                             if model.beforePageID != nil {
                                 Button("К последним") { Task { await model.loadLatestPage() } }
@@ -381,6 +410,13 @@ struct LauncherChatPanel<Handle: View>: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
+            .background {
+                if composing {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture { composing=false }
+                        .accessibilityHidden(true)
+                }
+            }
             .refreshable { await model.refreshVisibleFeed() }
             .onChange(of:messages.last?.id) { _,_ in reader.scrollTo("end",anchor:.bottom) }
             .onChange(of:pending) { _,_ in reader.scrollTo("end",anchor:.bottom) }
@@ -439,6 +475,21 @@ struct LauncherChatPanel<Handle: View>: View {
 
     private func messageTime(_ date:Date) -> some View {
         Text(date,style:.time).font(.caption2).foregroundStyle(.white.opacity(0.76))
+    }
+
+    private func playerActions(_ id:Int64) -> AnyView? {
+        guard model.signedIn, !model.chatBlocked,
+              let message=model.messages.first(where:{ $0.id==id }),
+              message.user_id != model.myID, message.chat_blocked != true else { return nil }
+        let peer=ChatSocialPeer(id:message.user_id,nickname:message.nickname,
+                               friends:nil,outgoing:nil,thread:nil)
+        return AnyView(ChatPlayerSocialActions(model:model,peer:peer,openChat:{ openPrivateChat(peer) })
+            .id(peer.id))
+    }
+
+    private func openPrivateChat(_ peer:ChatSocialPeer) {
+        guard model.signedIn, !model.chatBlocked, peer.id != model.myID else { return }
+        socialPeer=peer; socialOpen=true; route = .feed; composing=false
     }
 
     private func openPlayer(_ id:Int64) {

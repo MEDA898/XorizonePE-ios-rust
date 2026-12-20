@@ -20,6 +20,7 @@ pub(super) struct Source {
     storage: Storage,
     prefix: String,
     remaining: usize,
+    overlay: Option<Box<Source>>,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -29,6 +30,15 @@ fn valid_name(name: &str) -> bool {
             .trim_end_matches('/')
             .split('/')
             .all(|p| !matches!(p, "" | "." | ".."))
+}
+
+fn is_material_path(name: &str) -> bool {
+    let Some(relative) = name.strip_prefix("assets/minecraft/") else { return false; };
+    [("blockstates/", ".json"), ("models/", ".json"), ("textures/", ".png")]
+        .into_iter()
+        .any(|(prefix, suffix)| relative.strip_prefix(prefix)
+            .and_then(|part| part.strip_suffix(suffix))
+            .is_some_and(|id| resource(id) == Some(id)))
 }
 
 pub(super) fn resource(name: &str) -> Option<&str> {
@@ -129,6 +139,7 @@ impl Source {
             storage,
             prefix,
             remaining: 32 * 1024 * 1024,
+            overlay: None,
         };
         let raw = source.read(MANIFEST, 64 * 1024)?.ok_or(Error::Manifest)?;
         #[derive(serde::Deserialize)]
@@ -154,7 +165,44 @@ impl Source {
         Ok(source)
     }
 
+    pub(super) fn open_texture_overlay(path: &Path) -> Result<Self> {
+        if !path.is_absolute() {
+            return Err(Error::Path);
+        }
+        let meta = fs::symlink_metadata(path).map_err(|_| Error::Read)?;
+        if !meta.is_file() { return Err(Error::Path); }
+        if meta.len() > 128 * 1024 * 1024 { return Err(Error::Limit); }
+        let storage = archive(File::open(path).map_err(|_| Error::Read)?)?;
+        let Storage::Archive(zip) = &storage else { return Err(Error::Archive); };
+        if !zip.file_names().any(is_material_path) { return Err(Error::NoModels); }
+        let mut source = Self {
+            storage, prefix: String::new(), remaining: 16 * 1024 * 1024, overlay: None,
+        };
+        let raw = source.read_entry("pack.mcmeta", 64 * 1024)?.ok_or(Error::Manifest)?;
+        let raw = raw.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&raw);
+        let meta: serde_json::Value = serde_json::from_slice(raw).map_err(|_| Error::Manifest)?;
+        if meta.pointer("/pack/pack_format").and_then(serde_json::Value::as_u64) != Some(3) {
+            return Err(Error::Version);
+        }
+        Ok(source)
+    }
+
+    pub(super) fn set_overlay(&mut self, overlay: Source) {
+        self.overlay = Some(Box::new(overlay));
+    }
+
     pub(super) fn read(&mut self, relative: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+        if is_material_path(relative) {
+            if let Some(overlay) = self.overlay.as_mut() {
+                if let Some(data) = overlay.read_entry(relative, limit)? {
+                    return Ok(Some(data));
+                }
+            }
+        }
+        self.read_entry(relative, limit)
+    }
+
+    fn read_entry(&mut self, relative: &str, limit: usize) -> Result<Option<Vec<u8>>> {
         if !valid_name(relative) {
             return Err(Error::Path);
         }

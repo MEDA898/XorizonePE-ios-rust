@@ -21,6 +21,8 @@ struct LabSettings {
   let fps: Int
   let sensitivity: Float
   let controls: String
+  let showTouchHUD: Bool
+  let gyro: LabGyroInput
   let verticalFOV: Float
   let drawDistance: Float
   let brightness: Float
@@ -51,6 +53,8 @@ struct LabSettings {
     let profile =
       TouchProfile(rawValue: defaults.string(forKey: "peTouchProfile") ?? "") ?? .horizon
     controls = (try? profile.read(in: documents)) ?? profile.initial
+    showTouchHUD = defaults.object(forKey: "touchHUD") == nil || defaults.bool(forKey: "touchHUD")
+    gyro = LabGyroInput(defaults: defaults)
     let speed = defaults.double(forKey: "peSwipeSpeed")
     sensitivity = Float(TouchProfile.validSpeed(speed) ? min(10, speed / 100) : 1)
     let values = Self.settings(documents.appendingPathComponent("options.txt")).compactMapValues {
@@ -62,9 +66,8 @@ struct LabSettings {
     let shared = Self.settings(documents.appendingPathComponent("horizon-graphics.txt"))
     graphics.merge(shared) { _, value in value }
     let selected = defaults.integer(forKey: "gameRenderScale")
-    let fallback = Int(graphics["resolutionScale"] ?? "") ?? 75
-    let percent = [50, 65, 75, 100].contains(selected) ? selected : fallback
-    renderScale = CGFloat(min(100, max(50, percent))) / 100
+    let percent = [50, 65, 75, 100].contains(selected) ? selected : 75
+    renderScale = CGFloat(percent) / 100
     sky = graphics["sky"] != "false"
     fog = graphics["fog"] != "false"
     let limit = defaults.bool(forKey: "hz") && graphics["batteryMode"] != "true" ? 120 : 60
@@ -73,6 +76,63 @@ struct LabSettings {
     verticalFOV = min(110, max(30, 70 + 40 * (values["fov"] ?? 0))) * .pi / 180
     drawDistance = min(128, max(32, 16 * (values["renderDistance"] ?? 12)))
     brightness = 0.75 + 0.5 * max(0, min(1, values["gamma"] ?? 0.5))
+  }
+}
+
+/// Reads the same gyro keys as the launcher. No setting writes.
+struct LabGyroInput {
+  enum Orientation: Equatable { case portrait, upsideDown, left, right }
+  let enabled: Bool
+  private let invertX: Double, invertY: Double, horizontal: Double, vertical: Double
+  private let deadzone: Double, smoothing: Double
+  private var last: Double?
+  private var orientation: Orientation?
+  private var filtered = SIMD2<Double>.zero
+
+  init(defaults: UserDefaults) {
+    func read(_ key: String, _ fallback: Double, _ range: ClosedRange<Double>) -> Double {
+      let value = defaults.object(forKey: key) == nil ? fallback : defaults.double(forKey: key)
+      return value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
+    }
+    enabled = defaults.bool(forKey: "gyroEnabled")
+    invertX = defaults.bool(forKey: "gyroInvertHorizontal") ? -1 : 1
+    invertY = defaults.bool(forKey: "gyroInvertVertical") ? -1 : 1
+    horizontal = read("gyroSensitivityHorizontal", 100, 25...300) / 100
+    vertical = read("gyroSensitivityVertical", 100, 25...300) / 100
+    deadzone = read("gyroDeadzone", 0.012, 0...0.08)
+    smoothing = read("gyroSmoothing", 0, 0...80) / 100
+  }
+
+  mutating func reset() { last = nil; orientation = nil; filtered = .zero }
+
+  mutating func sample(x: Double, y: Double, at time: Double,
+                       orientation next: Orientation) -> SIMD2<Float> {
+    guard enabled, x.isFinite, y.isFinite, time.isFinite else { reset(); return .zero }
+    guard let previous = last, next == orientation, time > previous, time - previous < 0.25
+    else {
+      reset()
+      last = time
+      orientation = next
+      return .zero
+    }
+    last = time
+    let axes: SIMD2<Double>
+    switch next {
+    case .left: axes = .init(x, -y)
+    case .right: axes = .init(-x, y)
+    case .portrait: axes = .init(-y, -x)
+    case .upsideDown: axes = .init(y, x)
+    }
+    let dt = min(0.04, time - previous)
+    let raw = axes * (dt * 180 / .pi)
+    let retain = pow(smoothing, dt * 60)
+    let limit = deadzone * dt * 60
+    filtered.x = abs(raw.x) < limit ? 0 : filtered.x * retain + raw.x * horizontal * (1 - retain)
+    filtered.y = abs(raw.y) < limit ? 0 : filtered.y * retain + raw.y * vertical * (1 - retain)
+    let yaw = min(5, max(-5, filtered.x * invertX))
+    let down = min(5, max(-5, filtered.y * invertY))
+    // Same device axes as 26.3. Legacy consumes radians with +pitch up.
+    return .init(Float(yaw * .pi / 180), Float(-down * .pi / 180))
   }
 }
 
@@ -192,6 +252,24 @@ final class LabSession {
     }
     return Data(bytes: words, count: count * MemoryLayout<UInt32>.stride)
   }
+  func chunkMeshes() throws -> [(origin: SIMD2<Int32>, data: Data)] {
+    let count = hpelab_mesh_chunk_count(handle)
+    guard count >= 0, count <= 4096 else { throw LabFailure.mesh }
+    var chunks: [(origin: SIMD2<Int32>, data: Data)] = []
+    var totalWords = 0
+    for slot in 0..<count {
+      var x: Int32 = 0, z: Int32 = 0
+      var words = 0
+      let buffer = hpelab_mesh_chunk(handle, slot, &x, &z, &words)
+      if words == 0 { continue }
+      guard let buffer, words > 0, words % 12 == 0,
+        words <= 4 * 1024 * 1024 - totalWords else { throw LabFailure.mesh }
+      totalWords += words
+      chunks.append((.init(x, z), Data(bytes: buffer, count: words * 4)))
+    }
+    return chunks
+  }
+
   func save() throws {
     guard hpelab_save(handle) == 1 else { throw LabFailure.save }
   }

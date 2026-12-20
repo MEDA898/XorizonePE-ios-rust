@@ -1,5 +1,8 @@
 //! Original Horizon world. Optional local legacy resource input. No JVM or network.
 pub mod anvil;
+pub mod chunk_window;
+pub mod native_session;
+pub mod seed_input;
 mod ffi;
 mod play;
 mod resource_ffi;

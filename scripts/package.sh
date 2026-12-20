@@ -26,6 +26,9 @@ if [[ "${HPE_INTERNAL_LEGACY:-0}" == 1 ]]; then
   legacy="experiments/legacy-native"
   cargo build --manifest-path "$legacy/Cargo.toml" --locked --release --target aarch64-apple-ios --target-dir "$PWD/dist/legacy-target"
   registry_flags+=(-D HPE_NATIVE_LEGACY -import-objc-header "$legacy/ios/HorizonLegacyLab.h")
+  if [[ "${HPE_LEGACY_NATIVE_COPY:-0}" == 1 ]]; then
+    registry_flags+=(-D HPE_LEGACY_NATIVE_COPY)
+  fi
   swift_sources+=("$legacy"/ios/*.swift)
   legacy_link+=("-C" "link-arg=$PWD/dist/legacy-target/aarch64-apple-ios/release/libhpe_legacy_lab.a")
 fi

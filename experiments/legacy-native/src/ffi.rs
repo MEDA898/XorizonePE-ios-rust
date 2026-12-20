@@ -1,5 +1,7 @@
 //! Opaque single-owner C bridge. The host serializes every operation, and
 //! copies mesh data into Metal before another call or dropping the handle.
+mod native;
+
 use crate::{Session, World, HEIGHT, SIDE};
 use std::{
     ffi::{c_char, CStr},
@@ -10,6 +12,7 @@ use std::{
 pub struct Handle {
     session: Session,
     vertices: Vec<u32>,
+    chunk_vertices: Vec<u32>,
     generation: u64,
     texture_mask: u32,
     changed: u8,
@@ -18,10 +21,19 @@ pub struct Handle {
 /// Two 32-bit words per vertex: X | Z << 8 | Y << 16, then RGB8 and a texture slice in the high byte.
 /// The buffer is rebuilt only on edits. Internal and invisible faces are culled.
 fn build_mesh(world: &World, mask: u32, out: &mut Vec<u32>) -> bool {
+    build_mesh_region(world, mask, out, [0, 0], SIDE)
+}
+
+const CHUNK_SIDE: usize = 16;
+
+fn build_mesh_region(world: &World, mask: u32, out: &mut Vec<u32>,
+    [start_x, start_z]: [usize; 2], edge: usize) -> bool {
     out.clear();
+    let end_x = (start_x + edge).min(SIDE);
+    let end_z = (start_z + edge).min(SIDE);
     let mut heights = vec![0; SIDE * SIDE];
-    for z in 0..SIDE {
-        for x in 0..SIDE {
+    for z in start_z..end_z {
+        for x in start_x..end_x {
             heights[x + SIDE * z] = world.surface(x, z).min(HEIGHT);
         }
     }
@@ -33,8 +45,8 @@ fn build_mesh(world: &World, mask: u32, out: &mut Vec<u32>) -> bool {
         ([0, 0, 1], [5, 7, 6, 4], 93),
         ([0, 0, -1], [0, 2, 3, 1], 76),
     ];
-    for z in 0..SIDE {
-        for x in 0..SIDE {
+    for z in start_z..end_z {
+        for x in start_x..end_x {
             for y in 0..heights[x + SIDE * z] {
                 let id = world.get(x, y, z);
                 if id == 0 {
@@ -78,8 +90,8 @@ fn build_mesh(world: &World, mask: u32, out: &mut Vec<u32>) -> bool {
                     }
                     for i in [0, 1, 2, 0, 2, 3] {
                         let corner: usize = corners[i];
-                        let pos = x + (corner & 1)
-                            | ((z + ((corner >> 2) & 1)) << 8)
+                        let pos = (x - start_x + (corner & 1))
+                            | ((z - start_z + ((corner >> 2) & 1)) << 8)
                             | ((y + ((corner >> 1) & 1)) << 16);
                         out.extend([pos as u32, packed]);
                     }
@@ -181,6 +193,7 @@ fn new_handle(session: Session) -> *mut Handle {
     Box::into_raw(Box::new(Handle {
         session,
         vertices: Vec::new(),
+        chunk_vertices: Vec::new(),
         generation: 0,
         texture_mask: 0,
         changed: 0,
@@ -365,6 +378,35 @@ pub unsafe extern "C" fn hpelab_mesh(h: *mut Handle, words: *mut usize) -> *cons
     }
     *words = h.vertices.len();
     h.vertices.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn hpelab_mesh_chunk_count(h: *const Handle) -> usize {
+    if h.is_null() { return 0; }
+    SIDE.div_ceil(CHUNK_SIDE).pow(2)
+}
+
+// Preview uses the bounded World; the streaming session will supply signed
+// origins through the same ABI while keeping corners local to each chunk.
+#[no_mangle]
+pub unsafe extern "C" fn hpelab_mesh_chunk(h: *mut Handle, slot: usize,
+    origin_x: *mut i32, origin_z: *mut i32, words: *mut usize) -> *const u32 {
+    if origin_x.is_null() || origin_z.is_null() || words.is_null() {
+        return ptr::null();
+    }
+    *words = usize::MAX;
+    let Some(h) = h.as_mut() else { return ptr::null(); };
+    let width = SIDE.div_ceil(CHUNK_SIDE);
+    if slot >= width * width { return ptr::null(); }
+    let x = (slot % width) * CHUNK_SIDE;
+    let z = (slot / width) * CHUNK_SIDE;
+    *origin_x = x as i32;
+    *origin_z = z as i32;
+    if !build_mesh_region(&h.session.world, h.texture_mask, &mut h.chunk_vertices, [x, z], CHUNK_SIDE) {
+        return ptr::null();
+    }
+    *words = h.chunk_vertices.len();
+    h.chunk_vertices.as_ptr()
 }
 
 #[no_mangle]

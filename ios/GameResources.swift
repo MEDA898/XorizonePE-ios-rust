@@ -5,6 +5,9 @@ import UIKit
 #if HORIZON_LEGACY_RESOURCE_FIXTURE || HPE_NATIVE_LEGACY
 import CryptoKit
 #endif
+#if HPE_NATIVE_LEGACY
+import Darwin
+#endif
 
 private typealias ZipProgress = @convention(c) (UnsafeMutableRawPointer?, Int32, UInt64, UInt64) -> Void
 private typealias ZipCancelled = @convention(c) (UnsafeMutableRawPointer?) -> Int32
@@ -381,27 +384,55 @@ private final class ResourceTransferModel: ObservableObject {
     #endif
     @Published private(set) var busy = false
     @Published private(set) var status = ""
+    @Published private(set) var downloading = false
+    @Published private(set) var received: Int64 = 0
+    @Published private(set) var total: Int64 = 0
     private var request: URLSessionDownloadTask?
+
+    var fraction: Double? {
+        guard downloading, total > 0 else { return nil }
+        return min(1, Double(received) / Double(total))
+    }
+    var downloadSize: String {
+        let n = ByteCountFormatter.string(fromByteCount:received,countStyle:.file)
+        guard total > 0 else { return n }
+        return "\(n) из \(ByteCountFormatter.string(fromByteCount:total,countStyle:.file))"
+    }
 
     func download() {
         guard !busy, let url = PersonalResources.releaseLink(Self.release) else { return }
         busy = true
+        downloading = true
+        received = 0
+        total = 0
         status = "Скачиваю архив…"
-        request = ResourceDownload(progress: { _, _ in }, finish: { [weak self] result in
+        request = ResourceDownload(progress: { [weak self] done, expected in
+            Task { @MainActor in
+                guard let self, self.downloading else { return }
+                self.received = max(self.received, done)
+                self.total = max(self.total, expected)
+            }
+        }, finish: { [weak self] result in
             Task { @MainActor in
                 guard let self else {
                     if case .success(let archive) = result { try? FileManager.default.removeItem(at:archive) }
                     return
                 }
                 self.request = nil
+                self.downloading = false
                 defer { self.busy = false }
                 do {
                     let archive = try result.get()
                     self.status = "Проверяю целостность архива…"
-                    try await Task.detached(priority:.utility) { try Self.cacheVerified(archive) }.value
                     #if HPE_NATIVE_LEGACY
-                    self.status = "Архив проверен и сохранён. Нажмите «Выбрать»."
+                    let pack = try await Task.detached(priority:.utility) {
+                        defer { try? FileManager.default.removeItem(at:archive) }
+                        return try Self.installNative(archive, fromRelease:true)
+                    }.value
+                    LegacySelection.shared.didInstall(pack)
+                    self.status = "Ресурсы 1.12.2 загружены."
                     #else
+                    try await Task.detached(priority:.utility) { try Self.cacheVerified(archive) }.value
                     self.status = "Архив проверен и сохранён. Запуск 1.12.2 пока недоступен."
                     #endif
                 } catch {
@@ -412,16 +443,47 @@ private final class ResourceTransferModel: ObservableObject {
     }
 
     #if HPE_NATIVE_LEGACY
-    nonisolated static func verifiedCache() throws -> URL {
-        let archive = URL.applicationSupportDirectory
+    nonisolated static var nativeCache: URL {
+        URL.applicationSupportDirectory
             .appendingPathComponent("horizon-pe-resource-fixtures/1.12.2/resources-1.12.2.zip")
-        guard FileManager.default.fileExists(atPath: archive.path) else {
-            throw Resources.Problem(detail: "Сначала нажмите «Загрузить» или выберите свои файлы.")
+    }
+
+    nonisolated static func loadNativeCache() throws -> LabResourcePack? {
+        let archive = nativeCache
+        guard FileManager.default.fileExists(atPath:archive.path) else { return nil }
+        try checkNativeInput(archive)
+        return try LabResourcePack.load(archive)
+    }
+
+    private nonisolated static func checkNativeInput(_ file: URL) throws {
+        let info = try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+        guard file.isFileURL, file.pathExtension.lowercased() == "zip",
+              info.isRegularFile == true, info.isSymbolicLink != true,
+              let count = info.fileSize, count > 0, count <= 768 * 1024 * 1024 else {
+            throw Resources.Problem(detail:"Выберите обычный ZIP с ресурсами 1.12.2.")
         }
-        guard try hash(archive) == digest else {
-            throw Resources.Problem(detail: "Архив повреждён. Загрузите его заново.")
+    }
+
+    nonisolated static func installNative(_ file: URL, fromRelease: Bool) throws -> LabResourcePack {
+        try checkNativeInput(file)
+        let fm = FileManager.default
+        let destination = nativeCache
+        let root = destination.deletingLastPathComponent()
+        try fm.createDirectory(at:root,withIntermediateDirectories:true)
+        let staged = root.appendingPathComponent("." + UUID().uuidString + ".zip")
+        defer { try? fm.removeItem(at:staged) }
+        try fm.copyItem(at:file,to:staged)
+        if fromRelease, try hash(staged) != digest {
+            throw Resources.Problem(detail:"Контрольная сумма ресурсов 1.12.2 не совпала.")
         }
-        return archive
+        let pack = try LabResourcePack.load(staged)
+        let result=staged.path.withCString { src in
+            destination.path.withCString { dst in Darwin.rename(src,dst) }
+        }
+        guard result == 0 else {
+            throw Resources.Problem(detail:"Не удалось сохранить ресурсы 1.12.2.")
+        }
+        return pack
     }
     #endif
 
@@ -472,38 +534,65 @@ private final class ResourceTransferModel: ObservableObject {
 #endif
 
 #if HPE_NATIVE_LEGACY
-/// In-memory selection only. No network requests on appearance, Play or reopen.
+/// The saved version choice is independent of package availability.
 @MainActor final class LegacySelection: ObservableObject {
     static let shared = LegacySelection()
+    #if HPE_LEGACY_NATIVE_COPY
+    nonisolated static var textureOverlayBaseArchive: URL { LegacyResourceFixture.nativeCache }
+    #endif
+    private static let key = "hpe.resourceVersion.legacy112"
+    @Published private(set) var selected = UserDefaults.standard.bool(forKey:LegacySelection.key)
     @Published private(set) var pack: LabResourcePack?
     @Published private(set) var preparing = false
     @Published private(set) var issue: String?
+    private var restored = false
 
+    var canPlay: Bool {
+        pack != nil && FileManager.default.fileExists(atPath:LegacyResourceFixture.nativeCache.path)
+    }
     func resetIssue() { issue = nil }
 
-    func select(_ source: Result<URL, Error>? = nil) {
-        guard !preparing else { return }
+    func chooseLegacy(_ value: Bool) {
+        selected = value
+        UserDefaults.standard.set(value,forKey:Self.key)
+    }
+
+    func didInstall(_ installed: LabResourcePack) {
+        restored = true
+        issue = nil
+        pack = installed
+    }
+
+    func restoreOnce() {
+        guard !restored, !preparing, !LegacyResourceFixture.nativeDownload.busy else { return }
+        restored = true
+        preparing = true
+        Task {
+            defer { preparing = false }
+            do {
+                pack = try await Task.detached(priority:.utility) {
+                    try LegacyResourceFixture.loadNativeCache()
+                }.value
+            } catch { issue = error.localizedDescription }
+        }
+    }
+
+    func importZIP(_ source: Result<URL,Error>) {
+        guard !preparing, !LegacyResourceFixture.nativeDownload.busy else { return }
         preparing = true
         issue = nil
         Task {
             defer { preparing = false }
             do {
-                let selected = try source?.get()
-                let prepared = try await Task.detached(priority: .userInitiated) {
-                    let url = try selected ?? LegacyResourceFixture.verifiedCache()
-                    let scoped = selected != nil && url.startAccessingSecurityScopedResource()
+                let url = try source.get()
+                let result = try await Task.detached(priority:.userInitiated) {
+                    let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    return try LabResourcePack.load(url)
+                    return try LegacyResourceFixture.installNative(url,fromRelease:false)
                 }.value
-                pack = prepared
+                didInstall(result)
             } catch { issue = error.localizedDescription }
         }
-    }
-
-    func clear() {
-        guard !preparing else { return }
-        pack = nil
-        issue = nil
     }
 }
 
@@ -515,41 +604,72 @@ private struct LegacyPackageCard: View {
     @State private var picking = false
 
     var body: some View {
-        Card {
-            Text("1.12.2 Rust").font(.headline)
-            Text("Экспериментальный режим Horizon с отдельными мирами 64 × 64. Поддерживается часть блоков и звуков. Используйте ресурсы, на которые у вас есть права.")
-                .font(.caption).foregroundStyle(PanelLook.dim)
-            HStack {
-                Button("Загрузить") {
+        VStack(spacing:12) {
+            Card {
+                PanelHeading(title:"Выбрать версию",icon:"square.stack")
+                versionOption("26.3 Rust",isLegacy:false)
+                versionOption("1.12.2 Rust",isLegacy:true)
+            }
+            Card {
+                PanelHeading(title:selection.canPlay ? "Обновить пакет 1.12.2" : "Добавить пакет 1.12.2",
+                             icon:"tray.and.arrow.down")
+                Label(selection.canPlay ? "Ресурсы игры загружены" :
+                    (selection.preparing ? "Проверяю ZIP…" : "Нужно загрузить"),
+                    systemImage:selection.canPlay ? "checkmark.circle.fill" : "info.circle")
+                    .accessibilityIdentifier("legacy.packageStatus")
+                Text("Миры Horizon 1.12.2 с подгрузкой чанков и отдельными сохранениями.")
+                    .font(.footnote).foregroundStyle(PanelLook.dim)
+                Button {
                     selection.resetIssue()
                     download.download()
+                } label: {
+                    PanelOption(title:"Загрузить",subtitle:"Скачать пакет из релиза Horizon PE.",
+                                icon:"arrow.down.circle.fill",selected:false,compact:true)
+                }.buttonStyle(ChoicePress()).accessibilityIdentifier("legacy.download")
+                    .disabled(picking || selection.preparing || download.busy)
+                Button { picking = true } label: {
+                    PanelOption(title:"Импорт ZIP",subtitle:"Выбрать совместимый архив в «Файлах».",
+                                icon:"folder",selected:false,compact:true)
+                }.buttonStyle(ChoicePress()).accessibilityIdentifier("legacy.local")
+                    .disabled(picking || selection.preparing || download.busy)
+                if let issue = selection.issue {
+                    Text(issue).font(.footnote).foregroundStyle(.orange)
+                } else if !download.busy && !download.status.isEmpty {
+                    Text(download.status).font(.footnote)
                 }
-                    .launcherAction(look).accessibilityIdentifier("legacy.download")
-                Button("Выбрать") { selection.select() }
-                    .launcherAction(look, primary: true).accessibilityIdentifier("legacy.select")
             }
-            Button("Из Файлов…") { picking = true }
-                .launcherAction(look).accessibilityIdentifier("legacy.local")
-            if selection.preparing {
-                ProgressView("Подготовка моделей и звуков…")
-            } else if let issue = selection.issue {
-                Text(issue).font(.footnote).foregroundStyle(.orange)
-            } else if !download.status.isEmpty {
-                Text(download.status).font(.footnote)
-            }
-            if let pack = selection.pack {
-                Label("Выбрано 1.12.2 Rust • Текстуры \(pack.mask.nonzeroBitCount)/8 • Звуки \(pack.audio.count)/24",
-                      systemImage: "checkmark.circle.fill")
-                    .font(.footnote).foregroundStyle(.mint).accessibilityIdentifier("legacy.ready")
-                Button("Вернуться к 26.3") { selection.clear() }.launcherAction(look)
+            if download.busy || selection.preparing {
+                Card {
+                    let title = download.busy ? download.status : "Проверяю ZIP…"
+                    PanelHeading(title:title,icon:"arrow.down.circle")
+                    if let fraction = download.fraction {
+                        ProgressView(value:fraction).accessibilityLabel(title)
+                        Text("\(Int(fraction*100))%").font(.subheadline.monospacedDigit())
+                    } else {
+                        ProgressView().accessibilityLabel(title)
+                    }
+                    if download.downloading {
+                        Text(download.downloadSize).font(.footnote.monospacedDigit())
+                            .foregroundStyle(PanelLook.dim)
+                    }
+                }
             }
         }
-        .disabled(busy || selection.preparing || download.busy)
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .folder]) { result in
-            selection.select(result)
+        .disabled(busy)
+        .fileImporter(isPresented:$picking,allowedContentTypes:[.zip]) { result in
+            selection.importZIP(result)
         }
     }
+
+    private func versionOption(_ title:String,isLegacy:Bool) -> some View {
+        Button { selection.chooseLegacy(isLegacy) } label: {
+            PanelOption(title:title,subtitle:selection.selected == isLegacy ? "Выбрано" : "Выбрать",
+                        icon:"cube",selected:selection.selected == isLegacy,compact:true)
+        }.buttonStyle(ChoicePress())
+            .accessibilityIdentifier(isLegacy ? "legacy.select" : "game26.select")
+    }
 }
+
 #endif
 
 struct GameResourcesView:View {

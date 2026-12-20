@@ -40,6 +40,13 @@ struct LauncherChatProfile: Decodable, Equatable, Sendable {
     let chat_blocked: Bool?
 }
 
+struct ChatDMReportItem: Decodable, Identifiable, Sendable {
+    let id:Int64
+    let body:String
+    let reason:String?
+    let submitted_at:Date
+}
+
 struct LauncherChatPlayerCardData: Decodable, Sendable {
     let nickname: String
     let prefix: String?
@@ -597,6 +604,50 @@ private enum ChatKeychain {
         } catch ChatFailure.response(404,"PGRST202") {
             throw ChatSocialFailure.notConfigured
         }
+    }
+
+    private struct StyledHistoryInput: Encodable {
+        let p_peer:UUID
+        let p_before_id:Int64?
+    }
+
+    func styledSocialHistory(peer:UUID,before:Int64?) async throws -> ChatSocialHistoryPage {
+        do {
+            return try await rpc("chat_social_history_styled",
+                body:StyledHistoryInput(p_peer:peer,p_before_id:before),as:ChatSocialHistoryPage.self)
+        } catch ChatFailure.response(404,"PGRST202") {
+            let messages:[ChatSocialPost]=try await social("history",peer:peer,id:before)
+            return ChatSocialHistoryPage(messages:messages,mine:nil,peer:nil)
+        } catch ChatFailure.response(403,_) {
+            throw ChatSocialFailure.unavailable
+        }
+    }
+
+    private struct DMReportInput: Encodable {
+        let p_message_id:Int64
+        let p_reason:String?
+    }
+
+    private struct DMReportPageInput: Encodable {
+        let p_before_id:Int64?
+    }
+
+    func reportPrivateMessage(_ id:Int64,reason:String) async throws -> Bool {
+        let note=reason.trimmingCharacters(in:.whitespacesAndNewlines)
+        return try await rpc("chat_report_dm",
+            body:DMReportInput(p_message_id:id,p_reason:note.isEmpty ? nil : note),as:Bool.self)
+    }
+
+    func canReviewPrivateReports() async -> Bool {
+        (try? await rpc("chat_dm_report_access",body:[String:String](),as:Bool.self)) == true
+    }
+
+    func privateReports(before:Int64?) async throws -> [ChatDMReportItem] {
+        try await rpc("chat_dm_reports",body:DMReportPageInput(p_before_id:before),as:[ChatDMReportItem].self)
+    }
+
+    func reviewPrivateReport(_ id:Int64) async throws -> Bool {
+        try await rpc("chat_review_dm_report",body:["p_report_id":id],as:Bool.self)
     }
 
     func refreshSocial() async throws {

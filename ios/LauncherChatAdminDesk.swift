@@ -1,12 +1,13 @@
 import SwiftUI
 
 private enum AdminSection: String, CaseIterable, Identifiable {
-    case stats, reports, hidden, blocked, permissions, tools, wallpaper
+    case stats, reports, privateReports, hidden, blocked, permissions, tools, wallpaper
     var id: String { rawValue }
     var title: String {
         switch self {
         case .stats: "Статистика"
         case .reports: "Жалобы"
+        case .privateReports: "Личные жалобы"
         case .hidden: "Скрытые"
         case .blocked: "Блокировки"
         case .permissions: "Права"
@@ -18,6 +19,7 @@ private enum AdminSection: String, CaseIterable, Identifiable {
         switch self {
         case .stats: "chart.bar.fill"
         case .reports: "flag.fill"
+        case .privateReports: "lock.bubble.fill"
         case .hidden: "eye.slash.fill"
         case .blocked: "lock.fill"
         case .permissions: "person.badge.key.fill"
@@ -62,11 +64,13 @@ struct ChatAdminDesk<Handle: View>: View {
             self.keepsPrefix = !legacyTester
         }
     }
+    @State private var privateReviewer=false
     @FocusState private var searching: Bool
 
     private var sections: [AdminSection] {
         AdminSection.allCases.filter { item in
             if item == .permissions { return model.managesPermissions }
+            if item == .privateReports { return privateReviewer }
             if let right=ChatAdminRight(rawValue:item.rawValue) { return model.allows(right) }
             return true
         }
@@ -104,6 +108,16 @@ struct ChatAdminDesk<Handle: View>: View {
             .refreshable { if !busy { await refresh() } }
         }
         .task(id:section) { await load() }
+        .task(id:model.myID) {
+            privateReviewer=false
+            while !Task.isCancelled {
+                let allowed=await model.canReviewPrivateReports()
+                guard !Task.isCancelled else { return }
+                privateReviewer=allowed
+                if !allowed && selected == .privateReports { switchTo(.reports) }
+                do { try await Task.sleep(for:.seconds(30)) } catch { return }
+            }
+        }
         .alert(confirmation?.title ?? "",isPresented:Binding(get:{ confirmation != nil },
             set:{ if !$0 { confirmation=nil } }),presenting:confirmation) { action in
                 Button(action.title,role:.destructive) { Task { await apply(action) } }
@@ -166,6 +180,8 @@ struct ChatAdminDesk<Handle: View>: View {
                     if let total=metrics.blocked { metric("Блокировки чата","lock",total) }
                 }
             }
+        case .privateReports:
+            if privateReviewer { ChatDMReportQueue(model:model).id(model.myID) }
         case .reports,.hidden,.blocked:
             heading(section == .hidden ? "Скрыто модерацией" :
                     (section == .blocked ? "Заблокированы в общем чате" : "Открытые жалобы"))
@@ -421,7 +437,7 @@ struct ChatAdminDesk<Handle: View>: View {
                 guard request == ticket else { return }
                 people=append ? people+next : next
                 more=next.count == 40
-            case .wallpaper,.tools: break
+            case .wallpaper,.tools,.privateReports: break
             }
         } catch is CancellationError {} catch {
             guard request == ticket else { return }

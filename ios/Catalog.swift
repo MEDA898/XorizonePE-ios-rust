@@ -369,6 +369,12 @@ private enum AddonStore {
 }
 
 struct Catalog:View {
+    @State private var target: AddonTarget
+    @State private var legacyAddonBusy=false
+    init(legacyMode: Bool = false) {
+        _target = State(initialValue: legacyMode ? .legacy : .modern)
+    }
+
     @Environment(\.dismiss) private var dismiss
     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
     private var accent: Color { look == .panorama ? Lagoon.ice : green }
@@ -428,6 +434,43 @@ struct Catalog:View {
     }
 
     var body: some View {
+        if target == .legacy {
+            legacyCatalogBody
+        } else {
+            catalogBody
+        }
+    }
+
+    private var targetSelector: some View {
+        VStack(alignment:.leading,spacing:5) {
+            Picker("Версия дополнений",selection:$target) {
+                ForEach(AddonTarget.allCases) { choice in
+                    Text(choice.rawValue).tag(choice)
+                }
+            }.pickerStyle(.segmented)
+                .accessibilityIdentifier("catalog.target-version")
+                .disabled(working != nil || importing || pendingRemoval != nil || legacyAddonBusy)
+            Text("Версия каталога не меняет версию игры.")
+                .font(.caption).foregroundStyle(PanelLook.dim)
+        }
+    }
+
+    @ViewBuilder private var legacyCatalogBody: some View {
+        if look == .panorama {
+            PanoramaWorkspace(title:Launcher.Page.catalog.rawValue,subtitle:"",close:{ dismiss() }) {
+                targetSelector
+            } content: {
+                LegacyAddonUnavailable(busy:$legacyAddonBusy)
+            }
+        } else {
+            VStack(spacing:16) {
+                targetSelector
+                LegacyAddonUnavailable(busy:$legacyAddonBusy)
+            }
+        }
+    }
+
+    private var catalogBody: some View {
         Group {
             if look == .panorama {
                 PanoramaWorkspace(title:Launcher.Page.catalog.rawValue,subtitle:"",close:{ dismiss() }) {
@@ -521,6 +564,7 @@ struct Catalog:View {
 
     private var selector:some View {
         VStack(alignment:.leading,spacing:10) {
+            targetSelector
             if look == .classic {
                 ZStack(alignment:.bottomLeading) {
                     if let background=Artwork.image("Valley") {
@@ -622,7 +666,18 @@ struct Catalog:View {
                 .accessibilityElement(children:.contain)
                 .accessibilityIdentifier("orbital-catalog-card")
         }
-        if fetching && entries.isEmpty {
+        if tab == .mods && source == .modrinth {
+            Card {
+                Label("Нет модов Modrinth для Horizon PE",systemImage:"puzzlepiece")
+                Text("Java-моды из Modrinth требуют другого загрузчика. Для установки совместимых модов открой Horizon; текстуры и шейдеры Modrinth доступны в своих вкладках.")
+                    .font(.caption).foregroundStyle(PanelLook.dim)
+                Button("Открыть моды Horizon") {
+                    query=""
+                    source = .horizon
+                }.launcherAction(look)
+                    .accessibilityIdentifier("catalog-open-horizon-mods")
+            }
+        } else if fetching && entries.isEmpty {
             Card { ProgressView("Загружаю \(tab.title.lowercased())…") }
         }
         if !status.isEmpty {
@@ -630,12 +685,12 @@ struct Catalog:View {
                 Text(status).font(.footnote)
                 Button("Повторить") { revision += 1 }.launcherAction(look)
             }
-        } else if entries.isEmpty && !fetching && !showsPinnedOrbital {
+        } else if entries.isEmpty && !fetching && !showsPinnedOrbital &&
+                    !(tab == .mods && source == .modrinth) {
             Card {
                 Label(key.query.isEmpty ? "Нет пакетов для Java 26.3" : "Ничего не найдено",
                       systemImage:"magnifyingglass").font(.subheadline)
-                Text(tab == .mods && source == .modrinth ? "Обычные Java-моды из Modrinth не запускаются в Horizon PE." :
-                     key.query.isEmpty ? "Список появится, когда каталог добавит совместимые пакеты." :
+                Text(key.query.isEmpty ? "Список появится, когда каталог добавит совместимые пакеты." :
                      "Попробуй другое название.").font(.caption).foregroundStyle(PanelLook.dim)
             }
         }
@@ -920,7 +975,19 @@ struct Catalog:View {
                 } else if entry.source == .horizon {
                     #if HORIZON_SIGNED_REGISTRY
                     guard let asset=entry.horizonAsset else { throw CatalogError("Пакет не проверен.") }
-                    try await AddonStore.installHorizon(asset,tab:category)
+                    do {
+                        try await AddonStore.installHorizon(asset,tab:category)
+                        if category == .mods && !AddonStore.installed().contains(where: {
+                            $0.tab == .mods && $0.name == asset.filename
+                        }) {
+                            throw CatalogError("Мод не появился в разделе «Установлено».")
+                        }
+                    } catch {
+                        if category == .mods {
+                            catalogInstallAlert = "\(entry.title)\n\n\(error.localizedDescription)"
+                        }
+                        throw error
+                    }
                     #else
                     throw CatalogError("Установка Horizon в этой сборке выключена.")
                     #endif

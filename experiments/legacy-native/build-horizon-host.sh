@@ -16,9 +16,11 @@ swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/iphoneos"
 cargo build --locked --release --target "$target" --target-dir "$PWD/target"
 archive="$PWD/target/$target/release/libhpe_legacy_lab.a"
 host="$build/HorizonPEUI.o"
+flags=(-D HPE_NATIVE_LEGACY -D HORIZON_SIGNED_REGISTRY)
+if [[ "${HPE_LEGACY_NATIVE_COPY:-0}" == 1 ]]; then flags+=(-D HPE_LEGACY_NATIVE_COPY); fi
 xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI \
   -target arm64-apple-ios17.0 -sdk "$sdk" -swift-version 5 -O -whole-module-optimization \
-  -D HPE_NATIVE_LEGACY -D HORIZON_SIGNED_REGISTRY -import-objc-header ios/HorizonLegacyLab.h \
+  "${flags[@]}" -import-objc-header ios/HorizonLegacyLab.h \
   -emit-object "$root"/ios/*.swift ios/*.swift -o "$host"
 echo "Built $host and $archive"
 if [[ "$#" == 0 ]]; then exit 0; fi
@@ -45,7 +47,7 @@ fi
 )
 client="$build/$target/fast/horizon-client"
 xcrun nm -U "$client" > "$build/linked-symbols.txt"
-for symbol in hpelab_pack_open hpelab_open_named hpelab_mesh hpelab_save voxel_play; do
+for symbol in hpelab_pack_open hpelab_solo_open hpelab_native_mesh hpelab_native_instances hpelab_native_save voxel_play; do
   grep -Eq " _${symbol}$" "$build/linked-symbols.txt"
 done
 echo "Unsigned internal executable at $client"

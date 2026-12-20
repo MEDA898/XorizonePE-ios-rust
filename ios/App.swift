@@ -40,7 +40,7 @@ struct Launcher:View {
     @StateObject private var panorama = PanoramaMotion()
     @StateObject private var chatModel = LauncherChatModel()
     @State private var appIsActive = false
-    private var canAnimate: Bool { appIsActive && !reduce && !feedback.starting }
+    private var canAnimate: Bool { appIsActive && !reduce && !launchBusy }
     private var canTilt: Bool { canAnimate && panoramaEnabled }
     @AppStorage("nick") var nick = "Player67023"
     @AppStorage("hz") var fast = false
@@ -163,24 +163,74 @@ struct Launcher:View {
     #if HPE_NATIVE_LEGACY
     @ObservedObject private var legacy = LegacySelection.shared
     @State private var legacyRoute: LegacyPlayRoute?
-    private var legacySelected: Bool { legacy.pack != nil }
+    @State private var pendingLegacyLaunch: LegacyLaunchRequest?
+    private struct LegacyLaunchRequest {
+        let id = UUID()
+        let pack: LabResourcePack
+    }
+    private var legacyPreparing: Bool { pendingLegacyLaunch != nil }
+    private var legacySelected: Bool { legacy.selected }
+    private var legacyReady: Bool { legacy.canPlay }
     #else
     private var legacySelected: Bool { false }
+    private var legacyReady: Bool { false }
+    private var legacyPreparing: Bool { false }
     #endif
-    private var readyForPlay: Bool { available || legacySelected }
+    private var launchBusy: Bool { feedback.starting || legacyPreparing }
+    private var launchOverlay: Bool { feedback.splash || legacyPreparing }
+    private var readyForPlay: Bool { legacySelected ? legacyReady : available }
 
     func launch() {
         #if HPE_NATIVE_LEGACY
-        if let pack = legacy.pack {
-            guard legacyRoute == nil, !feedback.starting else { return }
-            do {
-                legacyRoute = try LegacyPlayRoute.play(root: .applicationSupportDirectory, pack: pack)
-            } catch { message = error.localizedDescription }
+        if legacy.selected {
+            guard legacy.canPlay, let pack = legacy.pack else {
+                message = "Нужно загрузить ресурсы 1.12.2."
+                return
+            }
+            guard legacyRoute == nil, !launchBusy else { return }
+            message = ""
+            pendingLegacyLaunch = LegacyLaunchRequest(pack:pack)
             return
         }
         #endif
         launchGame(benchmark: false)
     }
+
+    #if HPE_NATIVE_LEGACY
+    @MainActor private func finishLegacyLaunch(_ request: LegacyLaunchRequest) async {
+        let pack=request.pack
+        let preparation = Task.detached(priority:.userInitiated) {
+            try Task.checkCancellation()
+            #if HPE_LEGACY_NATIVE_COPY
+            let effectivePack: LabResourcePack
+            if let overlay = try LegacyTextureAddons.activeTextureOverlayURL() {
+                effectivePack = try LabResourcePack.load(LegacySelection.textureOverlayBaseArchive,textureOverlay:overlay)
+            } else {
+                effectivePack = pack
+            }
+            return try LegacyPlayRoute.play(root:.applicationSupportDirectory,pack:effectivePack)
+            #else
+            return try LegacyPlayRoute.play(root:.applicationSupportDirectory,pack:pack)
+            #endif
+        }
+        defer {
+            if pendingLegacyLaunch?.id == request.id { pendingLegacyLaunch=nil }
+        }
+        do {
+            let route = try await withTaskCancellationHandler {
+                try await preparation.value
+            } onCancel: { preparation.cancel() }
+            try Task.checkCancellation()
+            guard pendingLegacyLaunch?.id == request.id else { return }
+            legacyRoute=route
+        } catch is CancellationError {
+            // The launcher went away; do not present a stale menu.
+        } catch {
+            guard pendingLegacyLaunch?.id == request.id else { return }
+            message="Не удалось открыть главное меню 1.12.2. " + error.localizedDescription
+        }
+    }
+    #endif
 
     private func launchGame(benchmark: Bool) {
         refresh()
@@ -205,9 +255,9 @@ struct Launcher:View {
             let wide = geo.size.width > geo.size.height
             Group {
                 if look == .panorama {
-                    PanoramaHome(nick:$nick,chatModel:chatModel,validateNick:{ rust($0) },currentPage:page,ready:readyForPlay,starting:feedback.starting,
-                                 loading:feedback.splash,particles:ambientStyle,animate:canAnimate && page == nil,
-                                 chatForeground:appIsActive && !feedback.starting,
+                    PanoramaHome(nick:$nick,chatModel:chatModel,validateNick:{ rust($0) },currentPage:page,ready:readyForPlay,starting:launchBusy,
+                                 loading:launchOverlay,particles:ambientStyle,animate:canAnimate && page == nil,
+                                 chatForeground:appIsActive && !launchBusy,
                                  updatePostURL:announcedRelease?.postURL,openChatAdmin:chatModel.canModerate ? { showingChatAdmin=true } : nil,
                                  open:{ page = $0 },play:launch,legacySelected:legacySelected)
                 } else {
@@ -216,14 +266,20 @@ struct Launcher:View {
             }
             .animation(reduce ? nil : .easeOut(duration:0.18),value:look)
             .overlay {
-                if feedback.splash {
+                if launchOverlay {
                     Group {
-                        if look == .panorama { PanoramaLoading() }
-                        else { splash(wide) }
-                    }.transition(reduce ? .identity : .opacity)
+                        if look == .panorama { PanoramaLoading(legacy:legacyPreparing) }
+                        else { splash(wide,legacy:legacyPreparing) }
+                    }
+                    .transition(reduce ? .identity : .opacity)
+                    #if HPE_NATIVE_LEGACY
+                    .task(id:pendingLegacyLaunch?.id) {
+                        if let request=pendingLegacyLaunch { await finishLegacyLaunch(request) }
+                    }
+                    #endif
                 }
             }
-            .animation(reduce ? nil : .easeOut(duration: 0.16), value: feedback.splash)
+            .animation(reduce ? nil : .easeOut(duration: 0.16), value: launchOverlay)
         }
         .font(.system(.body,design:.rounded,weight:.semibold)).tint(green)
         .onAppear {
@@ -246,7 +302,7 @@ struct Launcher:View {
         .onChange(of:button){ _,_ in touchDirty = true }
         .onChange(of:stick){ _,_ in touchDirty = true }
         .onChange(of:opacity){ _,_ in touchDirty = true }
-        .disabled(feedback.starting)
+        .disabled(launchBusy)
         #if HPE_NATIVE_LEGACY
         .fullScreenCover(item: $legacyRoute, onDismiss: panelClosed) { route in
             LabMenu(route: route).interactiveDismissDisabled()
@@ -256,7 +312,7 @@ struct Launcher:View {
             if item == .resources {
                 GameResourcesView(didInstall:refresh)
             } else if look == .panorama && item == .catalog {
-                Catalog()
+                Catalog(legacyMode:legacySelected)
             } else {
                 if item == .settings && look == .panorama {
                     WallpaperImportHost { decoding, issue, importing in
@@ -270,13 +326,13 @@ struct Launcher:View {
         }
         .environmentObject(panorama)
         .environment(\.launcherEffectsActive,canAnimate)
-        .task(id:appIsActive && page == nil && !feedback.starting && chatModel.signedIn) {
-            if appIsActive && page == nil && !feedback.starting && chatModel.signedIn {
+        .task(id:appIsActive && page == nil && !launchBusy && chatModel.signedIn) {
+            if appIsActive && page == nil && !launchBusy && chatModel.signedIn {
                 await chatModel.keepHomeIdentityFresh()
             }
         }
         .overlay(alignment:.topTrailing) {
-            if appIsActive && page == nil && !feedback.starting && chatModel.signedIn
+            if appIsActive && page == nil && !launchBusy && chatModel.signedIn
                 && chatModel.profile != nil && !chatModel.chatBlocked {
                 ChatSocialBanner(model:chatModel).padding(.top,52)
             }
@@ -291,6 +347,9 @@ struct Launcher:View {
         .onChange(of:chatModel.canModerate) { _,allowed in
             if !allowed { showingChatAdmin=false }
         }
+        #if HPE_NATIVE_LEGACY
+        .task { legacy.restoreOnce() }
+        #endif
         .task { await checkReleaseAnnouncement() }
         .sheet(item: $releaseSheet) { ReleaseAnnouncementSheet(release: $0) }
         .sheet(item: $feedback.benchmarkResult) { result in
@@ -315,7 +374,7 @@ struct Launcher:View {
         case let .available(release, json):
             cachedReleaseJSON = json
             announcedRelease = release
-            guard page == nil, !feedback.starting, feedback.benchmarkResult == nil,
+            guard page == nil, !launchBusy, feedback.benchmarkResult == nil,
                   message.isEmpty, !Self.didPresentReleaseThisProcess else { return }
             Self.didPresentReleaseThisProcess = true
             releaseSheet = release
@@ -344,7 +403,7 @@ struct Launcher:View {
             .allowsHitTesting(!chatFull)
             .accessibilityHidden(chatFull)
             .overlay {
-                if page == nil && !feedback.splash {
+                if page == nil && !launchOverlay {
                     LauncherChatWindow(look:.classic,presented:classicChatOpen,close:toggleClassicChat,model:chatModel,
                                        size:geometry.size,safeInsets:geometry.safeAreaInsets,top:60,bottom:geometry.size.height-20,full:$chatFull)
                 }
@@ -360,12 +419,12 @@ struct Launcher:View {
             if classicFeedKey != nil { await chatModel.readWhileOpen() }
         }
         .onChange(of:page) { _, next in if next != nil { classicChatOpen=false; chatFull=false } }
-        .onChange(of:feedback.splash) { _, next in if next { classicChatOpen=false; chatFull=false } }
+        .onChange(of:launchOverlay) { _, next in if next { classicChatOpen=false; chatFull=false } }
     }
 
     private var classicFeedKey: Bool? {
-        guard classicChatOpen, appIsActive, page == nil, !feedback.splash,
-              !feedback.starting, chatModel.configured else { return nil }
+        guard classicChatOpen, appIsActive, page == nil, !launchOverlay,
+              !launchBusy, chatModel.configured else { return nil }
         return chatModel.signedIn
     }
 
@@ -507,7 +566,7 @@ struct Launcher:View {
                     .background(green.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(legacySelected ? "1.12.2 Rust" : "Java 26.3").font(.headline)
-                    Text(legacySelected ? "Экспериментальный режим" :
+                    Text(legacySelected ? (legacyReady ? "Ресурсы игры загружены" : "Нужно загрузить") :
                          (readyForPlay ? "Ресурсы игры загружены" : "Сначала загрузите ресурсы игры"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -519,7 +578,7 @@ struct Launcher:View {
             }
             Button(action: launch) {
                 HStack {
-                    Label(feedback.starting ? "Запуск…" : "Играть", systemImage: "play.fill")
+                    Label(launchBusy ? "Запуск…" : "Играть", systemImage: "play.fill")
                     Spacer()
                     Image(systemName: "arrow.up.right").font(.subheadline.weight(.semibold))
                 }
@@ -585,7 +644,7 @@ struct Launcher:View {
         }.buttonStyle(PixelPress())
     }
 
-    private func splash(_ wide:Bool) -> some View {
+    private func splash(_ wide:Bool,legacy:Bool = false) -> some View {
         ZStack(alignment:.bottomLeading) {
             Color(red:0.014,green:0.034,blue:0.113).ignoresSafeArea()
             if let backdrop = Artwork.image(wide ? "SplashLandscape" : "SplashPortrait") {
@@ -600,8 +659,13 @@ struct Launcher:View {
             }
             VStack(alignment:.leading,spacing:3) {
                 PixelTrack(loading: true).padding(.bottom, 4)
-                ForEach(Array(feedback.lines.suffix(wide ? 3 : 5).enumerated()),id:\.offset) { _,line in
-                    Text(verbatim:line).lineLimit(1).truncationMode(.middle)
+                if legacy {
+                    Text("Подготовка главного меню…")
+                    Text("Horizon PE  ·  1.12.2 Rust")
+                } else {
+                    ForEach(Array(feedback.lines.suffix(wide ? 3 : 5).enumerated()),id:\.offset) { _,line in
+                        Text(verbatim:line).lineLimit(1).truncationMode(.middle)
+                    }
                 }
             }.font(.system(size:wide ? 12 : 13,design:.monospaced))
                 .foregroundStyle(.white).padding(10).frame(maxWidth:.infinity,alignment:.leading)
@@ -769,7 +833,7 @@ struct Launcher:View {
             switch item {
             case .controls: controls
             case .profile: profile
-            case .catalog: Catalog()
+            case .catalog: Catalog(legacyMode:legacySelected)
             case .settings: settings(decoding:decoding,wallpaperIssue:wallpaperIssue,chooseWallpaper:chooseWallpaper)
             case .news:
                 ReleaseNotesCard(announcement:announcedRelease,initiallyExpanded:true)
@@ -888,15 +952,9 @@ struct Launcher:View {
         }
     }
 
-    @ViewBuilder private var benchmarkCard: some View {
-        Card {
-            PanelHeading(title:"Бенчмарк",icon:"gauge.with.dots.needle.67percent")
-            Text("Одинаковый полёт от точки появления: 12 секунд после прогрева. Временный мир без модов; твои сохранения не затрагиваются.")
-                .font(.footnote).foregroundStyle(PanelLook.dim)
-            Button { launchGame(benchmark: true) } label: {
-                Label("Запустить бенчмарк", systemImage: "play.fill")
-            }.launcherAction(look,primary:true).disabled(!available).accessibilityIdentifier("benchmark.start")
-        }
+    private var benchmarkCard: some View {
+        BenchmarkVersionCard(look:look,modernAvailable:available,
+                             startModern:{ launchGame(benchmark:true) },legacy:nil)
     }
 
     @ViewBuilder private func appearance(decoding: Bool = false, wallpaperIssue: String? = nil,

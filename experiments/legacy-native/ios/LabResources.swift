@@ -11,6 +11,8 @@ struct LabResourceError: LocalizedError {
     case 5: "Не найден однозначный манифест voxel-legacy-resources.json."
     case 6: "Нужны ресурсы версии 1.12.2 с версией данных 1343."
     case 7: "Не удалось загрузить ни одну из поддерживаемых кубических моделей и её текстур."
+    case 9: "Текстурпак не меняет ни один из поддерживаемых блоков 1.12.2."
+    case 10: "Не удалось применить включённый текстурпак 1.12.2."
     default: "Не удалось обработать ресурсы."
     }
   }
@@ -18,6 +20,21 @@ struct LabResourceError: LocalizedError {
 
 /// Immutable, bounded snapshot. No pointers or bookmarks escape the selection.
 struct LabResourcePack: Sendable {
+  struct Choice: Sendable {
+    let title: String
+    let record: [UInt16]
+    var wire: UInt16 { record[0] }
+  }
+  let states: [Choice]
+  var availableStates: [(wire: UInt16, title: String)] {
+    if !states.isEmpty { return states.map { ($0.wire, $0.title) } }
+    // Minimal compatibility for a local pack with no numeric registry.
+    let basic: [(UInt16, String)] = [
+      (1, "Камень"), (2, "Трава"), (3, "Земля"), (4, "Кладка"),
+      (5, "Доски"), (12, "Песок"), (17, "Бревно"), (18, "Листва"),
+    ]
+    return basic.filter { mask & (1 << $0.0) != 0 }.map { ($0.0 << 4, $0.1) }
+  }
   let pixels: Data
   let side: Int
   let layers: Int
@@ -29,17 +46,41 @@ struct LabResourcePack: Sendable {
     func key(_ id: UInt8) -> Int { Int(id) * 3 + rawValue }
   }
 
-  static func load(_ url: URL) throws -> Self {
+  static func load(_ url: URL, textureOverlay: URL? = nil) throws -> Self {
     guard url.isFileURL, !url.path.utf8.contains(0) else { throw LabResourceError(code: 2) }
     var code: UInt8 = 0
-    guard let handle = url.path.withCString({ hpelab_pack_open($0, &code) }) else {
-      throw LabResourceError(code: code)
+    let opened: OpaquePointer?
+    #if HPE_LEGACY_NATIVE_COPY
+    if let textureOverlay {
+      guard textureOverlay.isFileURL, !textureOverlay.path.utf8.contains(0) else {
+        throw LabResourceError(code: 10)
+      }
+      opened = url.path.withCString { base in
+        textureOverlay.path.withCString { hpelab_pack_open_overlay(base, $0, &code) }
+      }
+    } else {
+      opened = url.path.withCString { hpelab_pack_open($0, &code) }
     }
+    #else
+    guard textureOverlay == nil else { throw LabResourceError(code: 10) }
+    opened = url.path.withCString { hpelab_pack_open($0, &code) }
+    #endif
+    guard let handle = opened else { throw LabResourceError(code: code) }
     defer { hpelab_pack_close(handle) }
     var side = 0, layers = 0
     var mask: UInt32 = 0
+    let count = hpelab_pack_choices(handle)
+    guard count <= 4096 else { throw LabResourceError(code: 4) }
+    var states = [Choice]()
+    for index in 0..<count {
+      var record = [UInt16](repeating: 0, count: 7)
+      var label = [UInt8](repeating: 0, count: 512)
+      let size = hpelab_pack_choice(handle, index, &record, 7, &label, 512)
+      guard size > 0, size <= 512 else { throw LabResourceError(code: 5) }
+      states.append(Choice(title: String(decoding: label.prefix(size), as: UTF8.self), record: record))
+    }
     guard let data = hpelab_pack_tiles(handle, &side, &layers, &mask),
-      side == 32, layers == 115, mask != 0
+      side == 32, (115...2048).contains(layers), mask != 0 || !states.isEmpty
     else { throw LabResourceError(code: 8) }
     var audio = [Int: Data]()
     for id: UInt8 in [1, 2, 3, 4, 5, 12, 17, 18] {
@@ -51,7 +92,7 @@ struct LabResourcePack: Sendable {
       }
     }
     return Self(
-      pixels: Data(bytes: data, count: layers * side * side * 4),
+      states: states, pixels: Data(bytes: data, count: layers * side * side * 4),
       side: side, layers: layers, mask: mask, audio: audio)
   }
 }
@@ -61,7 +102,7 @@ struct LabResourcePack: Sendable {
 struct LegacyPlayRoute: Identifiable {
   let id = UUID()
   let pack: LabResourcePack?
-  private let store: LabWorldStore
+  let store: LabWorldStore
 
   init(root: URL, pack: LabResourcePack?) {
     self.store = LabWorldStore(root: root)
@@ -71,7 +112,9 @@ struct LegacyPlayRoute: Identifiable {
   static func play(root: URL, pack: LabResourcePack) throws -> Self {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let route = Self(root: root, pack: pack)
+    #if !HPE_NATIVE_LEGACY
     _ = try route.worldIDs()
+    #endif
     return route
   }
 

@@ -12,7 +12,11 @@ final class LabRenderer: NSObject, MTKViewDelegate {
   private var previousPosition: SIMD2<Float>?
   private var walked: Float = 0
   var footstep: ((UInt8) -> Void)?
-  private var geometry: MTLBuffer
+  private struct ChunkGeometry {
+    let origin: SIMD2<Int32>
+    let buffer: MTLBuffer
+  }
+  private var geometry: [ChunkGeometry]
   private let game: LabSession
   private let settings: LabSettings
   private var renderedRevision: UInt64 = 0
@@ -48,7 +52,7 @@ final class LabRenderer: NSObject, MTKViewDelegate {
     super.init()
   }
 
-  private static func texture(_ device: MTLDevice, _ pack: LabResourcePack?) throws -> MTLTexture {
+  static func texture(_ device: MTLDevice, _ pack: LabResourcePack?) throws -> MTLTexture {
     let side = pack?.side ?? 1
     let layers = pack?.layers ?? 1
     let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -74,14 +78,14 @@ final class LabRenderer: NSObject, MTKViewDelegate {
     return texture
   }
 
-  private static func buffer(_ game: LabSession, device: MTLDevice) throws -> MTLBuffer {
-    let data = try game.mesh()
-    return try data.withUnsafeBytes { bytes in
-      guard let start = bytes.baseAddress,
-        let buffer = device.makeBuffer(
-          bytes: start, length: bytes.count, options: .storageModeShared)
-      else { throw LabFailure.mesh }
-      return buffer
+  private static func buffer(_ game: LabSession, device: MTLDevice) throws -> [ChunkGeometry] {
+    try game.chunkMeshes().map { chunk in
+      try chunk.data.withUnsafeBytes { bytes in
+        guard let start = bytes.baseAddress,
+          let buffer = device.makeBuffer(bytes:start,length:bytes.count,options:.storageModeShared)
+        else { throw LabFailure.mesh }
+        return ChunkGeometry(origin:chunk.origin,buffer:buffer)
+      }
     }
   }
 
@@ -142,17 +146,31 @@ final class LabRenderer: NSObject, MTKViewDelegate {
         .init(f / aspect, 0, 0, 0), .init(0, f, 0, 0),
         .init(0, 0, z, -1), .init(0, 0, z * near, 0)
       ))
-    var matrix = projection * Self.look(eye: camera.eye, direction: camera.direction)
+    let anchorX = floor(Double(camera.eye.x) / 16) * 16
+    let anchorZ = floor(Double(camera.eye.z) / 16) * 16
+    let eye = SIMD3<Float>(
+      Float(Double(camera.eye.x) - anchorX), camera.eye.y,
+      Float(Double(camera.eye.z) - anchorZ))
+    var matrix = projection * Self.look(eye: eye, direction: camera.direction)
     var lighting = SIMD4<Float>(
       settings.brightness, settings.drawDistance, settings.fog ? 1 : 0, settings.sky ? 1 : 0)
     encoder.setRenderPipelineState(pipeline)
     encoder.setDepthStencilState(depth)
-    encoder.setVertexBuffer(geometry, offset: 0, index: 0)
     encoder.setVertexBytes(&matrix, length: MemoryLayout<simd_float4x4>.stride, index: 1)
     encoder.setFragmentTexture(tiles, index: 0)
     encoder.setFragmentBytes(&lighting, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-    encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: geometry.length / 8)
-    let instances = game.instances(fullScene: true)
+    for chunk in geometry {
+      var origin = SIMD2<Float>(
+        Float(Double(chunk.origin.x) - anchorX), Float(Double(chunk.origin.y) - anchorZ))
+      encoder.setVertexBuffer(chunk.buffer, offset:0,index:0)
+      encoder.setVertexBytes(&origin,length:MemoryLayout<SIMD2<Float>>.stride,index:2)
+      encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:chunk.buffer.length / 8)
+    }
+    var instances = game.instances(fullScene:true)
+    for i in stride(from:0,to:instances.count,by:12) where i + 2 < instances.count {
+      instances[i] = Float(Double(instances[i]) - anchorX)
+      instances[i + 2] = Float(Double(instances[i + 2]) - anchorZ)
+    }
     if !instances.isEmpty {
       encoder.setRenderPipelineState(actorPipeline)
       instances.withUnsafeBufferPointer { buffer in
@@ -169,7 +187,7 @@ final class LabRenderer: NSObject, MTKViewDelegate {
     command.commit()
   }
 
-  private static func look(eye: SIMD3<Float>, direction: SIMD3<Float>) -> simd_float4x4 {
+  static func look(eye: SIMD3<Float>, direction: SIMD3<Float>) -> simd_float4x4 {
     let z = simd_normalize(-direction)
     let x = simd_normalize(simd_cross(.init(0, 1, 0), z))
     let y = simd_cross(z, x)
@@ -180,7 +198,7 @@ final class LabRenderer: NSObject, MTKViewDelegate {
       ))
   }
 
-  private static let shaders = """
+  static let shaders = """
     #include <metal_stdlib>
     using namespace metal;
     struct Varying {
@@ -190,12 +208,14 @@ final class LabRenderer: NSObject, MTKViewDelegate {
         float2(1,1),float2(1,0),float2(0,0),float2(1,1),float2(0,0),float2(0,1)
     };
     vertex Varying labVertex(uint i [[vertex_id]], const device uint2 *mesh [[buffer(0)]],
-                             constant float4x4 &vp [[buffer(1)]]) {
+                             constant float4x4 &vp [[buffer(1)]],
+                             constant float2 &origin [[buffer(2)]]) {
         uint p = mesh[i].x, c = mesh[i].y;
-        float3 world = float3(p & 255u, p >> 16u, (p >> 8u) & 255u);
+        float3 world = float3(float(p & 255u) + origin.x, float((p >> 16u) & 511u),
+                              float((p >> 8u) & 255u) + origin.y);
         float4 clip = vp * float4(world,1.0);
         float3 tint = float3(c & 255u,(c >> 8u) & 255u,(c >> 16u) & 255u)/255.0;
-        return {clip,tint,clip.w,labUV[i%6],c >> 24u};
+        return {clip,tint,clip.w,labUV[i%6],(c >> 24u) | ((p >> 25u) << 8u)};
     }
     struct ActorBox { float4 centre; float4 halfSize; float4 color; };
     constant uint boxIndices[36] = {

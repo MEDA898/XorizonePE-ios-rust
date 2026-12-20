@@ -1,5 +1,6 @@
 //! Original ground birds and marmots. Each group wanders, avoids ledges and runs
 //! from the nearer player. Bodies and wings are drawn as instanced boxes.
+pub(crate) mod streamed;
 use crate::{Pose, World, SIDE};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
@@ -34,10 +35,10 @@ impl Bird {
             && (0.0..=10.).contains(&self.turn)
     }
 
-    fn advance(&mut self, world: &World, dt: f32) {
+    fn advance(&mut self, world: &impl Habitat, dt: f32) {
         let distance = |p: Pose| (self.x - p.x).hypot(self.z - p.z);
-        let mut nearest = world.pose;
-        if let Some((guest, _)) = world.guest {
+        let mut nearest = world.player();
+        if let Some(guest) = world.guest() {
             if distance(guest) < distance(nearest) {
                 nearest = guest;
             }
@@ -109,13 +110,9 @@ impl Marmot {
             && (-5.0..=5.0).contains(&self.forage)
     }
 
-    fn advance(&mut self, w: &World, dt: f32) {
+    fn advance(&mut self, w: &impl Habitat, dt: f32) {
         let dist = |p: Pose| (self.x - p.x).hypot(self.z - p.z);
-        let p = w
-            .guest
-            .map(|(p, _)| p)
-            .filter(|&p| dist(p) < dist(w.pose))
-            .unwrap_or(w.pose);
+        let p = w.guest().filter(|&p| dist(p) < dist(w.player())).unwrap_or(w.player());
         let alert = dist(p) < 3.4 && (p.y - self.height).abs() < 3.;
         let mut speed = 0.;
         if alert {
@@ -163,7 +160,14 @@ impl Marmot {
     }
 }
 
-impl World {
+// Animal movement is expressed in local coordinates. Both hosts supply their
+// own occupied voxels. A nonresident cell is never interpreted as open air.
+trait Habitat {
+    fn player(&self) -> Pose;
+    fn guest(&self) -> Option<Pose> { None }
+    fn block(&self, x: i32, y: i32, z: i32) -> Option<u16>;
+    fn width(&self) -> f32;
+
     // Probe local foot height so an animal below a bridge or roof never snaps
     // to its top. A missing floor can be caused by digging during play.
     fn settle(&self, x: f32, z: f32, h: f32, dt: f32) -> f32 {
@@ -176,7 +180,7 @@ impl World {
     }
 
     fn step_height(&self, x: f32, z: f32, h: f32) -> Option<f32> {
-        if !(0.5..SIDE as f32 - 0.5).contains(&x) || !(0.5..SIDE as f32 - 0.5).contains(&z) {
+        if !(0.5..self.width() - 0.5).contains(&x) || !(0.5..self.width() - 0.5).contains(&z) {
             return None;
         }
         let x = x.floor() as i32;
@@ -195,6 +199,18 @@ impl World {
         support(y - 2).then_some((y - 1) as f32)
     }
 
+}
+
+impl Habitat for World {
+    fn player(&self) -> Pose { self.pose }
+    fn guest(&self) -> Option<Pose> { self.guest.map(|(p,_)|p) }
+    fn width(&self) -> f32 { SIDE as f32 }
+    fn block(&self, x: i32, y: i32, z: i32) -> Option<u16> {
+        World::block(self, x, y, z).map(u16::from)
+    }
+}
+
+impl World {
     pub(crate) fn animal_at(&self, x: i32, y: i32, z: i32) -> bool {
         let nearby = |a: f32, b: f32, h: f32| {
             (a.floor() as i32, b.floor() as i32, h.floor() as i32) == (x, z, y)
@@ -229,6 +245,12 @@ impl World {
     /// Instance layout is three float4 vectors. Centre/yaw, half-size/roll,
     /// then linear RGB and an unused component. No texture files are needed.
     pub(crate) fn instances(&self, guest_view: bool, output: &mut [f32]) -> usize {
+        let other = self.guest.map(|(guest, _)| if guest_view { self.pose } else { guest });
+        let marmots = self.meadow.as_ref().map(|pair| pair.as_slice()).unwrap_or_default();
+        Self::render_animals(&self.flock, marmots, other, output)
+    }
+
+    fn render_animals(flock: &[Bird], meadow: &[Marmot], other: Option<Pose>, output: &mut [f32]) -> usize {
         let expanded = output.len() >= 768;
         let mut count = 0;
         let mut part = |origin: [f32; 3],
@@ -257,7 +279,7 @@ impl World {
             ]);
             count += 1;
         };
-        for b in self.flock {
+        for b in flock {
             let at = [b.x, b.height + 0.035 * b.phase.sin().abs(), b.z];
             let mut draw = |offset, size, roll, color| part(at, b.yaw, offset, size, roll, color);
             draw([0., 0.28, 0.], [0.38, 0.32, 0.54], 0., [0.15, 0.45, 0.61]);
@@ -289,8 +311,7 @@ impl World {
                 );
             }
         }
-        if let Some((guest, _)) = self.guest {
-            let p = if guest_view { self.pose } else { guest };
+        if let Some(p) = other {
             let at = [p.x, p.y, p.z];
             let mut draw = |offset, size, color| part(at, PI - p.yaw, offset, size, 0., color);
             draw([0., 1.02, 0.], [0.54, 0.72, 0.36], [0.86, 0.40, 0.18]);
@@ -306,7 +327,7 @@ impl World {
         }
         // The previous 32-box ABI remains usable by smaller local guests.
         if expanded {
-            for m in self.meadow.iter().flatten() {
+            for m in meadow {
                 let at = [m.x, m.height, m.z];
                 let mut draw =
                     |offset, size, roll, color| part(at, m.yaw, offset, size, roll, color);

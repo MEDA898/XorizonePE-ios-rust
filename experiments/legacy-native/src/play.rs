@@ -1,3 +1,4 @@
+pub(super) mod native;
 use crate::{Pose, World, MATERIALS};
 use std::f32::consts::TAU;
 

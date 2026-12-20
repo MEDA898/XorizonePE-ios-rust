@@ -214,6 +214,65 @@ pub fn read_chunk<R: Read + Seek>(source: &mut R, x: i32, z: i32) -> io::Result<
     Chunk::decode(&read_record(source, x, z)?, x, z)
 }
 
+/// A read-only adapter for caller-selected 1.12.2 Anvil regions. It uses
+/// absolute chunk coordinates, preserving numeric block IDs and metadata.
+pub struct ReadOnlyColumns(std::path::PathBuf);
+
+impl ReadOnlyColumns {
+    pub fn new(region_directory: &std::path::Path) -> io::Result<Self> {
+        if !region_directory.is_absolute()
+            || !std::fs::symlink_metadata(region_directory)?.is_dir()
+        {
+            return Err(invalid("expected an absolute region directory"));
+        }
+        Ok(Self(region_directory.to_owned()))
+    }
+}
+
+impl crate::chunk_window::ColumnStore for ReadOnlyColumns {
+    fn load(
+        &mut self,
+        pos: crate::chunk_window::ChunkPos,
+    ) -> io::Result<Option<crate::chunk_window::Column>> {
+        use crate::chunk_window::{Block, Column};
+        if !std::fs::symlink_metadata(&self.0)?.is_dir() {
+            return Err(invalid("region directory changed"));
+        }
+        let (region, [x, z]) = pos.region();
+        let path = self.0.join(format!("r.{}.{}.mca", region.0, region.1));
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !meta.is_file() || meta.len() < 8192 || meta.len() % SECTOR as u64 != 0
+            || meta.len() > 256 * 1024 * 1024
+        {
+            return Err(invalid("invalid region"));
+        }
+        let mut file = std::fs::File::open(path)?;
+        file.seek(SeekFrom::Start(((x + z * 32) * 4) as u64))?;
+        let mut location = [0; 4];
+        file.read_exact(&mut location)?;
+        if location == [0; 4] {
+            return Ok(None);
+        }
+        let chunk = read_chunk(&mut file, pos.0, pos.1)?;
+        Ok(Some(Column::from_fn(|x, y, z| {
+            let (id, metadata) = chunk.block(x, y, z).expect("known chunk coordinates");
+            Block::new(id, metadata).expect("validated section nibbles")
+        })))
+    }
+
+    fn save(
+        &mut self,
+        _: crate::chunk_window::ChunkPos,
+        _: &crate::chunk_window::Column,
+    ) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "imported Anvil is read-only"))
+    }
+}
+
 /// Read one contiguous 4x4 window of a caller-selected 1343 region. The
 /// region name supplies the coordinate base. The private writer never sees
 /// the input path, foreign tags or the preview-only material.

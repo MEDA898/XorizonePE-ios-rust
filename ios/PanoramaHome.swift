@@ -170,20 +170,31 @@ struct PanoramaHome: View {
         return ZStack(alignment:.topLeading) {
             if profileExpanded {
                 Button { expandProfile(false) } label: {
-                    Color.black.opacity(0.15)
+                    Color.clear
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityHidden(true)
-                .transition(.opacity)
+                .transition(.identity)
             }
 
             // This surface is always the same view. Only its frame interpolates;
             // controls can change without replacing the glass or its contour.
             Color.clear
                 .frame(width:width,height:height)
-                .modifier(QuickProfileSurface(opaque:opaqueGlass))
+                .background {
+                    // Masking live glass after composition can crop the refracted
+                    // backdrop as the bounds animate. Let the glass own its shape.
+                    Color.clear.modifier(QuickProfileSurface(opaque:opaqueGlass))
+                        .allowsHitTesting(false)
+                }
+                .overlay {
+                    // Absorb taps on empty glass; the outside catcher stays behind.
+                    Color.clear.contentShape(shape)
+                        .onTapGesture {}
+                        .accessibilityHidden(true)
+                }
                 .overlay(alignment:.topLeading) {
                     PanoramaQuickProfile(nick:$nick,validateNick:validateNick,selection:selection,
                         skinListHeight:skinListHeight,embeddedExpanded:profileExpanded,
@@ -206,9 +217,10 @@ struct PanoramaHome: View {
                                 }
                             } else { measuredProfileHeight=value }
                         }
+                        .frame(width:width,height:height,alignment:.topLeading)
+                        .clipShape(shape)
+                        .contentShape(shape)
                 }
-                .clipShape(shape)
-                .contentShape(shape)
                 .offset(x:pill.minX,y:pill.minY)
                 .accessibilityAction(.escape) { if profileExpanded { expandProfile(false) } }
         }
@@ -414,6 +426,7 @@ struct PanoramaHome: View {
 }
 
 struct PanoramaLoading: View {
+    var legacy: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.dynamicTypeSize) private var type
@@ -431,8 +444,8 @@ struct PanoramaLoading: View {
                     ProgressView().tint(Lagoon.ice).accessibilityHidden(true)
                 }
                 VStack(alignment:.leading,spacing:3) {
-                    Text("Запуск игры…").font(.headline)
-                    Text("Horizon PE  ·  Rust 26.3")
+                    Text(legacy ? "Подготовка главного меню…" : "Запуск игры…").font(.headline)
+                    Text(legacy ? "Horizon PE  ·  1.12.2 Rust" : "Horizon PE  ·  Rust 26.3")
                         .font(.caption).foregroundStyle(.white.opacity(0.82))
                 }
                 .frame(maxWidth:.infinity,alignment:.leading)

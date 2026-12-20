@@ -131,6 +131,7 @@ struct LauncherChatPlayerCard: View {
     let appearance: LauncherChatPlayerAppearance
     let look: LauncherLook
     let close: () -> Void
+    var socialActions: AnyView? = nil
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
@@ -157,6 +158,7 @@ struct LauncherChatPlayerCard: View {
                             .fixedSize(horizontal:false,vertical:true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    if let socialActions { socialActions }
                     if let bio = appearance.bio {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("О себе").font(.caption.weight(.semibold))

@@ -1,6 +1,6 @@
 use super::{
     source::{resource, Source},
-    Result, TILE, TILE_BYTES,
+    MaterialSpec, Result, TILE, TILE_BYTES,
 };
 use serde_json::Value;
 use std::{
@@ -26,6 +26,18 @@ fn material(id: u8) -> (&'static str, &'static [&'static str]) {
         ),
         _ => unreachable!(),
     }
+}
+
+pub(super) fn default_spec(id: u8) -> MaterialSpec<'static> {
+    let (blockstate, properties) = material(id);
+    // Some packs use separate files for these wood species.
+    let fallback_blockstate = match id {
+        5 => Some("oak_planks"),
+        17 => Some("oak_log"),
+        18 => Some("oak_leaves"),
+        _ => None,
+    };
+    MaterialSpec { slot_id: id, blockstate, properties, fallback_blockstate, foliage_tint: id == 18 }
 }
 
 fn variant<'a>(json: &'a Value, props: &[&str]) -> Option<&'a str> {
@@ -127,7 +139,7 @@ fn coordinates(face: &Value) -> Option<([f64; 4], u64)> {
 
 // All six output tiles are oriented with their first row at the top. Straight
 // alpha source-over supports coincident base and tinted overlay faces.
-fn paint(output: &mut [u8], pixels: &[u8], face: &Value, id: u8) -> Option<()> {
+fn paint(output: &mut [u8], pixels: &[u8], face: &Value, foliage_tint: bool) -> Option<()> {
     let (uv, rotation) = coordinates(face)?;
     let width = ((pixels.len() / 4) as f64).sqrt() as usize;
     let tint: [u32; 3] = if face
@@ -135,7 +147,7 @@ fn paint(output: &mut [u8], pixels: &[u8], face: &Value, id: u8) -> Option<()> {
         .and_then(Value::as_i64)
         .is_some_and(|n| n >= 0)
     {
-        if id == 18 {
+        if foliage_tint {
             [97, 166, 77]
         } else {
             [141, 194, 88]
@@ -173,10 +185,18 @@ fn paint(output: &mut [u8], pixels: &[u8], face: &Value, id: u8) -> Option<()> {
 #[derive(Default)]
 pub(super) struct Models {
     images: HashMap<String, Arc<[u8]>>,
+    documents: HashMap<String, Option<Arc<Value>>>,
     cache_bytes: usize,
 }
 
 impl Models {
+    fn document(&mut self,src:&mut Source,path:String)->Result<Option<Arc<Value>>> {
+        if let Some(v)=self.documents.get(&path) {return Ok(v.clone())}
+        let value=src.json(&path)?.map(Arc::new);
+        self.documents.insert(path,value.clone());
+        Ok(value)
+    }
+
     fn pixels(&mut self, src: &mut Source, key: &str) -> Result<Option<Arc<[u8]>>> {
         if let Some(data) = self.images.get(key) {
             return Ok(Some(data.clone()));
@@ -197,20 +217,12 @@ impl Models {
         Ok(Some(data))
     }
 
-    pub(super) fn cube(&mut self, src: &mut Source, id: u8) -> Result<Option<Vec<u8>>> {
-        let (name, props) = material(id);
-        // Some pre-flattening resource sets have a separate blockstate file
-        // for the wood species rather than a property in the generic file.
-        let species = match id {
-            5 => Some("oak_planks"),
-            17 => Some("oak_log"),
-            18 => Some("oak_leaves"),
-            _ => None,
-        };
+    pub(super) fn cube(&mut self, src: &mut Source, spec: &MaterialSpec<'_>) -> Result<Option<Vec<u8>>> {
         let mut root = None;
-        for path in std::iter::once(name).chain(species) {
-            if let Some(state) = src.json(&format!("assets/minecraft/blockstates/{path}.json"))? {
-                if let Some(model) = variant(&state, props) {
+        for name in std::iter::once(spec.blockstate).chain(spec.fallback_blockstate) {
+            let Some(name) = resource(name) else { continue };
+            if let Some(state) = self.document(src,format!("assets/minecraft/blockstates/{name}.json"))? {
+                if let Some(model) = variant(&state, spec.properties) {
                     root = Some(model.to_owned());
                     break;
                 }
@@ -229,7 +241,7 @@ impl Models {
             if visited.len() >= 16 || !visited.insert(current.clone()) {
                 return Ok(None);
             }
-            let Some(json) = src.json(&format!("assets/minecraft/models/{current}.json"))? else {
+            let Some(json) = self.document(src,format!("assets/minecraft/models/{current}.json"))? else {
                 return Ok(None);
             };
             if let Some(map) = json.get("textures").and_then(Value::as_object) {
@@ -288,7 +300,7 @@ impl Models {
                     &mut result[index * TILE_BYTES..(index + 1) * TILE_BYTES],
                     &image,
                     face,
-                    id,
+                    spec.foliage_tint,
                 )
                 .is_none()
                 {
