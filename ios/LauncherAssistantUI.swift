@@ -4,6 +4,8 @@ struct LauncherAssistantSettingsView: View {
     var remoteAvailable = false
     @AppStorage("launcherAssistant.enabled") private var enabled = false
     @AppStorage("launcherAssistant.remoteEnabled") private var remoteEnabled = false
+    @AppStorage("launcherAssistant.listenInPlace") private var listenInPlace = false
+    @AppStorage("launcherAssistant.glowStyle") private var glowStyle = false
     @AppStorage("launcherAssistant.skipSafeConfirmation") private var skipSafeConfirmation = false
 
     var body: some View {
@@ -12,6 +14,16 @@ struct LauncherAssistantSettingsView: View {
             Label("По умолчанию помощник работает локально. Голос включается только по нажатию на круг или микрофон. Текст можно проверить перед отправкой, а действия нужно подтверждать отдельно.", systemImage: "lock.shield")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            Picker("Вид круга", selection: $glowStyle) {
+                Text("Стеклянная звезда").tag(false)
+                Text("Светящийся круг").tag(true)
+            }
+            .disabled(!enabled)
+            Picker("По нажатию на круг", selection: $listenInPlace) {
+                Text("Открыть чат").tag(false)
+                Text("Слушать на месте").tag(true)
+            }
+            .disabled(!enabled)
             Toggle("Простые действия без подтверждения", isOn: $skipSafeConfirmation)
                 .disabled(!enabled)
             Text(skipSafeConfirmation
@@ -59,6 +71,9 @@ struct LauncherAssistantOverlay: View {
 
     @AppStorage("launcherAssistant.enabled") private var enabled = false
     @AppStorage("launcherAssistant.hintSeen") private var hintSeen = false
+    @AppStorage("launcherAssistant.listenInPlace") private var listenInPlace = false
+    @AppStorage("launcherAssistant.skipSafeConfirmation") private var skipSafeConfirmation = false
+    @AppStorage("launcherAssistant.glowStyle") private var glowStyle = false
     @AppStorage("launcherAssistant.circleX") private var circleX = 0.9
     @AppStorage("launcherAssistant.circleY") private var circleY = 0.77
     @Environment(\.scenePhase) private var scenePhase
@@ -67,6 +82,10 @@ struct LauncherAssistantOverlay: View {
     @State private var deferredNavigation: LauncherAssistantAction?
     @State private var resultText = ""
     @State private var showResult = false
+    @StateObject private var compactSpeech = LauncherAssistantSpeech()
+    @State private var compactPending = LauncherAssistantPending()
+    @State private var compactFeedback: String?
+    @State private var compactIntent = false
 
     private struct Presentation: Identifiable {
         let id = UUID()
@@ -80,18 +99,14 @@ struct LauncherAssistantOverlay: View {
                 let box = geometry.size
                 let base = CGPoint(x: axisPoint(circleX, length: box.width),
                                    y: axisPoint(circleY, length: box.height))
-                Button { chat = Presentation(startVoice: true) } label: {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 23, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 52, height: 52)
-                        .background(Circle().fill(.ultraThinMaterial))
-                        .background(Circle().fill(.indigo.opacity(0.55)))
-                        .overlay(Circle().strokeBorder(.white.opacity(0.28)))
+                Button(action: circleTapped) {
+                    AssistantCircleIcon(glow: glowStyle, size: 52, listening: compactSpeech.listening,
+                                        symbol: compactIntent ? "stop.fill" : nil)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AssistantOrbPress())
                 .accessibilityLabel("Помощник лаунчера")
-                .accessibilityHint("Открывает чат и включает голосовой ввод")
+                .accessibilityHint(compactIntent ? "Останавливает голосовой ввод" :
+                                   (listenInPlace ? "Слушает на месте" : "Открывает чат и включает голосовой ввод"))
                 .simultaneousGesture(DragGesture(minimumDistance: 12)
                     .updating($drag) { value, state, _ in state = value.translation }
                     .onEnded { value in
@@ -100,17 +115,44 @@ struct LauncherAssistantOverlay: View {
                     })
                 .position(x: clamped(base.x + drag.width, length: box.width),
                           y: clamped(base.y + drag.height, length: box.height))
+                if compactPending.proposal != nil || compactFeedback != nil {
+                    compactCard
+                        .frame(maxWidth: min(390, max(0, box.width - 24)))
+                        .position(x: box.width / 2, y: box.height / 2)
+                }
             }
         }
         .onAppear {
             if !hintSeen && !enabled { hint = true }
+            compactSpeech.finalTranscription = handleCompactTranscript
+            compactSpeech.transcription = { _ in
+                guard compactIntent else { return }
+                compactIntent = false
+                compactFeedback = "Речь распознана не полностью. Повтори или открой чат."
+            }
             presentExternalChatIfRequested()
         }
+        .onDisappear {
+            clearCompact()
+            compactSpeech.finalTranscription = nil
+            compactSpeech.transcription = nil
+        }
+        .onChange(of: listenInPlace) { _, _ in clearCompact() }
+        .onChange(of: compactSpeech.status) { _, status in
+            guard compactIntent, let status else { return }
+            compactIntent = false
+            compactFeedback = status
+        }
         .onChange(of: enabled) { _, value in
-            if !value { deferredNavigation = nil; chat = nil }
+            if !value { deferredNavigation = nil; chat = nil; clearCompact() }
         }
         .onChange(of: scenePhase) { _, value in
-            if value == .background { deferredNavigation = nil; chat = nil }
+            if value == .background { deferredNavigation = nil; chat = nil; clearCompact() }
+            else if value != .active {
+                compactPending.cancel()
+                compactFeedback = nil
+                if compactSpeech.listening { clearCompact() }
+            }
         }
         .onChange(of: externalOpenChat) { _, _ in presentExternalChatIfRequested() }
         .alert("Помощник Horizon PE", isPresented: $hint) {
@@ -136,20 +178,102 @@ struct LauncherAssistantOverlay: View {
         guard externalOpenChat else { return }
         externalOpenChat = false
         guard enabled, chat == nil, scenePhase == .active else { return }
+        clearCompact()
         chat = Presentation(startVoice: false)
     }
 
     private func runDeferredNavigation() {
         guard let action = deferredNavigation else { return }
         deferredNavigation = nil
+        performWhileActive(action)
+    }
+
+    private func performWhileActive(_ action: LauncherAssistantAction) {
         guard enabled, scenePhase == .active else { return }
         Task { @MainActor in
+            guard enabled, scenePhase == .active else { return }
             let response = await perform(action)
             let result = response.trimmingCharacters(in: .whitespacesAndNewlines)
             guard enabled, scenePhase == .active, !result.isEmpty else { return }
             if let notice { notice(result) }
             else { resultText = result; showResult = true }
         }
+    }
+
+    private func circleTapped() {
+        guard enabled, scenePhase == .active else { return }
+        guard listenInPlace else {
+            clearCompact()
+            chat = Presentation(startVoice: true)
+            return
+        }
+        if compactSpeech.listening {
+            compactSpeech.finishCapture()
+        } else if compactSpeech.requesting {
+            clearCompact()
+        } else {
+            clearCompact()
+            compactIntent = true
+            compactSpeech.toggle()
+            // The same unsupported/denied status can be produced on consecutive taps.
+            if let status = compactSpeech.status {
+                compactIntent = false
+                compactFeedback = status
+            }
+        }
+    }
+
+    private func handleCompactTranscript(_ text: String) {
+        guard compactIntent, enabled, listenInPlace, scenePhase == .active else {
+            clearCompact()
+            return
+        }
+        compactIntent = false
+        // This entry point stays local even if Cloudflare is enabled in the chat.
+        let reply = LauncherAssistantCore.resolve(text)
+        switch reply {
+        case .propose(let proposal):
+            if skipSafeConfirmation, LauncherAssistantChat.safeProposal(proposal.action) != nil {
+                clearCompact()
+                performWhileActive(proposal.action)
+            } else {
+                compactPending = LauncherAssistantPending(proposal: proposal)
+            }
+        case .answer(let reply), .clarify(let reply, _):
+            compactFeedback = reply
+        }
+    }
+
+    private func clearCompact() {
+        compactIntent = false
+        compactSpeech.cancel()
+        compactPending.cancel()
+        compactFeedback = nil
+    }
+
+    private var compactCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let proposal = compactPending.proposal {
+                Text(proposal.summary).font(.headline)
+                Button("Подтвердить") {
+                    guard enabled, listenInPlace, scenePhase == .active,
+                          let action = compactPending.confirm(proposal.id) else { return }
+                    clearCompact()
+                    performWhileActive(action)
+                }.buttonStyle(.borderedProminent)
+                Button("Отмена", role: .cancel, action: clearCompact).buttonStyle(.bordered)
+            } else if let compactFeedback {
+                Text(compactFeedback).font(.callout)
+                Button("Открыть чат") {
+                    clearCompact()
+                    chat = Presentation(startVoice: false)
+                }.buttonStyle(.borderedProminent)
+                Button("Закрыть", role: .cancel, action: clearCompact).buttonStyle(.bordered)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
     }
 
     private func clamped(_ value: CGFloat, length: CGFloat) -> CGFloat {
@@ -173,11 +297,11 @@ private struct LauncherAssistantChat: View {
     let navigateAfterDismissal: (LauncherAssistantAction) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var speech = LauncherAssistantSpeech()
     @State private var pending = LauncherAssistantPending()
     @State private var history: [Line] = []
     @State private var draft = ""
+    @AppStorage("launcherAssistant.glowStyle") private var glowStyle = false
     @State private var choices: [String] = []
     @State private var awaitingClarification = false
     @AppStorage("launcherAssistant.enabled") private var enabled = false
@@ -186,7 +310,6 @@ private struct LauncherAssistantChat: View {
     @State private var resolveTask: Task<Void, Never>?
     @State private var requestID = UUID()
     @State private var resolving = false
-    @State private var micPulse = false
     @State private var consumedVoiceIntent = false
 
     private struct Line: Identifiable {
@@ -231,14 +354,6 @@ private struct LauncherAssistantChat: View {
             else if phase != .active { cancelResolution() } }
         .onChange(of: enabled) { _, value in if !value { stop() } }
         .onChange(of: remoteEnabled) { _, value in if !value { cancelResolution() } }
-        .onChange(of: speech.listening) { _, active in
-            micPulse = false
-            if active && !reduceMotion {
-                withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
-                    micPulse = true
-                }
-            }
-        }
     }
 
     private var conversation: some View {
@@ -247,7 +362,7 @@ private struct LauncherAssistantChat: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if history.isEmpty {
-                            Label("Спроси про лаунчер или его настройки.", systemImage: "sparkles")
+                            Label("Спроси про лаунчер или его настройки.", systemImage: "waveform.circle")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         }
@@ -284,15 +399,12 @@ private struct LauncherAssistantChat: View {
             }
             HStack(spacing: 12) {
                 Button { speech.toggle() } label: {
-                    Image(systemName: speech.listening ? "stop.fill" : "mic.fill")
-                        .frame(width: 44, height: 44)
-                        .background(Circle().fill(speech.listening ? Color.red : Color.indigo.opacity(0.18)))
-                        .overlay(Circle().stroke(Color.red, lineWidth: 2)
-                            .scaleEffect(micPulse ? 1.27 : 1)
-                            .opacity(speech.listening ? (micPulse ? 0.25 : 0.85) : 0)
-                            .allowsHitTesting(false))
+                    AssistantCircleIcon(glow: glowStyle, size: 44, listening: speech.listening,
+                                        symbol: speech.listening || speech.requesting ? "stop.fill" : "mic.fill")
+                        .frame(width: 52, height: 52)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AssistantOrbPress())
                 .accessibilityLabel(speech.listening || speech.requesting ? "Остановить голосовой ввод" : "Голосовой ввод")
                 .disabled(resolving)
                 TextField("Написать помощнику", text: $draft, axis: .vertical)
@@ -375,7 +487,7 @@ private struct LauncherAssistantChat: View {
         }
     }
 
-    private static func safeProposal(_ action: LauncherAssistantAction) -> LauncherAssistantProposal? {
+    fileprivate static func safeProposal(_ action: LauncherAssistantAction) -> LauncherAssistantProposal? {
         let summary: String
         switch action {
         case .open(let section):
@@ -427,5 +539,131 @@ private struct LauncherAssistantChat: View {
         cancelResolution()
         speech.cancel()
         pending.cancel()
+    }
+}
+
+private struct AssistantOrbPress: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+            .brightness(configuration.isPressed ? 0.13 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+private struct AssistantVoiceOrb: View {
+    let size: CGFloat
+    var listening = false
+    var symbol: String? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulsing = false
+
+    private let teal = Color(red: 0.03, green: 0.92, blue: 0.86)
+    private let azure = Color(red: 0.22, green: 0.37, blue: 1.0)
+    private let crimson = Color(red: 0.91, green: 0.08, blue: 0.42)
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(teal.opacity(0.55))
+                .blur(radius: 3)
+                .scaleEffect(pulsing ? 1.20 : 1.04)
+                .opacity(listening ? (pulsing ? 0.22 : 0.64) : 0.20)
+            ZStack {
+                Circle().fill(Color(red: 0.035, green: 0.027, blue: 0.16))
+                bloom(crimson, width: 0.84, height: 0.48,
+                      rotation: -42, x: -0.10, y: 0.09)
+                bloom(azure, width: 0.92, height: 0.48,
+                      rotation: 38, x: 0.11, y: -0.06)
+                bloom(teal, width: 0.88, height: 0.34,
+                      rotation: -29, x: 0.05, y: 0.15)
+                    .rotationEffect(.degrees(pulsing ? 27 : 0))
+                bloom(.white.opacity(0.58), width: 0.60, height: 0.10,
+                      rotation: -39, x: 0.01, y: 0.10)
+                Circle().fill(RadialGradient(colors: [.white.opacity(0.46), .clear],
+                                             center: .init(x: 0.29, y: 0.19),
+                                             startRadius: 0, endRadius: size * 0.40))
+                Circle().strokeBorder(LinearGradient(
+                    colors: [.white.opacity(0.80), .white.opacity(0.12), teal.opacity(0.60)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
+            }
+            .clipShape(Circle())
+            .scaleEffect(pulsing ? 1.035 : 1.0)
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.28, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.80), radius: 2)
+            }
+        }
+        .frame(width: size, height: size)
+        .onChange(of: listening, initial: true) { _, _ in updatePulse() }
+        .onChange(of: reduceMotion) { _, _ in updatePulse() }
+    }
+
+    private func bloom(_ color: Color, width: CGFloat, height: CGFloat,
+                       rotation: Double, x: CGFloat, y: CGFloat) -> some View {
+        Ellipse()
+            .fill(color)
+            .frame(width: size * width, height: size * height)
+            .rotationEffect(.degrees(rotation))
+            .blur(radius: size * 0.095)
+            .offset(x: size * x, y: size * y)
+            .blendMode(.screen)
+    }
+
+    private func updatePulse() {
+        if listening && !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.65).repeatForever(autoreverses: true)) {
+                pulsing = true
+            }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { pulsing = false }
+        }
+    }
+}
+
+private struct AssistantCircleIcon: View {
+    let glow: Bool
+    let size: CGFloat
+    let listening: Bool
+    let symbol: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    var body: some View {
+        if glow {
+            AssistantVoiceOrb(size: size, listening: listening, symbol: symbol)
+        } else {
+            Image(systemName: symbol ?? "sparkles")
+                .font(.system(size: size == 52 ? 23 : 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .background(Circle().fill(.ultraThinMaterial))
+                .background(Circle().fill(.indigo.opacity(0.55)))
+                .overlay(Circle().strokeBorder(.white.opacity(0.28)))
+                .overlay {
+                    Circle().strokeBorder(.cyan, lineWidth: 2)
+                        .scaleEffect(pulse ? 1.15 : 1)
+                        .opacity(listening ? (pulse ? 0.26 : 0.9) : 0)
+                        .allowsHitTesting(false)
+                }
+                .onChange(of: listening, initial: true) { _, _ in updatePulse() }
+                .onChange(of: reduceMotion) { _, _ in updatePulse() }
+        }
+    }
+
+    private func updatePulse() {
+        if listening && !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.68).repeatForever(autoreverses: true)) { pulse = true }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { pulse = false }
+        }
     }
 }

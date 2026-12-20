@@ -9,9 +9,11 @@ final class LauncherAssistantSpeech: ObservableObject {
     @Published private(set) var requesting = false
     @Published private(set) var status: String?
     var transcription: ((String) -> Void)?
+    var finalTranscription: ((String) -> Void)?
 
     private let engine = AVAudioEngine()
     private var activeRecognizer: SFSpeechRecognizer?
+    private var activeRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var timeout: Task<Void, Never>?
     private var tapped = false
@@ -89,6 +91,7 @@ final class LauncherAssistantSpeech: ObservableObject {
             }
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.requiresOnDeviceRecognition = true
+            activeRequest = request
             request.shouldReportPartialResults = true
             Self.install(input, format: format, request: request)
             tapped = true
@@ -108,7 +111,10 @@ final class LauncherAssistantSpeech: ObservableObject {
                     if final {
                         let draft = self.partial
                         self.cancel()
-                        if !draft.isEmpty { self.transcription?(draft) }
+                        if !draft.isEmpty {
+                            if let handler = self.finalTranscription { handler(draft) }
+                            else { self.transcription?(draft) }
+                        } else { self.status = "Речь не распознана." }
                     } else if failed {
                         self.fail("Не удалось распознать речь. Можно написать сообщение.")
                     }
@@ -120,6 +126,7 @@ final class LauncherAssistantSpeech: ObservableObject {
                 let draft = self.partial
                 self.cancel()
                 if !draft.isEmpty { self.transcription?(draft) }
+                else { self.status = "Речь не распознана." }
             }
         } catch {
             fail("Не удалось запустить микрофон. Можно написать сообщение.")
@@ -131,6 +138,28 @@ final class LauncherAssistantSpeech: ObservableObject {
                                             request: SFSpeechAudioBufferRecognitionRequest) {
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(buffer)
+        }
+    }
+
+    func finishCapture() {
+        guard listening, let request = activeRequest else { cancel(); return }
+        if engine.isRunning { engine.stop() }
+        if tapped {
+            engine.inputNode.removeTap(onBus: 0)
+            tapped = false
+        }
+        request.endAudio()
+        listening = false
+        requesting = true
+        timeout?.cancel()
+        let id = generation
+        timeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self, self.generation == id else { return }
+            let draft = self.partial
+            self.cancel()
+            if !draft.isEmpty { self.transcription?(draft) }
+            else { self.status = "Речь не распознана." }
         }
     }
 
@@ -149,6 +178,7 @@ final class LauncherAssistantSpeech: ObservableObject {
         recognition?.cancel()
         recognition = nil
         activeRecognizer = nil
+        activeRequest = nil
         let session = AVAudioSession.sharedInstance()
         if activeAudio { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
         activeAudio = false
