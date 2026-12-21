@@ -14,12 +14,26 @@ def segment(filename, start, end):
 def run(*args):
     subprocess.run(args, cwd=root, check=True)
 
-common = ["swiftc", "-swift-version", "5", "ios/LauncherAssistantCore.swift",
-          "ios/LauncherAssistantInteraction.swift", "ios/LauncherAssistantPlan.swift","ios/LauncherAssistantWire.swift","ios/LauncherAssistantCapabilities.swift","ios/LauncherAssistantBatch.swift","ios/LauncherAssistantAdminIntent.swift"]
+# On macOS, Foundation can expose the C geometry types without the Swift
+# CoreGraphics overlays that provide zero, intersection and Equatable.
+# Add the import only to portable test copies; Linux uses Foundation geometry.
+host_geometry = "#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\n"
+
+def host_source(directory, source):
+    source = root / source
+    copy = Path(directory) / source.name
+    copy.write_text(host_geometry + source.read_text())
+    return copy
+
+assistant_sources = ["ios/LauncherAssistantCore.swift", "ios/LauncherAssistantInteraction.swift",
+                     "ios/LauncherAssistantPlan.swift", "ios/LauncherAssistantWire.swift",
+                     "ios/LauncherAssistantCapabilities.swift", "ios/LauncherAssistantBatch.swift",
+                     "ios/LauncherAssistantAdminIntent.swift"]
 run("swiftc", "-frontend", "-parse", "-swift-version", "5", *sorted(ios.glob("*.swift")))
 with tempfile.TemporaryDirectory() as directory:
     binary = Path(directory) / "tests"
-    run(*common, "tests/ios/LauncherAssistantTests.swift", "-o", binary)
+    common = ["swiftc", "-swift-version", "5", *(host_source(directory, source) for source in assistant_sources)]
+    run(*common, host_source(directory, "tests/ios/LauncherAssistantTests.swift"), "-o", binary)
     run(binary)
     # Ship the real state transitions, permissions and command rules through the
     # compiler even where UIKit, AVFoundation and the iPhone SDK are unavailable.
@@ -359,7 +373,7 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
 }
 '''
     harness = Path(directory) / "Harness.swift"
-    harness.write_text(fixture)
+    harness.write_text(host_geometry + fixture)
     run(*common, harness, "-o", binary)
     run(binary)
     # Exercise the actual UI endpoint bodies with in-memory catalog/profile
@@ -449,7 +463,7 @@ import Foundation
     }
 }
 '''
-    harness.write_text(endpoints)
+    harness.write_text(host_geometry + endpoints)
     run(*common, harness, "-o", binary)
     run(binary)
     # Exercise the production cloud and quota entry points, intercepting only
@@ -583,7 +597,7 @@ import FoundationNetworking
     }
 }
 '''
-    harness.write_text(transport)
+    harness.write_text(host_geometry + transport)
     run(*common, harness, "-o", binary)
     run(binary)
 
