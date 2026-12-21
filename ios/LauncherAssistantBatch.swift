@@ -66,7 +66,7 @@ enum AssistantBatch {
         if case .propose = AssistantPlan.parse(input) { return [input] }
         // «Нажми играть» is one action, unlike «и играть» after a setting.
         let parts = input.replacingOccurrences(
-            of:#"(?:,\s*|;\s*|(?<!нажми)(?<!\s)\s+)(?:(?:и|затем|потом|после этого)\s+)*(?=(?:задай|подними|снизь|вруби|активируй|включи|отключи|выключи|поставь|выставь|смени|измени|поменяй|открой|покажи|перейди|зайди|нажми|запусти|проверь|сделай|найди|введи|установи|выбери|скачай|загрузи|вернись|играть|поищи)(?:\s|$))"#,
+            of:#"(?:,\s*|;\s*|(?<!нажми)(?<!\s)\s+)(?:(?:а затем|а потом|и|затем|потом|после этого)\s+)*(?=(?:задай|подними|снизь|вруби|активируй|включи|отключи|выключи|поставь|выставь|смени|измени|поменяй|открой|покажи|перейди|зайди|войди|загляни|нажми|запусти|проверь|сделай|найди|введи|установи|выбери|скачай|загрузи|вернись|играть|поищи)(?:\s|$))"#,
             with:"\n",options:[.regularExpression,.caseInsensitive]).components(separatedBy:"\n")
         guard parts.count > 1 else { return [input] }
         var result:[String] = []
@@ -194,6 +194,48 @@ enum AssistantDictation {
         return .proceed(normalize(text),corrected:corrected)
     }
 
+    // Whole public destinations only. Never autocorrect slot contents or infer a write.
+    private static let destinations = [
+        (#"дополнени(?:е|я|й|ю|ям|ях)|каталог(?:у|е)?(?: дополнений)?|аддоны|addons"#, "дополнения"),
+        (#"настрой(?:ки|кам|ках|ке)|параметр(?:ы|ам)|settings"#, "настройки"),
+        (#"управлени(?:е|я|ю|и)|controls"#, "управление"),
+        (#"ресурс(?:ы|ам|ах)|resources"#, "ресурсы"),
+        (#"график(?:а|у|е|и)|graphics"#, "графику"),
+        (#"помощник(?:у|а)?|ассистент(?:у|а)?"#, "помощника")
+    ]
+
+    private static func navigation(_ value:String) -> String? {
+        let prefix = #"^(?:открой|открыть|открои|покажи|перейди|перейти|зайди|зайти|войди|загляни|переключись|нажми|open)(?: мне)? (?:пожалуйста )?(?:(?:в|во|на|к|ко) )?(?:(?:раздел|разделу|вкладку|вкладке|страницу|кнопку) )?[„“«"]?"#
+        guard let start = value.range(of:prefix, options:.regularExpression) else { return nil }
+        let target = String(value[start.upperBound...])
+        for (pattern,label) in destinations {
+            if target.range(of:"^(?:" + pattern + #")[“”»"]?(?:,? пожалуйста)?$"#,options:.regularExpression) != nil {
+                return "Открой " + label
+            }
+        }
+        // One missed, extra, substituted or transposed letter in a single
+        // long public label. Never use fuzzy matching for values or commands.
+        guard (6...12).contains(target.count),
+              target.range(of:"^[а-яё]+$",options:.regularExpression) != nil else { return nil }
+        let candidates = destinations.map { $0.1 }.filter { label in
+            let typed = Array(target), known = Array(label)
+            if abs(typed.count-known.count) == 1 {
+                var longer = typed.count > known.count ? typed : known
+                let shorter = typed.count > known.count ? known : typed
+                let first = shorter.indices.first { shorter[$0] != longer[$0] } ?? shorter.count
+                longer.remove(at:first)
+                return longer == shorter
+            }
+            guard typed.count == known.count else { return false }
+            let diff = typed.indices.filter { typed[$0] != known[$0] }
+            if diff.count == 1 { return true }
+            guard diff.count == 2, diff[0]+1 == diff[1] else { return false }
+            return typed[diff[0]] == known[diff[1]] && typed[diff[1]] == known[diff[0]]
+        }
+        guard candidates.count == 1 else { return nil }
+        return "Открой " + candidates[0]
+    }
+
     static func normalize(_ raw:String) -> String {
         let lower = raw.lowercased()
         guard raw.utf8.count <= 8192, !raw.contains("?"),
@@ -209,6 +251,15 @@ enum AssistantDictation {
         for part in clauses {
             let value = part.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator:" ")
                 .trimmingCharacters(in:CharacterSet(charactersIn:"!."))
+            if let destination = navigation(value) {
+                output.append(destination)
+                continue
+            }
+            // A multi-step request must distinguish the chat identity from the game name.
+            if clauses.count > 1, value.range(of:#"^(?:смени|поменяй|измени) мой ник на "#,options:.regularExpression) != nil {
+                output.append(part.replacingOccurrences(of:" мой ник на ",with:" ник на ",options:.caseInsensitive))
+                continue
+            }
             if value.range(of:#"^(?:нажми|открой|включи|покажи|перейди)(?: на| в)?(?: раздел| кнопку)? [„“«"]?(?:настройки|параметры)[“”»"]?$"#,options:.regularExpression) != nil {
                 output.append("Открой настройки")
                 continue

@@ -188,11 +188,10 @@ struct ReleaseNotesCard: View {
     private var lines: [(String, String)] {
         if PanelLook.isRelease && PanelLook.approvedReleaseNotes {
             return [
-                ("sparkles","В чате помощника можно выбрать локальный режим или Gemma через Cloudflare."),
-                ("arrow.triangle.2.circlepath","При переходе помощник ждёт появления раздела. После тайм-аута открытие можно повторить."),
-                ("square.and.arrow.down","В профиле выбор файла скина ограничен PNG."),
-                ("gauge.with.dots.needle.67percent","В настройках помощника можно обновить сведения о лимите вручную."),
-                ("person.2","В игре добавлено меню «Пригласить друзей» с поиском по нику. Подключение требует настройки сервера.")
+                ("sparkles","Помощник понимает больше вариантов названий разделов и некоторые опечатки. Например, «Зайди в дополнение» открывает «Дополнения»."),
+                ("list.number","В цепочках команд можно сказать «а затем» или «а потом». Запуск игры по-прежнему нужно подтвердить."),
+                ("person.crop.circle","Если в цепочке команд вы говорите «мой ник», помощник уточнит, какой ник изменить — в игре или в чате."),
+                ("bubble.left","Если Gemma вернула некорректный ответ, помощник предложит уточнить просьбу или выбрать локальный режим.")
             ]
         }
         switch PanelLook.version {
@@ -264,7 +263,7 @@ struct ReleaseNotesCard: View {
         }
     }
     private var summary: String {
-        if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Режимы помощника, переходы и выбор скина" }
+        if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Помощник лучше понимает переходы и цепочки команд" }
         if PanelLook.version == "0.24.14" { return "Чат, админ-панель и дополнения" }
         if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
         if PanelLook.version == "0.24.1" && PanelLook.approvedReleaseNotes { return "Горизонтальная Панорама и редактор в мире" }

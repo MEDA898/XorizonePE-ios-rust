@@ -525,8 +525,26 @@ import FoundationNetworking
             lastPhrase = obj["phrase"] as! String
             precondition(r.timeoutInterval == (lastVersion == 2 ? 18 : 8))
         }
+        var response = reply
+        if let preview = ProcessInfo.processInfo.environment["HPE_PREVIEW_FIXTURE"],
+           r.httpMethod == "POST", status == 200,
+           lastPhrase.hasPrefix("открой ") || lastPhrase.hasPrefix("установи текстуры ") ||
+           lastPhrase.contains("promotion 120 fps") || lastPhrase.contains("name_slot|") {
+            let child = Process(), input = Pipe(), output = Pipe()
+            child.executableURL = URL(fileURLWithPath:"/usr/bin/env")
+            child.arguments = ["node","scripts/assistant-preview-fixture.mjs",preview]
+            child.standardInput = input
+            child.standardOutput = output
+            let fixture = ["input":try JSONSerialization.jsonObject(with:r.httpBody!), "answer":reply] as [String:Any]
+            try child.run()
+            input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject:fixture))
+            input.fileHandleForWriting.closeFile()
+            response = String(decoding:output.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+            child.waitUntilExit()
+            precondition(child.terminationStatus == 0,"Worker fixture rejected request")
+        }
         let stream = AsyncStream<UInt8> { continuation in
-            for byte in reply.utf8 { continuation.yield(byte) }
+            for byte in response.utf8 { continuation.yield(byte) }
             continuation.finish()
         }
         return (stream,HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:["Content-Type":mime])!)
@@ -616,6 +634,7 @@ import FoundationNetworking
         let highFPS = [["kind":"open","section":"settings"],["kind":"control","id":"settings.fps","value":"120"]]
         reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"sequence","plans":[highFPS,launchLast]] as [String:Any]),as:UTF8.self)
         for phrase in [
+            "Включи ProMotion 120 FPS, а затем Играть",
             "Включи бенчмарк ... нет, поменяй режим ... нет-нет-нет, включи ProMotion, затем нажми играть",
             "Включи бенчмарк нет нет запусти игру, точнее, активируй Про Моушен и запусти игру",
             "Запусти бенчмарк. Я передумал, включи промоушн, потом нажми Играть."
@@ -626,7 +645,7 @@ import FoundationNetworking
             precondition(!input.lowercased().contains("бенчмарк") && c.pending.proposal == nil)
             precondition(!input.lowercased().contains("поменяй режим"))
             let result = await ask(input)
-            let expectedTail = input.lowercased().contains("нажми") ? "нажми играть" : "запусти игру"
+            let expectedTail = input.lowercased().contains("нажми") ? "нажми играть" : (phrase.contains("а затем") ? "играть" : "запусти игру")
             precondition(lastVersion == 2 && lastPhrase == "включи promotion 120 fps|" + expectedTail,
                          "fixture: \(phrase); normalized: \(input); wire v\(lastVersion): \(lastPhrase)")
             precondition(c.receive(result,id:ticket) && c.pending.proposal?.action.steps == [.fps(120),.launch])
@@ -670,6 +689,7 @@ import FoundationNetworking
             ("Скачай мод Orbital Laser",AssistantAddon.mods,"mods","мод","Orbital Laser"),
             ("Зайди в дополнения, введи в поиск Orbital Laser и скачай мод",.mods,"mods","мод","Orbital Laser"),
             ("Зайди в дополнения, введи в поиск Starlight и скачай мод",.mods,"mods","мод","Starlight"),
+            ("Зайди в дополнение, найди текстурпак Sky Halo и установи его",.textures,"textures","текстуры","Sky Halo"),
             ("Скачай текстурпак Sky Halo",.textures,"textures","текстуры","Sky Halo")
         ] {
             let exact = LauncherAssistantAction.search(.init(tab:tab,query:name,install:true))
@@ -679,7 +699,10 @@ import FoundationNetworking
             precondition(wire.phrase == "установи \(kind) query_slot" && !wire.phrase.contains(name))
             precondition(wire.validate(Array(steps.prefix(2))) == nil)
             reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"plan","steps":steps] as [String:Any]),as:UTF8.self)
-            let cloud = await ask(text)
+            var dialog = AssistantConversation()
+            guard case .resolve(let catalogID) = dialog.send(text,skipSafe:true,useGemma:true) else { fatalError("catalog entry") }
+            let cloud = await ask(dialog.requestText!)
+            precondition(dialog.receive(cloud,id:catalogID) && dialog.takeGemmaSafeAction() == exact)
             precondition(lastVersion == 2 && lastPhrase == wire.phrase)
             guard case .plan(let received) = cloud, case .propose(let staged) = wire.validate(received), staged.action == exact else { fatalError("staged catalog intent") }
         }
@@ -700,6 +723,43 @@ import FoundationNetworking
             precondition(lastVersion == 2 && lastPhrase == change.phrase && result == steps)
         }
         print("PASS v2 HTTP fixture: nine canonical window commands, Telegram and redacted profile slot")
+        for (label,section) in [("дополнения","catalog"),("управление","controls"),("ресурсы","resources"),("настройки","settings")] {
+            let variants = ["дополнения":["Зайди в дополнение","Перейди к разделу «Дополнения»","Загляни в каталог дополнений","Открой дополнеия","Зайди в дополения","Открой дополнеиня", "Open addons"],"управление":["Перейди к управлению"],"ресурсы":["Зайди в ресурсы"],"настройки":["Перейди к настройкам"]]
+            for phrase in variants[label]! {
+                var c = AssistantConversation()
+                guard case .resolve(let ticket) = c.send(phrase,skipSafe:true,useGemma:true) else { fatalError(phrase) }
+                reply = #"{"kind":"propose","text":"Открыть раздел?","action":{"kind":"open","section":"\#(section)"}}"#
+                let response = await ask(c.requestText!)
+                precondition(lastVersion == 1 && lastPhrase == "открой " + label,phrase)
+                precondition(c.receive(response,id:ticket),phrase)
+                guard case .open(let target) = c.takeGemmaSafeAction() else { fatalError(phrase) }
+                precondition(target.rawValue == label && c.takeGemmaSafeAction() == nil)
+            }
+        }
+        var wrong = AssistantConversation()
+        guard case .resolve(let wrongID) = wrong.send("Зайди в дополнение",skipSafe:true,useGemma:true) else { fatalError() }
+        precondition(!wrong.receive(.propose(.init(action:.launch,summary:"Играть")),id:wrongID))
+        precondition(wrong.takeGemmaSafeAction() == nil)
+        for raw in ["Не заходи в дополнение","Зайди в дополнение?","Зайди в дополнение и удали всё"] {
+            precondition(AssistantDictation.normalize(raw) != "Открой дополнения")
+        }
+        print("PASS navigation through conversation, v1 transport and exact action binding")
+        var series = AssistantConversation()
+        let rename = "Поменяй мой ник на Player228, зайди в настройки, поставь рендер на 50 процентов и нажми Играть"
+        precondition(series.send(rename,skipSafe:true,useGemma:true) == .display)
+        guard case .resolve(let seriesID) = series.send("игровой",skipSafe:true,useGemma:true) else { fatalError("nickname clarification") }
+        let stage = [["kind":"open","section":"quickProfile"],["kind":"stageName","slot":"name"]]
+        let sequence = [stage,renderFirst,launchLast]
+        reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"sequence","plans":sequence] as [String:Any]),as:UTF8.self)
+        let multi = await ask(series.requestText!)
+        precondition(!lastPhrase.contains("228") && lastPhrase.contains("name_slot"),lastPhrase)
+        precondition(series.receive(multi,id:seriesID) && series.pending.proposal?.action.steps == [.quickProfile("Player228"),.renderScale(50),.launch],lastPhrase)
+        precondition(series.takeGemmaSafeAction() == nil)
+        print("PASS nickname clarification, redacted plan and launch barrier")
+        status = 503
+        reply = #"{"kind":"fallback","reason":"invalid_model"}"#
+        do { _ = try await LauncherAssistantCloud.checked("открой дополнения"); fatalError() }
+        catch { precondition(error as? LauncherAssistantCloud.Problem == .invalidPlan) }
         status = 429
         guard case nil = await ask(question), case .failure(.connection) = await LauncherAssistantCloud.fetchQuota() else { fatalError() }
         status = 200

@@ -363,7 +363,7 @@ struct LauncherAssistantLayer: ViewModifier {
                 guard !Task.isCancelled, chat.request == id, available, access == .gemma, active else { return }
                 resolution = nil
                 if !chat.receive(response, id: id) {
-                    issue = problem.rawValue
+                    issue = response == nil ? problem.rawValue : LauncherAssistantCloud.Problem.invalidPlan.rawValue
                     retryLocal = publicProfile == nil ? payload : text
                 } else if let action = chat.takeGemmaSafeAction() {
                     execute(action)

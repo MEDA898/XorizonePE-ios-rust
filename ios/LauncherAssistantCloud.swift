@@ -117,6 +117,7 @@ struct LauncherAssistantCloud {
         case network = "Нет связи с Gemma. Проверь интернет и повтори запрос."
         case slow = "Облако не ответило вовремя. Повтори запрос или разбей его на части."
         case server = "Сервер Gemma не вернул корректный ответ. Повтори позже."
+        case invalidPlan = "Gemma не смогла составить корректный ответ. Уточни просьбу или выбери локальный режим."
         case limited = "Слишком много запросов. Попробуй позже."
     }
 
@@ -174,13 +175,18 @@ struct LauncherAssistantCloud {
             guard let http=response as? HTTPURLResponse else { throw Problem.server }
             if http.statusCode == 429 { throw Problem.limited }
             if http.statusCode == 400 { throw Problem.unsupported }
-            guard http.statusCode == 200, http.mimeType == "application/json" else { throw Problem.server }
+            guard [200,503].contains(http.statusCode), http.mimeType == "application/json" else { throw Problem.server }
             var buffer=Data()
             for try await byte in bytes {
                 if buffer.count >= 4096 { throw Problem.server }
                 buffer.append(byte)
             }
             guard !Task.isCancelled, authorized else { return nil }
+            if http.statusCode == 503 {
+                if let failure = try? JSONDecoder().decode([String:String].self,from:buffer),
+                   failure == ["kind":"fallback","reason":"invalid_model"] { throw Problem.invalidPlan }
+                throw Problem.server
+            }
             if payload.version == 2 {
                 guard let decoded = AssistantPlanWire.decode(buffer) else { throw Problem.server }
                 return decoded
