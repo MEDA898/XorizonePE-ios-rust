@@ -79,6 +79,18 @@ struct AssistantPlanWire {
                   !lower.contains("чат") || lower.contains("ник чата") || lower.contains("ник в чате") else { return nil }
             localName = String(text[suffix]).trimmingCharacters(in:CharacterSet(charactersIn:".!"))
             text.replaceSubrange(suffix,with:"name_slot")
+        } else if !question, case .propose(let item)? = AssistantPlan.parse(text),
+                  case .search(let search) = item.action, search.install {
+            // The model sees the intent and category, never the named package.
+            let category: String
+            switch search.tab {
+            case .mods: category = "мод"
+            case .textures: category = "текстуры"
+            case .shaders: category = "шейдер"
+            case .installed: return nil
+            }
+            localQuery = search.query
+            text = "установи " + category + " query_slot"
         } else if let slot = text.range(of:#"(?:orbital laser|орбитал л[ае]й?зер)"#,options:[.regularExpression,.caseInsensitive]) {
             localQuery = "Orbital Laser"
             text.replaceSubrange(slot,with:"query_slot")

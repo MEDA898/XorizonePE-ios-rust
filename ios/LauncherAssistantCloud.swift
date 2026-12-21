@@ -115,6 +115,7 @@ struct LauncherAssistantCloud {
     enum Problem:String, Error {
         case unsupported = "Не удалось разобрать формулировку. Уточни действие и значение."
         case network = "Нет связи с Gemma. Проверь интернет и повтори запрос."
+        case slow = "Облако не ответило вовремя. Повтори запрос или разбей его на части."
         case server = "Сервер Gemma не вернул корректный ответ. Повтори позже."
         case limited = "Слишком много запросов. Попробуй позже."
     }
@@ -153,14 +154,15 @@ struct LauncherAssistantCloud {
     }
 
     private static func request(_ payload:Input,to transportURL:URL) async throws -> LauncherAssistantReply? {
-        var request=URLRequest(url:transportURL,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:8)
+        let timeout:TimeInterval = payload.version == 2 ? 18 : 8
+        var request=URLRequest(url:transportURL,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:timeout)
         request.httpMethod="POST"
         request.setValue("application/json",forHTTPHeaderField:"Content-Type")
         request.setValue("application/json",forHTTPHeaderField:"Accept")
         request.httpBody=try? JSONEncoder().encode(payload)
         let config=URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies=false
-        config.timeoutIntervalForResource=8
+        config.timeoutIntervalForResource=timeout
         let session=URLSession(configuration:config,delegate:NoRedirect(),delegateQueue:nil)
         defer { session.invalidateAndCancel() }
         do {
@@ -184,7 +186,11 @@ struct LauncherAssistantCloud {
             guard let reply = makeReply(result) else { throw Problem.server }
             return reply
         } catch let error as Problem { throw error }
-          catch is URLError { throw Problem.network }
+          catch let error as URLError {
+            if Task.isCancelled || error.code == .cancelled { return nil }
+            if error.code == .timedOut { throw Problem.slow }
+            throw Problem.network
+          }
           catch { throw Problem.server }
     }
 

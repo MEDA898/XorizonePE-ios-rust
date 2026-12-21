@@ -23,6 +23,25 @@ enum AssistantBatch {
         }
     }
 
+    // Only validated cloud plans reach this allowlist. Any unknown or protected
+    // action keeps confirmation for the entire batch; never execute a prefix.
+    static func mayAutoRunGemma(_ action:LauncherAssistantAction) -> Bool {
+        switch action {
+        case .batch(let actions):
+            return valid(actions) && actions.allSatisfy(mayAutoRunGemma)
+        case .open(let section):
+            return [.settings,.controls,.graphics,.resources,.catalog,.news,.assistant].contains(section)
+        case .home, .controlsPage, .appearance, .fps, .renderScale, .hud,
+             .showGyroscope, .gyroEnabled, .deadzone, .sensitivity100, .addon,
+             .benchmark(start:false), .search:
+            // .search routes to the catalog; the actual .installSelected action
+            // is separately confirmed after checking the exact package/source.
+            return true
+        default:
+            return false
+        }
+    }
+
     static func offer(_ items:[LauncherAssistantProposal]) -> LauncherAssistantReply {
         let actions = items.map(\.action)
         guard valid(actions) else {
@@ -122,6 +141,58 @@ extension LauncherAssistantAction {
 // Normalize only complete public clauses before either resolver sees them.
 // Keep the original transcript for display and never rewrite a message body.
 enum AssistantDictation {
+    enum Preflight {
+        case proceed(String, corrected: Bool)
+        case clarify(String)
+    }
+
+    private static let correction = try! NSRegularExpression(
+        pattern:#"(?i)(?<![\p{L}\p{N}_])(?:нет(?:[ \-‑–—]+нет)*|точнее|вернее|(?:я )?передумал(?:а)?|отмена)(?![\p{L}\p{N}_])"#)
+    private static let quotation = try! NSRegularExpression(pattern:#"«[^»]*»|“[^”]*”|„[^“”]*[“”]|"[^"]*""#)
+    private static let commandStart = #"(?i)^(?:пожалуйста[, ]+)?(?:включи|активируй|отключи|выключи|вруби|поменяй|измени|смени|выбери|поставь|выставь|установи|задай|нажми|открой|перейди|зайди|покажи|запусти|сделай|начни|проверь|прогони|найди|поищи|введи|скачай|загрузи|вернись|играть|отправь|напиши|подготовь|заблокируй|разблокируй)(?:\s|$)"#
+    private static let conflictingFPSUnit = #"(?i)^(?:пожалуйста[, ]+)?(?:включи|активируй|вруби|поставь|выставь|установи|задай|выбери|поменяй|измени)\s+(?:лимит(?:\s+(?:fps|фпс|кадров|частоты кадров))?|частоту кадров|(?:pro|про)\s?(?:motion|моушен|моушн))\s+(?:на\s+)?(?:[0-9]+(?:[.,][0-9]+)?|[а-яё]+(?:\s+[а-яё]+){0,3})\s*(?:%|процент(?:а|ов)?)(?:[.!]|$)"#
+
+    static func preflight(_ raw:String) -> Preflight {
+        guard raw.utf8.count <= 8192 else { return .proceed(raw,corrected:false) }
+        let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:",;.?!…:—–-"))
+        let whole = NSRange(raw.startIndex...,in:raw)
+        let quoted = quotation.matches(in:raw,range:whole).map(\.range)
+        let candidates = correction.matches(in:raw,range:whole).compactMap { match -> Range<String.Index>? in
+            guard !quoted.contains(where:{ NSLocationInRange(match.range.location,$0) }),
+                  let range = Range(match.range,in:raw) else { return nil }
+            let before = String(raw[..<range.lowerBound])
+            let after = String(raw[range.upperBound...]).trimmingCharacters(in:trim)
+            let start = before.trimmingCharacters(in:trim).isEmpty
+            let pause = before.trimmingCharacters(in:.whitespacesAndNewlines).last.map { ",;.!?…:—–".contains($0) } ?? false
+            let followsAction = before.trimmingCharacters(in:trim).range(of:commandStart,options:.regularExpression) != nil
+            let replacesWithAction = after.range(of:commandStart,options:.regularExpression) != nil
+            return start || (followsAction && (pause || after.isEmpty || replacesWithAction)) ? range : nil
+        }
+        var text = raw
+        var corrected = false
+        if let last = candidates.last {
+            let lower = raw.lowercased()
+            let replacement = String(raw[last.upperBound...]).trimmingCharacters(in:trim)
+            let protected = AssistantAdminIntent.isSensitive(raw) ||
+                ["напиши","отправ","сообщен","лс ","черновик","пароль","токен","личн","секрет","https:","http:","@"].contains(where:lower.contains)
+            let uncertain = raw.contains("?") ||
+                raw.unicodeScalars.contains(where:{ $0.properties.isBidiControl || CharacterSet.controlCharacters.contains($0) }) ||
+                lower.range(of:#"(?<![а-яё])(?:если|иначе|когда|пока|кроме)(?![а-яё])"#,options:.regularExpression) != nil
+            guard !protected, !uncertain,
+                  replacement.range(of:commandStart,options:.regularExpression) != nil else {
+                return .clarify("Какую команду нужно выполнить в итоге? Повтори только окончательный вариант.")
+            }
+            text = replacement
+            corrected = true
+        }
+        if !text.contains("?"), AssistantBatch.parts(text).contains(where: {
+            $0.trimmingCharacters(in:.whitespaces).range(of:conflictingFPSUnit,options:.regularExpression) != nil
+        }) {
+            return .clarify("FPS измеряются в кадрах в секунду, не в процентах. Повтори цепочку и укажи 60 или 120 FPS.")
+        }
+        return .proceed(normalize(text),corrected:corrected)
+    }
+
     static func normalize(_ raw:String) -> String {
         let lower = raw.lowercased()
         guard raw.utf8.count <= 8192, !raw.contains("?"),
@@ -141,10 +212,23 @@ enum AssistantDictation {
                 output.append("Открой настройки")
                 continue
             }
-            let fps = #"^(?:включи|поставь|выставь|задай|установи|активируй|переключи)(?: лимит)?(?: pro ?motion| про ?моушен| про ?моушн)?(?: на)? (?:сто двадцать|шестьдесят|120|60) ?(?:fps|фпс|эф пи эс|кадров в секунду|кадров|гц|герц)$"#
+            if value.range(of:#"^(?:включи|активируй|вруби) (?:pro ?motion|про ?моушен|про ?моушн|про ?нолшен|про ?ноушен|нолшен|ноушен)$"#,options:.regularExpression) != nil {
+                if output.last == "Открой настройки" { output.removeLast() }
+                output.append("включи promotion 120 fps")
+                continue
+            }
+            let render = #"^(?:поставь|установи|выставь|измени|выбери) (?:масштаб рендера|рендер)(?: на)? (пятьдесят|шестьдесят пять|семьдесят пять|сто|50|65|75|100) ?(?:%|процент(?:а|ов)?)$"#
+            if let match = try? NSRegularExpression(pattern:render).firstMatch(in:value,range:NSRange(value.startIndex...,in:value)),
+               let number = Range(match.range(at:1),in:value) {
+                let token = String(value[number])
+                let digits = ["пятьдесят":"50","шестьдесят пять":"65","семьдесят пять":"75","сто":"100"][token] ?? token
+                output.append("поставь масштаб рендера на " + digits + "%")
+                continue
+            }
+            let fps = #"^(?:включи|поставь|выставь|задай|установи|активируй|переключи)(?: лимит)?(?: pro ?motion| про ?моушен| про ?моушн| про ?нолшен| про ?ноушен| нолшен| ноушен)?(?: на)? (?:сто двадцать|шестьдесят|120|60) ?(?:fps|фпс|эф пи эс|кадров в секунду|кадров|гц|герц)$"#
             if value.range(of:fps,options:.regularExpression) != nil {
                 let high = value.contains("120") || value.contains("сто двадцать")
-                if !high && (value.contains("motion") || value.contains("моуш")) { return raw }
+                if !high && ["motion","моуш","нолшен","ноушен"].contains(where:value.contains) { return raw }
                 // settings.fps itself requires open(settings) as its first step.
                 if output.last == "Открой настройки" { output.removeLast() }
                 output.append(high ? "включи promotion 120 fps" : "поставь 60 fps")

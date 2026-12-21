@@ -488,6 +488,7 @@ import FoundationNetworking
     static var lastVersion = 0, lastPhrase = ""
     static func bytes(_ r:URLRequest) async throws -> (AsyncStream<UInt8>,URLResponse) {
         if status == -1 { throw URLError(.notConnectedToInternet) }
+        if status == -2 { throw URLError(.timedOut) }
         calls += 1
         let url = r.url!
         precondition(url.host == "offline-fixture.workers.dev")
@@ -499,6 +500,7 @@ import FoundationNetworking
             precondition(obj.count == 3 && obj["consent"] as? Bool == true)
             lastVersion = obj["version"] as! Int
             lastPhrase = obj["phrase"] as! String
+            precondition(r.timeoutInterval == (lastVersion == 2 ? 18 : 8))
         }
         let stream = AsyncStream<UInt8> { continuation in
             for byte in reply.utf8 { continuation.yield(byte) }
@@ -550,21 +552,21 @@ import FoundationNetworking
         let answer = await ask(chat.requestText!)
         precondition(chat.receive(answer,id:id) && chat.pending.proposal?.action.steps == [.quickProfile("Player228"),.fps(120)])
         precondition(lastPhrase == "поменяй ник игрока на name_slot|включи promotion 120 fps")
-        for (code,expected) in [(-1,LauncherAssistantCloud.Problem.network),(503,.server),(400,.unsupported),(429,.limited)] {
+        for (code,expected) in [(-1,LauncherAssistantCloud.Problem.network),(-2,.slow),(503,.server),(400,.unsupported),(429,.limited)] {
             status = code
             do { _ = try await LauncherAssistantCloud.checked(question); fatalError() }
             catch { precondition(error as? LauncherAssistantCloud.Problem == expected) }
         }
         status = 200
         reply = #"{"kind":"plan","steps":[{"kind":"open","section":"settings"},{"kind":"control","id":"settings.fps","value":"120"}]}"#
-        for phrase in ["Включи ProMotion сто двадцать FPS","Включи ProMotion 120 FPS","Привет, нажми „Настройки“ и включи ProMotion 120 FPS","Здравствуй, активируй про моушен сто двадцать герц"] {
+        for phrase in ["Включи ProMotion сто двадцать FPS","Включи ProMotion 120 FPS","Привет, нажми „Настройки“ и включи ProMotion 120 FPS","Здравствуй, активируй про моушен сто двадцать герц","Включи про нолшен","Включи ноушен","Активируй про ноушен"] {
             var c = AssistantConversation()
             guard case .resolve(let ticket) = c.send(phrase,skipSafe:true,useGemma:true) else { fatalError() }
             let result = await ask(c.requestText!)
             precondition(lastPhrase == "включи promotion 120 fps" && lastVersion == 2)
             precondition(c.receive(result,id:ticket) && c.pending.proposal?.action == .fps(120))
-            c.cancel()
-            precondition(c.pending.proposal == nil)
+            precondition(c.takeGemmaSafeAction() == .fps(120))
+            precondition(c.takeGemmaSafeAction() == nil && c.pending.proposal == nil)
         }
         print("PASS dictation and typed FPS through conversation and mocked HTTP, settings before FPS, cancellation and four failure classes")
         let exactChain = "Поставь масштаб рендера на 50%, установи лимит 60 FPS и запусти игру."
@@ -586,6 +588,78 @@ import FoundationNetworking
         chainChat.cancel()
         precondition(chainChat.pending.proposal == nil)
         print("PASS reported render 50% / 60 FPS / launch chain; missing or reordered settings rejected; cancellation clears proposal")
+        let highFPS = [["kind":"open","section":"settings"],["kind":"control","id":"settings.fps","value":"120"]]
+        reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"sequence","plans":[highFPS,launchLast]] as [String:Any]),as:UTF8.self)
+        for phrase in [
+            "Включи бенчмарк ... нет, поменяй режим ... нет-нет-нет, включи ProMotion, затем нажми играть",
+            "Включи бенчмарк нет нет запусти игру, точнее, активируй Про Моушен и запусти игру",
+            "Запусти бенчмарк. Я передумал, включи промоушн, потом нажми Играть."
+        ] {
+            var c = AssistantConversation()
+            guard case .resolve(let ticket) = c.send(phrase,skipSafe:true,useGemma:true),
+                  let input = c.requestText else { fatalError("no plan request for corrected phrase") }
+            precondition(!input.lowercased().contains("бенчмарк") && c.pending.proposal == nil)
+            precondition(!input.lowercased().contains("поменяй режим"))
+            let result = await ask(input)
+            precondition(lastVersion == 2 && lastPhrase.hasPrefix("включи promotion 120 fps|"))
+            precondition(c.receive(result,id:ticket) && c.pending.proposal?.action.steps == [.fps(120),.launch])
+            precondition(c.takeGemmaSafeAction() == nil)
+            c.cancel()
+            precondition(c.pending.proposal == nil)
+            precondition(!c.receive(result,id:ticket))
+        }
+        let voiceStyle = "Поставь масштаб рендера на пятьдесят процентов, установи лимит шестьдесят FPS и запусти игру"
+        reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"sequence","plans":ordered] as [String:Any]),as:UTF8.self)
+        var voiceStyleChat = AssistantConversation()
+        guard case .resolve(let voiceID) = voiceStyleChat.send(voiceStyle,skipSafe:false,useGemma:true),
+              let voiceInput = voiceStyleChat.requestText else { fatalError("spoken values failed") }
+        let voiceResult = await ask(voiceInput)
+        precondition(lastPhrase == "поставь масштаб рендера на percent_slot|поставь 60 fps|запусти игру")
+        precondition(voiceStyleChat.receive(voiceResult,id:voiceID))
+        precondition(voiceStyleChat.pending.proposal?.action.steps == [.renderScale(50),.fps(60),.launch])
+        let beforeClarification = calls
+        for phrase in [
+            "Поставь масштаб рендера на пятьдесят процентов, установи лимит шестьдесят процентов и запусти игру",
+            "Установи лимит FPS на 60%, затем нажми играть",
+            "Включи бенчмарк, нет, режим",
+            "Включи бенчмарк, если ресурсы готовы, нет, запусти игру",
+            "Напиши в общий чат нет, запусти игру"
+        ] {
+            var c = AssistantConversation()
+            precondition(c.send(phrase,skipSafe:true,useGemma:true) == .display)
+            precondition(c.requestText == nil && c.pending.proposal == nil)
+        }
+        precondition(calls == beforeClarification)
+        if case .proceed(let text, let corrected) = AssistantDictation.preflight("Не включай ProMotion и не запускай игру") {
+            precondition(!corrected && text.hasPrefix("Не"))
+        } else { fatalError("ordinary negation must not be rewritten") }
+        precondition(AssistantBatch.mayAutoRunGemma(.batch([.open(.settings),.fps(120),.renderScale(50)])))
+        for protected in [LauncherAssistantAction.launch,.installSelected("Orbital Laser"),.adminBlock(nickname:"A"),.directMessage(recipient:"A",body:"B"),.downloadResources,.benchmark(start:true)] {
+            precondition(!AssistantBatch.mayAutoRunGemma(protected))
+            precondition(!AssistantBatch.mayAutoRunGemma(.batch([.open(.settings),protected])))
+        }
+        print("PASS correction restarts and spoken units; safe action runs once; protected terminal actions retain confirmation")
+        for (text,tab,wireTab,kind,name) in [
+            ("Скачай мод Orbital Laser",AssistantAddon.mods,"mods","мод","Orbital Laser"),
+            ("Зайди в дополнения, введи в поиск Orbital Laser и скачай мод",.mods,"mods","мод","Orbital Laser"),
+            ("Зайди в дополнения, введи в поиск Starlight и скачай мод",.mods,"mods","мод","Starlight"),
+            ("Скачай текстурпак Sky Halo",.textures,"textures","текстуры","Sky Halo")
+        ] {
+            let exact = LauncherAssistantAction.search(.init(tab:tab,query:name,install:true))
+            let steps = [["kind":"open","section":"catalog"],["kind":"search","tab":wireTab,"slot":"query"],["kind":"requestInstall"]]
+            precondition(AssistantBatch.parts(text).count == 1)
+            guard let wire = AssistantPlanWire(text), case .propose(let p) = wire.validate(steps), p.action == exact else { fatalError("named catalog intent") }
+            precondition(wire.phrase == "установи \(kind) query_slot" && !wire.phrase.contains(name))
+            precondition(wire.validate(Array(steps.prefix(2))) == nil)
+            reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"plan","steps":steps] as [String:Any]),as:UTF8.self)
+            let cloud = await ask(text)
+            precondition(lastVersion == 2 && lastPhrase == wire.phrase)
+            guard case .plan(let received) = cloud, case .propose(let staged) = wire.validate(received), staged.action == exact else { fatalError("staged catalog intent") }
+        }
+        for text in ["Скачай первый мод","Скачай мод первый","Открой текстуры, введи Sky Halo в поиск и скачай мод"] {
+            if case .propose = LauncherAssistantCore.resolve(text) { fatalError("wrong or ambiguous package accepted") }
+        }
+        print("PASS app-local package slot, named download aliases, category conflicts and no ordinal install")
         status = 429
         guard case nil = await ask(question), case .failure(.connection) = await LauncherAssistantCloud.fetchQuota() else { fatalError() }
         status = 200

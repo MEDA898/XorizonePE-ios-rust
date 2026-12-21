@@ -90,16 +90,38 @@ struct AssistantCapture {
     mutating func cancel() { self = AssistantCapture() }
 }
 
-struct AssistantDrag {
+struct AssistantDrag: Equatable {
     private(set) var moved = false
+    private(set) var invalidated = false
+    private(set) var offset = CGSize.zero
+    private var area: CGRect?
+
     mutating func update(_ translation: CGSize) {
         if hypot(translation.width, translation.height) >= 9 { moved = true }
+    }
+
+    mutating func track(_ translation: CGSize, in viewport: CGRect) {
+        invalidate(in:viewport)
+        guard !invalidated else { return }
+        area = viewport
+        guard translation.width.isFinite, translation.height.isFinite else { return }
+        update(translation)
+        if moved { offset = translation }
+    }
+
+    mutating func invalidate(in viewport: CGRect) {
+        guard let area, area != viewport else { return }
+        invalidated = true
+        offset = .zero
     }
 
     static func center(in area: CGRect, x: Double, y: Double, offset: CGSize = .zero) -> CGPoint {
         func axis(_ value: Double, _ length: CGFloat, _ delta: CGFloat) -> CGFloat {
             let margin = min(34, length / 2)
-            let base = CGFloat(value.isFinite ? value : 0.5) * length
+            let raw = CGFloat(value.isFinite ? value : 0.5) * length
+            // Start from the position actually visible in the current layout.
+            // Otherwise rotating an edge-pinned orb leaves an invisible dead zone.
+            let base = min(max(raw, margin), length - margin)
             return min(max(base + delta, margin), length - margin)
         }
         return CGPoint(x: area.minX + axis(x, area.width, offset.width),
@@ -145,7 +167,7 @@ struct AssistantConversation {
     }
 
     mutating func send(_ text: String, skipSafe: Bool, useGemma: Bool) -> Outcome {
-        let input = AssistantDictation.normalize(completedInput(text))
+        let preflight = AssistantDictation.preflight(completedInput(text))
         clarificationInput = nil
         requestText = nil
         let canSkip = skipSafe && !clarification && !text.hasSuffix("?")
@@ -156,6 +178,16 @@ struct AssistantConversation {
         history.append(Line(text: text, mine: true))
         cloudFailed = false
         proposedByGemma = false
+        let input: String
+        let corrected: Bool
+        switch preflight {
+        case .clarify(let why):
+            show(.clarify(why,[]))
+            return .display
+        case .proceed(let phrase, let replaced):
+            input = phrase
+            corrected = replaced
+        }
         if AssistantDictation.needsPackageName(input) {
             show(.clarify("Как называется пакет? Порядок выдачи меняется. Выберем точный результат и проверим источник перед установкой.",[]))
             return .display
@@ -179,12 +211,12 @@ struct AssistantConversation {
         }
         let local = LauncherAssistantCore.resolve(input)
         if case .propose(let proposal) = local {
-            if canSkip, case .search(let search) = proposal.action, search.query == "Orbital Laser", search.tab == .mods {
+            if canSkip && !corrected, case .search(let search) = proposal.action, search.query == "Orbital Laser", search.tab == .mods {
                 return .perform(proposal.action)
             }
-            if canSkip, proposal.action == .showGyroscope { return .perform(proposal.action) }
-            if canSkip, proposal.action == .benchmark(start:false) { return .perform(proposal.action) }
-            if canSkip, let safe = LauncherAssistantCore.safeProposal(proposal.action) {
+            if canSkip && !corrected, proposal.action == .showGyroscope { return .perform(proposal.action) }
+            if canSkip && !corrected, proposal.action == .benchmark(start:false) { return .perform(proposal.action) }
+            if canSkip && !corrected, let safe = LauncherAssistantCore.safeProposal(proposal.action) {
                 return .perform(safe.action)
             }
         }
@@ -238,6 +270,12 @@ struct AssistantConversation {
             pending = LauncherAssistantPending(proposal: proposal)
         case .sequence, .plan: break // Only receive() can turn an untrusted plan into an offer.
         }
+    }
+
+    mutating func takeGemmaSafeAction() -> LauncherAssistantAction? {
+        guard proposedByGemma, let proposal = pending.proposal,
+              AssistantBatch.mayAutoRunGemma(proposal.action) else { return nil }
+        return pending.confirm(proposal.id)
     }
 
     mutating func confirm(_ id: UUID) -> LauncherAssistantAction? { pending.confirm(id) }

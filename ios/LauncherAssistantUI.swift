@@ -284,8 +284,11 @@ struct LauncherAssistantLayer: ViewModifier {
                 guard !Task.isCancelled, chat.request == id, available, access == .gemma, active else { return }
                 resolution = nil
                 if !chat.receive(response, id: id) {
-                    issue = "Ответ Gemma не получен. " + problem.rawValue
+                    issue = problem.rawValue
                     retryLocal = payload
+                } else if let action = chat.takeGemmaSafeAction() {
+                    execute(action)
+                    return
                 }
                 received()
             }

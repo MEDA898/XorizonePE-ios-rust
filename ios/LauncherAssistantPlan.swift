@@ -19,7 +19,7 @@ enum AssistantPlan {
     ]
     private static let tabs: [String:AssistantAddon] = [
         "мод":.mods, "моды":.mods, "модов":.mods, "текстуры":.textures,
-        "текстур":.textures, "шейдеры":.shaders, "шейдер":.shaders, "шейдеров":.shaders
+        "текстур":.textures, "текстурпак":.textures, "текстур-пак":.textures, "шейдеры":.shaders, "шейдер":.shaders, "шейдеров":.shaders
     ]
     private static let opening = #"^(?:открой|открыть|покажи|раскрой|разверни|перейди|перейти|зайди|зайти|переключись|переключи)(?: мне)? (?:в |на |к )?(?:раздел |вкладку |страницу |окно )?"#
     private static let menu = #"^(?:св[её]рнутое |скрытое |быстрое )?(?:меню(?: профиля)?|профиль игрока|быстрый профиль)(?: слева (?:сверху|вверху)| сверху слева| в левом верхнем углу)?$"#
@@ -158,12 +158,21 @@ enum AssistantPlan {
                 rest = rest.dropFirst()
             }
             if rest.isEmpty { return catalog(tab:tab,query:nil,install:false).reply }
-        } else if !first.matches(#"^(?:найди|поищи|введи|напечатай|установи) "#) { return nil }
+        } else if !first.matches(#"^(?:найди|поищи|введи|напечатай|установи|скачай|загрузи) "#) { return nil }
         guard let search = rest.first, rest.count <= 2 else { return searchChoice }
-        let install = search.matches(#"^установи "#)
-        if install && !navigation && !search.matches(#"^установи (?:мод |текстуры |шейдеры? |орбитал |orbital )"#) { return nil }
-        if rest.count == 2 && !(rest.last?.matches(#"^(?:установи|поставь)(?: его| их| мод)?$"#) == true && !install) { return searchChoice }
-        let verb = #"^(?:найди|поищи|установи|введи|напечатай) (?:в (?:строку )?поиск(?:а)? )?"#
+        let install = search.matches(#"^(?:установи|скачай|загрузи) "#)
+        if install && !navigation && !search.matches(#"^(?:установи|скачай|загрузи) (?:мод |текстуры |текстур-?пак |шейдеры? |орбитал |orbital )"#) { return nil }
+        if rest.count == 2 {
+            guard !install, let terminal = rest.last,
+                  terminal.matches(#"^(?:установи|поставь|скачай|загрузи)(?: (?:его|их|мод|текстуры|текстур-?пак|шейдеры?))?$"#)
+            else { return searchChoice }
+            if let kind = terminal.lowercased().split(separator:" ").dropFirst().first,
+               let selected = tabs[String(kind)] {
+                guard tab == nil || tab == selected else { return searchChoice }
+                tab = selected
+            }
+        }
+        let verb = #"^(?:найди|поищи|установи|скачай|загрузи|введи|напечатай) (?:в (?:строку )?поиск(?:а)? )?"#
         guard search.matches(verb) else { return searchChoice }
         var query = search.removing(verb).removing(#" в (?:дополнениях|каталоге)$"#)
         if search.matches(#"^(?:введи|напечатай) "#) {
@@ -177,7 +186,11 @@ enum AssistantPlan {
         guard !query.isEmpty, query.count <= 72,
               !query.matches(#"(^| )(?:и|не|затем|потом|пароль|токен|ник|авторизация|введи|установи|отправь|открой|удали)( |$)"#)
         else { return searchChoice }
-        return catalog(tab:tab,query:query,install:install || rest.count == 2).reply
+        let wantsInstall = install || rest.count == 2
+        if wantsInstall && query.matches(#"^[«„“"]?(?:самый )?(?:перв(?:ый|ую|ое|ые)|люб(?:ой|ую|ое|ые)|этот|эту|это)(?:[ .!?»“”"]|$)"#) {
+            return .clarify("Назови точный пакет для установки. По порядку выдачи выбирать не буду.",[])
+        }
+        return catalog(tab:tab,query:query,install:wantsInstall).reply
     }
 
     private static func appearance(_ phrase:String) -> LauncherAssistantReply {

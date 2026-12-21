@@ -1,8 +1,8 @@
-name: Horizon PE 0.24.22 assistant and friends compile
+name: Horizon PE 0.24.23 assistant and friends compile
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
-    branches: [horizon-pe-02422-candidate]
+    branches: [horizon-pe-02423-candidate]
     paths: ['.github/workflows/horizon-pe-rc37.yml']
   workflow_dispatch:
 permissions:
@@ -18,8 +18,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
-      HPE_RELEASE_VERSION: '0.24.22'
-      HPE_RELEASE_BUILD: '43'
+      HPE_RELEASE_VERSION: '0.24.23'
+      HPE_RELEASE_BUILD: '44'
       HPE_ASSISTANT_ENDPOINT: 'https://horizon-assistant.akulicevt.workers.dev/v1/assistant'
     steps:
       - name: Pin Rust for the signed catalogue verifier
@@ -1713,12 +1713,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.22-Release.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.23-Release.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.22-build43-iPhone
-          path: dist/Horizon-PE-0.24.22-Release.ipa
+          name: Horizon-PE-0.24.23-build44-iPhone
+          path: dist/Horizon-PE-0.24.23-Release.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

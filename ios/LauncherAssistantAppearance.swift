@@ -16,12 +16,11 @@ struct AssistantFloatingButton<CardContent:View>: View {
     @AppStorage("launcherAssistant.circleY") private var y = 0.77
     @GestureState private var tracking = false
     @State private var drag = AssistantDrag()
-    @State private var offset = CGSize.zero
 
     var body: some View {
         GeometryReader { geo in
             let area = CGRect(origin: .zero, size: geo.size)
-            let point = AssistantDrag.center(in: area, x: x, y: y, offset: offset)
+            let point = AssistantDrag.center(in: area, x: x, y: y, offset: drag.offset)
             let bubble = AssistantBubbleLayout(size:area.size,center:point)
             if expanded { speechBubble(bubble) }
             ZStack {
@@ -59,7 +58,12 @@ struct AssistantFloatingButton<CardContent:View>: View {
                 .accessibilityIdentifier("assistant.circle")
                 .position(point)
                 .onChange(of: tracking) { _, value in
-                    if !value { offset = .zero; drag = AssistantDrag() }
+                    if !value { setDrag(AssistantDrag()) }
+                }
+                .onChange(of: area) { _, area in
+                    var next = drag
+                    next.invalidate(in:area)
+                    setDrag(next)
                 }
         }
     }
@@ -81,26 +85,42 @@ struct AssistantFloatingButton<CardContent:View>: View {
             }
             .transition(reduced ? .opacity : .scale(scale:0.08,anchor:anchor).combined(with:.opacity))
             .position(x:box.midX,y:box.midY)
-            .animation(reduced ? nil : .easeInOut(duration:0.18),value:placement.above)
+            .animation(reduced || tracking ? nil : .easeInOut(duration:0.18),value:placement.above)
     }
 
-    // One recognizer owns the sequence. Once a drag crosses the threshold,
-    // returning to the start point cannot activate the microphone.
+    private func withoutDragAnimation(_ changes: () -> Void) {
+        var transaction = Transaction(animation:nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction,changes)
+    }
+
+    private func setDrag(_ value: AssistantDrag) {
+        guard drag != value else { return }
+        withoutDragAnimation { drag = value }
+    }
+
+    // One recognizer owns the sequence. A drag never becomes a tap again,
+    // even after returning to its starting point or changing the viewport.
     private func gesture(_ area: CGRect) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .updating($tracking) { _, state, _ in state = true }
             .onChanged { value in
-                drag.update(value.translation)
-                if drag.moved { offset = value.translation }
+                var next = drag
+                next.track(value.translation,in:area)
+                setDrag(next)
             }
             .onEnded { value in
-                drag.update(value.translation)
-                defer { drag = AssistantDrag(); offset = .zero }
-                guard drag.moved else { activate(); return }
-                guard area.width > 0, area.height > 0 else { return }
-                let point = AssistantDrag.center(in: area, x: x, y: y, offset: value.translation)
-                x = Double((point.x - area.minX) / area.width)
-                y = Double((point.y - area.minY) / area.height)
+                var end = drag
+                end.track(value.translation,in:area)
+                guard !end.invalidated else { setDrag(AssistantDrag()); return }
+                guard end.moved else { setDrag(AssistantDrag()); activate(); return }
+                guard area.width > 0, area.height > 0 else { setDrag(AssistantDrag()); return }
+                let point = AssistantDrag.center(in:area,x:x,y:y,offset:end.offset)
+                withoutDragAnimation {
+                    x = Double((point.x - area.minX) / area.width)
+                    y = Double((point.y - area.minY) / area.height)
+                    drag = AssistantDrag()
+                }
             }
     }
 }

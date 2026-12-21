@@ -29,6 +29,7 @@ struct LauncherAssistantSettingsView: View {
         if !consent { return "Включите ответы через Cloudflare." }
         if !active { return "Обновление приостановлено." }
         if refreshing { return "Обновляю данные…" }
+        if quotaError == .connection { return "Не удалось обновить статус Cloudflare. Это не признак исчерпанной квоты." }
         return quotaError?.rawValue
     }
     private var style: AssistantStyle { .saved(appearance, legacyGlow: legacyGlow) }
@@ -56,7 +57,7 @@ struct LauncherAssistantSettingsView: View {
                     pointerStyle(true, "Horizon")
                 }
                 option("Простые действия без подтверждения",
-                       "Только точные локальные команды. Уточнения, облачные действия, личные сообщения и запуск бенчмарка требуют подтверждения.",
+                       "Настройка для локальных команд. В Gemma проверенные простые действия применяются сразу. Установка, отправка сообщений и запуск требуют подтверждения.",
                        "checkmark.shield", $skipSafe)
             }
             Card {
@@ -106,9 +107,11 @@ struct LauncherAssistantSettingsView: View {
                     fetchedQuota = snapshot
                     quotaError = nil
                 case .failure(let reason):
-                    noLocalCap = false
                     quotaError = reason
-                    if reason != .connection { fetchedQuota = nil }
+                    if reason != .connection {
+                        noLocalCap = false
+                        fetchedQuota = nil
+                    }
                 }
                 do { try await Task.sleep(for:.seconds(60)) } catch { return }
             }
@@ -123,18 +126,22 @@ struct LauncherAssistantSettingsView: View {
     private func quotaCard(_ quota: AssistantCloudQuota?, at now: Date) -> some View {
         let amount = quota?.balance(at:now)
         return VStack(alignment:.leading,spacing:8) {
-            PanelHeading(title:"Лимит облачных ответов",icon:"gauge.with.dots.needle.67percent")
-            if noLocalCap && canFetch {
-                Text("Дневной лимит Horizon PE снят. Остаток квоты Cloudflare недоступен")
-                    .font(.subheadline.bold()).accessibilityIdentifier("assistant.quota.noLocalCap")
-                Text("Ограничение частоты запросов остаётся.").font(.caption).foregroundStyle(PanelLook.dim)
+            PanelHeading(title:"Статус облачных ответов",icon:"gauge.with.dots.needle.67percent")
+            if !enabled || chatMode == .local || !consent || !remoteAvailable {
+                Text("Облачные ответы не включены").font(.subheadline.bold())
+                    .accessibilityIdentifier("assistant.quota.unavailable")
+            } else if noLocalCap && canFetch {
+                Text("У Horizon PE нет дневного лимита").font(.subheadline.bold())
+                    .accessibilityIdentifier("assistant.quota.noLocalCap")
+                Text("Cloudflare не сообщает остаток своей квоты. Ограничение частоты запросов действует.")
+                    .font(.caption).foregroundStyle(PanelLook.dim)
             } else if let amount, let quota {
                 Text("За сутки · общий лимит Horizon PE").font(.caption).foregroundStyle(PanelLook.dim)
                 Text("Осталось " + amount.formatted() + " из " + quota.total.formatted() + " " + quota.unitLabel)
                     .font(.subheadline.bold()).monospacedDigit()
                 if quota.approximate == true { Text("Приблизительные данные").font(.caption).foregroundStyle(Lagoon.ice) }
             } else {
-                Text("Данные пока недоступны").font(.subheadline.bold())
+                Text("Статус квоты неизвестен").font(.subheadline.bold())
                     .accessibilityIdentifier("assistant.quota.unavailable")
                 if let quota, quota.stale == true || now >= quota.resetAt {
                     Text("Последнее измерение устарело").font(.caption).foregroundStyle(.orange)
@@ -152,7 +159,7 @@ struct LauncherAssistantSettingsView: View {
                                 .frame(width:geo.size.width * CGFloat(amount / quota.total))
                         }
                     }
-            }.frame(height:noLocalCap && canFetch ? 0 : 7).accessibilityHidden(true)
+            }.frame(height:amount == nil ? 0 : 7).accessibilityHidden(true)
             if amount != nil, let quota {
                 Text("Сброс по местному времени · " + quota.resetAt.formatted(date:.abbreviated,time:.shortened))
                     .font(.footnote)
