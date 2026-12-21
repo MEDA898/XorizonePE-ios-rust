@@ -46,13 +46,8 @@ pub(super) fn show_party() {
     PARTY.with_borrow_mut(|p| p.open = true);
 }
 
-// Swift supplies a 64 byte buffer on every call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pe_party(op: i32, buf: *mut u8) -> i32 {
-    if buf.is_null() {
-        return -1;
-    }
-    let data = unsafe { std::slice::from_raw_parts_mut(buf, 64) };
+/// Handle one invitation operation on the iOS event loop.
+pub fn pe_party(op: i32, data: &mut [u8; 64]) -> i32 {
     PARTY.with_borrow_mut(|p| match op {
         0 => p.status,
         1 if p.status == 4 && p.route.is_empty() => {

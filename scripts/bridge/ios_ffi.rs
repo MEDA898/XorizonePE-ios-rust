@@ -378,3 +378,16 @@ mod pe_registry_projection_tests {
         assert!(registry_index_for_content(&data.to_string(),"one").is_err());
     }
 }
+
+/// Swift borrows exactly 64 initialized bytes for this synchronous main-thread call.
+///
+/// # Safety
+/// A non-null pointer must be exclusively writable for all 64 bytes until return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pe_party(op: i32, buf: *mut u8) -> i32 {
+    if buf.is_null() {
+        return -1;
+    }
+    let data = unsafe { &mut *buf.cast::<[u8; 64]>() };
+    horizon_client::game::pe_party(op, data)
+}

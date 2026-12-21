@@ -1,4 +1,5 @@
 name: Horizon PE 0.24.21 friends compile
+# Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
     branches: [horizon-pe-02421-friends]

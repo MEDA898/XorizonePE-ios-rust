@@ -5,6 +5,7 @@ def install_invites(src, patch):
     bridge = Path(__file__).parent / 'bridge'
     touch = src/'game/touch.rs'
     friends = src/'game/friends.rs'
+    patch(src/'game.rs', 'mod friends;\n', 'mod friends;\npub use friends::pe_party;\n')
     patch(touch, '        self.pe_draw_keys(batch, safe);',
           '        self.pe_draw_keys(batch, safe);\n        self.pe_draw_friends(batch, &layout);')
     patch(touch, '                if self.pe_key_start(touch.id, layout.safe, at) { return Vec::new(); }',
