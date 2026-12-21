@@ -15,6 +15,8 @@ fn servers() -> impl Iterator<Item = (&'static str, &'static str)> {
 struct Lease {
     host: Option<Host>,
     until: Instant,
+    admitted: bool,
+    port: u16,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
@@ -28,9 +30,12 @@ impl Drop for Lease {
 
 #[derive(Default)]
 struct Party {
-    status: i32, // title=1, unshared=2, unavailable server=3, world=4, public server=5
+    status: i32, // title=1, unshared=2, unavailable server=3, world=4, public server=5, connected=6
     open: bool,
     reserve: bool,
+    lease: Option<Lease>,
+    pending: Option<std::sync::mpsc::Receiver<super::integrated::PartyPort>>,
+    private: Option<super::integrated::PartyPort>,
     revoke: bool,
     route: String,
     queued: Option<String>,
@@ -50,7 +55,12 @@ pub(super) fn show_party() {
 pub fn pe_party(op: i32, data: &mut [u8; 64]) -> i32 {
     PARTY.with_borrow_mut(|p| match op {
         0 => p.status,
-        1 if p.status == 4 && p.route.is_empty() => {
+        1 if p.status == 4
+            && !p.revoke
+            && !p.reserve
+            && p.lease.is_none()
+            && p.pending.is_none() =>
+        {
             p.reserve = true;
             1
         }
@@ -91,6 +101,9 @@ pub fn pe_party(op: i32, data: &mut [u8; 64]) -> i32 {
         }
         7 => {
             p.revoke = true;
+            if let Some(h) = p.lease.as_ref().and_then(|l| l.host.as_ref()) {
+                h.revoke();
+            }
             p.reserve = false;
             p.route.clear();
             1
@@ -156,16 +169,49 @@ impl Game<'_> {
         p.status = 0;
         let reserve = std::mem::take(&mut p.reserve);
         let revoke = std::mem::take(&mut p.revoke);
-        let port = self.lan_port();
-        if let Some(sharing) = self.friends.as_mut() {
-            if revoke
-                || port.is_none()
-                || sharing.party.as_ref().is_some_and(|l| {
-                    Instant::now() >= l.until || l.host.as_ref().is_some_and(|h| h.sessions() > 0)
-                })
-            {
-                sharing.party = None;
+        let world = self.integrated.as_ref().filter(|_| {
+            self.player.is_some() && self.title.is_none() && self.pending_save.is_none()
+        });
+        if revoke || world.is_none() {
+            p.pending = None;
+        }
+        if let Some(pending) = p.pending.as_ref() {
+            match pending.try_recv() {
+                Ok(handle) => {
+                    p.private = Some(handle);
+                    p.pending = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => p.pending = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
+        }
+        let port = self.lan_port();
+        let owned = p
+            .private
+            .as_ref()
+            .is_some_and(|h| world.is_some_and(|w| w.owns_party_port(h)));
+        if world.is_none() || (p.private.is_some() && !owned) {
+            p.lease = None;
+            p.private = None;
+        }
+        if let Some(l) = p.lease.as_mut() {
+            let active = l.host.as_ref().is_some_and(|h| h.sessions() != 0);
+            if active && !l.admitted {
+                l.admitted = true;
+                if let Some(h) = &l.host {
+                    h.revoke();
+                }
+            }
+            // Retire the invitation, not an already connected player.
+            if port != Some(l.port)
+                || (!active && (l.admitted || revoke || Instant::now() >= l.until))
+            {
+                p.lease = None;
+                p.private = None;
+            }
+        }
+        if revoke && p.lease.is_none() {
+            p.private = None;
         }
         if ready && p.entering.is_none() {
             p.status = 1;
@@ -187,16 +233,22 @@ impl Game<'_> {
             return;
         }
         p.status = 2;
-        let (Some(port), Some(sharing), Some(relay)) =
-            (port, self.friends.as_mut(), RELAY.filter(|r| !r.is_empty()))
-        else {
+        let (Some(world), Some(relay)) = (world, RELAY.filter(|r| !r.is_empty())) else {
             return;
         };
-        if sharing.code.is_none() {
+        if p.lease.as_ref().is_some_and(|l| l.admitted) {
+            p.status = 6;
             return;
         }
         p.status = 4;
-        if reserve && sharing.party.is_none() {
+        if reserve && port.is_none() {
+            p.pending = Some(world.pe_private_world());
+            return;
+        }
+        let Some(port) = port else {
+            return;
+        };
+        if (reserve || p.private.is_some()) && p.lease.is_none() && !revoke {
             let until = Instant::now() + Duration::from_secs(60);
             if let Ok(host) = Host::start_once(
                 HostConfig {
@@ -204,7 +256,7 @@ impl Game<'_> {
                     protocol: PROTOCOL_VERSION,
                     game: GAME_VERSION.to_owned(),
                     relay: Some(relay.to_owned()),
-                    path: PathMode::RelayOnly,
+                    path: PathMode::Auto,
                     port: 0,
                     reach: reach::Options {
                         map_port: false,
@@ -214,13 +266,17 @@ impl Game<'_> {
                 },
                 until,
             ) {
-                sharing.party = Some(Lease {
+                p.lease = Some(Lease {
+                    port,
+                    admitted: false,
                     host: Some(host),
                     until,
                 });
+            } else {
+                p.private = None;
             }
         }
-        if let Some(host) = sharing.party.as_ref().and_then(|l| l.host.as_ref()) {
+        if let Some(host) = p.lease.as_ref().and_then(|l| l.host.as_ref()) {
             let state = host.state();
             if state.relay_problem.is_none()
                 && let Some(c) = state.short

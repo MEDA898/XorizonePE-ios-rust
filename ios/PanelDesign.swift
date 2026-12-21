@@ -188,6 +188,8 @@ struct ReleaseNotesCard: View {
     private var lines: [(String, String)] {
         if PanelLook.isRelease && PanelLook.approvedReleaseNotes {
             return [
+                ("arrow.down.circle","При просмотре старых сообщений стрелка внизу справа возвращает к последним."),
+                ("person.2","Приглашения в мир запускают общий доступ без ручного кода, если в сборке настроено подключение между сетями."),
                 ("sparkles","Помощник понимает больше вариантов названий разделов и некоторые опечатки. Например, «Зайди в дополнение» открывает «Дополнения»."),
                 ("list.number","В цепочках команд можно сказать «а затем» или «а потом». Запуск игры по-прежнему нужно подтвердить."),
                 ("person.crop.circle","Если в цепочке команд вы говорите «мой ник», помощник уточнит, какой ник изменить — в игре или в чате."),
@@ -263,7 +265,7 @@ struct ReleaseNotesCard: View {
         }
     }
     private var summary: String {
-        if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Помощник лучше понимает переходы и цепочки команд" }
+        if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Стрелка к последним сообщениям и правки помощника" }
         if PanelLook.version == "0.24.14" { return "Чат, админ-панель и дополнения" }
         if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
         if PanelLook.version == "0.24.1" && PanelLook.approvedReleaseNotes { return "Горизонтальная Панорама и редактор в мире" }

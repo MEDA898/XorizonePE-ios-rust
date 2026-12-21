@@ -592,6 +592,10 @@ private enum ChatKeychain {
             p_kind:kind,p_route:route,p_id:id),as:T.self)
     }
 
+    func cancelWorldInvite(_ ref:UUID) async throws {
+        let _:Bool = try await rpc("cancel_world_invite",body:["p_ref":ref],as:Bool.self)
+    }
+
     private struct GameInput: Encodable {
         let p_action:String
         let p_ref:UUID

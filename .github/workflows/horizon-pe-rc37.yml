@@ -1,8 +1,8 @@
-name: Horizon PE 0.24.25 Gemma Release
+name: Horizon PE 0.24.26 Chat and Friends Release
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
-    branches: [horizon-pe-02425-candidate]
+    branches: [horizon-pe-02426-candidate]
     paths: ['.github/workflows/horizon-pe-rc37.yml']
   workflow_dispatch:
 permissions:
@@ -13,13 +13,14 @@ jobs:
     timeout-minutes: 100
     env:
       HORIZON_CHAT_URL: ${{ vars.HORIZON_CHAT_URL }}
+      HPE_SOCIAL_RELAY: ${{ vars.HPE_SOCIAL_RELAY }}
       HORIZON_CHAT_PUBLISHABLE_KEY: ${{ vars.HORIZON_CHAT_PUBLISHABLE_KEY }}
       CARGO_BUILD_JOBS: '3'
       CARGO_INCREMENTAL: '0'
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
-      HPE_RELEASE_VERSION: '0.24.25'
-      HPE_RELEASE_BUILD: '46'
+      HPE_RELEASE_VERSION: '0.24.26'
+      HPE_RELEASE_BUILD: '47'
       HPE_ASSISTANT_ENDPOINT: 'https://horizon-assistant.akulicevt.workers.dev/v1/assistant'
     steps:
       - name: Pin Rust for the signed catalogue verifier
@@ -1715,12 +1716,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.25-Release.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.26-Release.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.25-build46-iPhone
-          path: dist/Horizon-PE-0.24.25-Release.ipa
+          name: Horizon-PE-0.24.26-build47-iPhone
+          path: dist/Horizon-PE-0.24.26-Release.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

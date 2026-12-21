@@ -818,8 +818,11 @@ struct ChatSocialBanner: View {
             let answer:ChatSocialAnswer=try await model.social("invite_answer",id:invite.id,answer:accept ? "accepted" : "declined")
             dismissed.insert(invite.id)
             if accept {
-                guard answer.state=="accepted", let kind=answer.kind, let reference=answer.reference,
-                      let join=ChatSocialConnector.shared.join else { return }
+                guard answer.state=="accepted", let kind=answer.kind, kind==invite.kind,
+                      let reference=answer.reference, let join=ChatSocialConnector.shared.join else {
+                    response="Вход недоступен. Попросите новое приглашение."
+                    return
+                }
                 do {
                     try await join(.init(kind:kind,reference:reference,inviteID:invite.id))
                     response="Подключение подтверждено."

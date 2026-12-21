@@ -19,7 +19,8 @@ private func partyCommand(_ op:Int32, _ bytes:UnsafeMutablePointer<UInt8>) -> In
     }
 
     static func supports(_ kind:ChatInviteKind) -> Bool {
-        call(9) & (kind == .world ? 1 : 2) != 0
+        let mask=call(9)
+        return mask > 0 && mask & (kind == .world ? 1 : 2) != 0
     }
 }
 
@@ -118,6 +119,23 @@ private struct GameTicket: Decodable {
     private var sending:Task<Void,Never>?
     private var panel:UIHostingController<FriendPanel>?
     private var epoch=UUID()
+    private var pendingWorld:UUID?
+    private var account:UUID?
+    private weak var launcher:LauncherChatModel?
+
+    func cancelInvitation() {
+        guard let ref=pendingWorld else { return }
+        // Revoke locally before waiting on any network round trip.
+        pendingWorld=nil
+        epoch=UUID()
+        _=Party.call(7)
+        sending?.cancel()
+        busy=false
+        note="Доступ по приглашению закрыт. Уже подключённый игрок остаётся в мире."
+        if let model=launcher, model.myID==account {
+            Task { try? await model.cancelWorldInvite(ref) }
+        }
+    }
 
     func install(_ model:LauncherChatModel, launch:@escaping () -> Bool) {
         let social=ChatSocialConnector.shared
@@ -143,10 +161,15 @@ private struct GameTicket: Decodable {
     }
 
     func monitor(_ model:LauncherChatModel) {
+        launcher=model
         observer?.cancel()
         observer=Task {
             while !Task.isCancelled && Feedback.shared.starting {
                 let state=Party.call(0)
+                if pendingWorld != nil && (state != 4 && state != 6 || model.myID != account ||
+                    model.chatBlocked || UIApplication.shared.applicationState == .background) {
+                    cancelInvitation()
+                }
                 if state != status { status=state }
                 if state<2 { close() }
                 if Party.call(8)==1 && state>=2 { open(model) }
@@ -156,6 +179,7 @@ private struct GameTicket: Decodable {
     }
 
     func stop() {
+        cancelInvitation()
         epoch=UUID()
         observer?.cancel()
         sending?.cancel()
@@ -163,8 +187,7 @@ private struct GameTicket: Decodable {
         note=""
         status=0
         close()
-        ChatSocialConnector.shared.join=nil
-        ChatSocialConnector.shared.supports=nil
+        // The launcher window may simply become visible again without onAppear.
     }
 
     func close() {
@@ -195,11 +218,14 @@ private struct GameTicket: Decodable {
         let world=status==4
         let ref=UUID(), generation=epoch
         busy=true
-        note="Проверяем доступ…"
+        account=player
+        pendingWorld=world ? ref : nil
+        note=world ? "Открываем одноразовый доступ…" : "Проверяем доступ…"
         sending=Task {
+            guard generation==epoch, !Task.isCancelled else { return }
             defer {
                 if generation==epoch {
-                    if world { _=Party.call(7) }
+                    if world { pendingWorld=nil; _=Party.call(7) }
                     busy=false
                 }
             }
@@ -216,17 +242,23 @@ private struct GameTicket: Decodable {
                       UIApplication.shared.applicationState == .active else { throw HorizonInviteFailure.unavailable }
                 let sent:ChatSocialSent=try await model.gameInvite("send",ref:ref,peer:peer.id,
                         kind:world ? "world" : "server",route:route)
-                guard sent.state=="pending", sent.id>0, Party.route==route else { throw HorizonInviteFailure.unavailable }
+                try Task.checkCancellation()
+                guard generation==epoch, model.myID==player, !model.chatBlocked,
+                      sent.state=="pending", sent.id>0, Party.route==route else { throw HorizonInviteFailure.unavailable }
                 note="Приглашение отправлено"
                 for _ in 0..<20 {
                     try await Task.sleep(for:.seconds(3))
                     guard Party.route==route, model.myID==player, UIApplication.shared.applicationState == .active else { break }
                     let alive:Bool=try await model.gameInvite("alive",ref:ref,id:sent.id)
+                    try Task.checkCancellation()
                     if !alive { break }
                 }
-                note=""
+                if generation==epoch { note=Party.call(0)==6 ? "Соединение установлено." : "" }
             } catch {
-                if generation==epoch { note = note=="Приглашение отправлено" ? "" : "Приглашение не подтверждено. Проверьте доступ." }
+                if generation==epoch {
+                    if world { cancelInvitation() }
+                    note="Приглашение не подтверждено. Проверьте связь и доступ к игре."
+                }
             }
         }
     }
@@ -270,7 +302,15 @@ private struct FriendPanel:View {
                             .textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier("game-friends-search")
                         if game.status==2 {
-                            Text(Party.supports(.world) ? "В меню паузы откройте Play with Friends → Start Sharing. Это откроет мир для локальной сети." : "Для приглашений нужен настроенный relay Horizon.")
+                            Text(Party.supports(.world) ? "Дождитесь загрузки личного мира 26.3." : "В сборке не настроена связь между сетями.")
+                        } else if game.status==4 {
+                            Text("Вход для одного друга. Пробуем прямую связь, иначе используем ретранслятор. Мир остаётся на этом iPhone.").font(.caption)
+                            if game.busy {
+                                Button("Отменить приглашение",role:.destructive) { game.cancelInvitation() }
+                                    .frame(minHeight:44)
+                            }
+                        } else if game.status==6 {
+                            Text("Друг подключается или уже в мире.")
                         } else if game.status==3 {
                             Text("На этом сервере приглашения недоступны.")
                         }
@@ -282,7 +322,7 @@ private struct FriendPanel:View {
                                 Spacer()
                                 Button("Пригласить") { game.send(peer,model:model) }
                                     .buttonStyle(.borderedProminent).tint(green)
-                                    .disabled(game.busy || game.status<4)
+                                    .disabled(game.busy || (game.status != 4 && game.status != 5))
                                     .frame(minHeight:44)
                             }
                         }

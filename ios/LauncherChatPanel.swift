@@ -396,43 +396,38 @@ struct LauncherChatPanel<Handle: View>: View {
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:8) {
-                    if model.hasOlderPage || model.beforePageID != nil {
+                    if model.hasOlderPage {
                         HStack {
-                            if model.hasOlderPage {
-                                Button {
-                                    guard !loadingOlderPage else { return }
-                                    loadingOlderPage=true
-                                    Task {
-                                        defer { loadingOlderPage=false }
-                                        await model.loadOlderPage()
-                                    }
-                                } label: {
-                                    HStack(spacing:7) {
-                                        if loadingOlderPage {
-                                            ProgressView().tint(.white).accessibilityHidden(true)
-                                        } else {
-                                            Image(systemName:"clock.arrow.circlepath").accessibilityHidden(true)
-                                        }
-                                        Text(loadingOlderPage ? "Загрузка…" : "Загрузить более ранние")
-                                            .fixedSize(horizontal:false,vertical:true)
-                                    }
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal,10).padding(.vertical,4)
-                                    .frame(minHeight:44)
-                                    .background(Lagoon.night,in:RoundedRectangle(cornerRadius:10))
-                                    .overlay(RoundedRectangle(cornerRadius:10)
-                                        .strokeBorder(Lagoon.ice.opacity(0.65)).allowsHitTesting(false))
-                                    .contentShape(Rectangle())
+                            Button {
+                                guard !loadingOlderPage else { return }
+                                loadingOlderPage=true
+                                Task {
+                                    defer { loadingOlderPage=false }
+                                    await model.loadOlderPage()
                                 }
-                                .buttonStyle(ChoicePress())
-                                .disabled(loadingOlderPage)
-                                .accessibilityLabel("Загрузить более ранние")
-                                .accessibilityValue(loadingOlderPage ? "Загрузка" : "")
-                                .accessibilityIdentifier("launcher-chat-load-older")
+                            } label: {
+                                HStack(spacing:7) {
+                                    if loadingOlderPage {
+                                        ProgressView().tint(.white).accessibilityHidden(true)
+                                    } else {
+                                        Image(systemName:"clock.arrow.circlepath").accessibilityHidden(true)
+                                    }
+                                    Text(loadingOlderPage ? "Загрузка…" : "Загрузить более ранние")
+                                        .fixedSize(horizontal:false,vertical:true)
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal,10).padding(.vertical,4)
+                                .frame(minHeight:44)
+                                .background(Lagoon.night,in:RoundedRectangle(cornerRadius:10))
+                                .overlay(RoundedRectangle(cornerRadius:10)
+                                    .strokeBorder(Lagoon.ice.opacity(0.65)).allowsHitTesting(false))
+                                .contentShape(Rectangle())
                             }
-                            if model.beforePageID != nil {
-                                Button("К последним") { Task { await model.loadLatestPage() } }
-                            }
+                            .buttonStyle(ChoicePress())
+                            .disabled(loadingOlderPage)
+                            .accessibilityLabel("Загрузить более ранние")
+                            .accessibilityValue(loadingOlderPage ? "Загрузка" : "")
+                            .accessibilityIdentifier("launcher-chat-load-older")
                         }
                         .font(.subheadline.weight(.semibold))
                         .frame(minHeight:44)
@@ -467,6 +462,29 @@ struct LauncherChatPanel<Handle: View>: View {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture { composing=false }
                         .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment:.bottomTrailing) {
+                if model.beforePageID != nil {
+                    Button {
+                        guard !model.feedRefreshing, !model.working else { return }
+                        Task { await model.loadLatestPage() }
+                    } label: {
+                        Image(systemName:"arrow.down")
+                            .font(.system(size:15,weight:.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width:34,height:34)
+                            .background(Lagoon.night,in:Circle())
+                            .overlay(Circle().strokeBorder(Lagoon.ice.opacity(0.65)).allowsHitTesting(false))
+                            .frame(width:44,height:44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(ChoicePress())
+                    .disabled(model.feedRefreshing || model.working)
+                    .accessibilityLabel("К последним сообщениям")
+                    .accessibilityIdentifier("launcher-chat-scroll-latest")
+                    .padding(.trailing,16)
+                    .padding(.bottom,10)
                 }
             }
             .refreshable { await model.refreshVisibleFeed() }
