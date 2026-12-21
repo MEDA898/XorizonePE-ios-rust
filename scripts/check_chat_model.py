@@ -179,6 +179,8 @@ fixture += section("@MainActor final class LauncherChatModel", "            var 
 fixture += '            let verifier="sample-verifier", challenge="sample-challenge"\n'
 fixture += source[source.index("            guard var request = URLComponents(url:transport.config.project"):]
 fixture += Path('ios/LauncherChatAdminService.swift').read_text()
+profile_core = Path("ios/LauncherAssistantCore.swift").read_text()
+fixture += profile_core[profile_core.index("enum AssistantPublicProfileIntent {"):profile_core.index("    static func requestedName")] + "}\n"
 fixture += Path('ios/LauncherAssistantAdminIntent.swift').read_text()
 fixture += Path('ios/LauncherAssistantAdmin.swift').read_text().split('#if canImport(SwiftUI)')[0]
 fixture += r'''

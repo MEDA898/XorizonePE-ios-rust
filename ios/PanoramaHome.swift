@@ -27,6 +27,8 @@ struct PanoramaHome: View {
     var legacySelected = false
     var assistantChatRequest: UUID? = nil
     var assistantHomeRequest: UUID? = nil
+    @Binding var chatExpanded: Bool
+    @Binding var chatFull: Bool
 
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceTransparency) private var opaqueGlass
@@ -38,8 +40,6 @@ struct PanoramaHome: View {
     @Environment(\.assistantGuiding) private var guiding
     @State private var profileExpanded = false
     @State private var measuredProfileHeight: CGFloat = 142
-    @State private var chatExpanded = false
-    @State private var chatFull = false
     @State private var selection = SkinSelection.load()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -148,10 +148,10 @@ struct PanoramaHome: View {
                 .anchorPreference(key:PanoramaChatBounds.self,value:.bounds) { [.profile:$0] }
             Spacer(minLength:0)
             if wide {
-                Link(destination:URL(string:"https://t.me/HorizonePE")!) {
+                Link(destination:AssistantReferenceLink.telegram.url) {
                     Image(systemName:"paperplane.fill").font(.title3.weight(.medium))
                         .frame(width:44,height:44).floatingBar()
-                }.accessibilityLabel("Telegram-канал Horizon PE")
+                }.accessibilityLabel("Telegram-канал Horizon PE").assistantTelegramButton()
             }
             Button { open(.news) } label: {
                 Image(systemName:"info.circle").font(.title3.weight(.medium))

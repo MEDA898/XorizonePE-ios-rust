@@ -389,6 +389,88 @@ struct LauncherAssistantTests {
         precondition(balance(#""used":0,"stale":true"#) == nil)
         precondition(balance(#""used":10"#) == 0)
         print("PASS quota remaining/used, full depletion, invalid totals, stale data and health-only payloads")
+        do {
+            let actor = UUID(), owner = UUID(), rival = UUID()
+            let request = "Открой профиль медо восемь девять восемь"
+            guard let heard = AssistantPublicProfileIntent.requestedName(request) else { fatalError("profile prefix") }
+            let rows: [AssistantPublicProfileIntent.Row] = [
+                .init(id:10,owner:owner,nickname:"MEDA898"),
+                .init(id:9,owner:owner,nickname:"OldName"),
+                .init(id:11,owner:rival,nickname:"MEDO899")
+            ]
+            let heardASCII = AssistantPublicProfileIntent.resolve("MEDA восемь девять восемь",actor:actor,rows:rows)
+            precondition(heardASCII?.owner == owner && heardASCII?.suggested == false)
+            guard let target = AssistantPublicProfileIntent.resolve(heard,actor:actor,rows:rows) else { fatalError("profile suggestion") }
+            precondition(target.nickname == "MEDA898" && target.owner == owner && target.suggested)
+            precondition(AssistantPublicProfileIntent.resolve("OldName",actor:actor,rows:rows) == nil)
+            precondition(AssistantPublicProfileIntent.resolve("MEDA899",actor:actor,rows:rows) == nil)
+            precondition(AssistantPublicProfileIntent.resolve(heard,actor:actor,rows:rows + [
+                .init(id:12,owner:rival,nickname:"MEDO898")
+            ]) == nil)
+            precondition(AssistantPublicProfileIntent.resolve("MEDA898",actor:actor,rows:rows + [
+                .init(id:12,owner:rival,nickname:"meda898")
+            ]) == nil)
+            precondition(AssistantPublicProfileIntent.resolve(heard + " и играй",actor:actor,rows:rows) == nil)
+            var dialog = AssistantConversation()
+            guard case .resolve(let ticket) = dialog.send(request,skipSafe:true,useGemma:true,publicProfile:target) else { fatalError("profile request") }
+            precondition(dialog.requestText == AssistantPublicProfileIntent.wire)
+            precondition(!dialog.requestText!.contains(target.nickname))
+            precondition(dialog.receive(.plan(AssistantPublicProfileIntent.steps),id:ticket))
+            precondition(dialog.takeGemmaSafeAction() == nil)
+            guard let proposal = dialog.pending.proposal else { fatalError("profile confirmation") }
+            precondition(proposal.summary.contains("MEDA898"))
+            precondition(dialog.confirm(proposal.id) == .openChatPlayer(target))
+            precondition(dialog.confirm(proposal.id) == nil)
+            guard case .resolve(let stale) = dialog.send(request,skipSafe:false,useGemma:true,publicProfile:target) else { fatalError("profile cancel") }
+            dialog.cancel()
+            precondition(!dialog.receive(.plan(AssistantPublicProfileIntent.steps),id:stale))
+            guard case .resolve(let bad) = dialog.send(request,skipSafe:false,useGemma:true,publicProfile:target) else { fatalError("profile wrong plan") }
+            precondition(!dialog.receive(.plan([["kind":"open","section":"admin"]]),id:bad))
+        }
+        for window in AssistantChatWindowAction.allCases {
+            var dialog = AssistantConversation()
+            guard case .resolve(let ticket) = dialog.send(window.phrase,skipSafe:true,useGemma:true),
+                  dialog.requestText == window.phrase else { fatalError(window.phrase) }
+            let steps = [["kind":"open","section":"chat"],["kind":"control","id":"chat.window","value":window.rawValue]]
+            precondition(dialog.receive(.plan(steps),id:ticket),window.phrase)
+            precondition(dialog.takeGemmaSafeAction() == nil && dialog.pending.proposal?.action == .chatWindow(window))
+            precondition(AssistantPlanWire(window.phrase)?.validate(AssistantHeaderIntent.steps) == nil)
+        }
+        let movement = AssistantWindowReceipt(movement:.leftSmall,time:10)
+        precondition(movement.follow("ещё левее",now:12) == .leftSmall)
+        precondition(movement.follow("сильнее",now:15) == .leftLarge)
+        precondition(movement.follow("правее",now:16) == nil && movement.follow("левее",now:41) == nil)
+        var header = AssistantConversation()
+        _ = header.send("Что делает иконка Telegram?",skipSafe:true,useGemma:true)
+        precondition(header.pending.proposal == nil && header.request == nil)
+        precondition(header.history.last?.links.isEmpty == true)
+        _ = header.send("Объясни иконку Telegram и дождись моего да",skipSafe:true,useGemma:true)
+        precondition(header.pending.proposal?.action == .telegram && header.request == nil)
+        header.cancel()
+        guard case .resolve(let token) = header.send("открой Telegram",skipSafe:true,useGemma:true) else { fatalError() }
+        precondition(header.requestText == "нажми telegram")
+        precondition(!header.receive(.plan([["kind":"open","section":"home"]]),id:token))
+        guard case .resolve(let good) = header.send("открой Telegram",skipSafe:true,useGemma:true) else { fatalError() }
+        precondition(header.receive(.plan(AssistantHeaderIntent.steps),id:good))
+        precondition(header.takeGemmaSafeAction() == nil)
+        let pendingID = header.pending.proposal!.id
+        let proof = AssistantSpokenApproval(proposal:pendingID,started:10)
+        precondition(proof.check("да",final:true,current:pendingID,now:11) == .yes)
+        precondition(proof.check("да",final:false,current:pendingID,now:11) == .invalid)
+        precondition(proof.check("да",final:true,current:UUID(),now:11) == .invalid)
+        precondition(proof.check("да",final:true,current:pendingID,now:31) == .invalid)
+        precondition(proof.check("нет",final:true,current:pendingID,now:11) == .no)
+        precondition(proof.check("Нет, кнопка правее",final:true,current:pendingID,now:11) == .right)
+        header.offerNeighbor()
+        precondition(header.confirm(pendingID) == nil && header.pending.proposal?.action == .neighborNews)
+        let rect = CGRect(x:5,y:5,width:44,height:44)
+        let screen = CGRect(x:0,y:0,width:320,height:180)
+        precondition(AssistantHeaderLayout.adjacent(rect,rect.offsetBy(dx:54,dy:0),within:screen))
+        precondition(!AssistantHeaderLayout.adjacent(rect,rect.offsetBy(dx:104,dy:0),within:screen))
+        precondition(!AssistantHeaderLayout.adjacent(rect,rect.offsetBy(dx:54,dy:48),within:screen))
+        print("PASS nine chat window plans, relative expiry, visible neighbor geometry, Telegram exact plan and bounded voice")
+        print("PASS distinct public profile owner, speech ambiguity, one-shot confirmation and redacted wire")
+
 
     }
 }

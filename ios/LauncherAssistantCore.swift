@@ -48,7 +48,172 @@ enum AssistantControlsPage: String {
     case hud = "HUD и камера", actions = "Действия", inventory = "Инвентарь"
 }
 
+
+enum AssistantChatWindowAction: String, CaseIterable {
+    case show, hide, expand
+    case leftSmall, left, leftLarge, rightSmall, right, rightLarge
+
+    var displacement: Int? {
+        switch self {
+        case .leftSmall: -24
+        case .left: -48
+        case .leftLarge: -72
+        case .rightSmall: 24
+        case .right: 48
+        case .rightLarge: 72
+        default: nil
+        }
+    }
+
+    var phrase: String {
+        switch self {
+        case .show: "покажи окно чата"
+        case .hide: "скрой окно чата"
+        case .expand: "разверни окно чата"
+        case .leftSmall: "передвинь окно чата чуть влево"
+        case .left: "передвинь окно чата влево"
+        case .leftLarge: "передвинь окно чата сильнее влево"
+        case .rightSmall: "передвинь окно чата чуть вправо"
+        case .right: "передвинь окно чата вправо"
+        case .rightLarge: "передвинь окно чата сильнее вправо"
+        }
+    }
+
+    var proposal: LauncherAssistantProposal {
+        .init(action:.chatWindow(self),summary:phrase.prefix(1).uppercased() + String(phrase.dropFirst()) + "?")
+    }
+
+    static func parse(_ input:String) -> Self? {
+        guard input.utf8.count <= 250,
+              !input.contains("?"),
+              !input.unicodeScalars.contains(where: {
+                  CharacterSet.controlCharacters.contains($0) || $0.properties.isBidiControl
+              }) else { return nil }
+        let text = input.lowercased().split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ")
+            .trimmingCharacters(in:CharacterSet(charactersIn:" .!"))
+        if let exact = allCases.first(where:{ $0.phrase == text }) { return exact }
+        let object = #"(?:окно (?:общего )?чата|(?:компактный )?общий чат|чат)"#
+        if text.range(of:"^(?:покажи|открой) " + object + "$",options:.regularExpression) != nil { return .show }
+        if text.range(of:"^(?:закрой|скрой|спрячь) " + object + "$",options:.regularExpression) != nil { return .hide }
+        if text.range(of:"^(?:разверни " + object + "(?: на весь экран)?|(?:покажи|открой) " + object + " на весь экран)$",options:.regularExpression) != nil { return .expand }
+        let verb = "^(?:передвинь|перемести|сдвинь) " + object + " "
+        let directions: [(String,Self,Self,Self)] = [("влево|левее",.leftSmall,.left,.leftLarge),("вправо|правее",.rightSmall,.right,.rightLarge)]
+        for (direction,slight,normal,large) in directions {
+            if text.range(of:verb + "(?:(?:чуть|немного) (?:\(direction))|(?:\(direction)) (?:чуть|немного))$",options:.regularExpression) != nil { return slight }
+            if text.range(of:verb + "(?:сильнее (?:\(direction))|(?:\(direction)) сильнее)$",options:.regularExpression) != nil { return large }
+            if text.range(of:verb + "(?:\(direction))$",options:.regularExpression) != nil { return normal }
+        }
+        return nil
+    }
+}
+
+
+struct AssistantPublicProfileTarget: Equatable {
+    let actor: UUID
+    let owner: UUID
+    let nickname: String
+    let suggested: Bool
+
+    var proposal: LauncherAssistantProposal {
+        let title = suggested ? "Похожий ник · открыть публичный профиль «" : "Открыть публичный профиль «"
+        return .init(action:.openChatPlayer(self),summary:title + nickname + "»?")
+    }
+}
+
+enum AssistantPublicProfileIntent {
+    static let wire = "открой профиль игрока profile_slot"
+    static let steps: [[String:String]] = [
+        ["kind":"open","section":"chat"], ["kind":"openPublicProfile","slot":"profile"]
+    ]
+    struct Row {
+        let id: Int64
+        let owner: UUID
+        let nickname: String
+    }
+
+    static func requestedName(_ text: String) -> String? {
+        guard text.utf8.count <= 250,
+              !text.contains("?"),
+              !text.unicodeScalars.contains(where: {
+                  CharacterSet.controlCharacters.contains($0) || $0.properties.isBidiControl
+              }) else { return nil }
+        let clean = text.trimmingCharacters(in:CharacterSet(charactersIn:" .!"))
+        let prefix = #"^(?:открой|покажи) (?:публичный )?профиль (?:игрока )?"#
+        guard let range = clean.range(of:prefix,options:[.regularExpression,.caseInsensitive]) else { return nil }
+        let name = String(clean[range.upperBound...]).trimmingCharacters(in:.whitespaces)
+        guard !["игрока","чата"].contains(name.lowercased()), !name.lowercased().hasPrefix("и "), !name.hasPrefix(",") else { return nil }
+        return name
+    }
+
+    private static func asciiNickname(_ value: String) -> Bool {
+        value.range(of:#"^[A-Za-z0-9_]{3,24}$"#,options:.regularExpression) != nil
+    }
+
+    static func resolve(_ name: String, actor: UUID, rows: [Row]) -> AssistantPublicProfileTarget? {
+        let current = Dictionary(grouping:rows.filter { $0.id > 0 },by:\.owner)
+            .compactMap { $0.value.max { $0.id < $1.id } }
+        if name.range(of:#"^[\p{L}0-9][\p{L}0-9_-]{2,23}$"#,options:.regularExpression) != nil {
+            let exact = current.filter { $0.nickname.caseInsensitiveCompare(name) == .orderedSame }
+            if !exact.isEmpty {
+                guard exact.count == 1, let row = exact.first else { return nil }
+                return .init(actor:actor,owner:row.owner,nickname:row.nickname,suggested:false)
+            }
+        }
+        let input = name.lowercased()
+        let words = input.split(whereSeparator:{ $0.isWhitespace }).map(String.init)
+        guard let head = words.first, (1...12).contains(words.count) else { return nil }
+        let digits = ["ноль":"0","нуль":"0","один":"1","два":"2","три":"3","четыре":"4","пять":"5","шесть":"6","семь":"7","восемь":"8","девять":"9"]
+        let suffix = words.dropFirst().compactMap { digits[$0] }.joined()
+        guard suffix.count == words.count-1 else { return nil }
+        let primary = head + suffix
+        let approximate: Bool
+        let key: String
+        if asciiNickname(primary) {
+            approximate = false
+            key = primary
+        } else {
+            // Transliteration is for suggesting, never for selecting silently.
+            let letters: [Character:String] = ["а":"a","б":"b","в":"v","г":"g","д":"d","е":"e","з":"z","и":"i","к":"k","л":"l","м":"m","н":"n","о":"o","п":"p","р":"r","с":"s","т":"t","у":"u","ф":"f"]
+            let prefix = head.compactMap { letters[$0] }
+            guard !suffix.isEmpty, prefix.count == head.count, head.count >= 4 else { return nil }
+            approximate = true
+            key = prefix.joined() + suffix
+            guard asciiNickname(key) else { return nil }
+        }
+        let candidates = current.filter { row in
+            guard asciiNickname(row.nickname) else { return false }
+            let candidate = row.nickname.lowercased()
+            if !approximate { return candidate == key }
+            guard digitsAtEnd(candidate) == suffix, candidate.count > suffix.count else { return false }
+            return withinOneEdit(String(candidate.dropLast(suffix.count)),String(key.dropLast(suffix.count)))
+        }
+        guard candidates.count == 1, let row = candidates.first else { return nil }
+        return .init(actor:actor,owner:row.owner,nickname:row.nickname,suggested:approximate)
+    }
+
+    private static func digitsAtEnd(_ text: String) -> String {
+        String(text.reversed().prefix(while:{ "0123456789".contains($0) }).reversed())
+    }
+
+    private static func withinOneEdit(_ a: String, _ b: String) -> Bool {
+        if a.count > b.count { return withinOneEdit(b,a) }
+        let x = Array(a), y = Array(b)
+        guard y.count-x.count <= 1 else { return false }
+        if x.count == y.count { return zip(x,y).filter { $0.0 != $0.1 }.count <= 1 }
+        var i = 0, j = 0, skipped = false
+        while i < x.count {
+            if x[i] == y[j] { i += 1; j += 1 }
+            else if skipped { return false }
+            else { skipped = true; j += 1 }
+        }
+        return true
+    }
+}
+
 enum LauncherAssistantAction: Equatable {
+    case telegram, neighborNews
+    case openChatPlayer(AssistantPublicProfileTarget)
+    case chatWindow(AssistantChatWindowAction)
     case batch([LauncherAssistantAction])
     case home, appearance(AssistantStyle), controlsPage(AssistantControlsPage), skinPicker, skins
     case search(AssistantSearch), installSelected(String)
@@ -176,6 +341,7 @@ enum LauncherAssistantCore {
     }
 
     static func resolveSingle(_ original:String) -> LauncherAssistantReply {
+        if let intent = AssistantChatWindowAction.parse(original) { return .propose(intent.proposal) }
         if let personal = personalRequest(original) { return personal }
         if let prefix = original.range(of:#"^(?:отправь|напиши) в общий чат[ :]+"#,options:[.regularExpression,.caseInsensitive]) {
             let body = String(original[prefix.upperBound...])
@@ -344,8 +510,67 @@ extension LauncherAssistantAction {
     var requiresAccount: Bool {
         switch self {
         case .batch(let actions): actions.contains(where: \.requiresAccount)
-        case .publicChat, .renameChat, .directMessage: true
+        case .publicChat, .renameChat, .directMessage, .openChatPlayer: true
         default: false
         }
+    }
+}
+
+enum AssistantHeaderIntent {
+    case explain, telegram, wait
+    static let canonical = "нажми telegram"
+    static let steps = [["kind":"open","section":"home"],["kind":"control","id":"home.telegram","value":"open"]]
+    static let help = "Иконка самолётика открывает канал Horizon PE в Telegram. Действия внутри Telegram помощнику недоступны."
+    static var proposal:LauncherAssistantProposal { .init(action:.telegram,summary:help + " Открыть канал?") }
+    static func parse(_ input:String) -> Self? {
+        let s = input.lowercased().replacingOccurrences(of:"телеграм",with:"telegram")
+            .trimmingCharacters(in:CharacterSet(charactersIn:" .!"))
+        if s.range(of:#"^что делает (?:иконка|кнопка) telegram[?,.]? объясни и дождись моего [«“"]?да[»”"]?$"#,options:.regularExpression) != nil { return .wait }
+        if s.range(of:#"^(?:что делает|для чего|зачем нужна) (?:иконка|кнопка) telegram\??$"#,options:.regularExpression) != nil { return .explain }
+        if s.range(of:#"^(?:объясни|расскажи)(?:,? что делает)? (?:иконка |кнопка |иконку |кнопку )?telegram,? и дождись моего [«“"]?да[»”"]?$"#,options:.regularExpression) != nil { return .wait }
+        if s.range(of:#"^(?:открой|нажми)(?: на)? (?:иконку |кнопку |канал )?telegram$"#,options:.regularExpression) != nil { return .telegram }
+        return nil
+    }
+}
+
+struct AssistantSpokenApproval {
+    let proposal:UUID
+    let started:TimeInterval
+    enum Decision { case yes, no, right, invalid }
+    func check(_ text:String, final:Bool, current:UUID?, now:TimeInterval) -> Decision {
+        guard final, proposal == current, (0...20).contains(now-started) else { return .invalid }
+        switch text.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" .!")) {
+        case "да": return .yes
+        case "нет": return .no
+        case "нет, кнопка правее","нет кнопка правее": return .right
+        default: return .invalid
+        }
+    }
+}
+
+struct AssistantWindowReceipt {
+    let id = UUID()
+    let movement:AssistantChatWindowAction
+    let time:TimeInterval
+    static func relative(_ text:String) -> String? {
+        let s = text.lowercased().replacingOccurrences(of:"ё",with:"е").trimmingCharacters(in:CharacterSet(charactersIn:" .!"))
+        return ["еще левее","еще правее","сильнее","еще сильнее","левее","правее"].contains(s) ? s : nil
+    }
+    func follow(_ phrase:String, now:TimeInterval) -> AssistantChatWindowAction? {
+        guard (0...30).contains(now-time), let dx = movement.displacement, let word = Self.relative(phrase) else { return nil }
+        if word.contains("сильнее") {
+            guard abs(dx) < 72 else { return nil }
+            return dx < 0 ? .leftLarge : .rightLarge
+        }
+        guard word.contains("левее") == (dx < 0) else { return nil }
+        return movement
+    }
+}
+
+enum AssistantHeaderLayout {
+    static func adjacent(_ left:CGRect, _ right:CGRect, within viewport:CGRect) -> Bool {
+        guard viewport.contains(left), viewport.contains(right),
+              left.width >= 40, right.width >= 40, left.height >= 40, right.height >= 40 else { return false }
+        return abs(left.midY-right.midY) <= 2 && (0...14).contains(right.minX-left.maxX)
     }
 }

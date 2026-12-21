@@ -21,6 +21,7 @@ struct LauncherChatPanel<Handle: View>: View {
     @State private var assistantNick: String?
     @State private var shareSkin = true
     @State private var player: LauncherChatPlayerAppearance?
+    @State private var assistantPlayer: AssistantPublicProfileTarget?
     @State private var moderation: ChatAdminAction?
     @State private var unavailable = false
     @State private var selected: LauncherChatMessage?
@@ -56,9 +57,25 @@ struct LauncherChatPanel<Handle: View>: View {
         .shadow(color:.black.opacity(0.28),radius:full ? 0 : 14,y:5)
         .assistantKeepOpen(route != .feed || socialOpen || model.working || moderation != nil)
         .accessibilityIdentifier("launcher-chat-panel")
+        .assistantEndpoint(.chatPlayerCard) { action in
+            guard case .openChatPlayer(let target) = action, route == .feed, !socialOpen,
+                  !model.working, !loadingOlderPage, selected == nil, moderation == nil, model.draft.isEmpty,
+                  model.configured, model.signedIn, model.myID == target.actor else {
+                return "Вернись в общую ленту и заверши текущее действие."
+            }
+            let latest = model.assistantPublicProfileRows.filter { $0.owner == target.owner }.max { $0.id < $1.id }
+            guard let latest, latest.nickname.caseInsensitiveCompare(target.nickname) == .orderedSame,
+                  let exact = AssistantPublicProfileIntent.resolve(target.nickname,actor:target.actor,rows:model.assistantPublicProfileRows),
+                  exact.owner == target.owner else {
+                return "В общем чате больше нет однозначного совпадения с этим ником."
+            }
+            openPlayer(latest.id)
+            assistantPlayer = target
+            return nil
+        }
         .accessibilityAction(.escape) { if route == .feed { close() } else { back() } }
         .onChange(of:model.signedIn) { _,_ in
-            route = .feed; socialOpen=false; socialPeer=nil; nickname = ""; selected = nil; player = nil; shareSkin = true
+            route = .feed; socialOpen=false; socialPeer=nil; nickname = ""; selected = nil; player = nil; assistantPlayer=nil; shareSkin = true
         }
         .onChange(of:model.chatBlocked) { _,blocked in if blocked { composing=false } }
         .onChange(of:model.messages.map(\.id)) { _,available in
@@ -76,6 +93,15 @@ struct LauncherChatPanel<Handle: View>: View {
             do {
                 let info = try await model.playerCard(id)
                 guard !Task.isCancelled, route == .player(id) else { return }
+                if let target = assistantPlayer {
+                    let rows = model.assistantPublicProfileRows
+                    guard model.myID == target.actor, info?.nickname == target.nickname,
+                          rows.contains(where:{ $0.id == id && $0.owner == target.owner && $0.nickname == target.nickname }),
+                          AssistantPublicProfileIntent.resolve(target.nickname,actor:target.actor,rows:rows)?.owner == target.owner else {
+                        unavailable = true
+                        return
+                    }
+                }
                 if let info {
                     player = LauncherChatPlayerAppearance(nickname:info.nickname,prefix:info.prefix,
                         skinFace:info.skin_face,bio:info.bio,custom:info.custom_avatar_hd ?? info.custom_avatar,admin:info.is_admin == true,tester:info.is_tester == true)
@@ -117,6 +143,7 @@ struct LauncherChatPanel<Handle: View>: View {
         default: route = .feed
         }
         player = nil
+        assistantPlayer = nil
     }
 
     private var header: some View {
@@ -518,7 +545,7 @@ struct LauncherChatPanel<Handle: View>: View {
     }
 
     private func openPlayer(_ id:Int64) {
-        composing=false; player=nil; unavailable=false; route = .player(id)
+        composing=false; player=nil; assistantPlayer=nil; unavailable=false; route = .player(id)
     }
 
     private var composer: some View {

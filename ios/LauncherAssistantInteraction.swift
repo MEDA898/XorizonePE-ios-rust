@@ -146,6 +146,7 @@ struct AssistantConversation {
     private(set) var proposedByGemma = false
     private(set) var requestText: String?
     private var clarificationInput: String?
+    private var publicProfileTarget: AssistantPublicProfileTarget?
     var awaitingClarification:Bool { clarificationInput != nil }
 
     private func completedInput(_ text:String) -> String {
@@ -166,7 +167,8 @@ struct AssistantConversation {
         case perform(LauncherAssistantAction), resolve(UUID), display
     }
 
-    mutating func send(_ text: String, skipSafe: Bool, useGemma: Bool) -> Outcome {
+    mutating func send(_ text: String, skipSafe: Bool, useGemma: Bool,
+                       publicProfile: AssistantPublicProfileTarget? = nil) -> Outcome {
         let preflight = AssistantDictation.preflight(completedInput(text))
         clarificationInput = nil
         requestText = nil
@@ -178,6 +180,51 @@ struct AssistantConversation {
         history.append(Line(text: text, mine: true))
         cloudFailed = false
         proposedByGemma = false
+        publicProfileTarget = nil
+        if let header = AssistantHeaderIntent.parse(text) {
+            if header == .explain { show(.answer(AssistantHeaderIntent.help)); return .display }
+            if header == .telegram && useGemma {
+                requestText = AssistantHeaderIntent.canonical
+                let ticket = UUID()
+                request = ticket
+                return .resolve(ticket)
+            }
+            show(.propose(AssistantHeaderIntent.proposal))
+            return .display
+        }
+        if let publicProfile {
+            if useGemma {
+                publicProfileTarget = publicProfile
+                requestText = AssistantPublicProfileIntent.wire
+                let ticket = UUID()
+                request = ticket
+                return .resolve(ticket)
+            }
+            show(.propose(publicProfile.proposal))
+            return .display
+        }
+        if text == AssistantPublicProfileIntent.wire {
+            show(.clarify("Укажи точный ник игрока.",[]))
+            return .display
+        }
+        if AssistantPublicProfileIntent.requestedName(text) != nil {
+            show(.clarify("Уточни ник автора из общей ленты.",[]))
+            return .display
+        }
+        if let window = AssistantChatWindowAction.parse(text) {
+            if useGemma {
+                requestText = window.phrase
+                let ticket = UUID()
+                request = ticket
+                return .resolve(ticket)
+            }
+            show(.propose(window.proposal))
+            return .display
+        }
+        if AssistantWindowReceipt.relative(text) != nil {
+            show(.clarify("Какое окно и куда передвинуть?",[]))
+            return .display
+        }
         let input: String
         let corrected: Bool
         switch preflight {
@@ -229,6 +276,19 @@ struct AssistantConversation {
         guard request == id, let question = requestText else { return false }
         request = nil
         requestText = nil
+        if question == AssistantHeaderIntent.canonical {
+            guard case .plan(let steps) = response, steps == AssistantHeaderIntent.steps else { cloudFailed = true; return false }
+            show(.propose(AssistantHeaderIntent.proposal),gemma:true)
+            return true
+        }
+        if let target = publicProfileTarget {
+            publicProfileTarget = nil
+            guard question == AssistantPublicProfileIntent.wire,
+                  case .plan(let steps) = response,
+                  steps == AssistantPublicProfileIntent.steps else { cloudFailed = true; return false }
+            show(.propose(target.proposal),gemma:true)
+            return true
+        }
         let checked: LauncherAssistantReply?
         switch response {
         case .sequence(let plans):
@@ -258,7 +318,7 @@ struct AssistantConversation {
         let source = gemma ? "Gemma" : "Локально"
         switch reply {
         case .answer(let text):
-            let links = AssistantReferenceLink.requested(history.last?.text ?? "")
+            let links = text == AssistantHeaderIntent.help ? [] : AssistantReferenceLink.requested(history.last?.text ?? "")
             history.append(Line(text:text,mine:false,source:source,links:links))
         case .clarify(let text, let options):
             history.append(Line(text:text,mine:false,source:source))
@@ -278,8 +338,12 @@ struct AssistantConversation {
         return pending.confirm(proposal.id)
     }
 
+    mutating func offerNeighbor() {
+        cancel()
+        show(.propose(.init(action:.neighborNews,summary:"Справа от Telegram находится «Что нового». Открыть этот раздел?")))
+    }
     mutating func confirm(_ id: UUID) -> LauncherAssistantAction? { pending.confirm(id) }
-    mutating func cancel() { pending.cancel(); request = nil; requestText = nil; clarificationInput = nil; clarification = false }
+    mutating func cancel() { pending.cancel(); request = nil; requestText = nil; publicProfileTarget = nil; clarificationInput = nil; clarification = false }
 }
 
 enum AssistantVisibility {

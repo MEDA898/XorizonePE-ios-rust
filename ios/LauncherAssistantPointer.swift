@@ -72,6 +72,37 @@ final class AssistantPointer: ObservableObject {
         return invoke(action)
     }
 
+    private weak var movedView:AssistantEndpointView?
+    private var receipt:AssistantWindowReceipt?
+    func forgetMovement() { receipt = nil; movedView = nil }
+    func moved(_ change:AssistantChatWindowAction) {
+        movedView = endpoints[.chatGrabber]?.view
+        receipt = .init(movement:change,time:ProcessInfo.processInfo.systemUptime)
+    }
+    var lastMovement:AssistantWindowReceipt? {
+        guard let movedView, movedView === endpoints[.chatGrabber]?.view,
+              movedView.window?.isKeyWindow == true, let receipt,
+              ProcessInfo.processInfo.systemUptime - receipt.time <= 30 else { return nil }
+        return receipt
+    }
+
+    private weak var headerAnchor:AssistantEndpointView?
+    private weak var newsAnchor:AssistantEndpointView?
+    func bindHeader() -> Bool {
+        headerAnchor = anchors[.telegram]?.view
+        newsAnchor = anchors[.page(.news)]?.view
+        return headerReady(news:false)
+    }
+    func headerReady(news:Bool) -> Bool {
+        guard let headerAnchor, headerAnchor === anchors[.telegram]?.view,
+              let window = headerAnchor.window, window.rootViewController?.presentedViewController == nil,
+              let left = bounds(of:.telegram,in:window), window.bounds.contains(left) else { return false }
+        if !news { return true }
+        guard let newsAnchor, newsAnchor === anchors[.page(.news)]?.view,
+              let right = bounds(of:.page(.news),in:window) else { return false }
+        return AssistantHeaderLayout.adjacent(left,right,within:window.bounds)
+    }
+
     private var arrow: UIView?
     private var ticket = UUID()
     private var step: AssistantStep?
@@ -258,4 +289,23 @@ extension View {
     func assistantKeepOpen(_ value: Bool) -> some View {
         preference(key:AssistantDepartureBlock.self, value:value)
     }
+}
+
+private struct AssistantTelegramButton:ViewModifier {
+    @Environment(\.openURL) private var openURL
+    @Environment(\.assistantPointer) private var pointer
+    func body(content:Content) -> some View {
+        content.assistantEndpoint(.telegram) { action in
+            guard action == .telegram, let pointer, pointer.headerReady(news:false) else { return "Кнопка Telegram недоступна." }
+            openURL(AssistantReferenceLink.telegram.url) { accepted in
+                Task { @MainActor in
+                    pointer.record(accepted ? "Ссылка передана системе." : "Система не открыла ссылку.")
+                }
+            }
+            return nil
+        }
+    }
+}
+extension View {
+    func assistantTelegramButton() -> some View { modifier(AssistantTelegramButton()) }
 }

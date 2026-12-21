@@ -17,7 +17,7 @@ enum AssistantBatch {
         guard !actions.isEmpty, actions.dropLast().allSatisfy(canContinue) else { return false }
         return actions.allSatisfy {
             switch $0 {
-            case .batch, .installSelected, .adminBlock, .adminUnblock, .open(.admin), .open(.adminBlocks): false
+            case .telegram, .neighborNews, .openChatPlayer, .chatWindow, .batch, .installSelected, .adminBlock, .adminUnblock, .open(.admin), .open(.adminBlocks): false
             default: true
             }
         }

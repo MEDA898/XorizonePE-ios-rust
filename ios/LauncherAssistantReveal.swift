@@ -12,7 +12,7 @@ struct LauncherAssistantControlRequest: Equatable {
 
 enum AssistantTarget: Hashable {
     case appearance(AssistantStyle), quickNick, quickSave, catalogSearch, install(String), play, addon(AssistantAddon), close, chat, admin, chatSettings, nickname, nickField, composer, send, profileMenu
-    case page(Launcher.Page), chapter(PanelChapter), control(LauncherAssistantControl)
+    case page(Launcher.Page), chapter(PanelChapter), control(LauncherAssistantControl), chatGrabber, chatPlayerCard, telegram
 }
 
 struct AssistantStep: Equatable {
@@ -177,7 +177,7 @@ extension AssistantTarget {
 
     var isHome: Bool {
         switch self {
-        case .page, .profileMenu, .chat, .play, .admin: true
+        case .page, .profileMenu, .chat, .play, .admin, .telegram: true
         default: false
         }
     }

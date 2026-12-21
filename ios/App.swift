@@ -348,6 +348,8 @@ struct Launcher:View {
         .onChange(of:assistantNotice) { _, result in pointer.record(result) }
         .onChange(of:launchBusy) { _, busy in if busy { cancelAssistantNavigation() } }
         .onChange(of:look) { _, _ in
+            classicChatOpen = false
+            chatFull = false
             if guiding { stopAssistant("Оформление сменилось. Переход отменён.") }
         }
         .onChange(of:page) { _, next in
@@ -382,7 +384,8 @@ struct Launcher:View {
                                  chatForeground:appIsActive && !launchBusy,
                                  updatePostURL:announcedRelease?.postURL,openChatAdmin:chatModel.canModerate ? { showingChatAdmin=true } : nil,
                                  open:{ page = $0 },play:launch,legacySelected:legacySelected,
-                                 assistantChatRequest:assistantChatRequest,assistantHomeRequest:assistantHomeRequest)
+                                 assistantChatRequest:assistantChatRequest,assistantHomeRequest:assistantHomeRequest,
+                                 chatExpanded:$classicChatOpen,chatFull:$chatFull)
                 } else {
                     classicLauncher(wide)
                 }
@@ -655,6 +658,16 @@ struct Launcher:View {
     private func routeAssistant(_ action: LauncherAssistantAction) -> String {
         guard assistantEnabled, appIsActive, !launchBusy, !guiding else { return "Сейчас лаунчер недоступен." }
         if showingChatAdmin { return "Заверши работу в админ-панели и закрой её перед переходом." }
+        if action == .telegram || action == .neighborNews {
+            guard page == nil, releaseSheet == nil, feedback.benchmarkResult == nil,
+                  !classicChatOpen, pointer.headerReady(news:action == .neighborNews) else {
+                return "Сначала покажи кнопку на главном экране."
+            }
+        }
+        if case .chatWindow(let change) = action, change.displacement != nil,
+           page != nil || !classicChatOpen || chatFull || releaseSheet != nil || feedback.benchmarkResult != nil {
+            return "Сначала покажи компактное окно общего чата."
+        }
         let actions = action.steps
         guard let first = actions.first else { return "План пуст." }
         if case .batch = action, !AssistantBatch.valid(actions) { return "Недопустимый порядок действий." }
@@ -822,6 +835,34 @@ struct Launcher:View {
     private func startAssistantNavigation(_ action: LauncherAssistantAction) -> String {
         guard assistantEnabled, appIsActive, !launchBusy, page == nil else { return "Переход прерван." }
         if let issue = assistantValidation(action) { return issue }
+        if action == .telegram || action == .neighborNews {
+            guard page == nil, !classicChatOpen, !showingChatAdmin,
+                  pointer.headerReady(news:action == .neighborNews) else { return "Кнопка скрыта или расположение изменилось. Назови нужный раздел." }
+        }
+        if case .chatWindow(let change) = action {
+            guard !assistantDepartureBlocked, !editingLayout, !showingChatAdmin else {
+                return "Заверши действие в текущем окне чата."
+            }
+            if change.displacement != nil {
+                if let issue = pointer.invoke(.chatGrabber,action:action) { return issue }
+                completeAssistantLeg("Окно чата перемещено.",saved:true)
+                return ""
+            }
+            guard change == .hide || chatModel.configured else {
+                return "Чат не настроен в этой сборке."
+            }
+            switch change {
+            case .show, .expand:
+                if look == .panorama { assistantChatRequest = UUID() }
+                classicChatOpen = true
+                chatFull = change == .expand
+            case .hide: classicChatOpen = false; chatFull = false
+            default: return "Уточни действие с окном."
+            }
+            let done = change == .hide ? "Чат скрыт." : change == .expand ? "Чат развёрнут." : "Чат открыт."
+            completeAssistantLeg(done)
+            return ""
+        }
         let target: AssistantTarget
         switch action {
         case .showGyroscope, .gyroEnabled, .deadzone, .sensitivity100, .hud:
@@ -840,8 +881,10 @@ struct Launcher:View {
         case .open(.profile), .alex, .skins, .skinPicker: target = look == .panorama ? .profileMenu : .page(.profile)
         case .open(.news): target = .page(.news)
         case .open(.assistant), .appearance: target = .page(.assistant)
-        case .open(.chat), .publicChat, .renameChat: target = .chat
+        case .open(.chat), .publicChat, .renameChat, .openChatPlayer: target = .chat
         case .open(.admin): target = .admin
+        case .telegram: target = .telegram
+        case .neighborNews: target = .page(.news)
         case .launch: target = .play
         default:
             pointer.finish()
@@ -939,9 +982,21 @@ struct Launcher:View {
                 showingChatAdmin = true
             }
             return ""
+        case .telegram, .neighborNews:
+            guard !classicChatOpen, pointer.headerReady(news:action == .neighborNews) else { return "Расположение кнопок изменилось. Уточни название." }
+            if action == .neighborNews { page = .news }
+            else if let error = pointer.invoke(.telegram,action:action) { return error }
         case .launch:
             launch()
             if !launchBusy { return message.isEmpty ? "Не удалось начать запуск." : message }
+        case .openChatPlayer(let target):
+            guard chatModel.configured, chatModel.signedIn, chatModel.myID == target.actor else {
+                return "Аккаунт чата изменился. Повтори запрос."
+            }
+            if look == .panorama { assistantChatRequest = UUID() }
+            else { classicChatOpen = true }
+            assistantDestination = action
+            assistantStep = AssistantStep(id:UUID(),target:.chatPlayerCard)
         case .renameChat, .publicChat:
             guard assistantAccount == chatModel.myID, chatModel.configured else { return "Аккаунт чата изменился." }
             if look == .panorama { assistantChatRequest = UUID() }
@@ -949,6 +1004,7 @@ struct Launcher:View {
             assistantDestination = action
             if case .renameChat = action { assistantStep = AssistantStep(id:UUID(),target:.chatSettings) }
             else { assistantStep = AssistantStep(id:UUID(),target:.composer) }
+        case .chatWindow: return "Открой главный экран лаунчера."
         case .batch: return "Вложенные планы недоступны."
         case .home: return ""
         case .appearance(let style):
@@ -1158,7 +1214,7 @@ struct Launcher:View {
             }.frame(width: 36, height: 36).clipShape(RoundedRectangle(cornerRadius: 10))
             Text("Horizon PE").font(.system(size: 19, weight: .semibold))
             Spacer()
-            Link(destination: URL(string:"https://t.me/HorizonePE")!) {
+            Link(destination: AssistantReferenceLink.telegram.url) {
                 Image(systemName:"paperplane.fill")
                     .font(.system(size:17,weight:.semibold))
                     .foregroundStyle(Color(red:0.68,green:0.86,blue:1))
@@ -1171,7 +1227,7 @@ struct Launcher:View {
             .buttonStyle(PixelPress())
             .accessibilityLabel("Telegram Horizon PE")
             .accessibilityHint("Открыть канал")
-            .accessibilityIdentifier("telegram-channel")
+            .accessibilityIdentifier("telegram-channel").assistantTelegramButton()
             LauncherChatAdminButton(model:chatModel) { showingChatAdmin=true }.assistantTarget(.admin)
             if let release = announcedRelease {
                 Link(destination:release.postURL) {

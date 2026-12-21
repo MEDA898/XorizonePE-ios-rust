@@ -46,6 +46,8 @@ with tempfile.TemporaryDirectory() as directory:
     fixture += '''
 struct LauncherAssistantDMRequest { let nickname:String; let draft:String }
 class Pointer {
+    var visibleHeader = true
+    func headerReady(news:Bool) -> Bool { visibleHeader }
     func clearReceipts() {}
     func record(_ text:String) {}
     var clicks = 0
@@ -97,6 +99,27 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
     fixture += '''
     static func main() {
         let app = Launcher()
+        for look in [Look.classic,.panorama] {
+            let scene = Launcher()
+            scene.look = look
+            precondition(scene.routeAssistant(.chatWindow(.show)).isEmpty && scene.classicChatOpen)
+            precondition(scene.routeAssistant(.chatWindow(.leftSmall)).isEmpty && scene.pointer.calls.last == .chatGrabber)
+            precondition(scene.routeAssistant(.chatWindow(.expand)).isEmpty && scene.chatFull)
+            precondition(scene.routeAssistant(.chatWindow(.hide)).isEmpty && !scene.classicChatOpen && !scene.chatFull)
+            scene.assistantDepartureBlocked = true
+            precondition(!scene.routeAssistant(.chatWindow(.show)).isEmpty && !scene.guiding)
+            scene.assistantDepartureBlocked = false
+            precondition(scene.routeAssistant(.telegram).isEmpty)
+            scene.pointer.visibleHeader = false
+            scene.assistantHomeReached(scene.assistantStep!.id,true)
+            precondition(!scene.pointer.calls.contains(.telegram) && !scene.guiding)
+            precondition(!scene.routeAssistant(.neighborNews).isEmpty)
+            scene.pointer.visibleHeader = true
+            precondition(scene.routeAssistant(.telegram).isEmpty)
+            scene.assistantHomeReached(scene.assistantStep!.id,true)
+            precondition(scene.pointer.calls.last == .telegram && !scene.guiding)
+        }
+        print("PASS two home layouts, window states, private pane guard, missing Telegram/neighbor, real route with stub endpoint")
         let question = "Почему картинка не совсем чёткая?"
         precondition(LauncherAssistantCloud.canonical(question) == "почему картинка не совсем четкая")
         for text in ["Напиши текст в общий чат", "Поменяй мой ник на ABC", "ЛС Ник: Привет", "Админ заблокируй Ник"] {
@@ -664,6 +687,19 @@ import FoundationNetworking
             if case .propose = LauncherAssistantCore.resolve(text) { fatalError("wrong or ambiguous package accepted") }
         }
         print("PASS app-local package slot, named download aliases, category conflicts and no ordinal install")
+        for (phrase,steps) in [(AssistantHeaderIntent.canonical,AssistantHeaderIntent.steps),
+                               (AssistantPublicProfileIntent.wire,AssistantPublicProfileIntent.steps)] {
+            reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"plan","steps":steps]),as:UTF8.self)
+            guard case .plan(let result) = await ask(phrase) else { fatalError(phrase) }
+            precondition(lastVersion == 2 && lastPhrase == phrase && result == steps)
+        }
+        for change in AssistantChatWindowAction.allCases {
+            let steps = [["kind":"open","section":"chat"],["kind":"control","id":"chat.window","value":change.rawValue]]
+            reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"plan","steps":steps]),as:UTF8.self)
+            guard case .plan(let result) = await ask(change.phrase) else { fatalError(change.phrase) }
+            precondition(lastVersion == 2 && lastPhrase == change.phrase && result == steps)
+        }
+        print("PASS v2 HTTP fixture: nine canonical window commands, Telegram and redacted profile slot")
         status = 429
         guard case nil = await ask(question), case .failure(.connection) = await LauncherAssistantCloud.fetchQuota() else { fatalError() }
         status = 200

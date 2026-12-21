@@ -10,6 +10,7 @@ struct LauncherChatWindow: View {
     let top: CGFloat
     let bottom: CGFloat
 
+    @Environment(\.assistantPointer) private var pointer
     @Binding var full: Bool
     @GestureState private var drag = CGSize.zero
     @GestureState private var cornerDrag = CGSize.zero
@@ -32,10 +33,17 @@ struct LauncherChatWindow: View {
         .allowsHitTesting(presented)
         .accessibilityHidden(!presented)
         .onChange(of:presented,initial:true) { _, open in
+            pointer?.forgetMovement()
             let alreadyMounted = motion.mounted
             motion.request(open)
             if alreadyMounted { animatePresentation() }
         }
+        .onChange(of:full) { _,_ in pointer?.forgetMovement() }
+        .onChange(of:size) { _,_ in pointer?.forgetMovement() }
+        .onChange(of:model.myID) { _,_ in pointer?.forgetMovement() }
+        .onChange(of:savedWidth) { _,_ in pointer?.forgetMovement() }
+        .onChange(of:savedHeight) { _,_ in pointer?.forgetMovement() }
+        .onDisappear { pointer?.forgetMovement() }
         .onChange(of:reduceMotion) { _, reduce in
             if reduce && motion.mounted { animatePresentation() }
         }
@@ -125,6 +133,7 @@ struct LauncherChatWindow: View {
 
     private func grabber(_ layout: LauncherChatLayout) -> some View {
         func move(_ dx: CGFloat, _ dy: CGFloat) {
+            pointer?.forgetMovement()
             (x,y) = layout.saved(x:x,y:y,drag:CGSize(width:dx,height:dy))
         }
         return Capsule().fill(.white.opacity(0.7)).frame(width:46,height:5)
@@ -139,6 +148,20 @@ struct LauncherChatWindow: View {
             .accessibilityAction(named:Text("Вправо")) { move(48,0) }
             .accessibilityAction(named:Text("Вверх")) { move(0,-48) }
             .accessibilityAction(named:Text("Вниз")) { move(0,48) }
-            .accessibilityAction(named:Text("Вернуть в центр")) { x = -1; y = -1 }
+            .accessibilityAction(named:Text("Вернуть в центр")) { pointer?.forgetMovement(); x = -1; y = -1 }
+            .assistantEndpoint(.chatGrabber) { action in
+                guard case .chatWindow(let change) = action, let dx = change.displacement,
+                      presented, motion.requested, !full, progress >= 0.99,
+                      drag == .zero, cornerDrag == .zero else {
+                    return "Сначала открой компактное окно чата и закончи перемещение."
+                }
+                guard let next = layout.shiftedX(x:x,y:y,points:dx) else {
+                    return "Окно чата уже у края или нет места для перемещения."
+                }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration:0.26)) { x = next }
+                guard x == next else { return "Не удалось сохранить положение окна." }
+                pointer?.moved(change)
+                return nil
+            }
     }
 }

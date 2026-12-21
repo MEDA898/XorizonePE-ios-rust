@@ -128,6 +128,9 @@ struct LauncherAssistantCloud {
         guard authorized,
               let transportURL=endpoint, !Task.isCancelled, input.utf8.count <= 8192,
               !AssistantAdminIntent.isSensitive(input) else { return nil }
+        if input == AssistantPublicProfileIntent.wire || input == AssistantHeaderIntent.canonical {
+            return try await request(.init(version:2,phrase:input),to:transportURL)
+        }
         if AssistantBatch.parts(input).count > 1 {
             guard let chunks = AssistantPlanWire.chunks(input) else { return nil }
             var result:[[AssistantPlanWire.Step]] = []

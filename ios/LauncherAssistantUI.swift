@@ -53,6 +53,9 @@ struct LauncherAssistantLayer: ViewModifier {
     @State private var keepOpen = false
     @State private var flow = AssistantInteraction()
     @State private var chat = AssistantConversation()
+    @State private var explainedTelegram:TimeInterval?
+    @State private var spoken:AssistantSpokenApproval?
+    @State private var movementID:UUID?
     @State private var draft = ""
     @State private var issue: String?
     @State private var resolution: Task<Void, Never>?
@@ -94,6 +97,18 @@ struct LauncherAssistantLayer: ViewModifier {
             .animation(reduced ? nil : .easeOut(duration: 0.22), value: flow.surface)
             .onChange(of: speech.result?.id) { _, _ in
                 guard let transcript = speech.result, active, available, flow.surface != .closed else { return }
+                if let ticket = spoken {
+                    spoken = nil
+                    let result = ticket.check(transcript.text,final:transcript.final,current:chat.pending.proposal?.id,
+                                              now:ProcessInfo.processInfo.systemUptime)
+                    switch result {
+                    case .yes: if let action = chat.confirm(ticket.proposal) { execute(action) }
+                    case .no: chat.cancel(); issue = "Действие отменено."
+                    case .right: redirectRight()
+                    case .invalid: issue = "Нужен точный ответ «да» или «нет». Повтори подтверждение."
+                    }
+                    return
+                }
                 if compact && transcript.final {
                     send(transcript.text)
                 } else {
@@ -157,6 +172,7 @@ struct LauncherAssistantLayer: ViewModifier {
         }
         if source == .circle && loading { interrupt(); return }
         if source == .circle && chat.pending.proposal != nil {
+            spoken = nil; speech.cancel()
             chat.cancel()
             issue = "Действие отменено."
             react(.stopped)
@@ -190,7 +206,23 @@ struct LauncherAssistantLayer: ViewModifier {
         }
     }
 
+    private func redirectRight() {
+        let wasTelegram = chat.pending.proposal?.action == .telegram
+        chat.cancel()
+        spoken = nil
+        speech.cancel()
+        guard wasTelegram, pointer?.headerReady(news:true) == true else {
+            issue = "Отменено. Уточни название кнопки."
+            return
+        }
+        issue = nil
+        chat.offerNeighbor()
+    }
+
     private func interrupt() {
+        spoken = nil
+        pointer?.forgetMovement()
+        explainedTelegram = nil
         if review != nil { review = nil; issue = "Проверка прервана. Если запрос был отправлен, проверь результат в админ-панели." }
         speech.interrupt()
         if loading { issue = "Запрос остановлен. Отправь вопрос ещё раз." }
@@ -201,6 +233,8 @@ struct LauncherAssistantLayer: ViewModifier {
     }
 
     private func close() {
+        explainedTelegram = nil
+        spoken = nil
         focused = false
         resolution?.cancel()
         resolution = nil
@@ -222,6 +256,10 @@ struct LauncherAssistantLayer: ViewModifier {
             issue = "Проверь вход в аккаунт чата и повтори запрос."
             return
         }
+        if let movementID, movementID != pointer?.lastMovement?.id {
+            issue = "Окно изменилось. Укажи направление заново."
+            return
+        }
         guard !keepOpen else {
             issue = "Сначала заверши работу или сохрани изменения на этом экране."
             return
@@ -236,7 +274,7 @@ struct LauncherAssistantLayer: ViewModifier {
     }
 
     private func send(_ input: String, forceConfirmation: Bool = false) {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !loading, !speech.busy, chat.pending.proposal == nil else { return }
         guard active && available else { issue = "Лаунчер приостановлен. Повтори отправку."; return }
         guard !needsChoice else {
@@ -248,8 +286,49 @@ struct LauncherAssistantLayer: ViewModifier {
         draft = ""
         speech.cancel()
         issue = nil
+        let previousExplanation = explainedTelegram
+        explainedTelegram = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        if text.lowercased().range(of:#"^объясни и дождись моего [«“"]?да[»”"]?[.!]?$"#,options:.regularExpression) != nil {
+            guard let previousExplanation, (0...30).contains(now-previousExplanation) else {
+                issue = "Какую кнопку объяснить?"
+                return
+            }
+            text = "Объясни иконку Telegram и дождись моего да"
+        }
+        if AssistantHeaderIntent.parse(text) == .explain { explainedTelegram = now }
+        movementID = nil
+        if AssistantWindowReceipt.relative(text) != nil {
+            guard let last = pointer?.lastMovement,
+                  let move = last.follow(text,now:ProcessInfo.processInfo.systemUptime) else {
+                issue = "Уточни, какое окно и куда передвинуть."
+                return
+            }
+            movementID = last.id
+            text = move.phrase
+        } else { pointer?.forgetMovement() }
+        if let intent = AssistantHeaderIntent.parse(text), intent != .explain,
+           pointer?.bindHeader() != true {
+            issue = "Кнопка Telegram сейчас не видна. Открой главный экран."
+            return
+        }
         proposedAccount = account
         retryLocal = nil
+        let publicProfile: AssistantPublicProfileTarget?
+        if let name = AssistantPublicProfileIntent.requestedName(text) {
+            guard let model = adminModel, model.configured, model.signedIn,
+                  let actor = model.myID else {
+                issue = "Войди в общий чат, чтобы найти профиль по нику."
+                draft = text
+                return
+            }
+            guard let target = AssistantPublicProfileIntent.resolve(name,actor:actor,rows:model.assistantPublicProfileRows) else {
+                issue = "Не вижу однозначного совпадения в загруженном общем чате. Введи точный ник или открой карточку через аватар."
+                draft = text
+                return
+            }
+            publicProfile = target
+        } else { publicProfile = nil }
         if let intent = AssistantAdminIntent.parse(text) {
             guard let adminModel, let account, account == adminModel.myID,
                   AssistantAdminService.allowed(adminModel,intent) else {
@@ -260,7 +339,7 @@ struct LauncherAssistantLayer: ViewModifier {
             review = intent
             return
         }
-        if AssistantAdminIntent.isSensitive(text) {
+        if publicProfile == nil && AssistantAdminIntent.isSensitive(text) {
             if case .propose(let proposal) = LauncherAssistantCore.resolveSingle(text),
                proposal.action == .open(.admin) || proposal.action == .open(.adminBlocks) {
                 guard adminModel?.canModerate == true else { issue = AssistantAdminFailure.denied.rawValue; return }
@@ -270,7 +349,7 @@ struct LauncherAssistantLayer: ViewModifier {
             issue = "Уточни действие и один точный ник. Административные запросы доступны только внутри лаунчера."
             return
         }
-        switch chat.send(text, skipSafe: skipSafe && !forceConfirmation, useGemma:access == .gemma) {
+        switch chat.send(text, skipSafe: skipSafe && !forceConfirmation, useGemma:access == .gemma, publicProfile:publicProfile) {
         case .perform(let action): execute(action)
         case .display: received()
         case .resolve(let id):
@@ -285,7 +364,7 @@ struct LauncherAssistantLayer: ViewModifier {
                 resolution = nil
                 if !chat.receive(response, id: id) {
                     issue = problem.rawValue
-                    retryLocal = payload
+                    retryLocal = publicProfile == nil ? payload : text
                 } else if let action = chat.takeGemmaSafeAction() {
                     execute(action)
                     return
@@ -493,12 +572,33 @@ private extension LauncherAssistantLayer {
         VStack(alignment: .leading, spacing: 10) {
             Label("Подтверждение", systemImage: "checkmark.shield").foregroundStyle(Lagoon.ice).font(.subheadline)
             Text(proposal.summary).font(.headline)
+                .task(id:proposal.id) {
+                    guard proposal.action == .telegram || proposal.action == .neighborNews else { return }
+                    do { try await Task.sleep(for:.seconds(45)) } catch { return }
+                    guard chat.pending.proposal?.id == proposal.id else { return }
+                    spoken = nil
+                    speech.cancel()
+                    chat.cancel()
+                    issue = "Срок подтверждения истёк. Повтори запрос."
+                }
+            if proposal.action == .telegram || proposal.action == .neighborNews {
+                Button(speech.busy ? "Закончить запись" : "Ответить голосом") {
+                    if speech.busy { speech.finishCapture(); return }
+                    spoken = .init(proposal:proposal.id,started:ProcessInfo.processInfo.systemUptime)
+                    speech.begin()
+                }.frame(minHeight:44)
+                if proposal.action == .telegram {
+                    Button("Нет, кнопка правее",action:redirectRight).frame(minHeight:44)
+                }
+            }
             let row = type.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
             row {
                 Button("Подтвердить") {
+                    spoken = nil; speech.cancel()
                     if let action = chat.confirm(proposal.id) { execute(action) }
                 }.buttonStyle(.borderedProminent).tint(Lagoon.blue).accessibilityIdentifier("assistant.confirm")
                 Button("Отмена", role: .cancel) {
+                    spoken = nil; speech.cancel()
                     chat.cancel()
                     issue = "Действие отменено."
                     react(.stopped)

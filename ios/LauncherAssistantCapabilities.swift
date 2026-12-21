@@ -15,6 +15,7 @@ enum AssistantCapabilities {
     assistant|Помощник,ассистент|open|лаунчер
     news|Новости,что нового|open|лаунчер
     chat|Общий чат|open|настроен чат
+    chat.window|Переместить,показать,скрыть или развернуть окно общего чата|show/hide/expand/leftSmall/left/leftLarge/rightSmall/right/rightLarge|только текущее окно общего чата
     home.play|Играть,запуск игры|start|только явная команда,проверка ресурсов и подтверждение
     settings.benchmark|Бенчмарк,прогон производительности,тест FPS|show/run|run требует подтверждения и ресурсов
     settings.gyro|Гироскоп,наклон|show/on/off|для изменения нужен датчик

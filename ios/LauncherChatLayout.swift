@@ -23,6 +23,15 @@ struct LauncherChatLayout {
                                      height: min(height, max(182, requestedHeight ?? min(340, free))))
     }
 
+    // Persist fractions of the same travel as manual dragging. An edge
+    // without actual movement must not create a follow-up instruction.
+    func shiftedX(x:Double,y:Double,points:Int) -> Double? {
+        guard [-72,-48,-24,24,48,72].contains(points) else { return nil }
+        let next = saved(x:x,y:y,drag:CGSize(width:CGFloat(points),height:0)).0
+        let delta = center(x:next,y:y).x - center(x:x,y:y).x
+        return abs(delta) >= 0.5 && (delta > 0) == (points > 0) ? next : nil
+    }
+
     private var travel: CGSize {
         CGSize(width: max(0, size.width - panel.width - 2 * side),
                height: max(0, size.height - panel.height - 2 * margin))

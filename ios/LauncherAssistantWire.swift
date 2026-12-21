@@ -31,6 +31,7 @@ struct AssistantPlanWire {
     private let question: Bool
 
     static let vocabulary = Set("""
+    окно скрой передвинь чуть сильнее влево вправо
     обзор пальцем по горизонтали вертикали сенсу сто 100 мертвую зону
     promotion моушен кадров активируй вруби задай подними снизь до рендеринга
     гц играть нажми шейдер текстур текстуру чата чате
@@ -55,7 +56,7 @@ struct AssistantPlanWire {
         guard raw.utf8.count <= 1600, !raw.unicodeScalars.contains(where:{
             CharacterSet.controlCharacters.contains($0) || $0.properties.isBidiControl
         }) else { return nil }
-        var text = raw.trimmingCharacters(in:.whitespaces)
+        var text = AssistantChatWindowAction.parse(raw)?.phrase ?? raw.trimmingCharacters(in:.whitespaces)
         let lower = text.lowercased()
         guard !["токен","пароль","ключ ","логин","авторизац","почт","bearer","http","@","лс ","личн","секрет","код входа"].contains(where:lower.contains),
               !lower.contains("_slot"), !lower.contains("|"), !AssistantAdminIntent.isSensitive(raw) else { return nil }
@@ -191,6 +192,11 @@ struct AssistantPlanWire {
         let tokens = Set(phrase.split(separator:" ").map(String.init))
         guard !question, !tokens.contains("не"), !tokens.contains("без"), (1...3).contains(steps.count) else { return nil }
         func has(_ words:String...) -> Bool { words.contains(where:tokens.contains) }
+        if let intent = AssistantChatWindowAction.parse(phrase) {
+            guard steps == [["kind":"open","section":"chat"],
+                            ["kind":"control","id":"chat.window","value":intent.rawValue]] else { return nil }
+            return .propose(intent.proposal)
+        }
         let catalog = ["kind":"open","section":"catalog"]
         let settings = ["kind":"open","section":"settings"]
         let profile = ["kind":"open","section":"quickProfile"]

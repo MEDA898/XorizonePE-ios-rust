@@ -5,6 +5,17 @@ import Foundation
         let suite="horizon-chat-fixture-" + UUID().uuidString
         let store=UserDefaults(suiteName:suite)!
         defer { store.removePersistentDomain(forName:suite) }
+        let chat = LauncherChatLayout(size:CGSize(width:920,height:400),top:40,bottom:350,full:false)
+        for points in [-72,-48,-24,24,48,72] {
+            let saved = chat.shiftedX(x:-1,y:-1,points:points)!
+            store.set(saved,forKey:"chat.window.x")
+            let recovered = UserDefaults(suiteName:suite)!.double(forKey:"chat.window.x")
+            precondition(abs(chat.center(x:recovered,y:-1).x - 460 - CGFloat(points)) < 0.001)
+        }
+        precondition(chat.shiftedX(x:0,y:0,points:-48) == nil)
+        precondition(chat.shiftedX(x:1,y:0,points:24) == nil)
+        precondition(chat.shiftedX(x:0.5,y:0,points:300) == nil)
+        print("PASS six chat displacements, persisted fraction, edge refusal, unsupported magnitude")
         let sizes=[CGSize(width:852,height:350), CGSize(width:620,height:300),
                    CGSize(width:320,height:550), CGSize(width:390,height:700),
                    CGSize(width:375,height:143), CGSize(width:1024,height:690)]

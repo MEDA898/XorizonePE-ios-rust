@@ -729,6 +729,14 @@ private enum ChatKeychain {
         }
     }
 
+    var assistantPublicProfileRows: [AssistantPublicProfileIntent.Row] {
+        guard configured, signedIn, let actor = myID, profile?.user_id == actor else { return [] }
+        return messages.compactMap { entry in
+            guard entry.id > 0, entry.moderation_hidden != true else { return nil }
+            return .init(id:entry.id,owner:entry.user_id,nickname:entry.nickname)
+        }
+    }
+
     func playerCard(_ id:Int64) async throws -> LauncherChatPlayerCardData? {
         guard id > 0 else { return nil }
         if signedIn {
