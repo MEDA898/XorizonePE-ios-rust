@@ -146,10 +146,15 @@ struct AssistantConversation {
     private(set) var proposedByGemma = false
     private(set) var requestText: String?
     private var clarificationInput: String?
+    private var publicFollow: (AssistantPublicPlan,TimeInterval)?
+    private var publicPlan: AssistantPublicPlan?
     private var publicProfileTarget: AssistantPublicProfileTarget?
     var awaitingClarification:Bool { clarificationInput != nil }
 
     private func completedInput(_ text:String) -> String {
+        if let (prior,since) = publicFollow, ProcessInfo.processInfo.systemUptime-since < 120,
+           let next = prior.withDetail(text) { return next.phrase }
+        if let prior = clarificationInput, let resumed = AssistantCatalogSlots.complete(prior,reply:text) { return resumed }
         guard let previous = clarificationInput else { return text }
         let answer = text.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".! "))
         if let clarified = AssistantBatch.clarify(previous,with:text) { return clarified }
@@ -168,8 +173,10 @@ struct AssistantConversation {
     }
 
     mutating func send(_ text: String, skipSafe: Bool, useGemma: Bool,
-                       publicProfile: AssistantPublicProfileTarget? = nil) -> Outcome {
-        let preflight = AssistantDictation.preflight(completedInput(text))
+                       publicProfile: AssistantPublicProfileTarget? = nil, publicPlanner: Bool = AssistantPublicPlan.enabled) -> Outcome {
+        let completed = completedInput(text)
+        publicFollow = nil
+        let preflight = AssistantDictation.preflight(completed)
         clarificationInput = nil
         requestText = nil
         let canSkip = skipSafe && !clarification && !text.hasSuffix("?")
@@ -181,6 +188,15 @@ struct AssistantConversation {
         cloudFailed = false
         proposedByGemma = false
         publicProfileTarget = nil
+        publicPlan = nil
+        if publicPlanner, useGemma, publicProfile == nil, let publicInput = AssistantPublicPlan(completed) {
+            // Preserve the intent/ordering. Only normalized public words go to
+            // this endpoint; no synthesized plan or current account information.
+            publicPlan = publicInput
+            requestText = publicInput.phrase
+            let id = UUID(); request = id
+            return .resolve(id)
+        }
         if let header = AssistantHeaderIntent.parse(text) {
             if header == .explain { show(.answer(AssistantHeaderIntent.help)); return .display }
             if header == .telegram && useGemma {
@@ -235,6 +251,10 @@ struct AssistantConversation {
             input = phrase
             corrected = replaced
         }
+        if let question = AssistantCatalogSlots.prompt(input) {
+            show(.clarify(question,[])); clarificationInput = input
+            return .display
+        }
         if AssistantDictation.needsPackageName(input) {
             show(.clarify("Как называется пакет? Порядок выдачи меняется. Выберем точный результат и проверим источник перед установкой.",[]))
             return .display
@@ -273,7 +293,14 @@ struct AssistantConversation {
 
     // Only the current request can append history or present a confirmation.
     mutating func receive(_ response: LauncherAssistantReply?, id: UUID) -> Bool {
-        guard request == id, let question = requestText else { return false }
+        guard request == id, let wireQuestion = requestText else { return false }
+        let publicInput = publicPlan
+        publicPlan = nil
+        // An older Worker can answer through v2 after a conclusive v3 404.
+        // Match the exact legacy, redacted request that the transport used.
+        let question: String
+        if publicInput != nil, case .proceed(let p,_) = AssistantDictation.preflight(wireQuestion) { question = p }
+        else { question = wireQuestion }
         request = nil
         requestText = nil
         if question == AssistantHeaderIntent.canonical {
@@ -293,6 +320,8 @@ struct AssistantConversation {
         switch response {
         case .sequence(let plans):
             checked = AssistantPlanWire.validateBatch(plans,for:question)
+        case .plan(let steps) where steps.first?["kind"] == "capability":
+            checked = publicInput?.check(steps)
         case .plan(let steps):
             checked = AssistantBatch.parts(question).count == 1 ? AssistantPlanWire(question)?.validate(steps) : nil
         case .propose(let proposal):
@@ -310,7 +339,10 @@ struct AssistantConversation {
         }
         guard let checked else { cloudFailed = true; return false }
         show(checked,gemma:true)
-        if clarification { clarificationInput = question }
+        if clarification {
+            clarificationInput = question
+            if let publicInput { publicFollow=(publicInput,ProcessInfo.processInfo.systemUptime) }
+        }
         return true
     }
 
@@ -343,7 +375,23 @@ struct AssistantConversation {
         show(.propose(.init(action:.neighborNews,summary:"Справа от Telegram находится «Что нового». Открыть этот раздел?")))
     }
     mutating func confirm(_ id: UUID) -> LauncherAssistantAction? { pending.confirm(id) }
-    mutating func cancel() { pending.cancel(); request = nil; requestText = nil; publicProfileTarget = nil; clarificationInput = nil; clarification = false }
+    mutating func cancel() { publicFollow = nil; publicPlan = nil; pending.cancel(); request = nil; requestText = nil; publicProfileTarget = nil; clarificationInput = nil; clarification = false }
+}
+
+/// For switches, a partially clipped or obstructed thumb isn't a destination.
+enum AssistantSwitchHit {
+    static func point(in thumb:CGRect, viewport:CGSize, coveredBy obstruction:CGRect?) -> CGPoint? {
+        guard !thumb.isNull, !thumb.isEmpty, !thumb.isInfinite, viewport.width > 0, viewport.height > 0,
+              CGRect(origin:.zero,size:viewport).contains(thumb) else { return nil }
+        if let obstruction, obstruction.intersects(thumb) { return nil }
+        return CGPoint(x:thumb.midX,y:thumb.midY)
+    }
+
+    static func swipeValue(_ translation:CGSize, rightToLeft:Bool) -> Bool? {
+        guard abs(translation.width) >= 16,
+              abs(translation.width) > abs(translation.height) * 1.35 else { return nil }
+        return (translation.width > 0) != rightToLeft
+    }
 }
 
 enum AssistantVisibility {
@@ -357,7 +405,7 @@ enum AssistantVisibility {
 }
 
 enum AssistantStyle: String, CaseIterable {
-    case star, sphere, eyes, pet
+    case star, sphere, eyes, pet, calico, terrier, beacon
 
     static func saved(_ value: String, legacyGlow: Bool) -> Self {
         Self(rawValue: value) ?? (legacyGlow ? .sphere : .star)
@@ -369,6 +417,9 @@ enum AssistantStyle: String, CaseIterable {
         case .sphere: "Светящийся шар"
         case .eyes: "Глазастик"
         case .pet: "Пиксельный пушистик"
+        case .calico: "Кошка Ириска"
+        case .terrier: "Пёс Бублик"
+        case .beacon: "Полярный маяк"
         }
     }
 }

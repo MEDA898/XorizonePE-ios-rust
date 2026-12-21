@@ -117,7 +117,7 @@ struct LauncherAssistantCloud {
         case network = "Нет связи с Gemma. Проверь интернет и повтори запрос."
         case slow = "Облако не ответило вовремя. Повтори запрос или разбей его на части."
         case server = "Сервер Gemma не вернул корректный ответ. Повтори позже."
-        case invalidPlan = "Gemma не смогла составить корректный ответ. Уточни просьбу или выбери локальный режим."
+        case invalidPlan = "План Gemma не прошёл проверку. Ничего не выполнено. Можно разбить просьбу на шаги."
         case limited = "Слишком много запросов. Попробуй позже."
     }
 
@@ -125,7 +125,28 @@ struct LauncherAssistantCloud {
         try? await checked(input)
     }
 
-    static func checked(_ input: String) async throws -> LauncherAssistantReply? {
+    // A previous 404 means this installation still points at a v1/v2 Worker.
+    // Retry negotiation later, but never downgrade 429, 403, bad output or timeouts.
+    private actor Capabilities {
+        var unavailableUntil = Date.distantPast
+        func mayTry() -> Bool { Date() >= unavailableUntil }
+        func noV3() { unavailableUntil = Date().addingTimeInterval(300) }
+    }
+    private static let capabilities = Capabilities()
+    private struct LegacyWorker: Error {}
+
+    static func checked(_ raw: String, publicPlanner: Bool = AssistantPublicPlan.enabled) async throws -> LauncherAssistantReply? {
+        var input = raw
+        guard authorized, !Task.isCancelled, let base = endpoint else { return nil }
+        if publicPlanner, let p = AssistantPublicPlan(raw) {
+            if await capabilities.mayTry(), var components = URLComponents(url:base,resolvingAgainstBaseURL:false) {
+                components.path = "/v3/assistant"
+                guard let url = components.url else { return nil }
+                do { return try await request(.init(version:3,phrase:p.phrase),to:url) }
+                catch is LegacyWorker { await capabilities.noV3() }
+            }
+            if case .proceed(let legacy,_) = AssistantDictation.preflight(raw) { input = legacy }
+        }
         guard authorized,
               let transportURL=endpoint, !Task.isCancelled, input.utf8.count <= 8192,
               !AssistantAdminIntent.isSensitive(input) else { return nil }
@@ -158,7 +179,7 @@ struct LauncherAssistantCloud {
     }
 
     private static func request(_ payload:Input,to transportURL:URL) async throws -> LauncherAssistantReply? {
-        let timeout:TimeInterval = payload.version == 2 ? 18 : 8
+        let timeout:TimeInterval = payload.version >= 2 ? 18 : 8
         var request=URLRequest(url:transportURL,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:timeout)
         request.httpMethod="POST"
         request.setValue("application/json",forHTTPHeaderField:"Content-Type")
@@ -175,17 +196,34 @@ struct LauncherAssistantCloud {
             guard let http=response as? HTTPURLResponse else { throw Problem.server }
             if http.statusCode == 429 { throw Problem.limited }
             if http.statusCode == 400 { throw Problem.unsupported }
-            guard [200,503].contains(http.statusCode), http.mimeType == "application/json" else { throw Problem.server }
+            guard ([200,503].contains(http.statusCode) || (payload.version == 3 && http.statusCode == 404)),
+                  http.mimeType == "application/json" else { throw Problem.server }
             var buffer=Data()
             for try await byte in bytes {
                 if buffer.count >= 4096 { throw Problem.server }
                 buffer.append(byte)
             }
             guard !Task.isCancelled, authorized else { return nil }
+            if http.statusCode == 404 {
+                guard let reason = try? JSONDecoder().decode([String:String].self,from:buffer),
+                      reason == ["kind":"fallback","reason":"not_found"] else { throw Problem.server }
+                throw LegacyWorker()
+            }
             if http.statusCode == 503 {
                 if let failure = try? JSONDecoder().decode([String:String].self,from:buffer),
                    failure == ["kind":"fallback","reason":"invalid_model"] { throw Problem.invalidPlan }
                 throw Problem.server
+            }
+            if payload.version == 3 {
+                guard let obj = try? JSONSerialization.jsonObject(with:buffer) as? [String:Any],
+                      obj.count == 2 else { throw Problem.server }
+                if obj["kind"] as? String == "plan", let steps=obj["steps"] as? [AssistantPlanWire.Step],
+                   (1...8).contains(steps.count), steps.allSatisfy({ $0["kind"] == "capability" }) {
+                    return .plan(steps)
+                }
+                guard obj["kind"] as? String == "clarify" || obj["kind"] as? String == "answer",
+                      let text=obj["text"] as? String, AssistantPlanWire.safeReply(text) else { throw Problem.invalidPlan }
+                return obj["kind"] as? String == "answer" ? .answer(text) : .clarify(text,[])
             }
             if payload.version == 2 {
                 guard let decoded = AssistantPlanWire.decode(buffer) else { throw Problem.server }
@@ -194,7 +232,8 @@ struct LauncherAssistantCloud {
             let result=try JSONDecoder().decode(Output.self,from:buffer)
             guard let reply = makeReply(result) else { throw Problem.server }
             return reply
-        } catch let error as Problem { throw error }
+        } catch is LegacyWorker { throw LegacyWorker() }
+          catch let error as Problem { throw error }
           catch let error as URLError {
             if Task.isCancelled || error.code == .cancelled { return nil }
             if error.code == .timedOut { throw Problem.slow }

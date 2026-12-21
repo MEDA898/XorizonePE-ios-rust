@@ -339,7 +339,10 @@ struct LauncherAssistantLayer: ViewModifier {
             review = intent
             return
         }
-        if publicProfile == nil && AssistantAdminIntent.isSensitive(text) {
+        // Only a strictly public navigation request can use the planner. Role
+        // names, player names and moderation operations stay on the device.
+        let publicNavigation = access == .gemma && AssistantPublicPlan.enabled && AssistantPublicPlan(text) != nil
+        if publicProfile == nil && !publicNavigation && AssistantAdminIntent.isSensitive(text) {
             if case .propose(let proposal) = LauncherAssistantCore.resolveSingle(text),
                proposal.action == .open(.admin) || proposal.action == .open(.adminBlocks) {
                 guard adminModel?.canModerate == true else { issue = AssistantAdminFailure.denied.rawValue; return }

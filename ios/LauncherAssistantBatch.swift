@@ -5,7 +5,7 @@ import Foundation
 enum AssistantBatch {
     static func canContinue(after action:LauncherAssistantAction) -> Bool {
         switch action {
-        case .open(.admin),.open(.adminBlocks),.open(.chat),.quickProfile(nil): return false
+        case .open(.admin),.open(.adminRights),.open(.adminBlocks),.open(.chat),.quickProfile(nil): return false
         case .open, .home, .appearance, .controlsPage, .skins, .addon, .quickProfile(.some),
              .showGyroscope, .gyroEnabled, .deadzone, .renderScale, .fps, .memory,
              .atlas, .audioCache, .hud, .sensitivity100, .benchmark(false), .alex: return true
@@ -17,7 +17,7 @@ enum AssistantBatch {
         guard !actions.isEmpty, actions.dropLast().allSatisfy(canContinue) else { return false }
         return actions.allSatisfy {
             switch $0 {
-            case .telegram, .neighborNews, .openChatPlayer, .chatWindow, .batch, .installSelected, .adminBlock, .adminUnblock, .open(.admin), .open(.adminBlocks): false
+            case .telegram, .neighborNews, .openChatPlayer, .chatWindow, .batch, .installSelected, .adminBlock, .adminUnblock, .open(.admin), .open(.adminRights), .open(.adminBlocks): false
             default: true
             }
         }

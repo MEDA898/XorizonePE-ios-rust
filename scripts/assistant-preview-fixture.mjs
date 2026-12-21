@@ -4,7 +4,7 @@ import {pathToFileURL} from 'node:url'
 import {readFileSync} from 'node:fs'
 const worker=(await import(pathToFileURL(process.argv[2]))).default
 const {input,answer}=JSON.parse(readFileSync(0,'utf8'))
-const req=new Request('https://mock.invalid/v1/assistant',{
+const req=new Request('https://mock.invalid/'+(input.version===3?'v3':'v1')+'/assistant',{
   method:'POST',headers:{'Content-Type':'application/json','CF-Connecting-IP':'fixture'},
   body:JSON.stringify(input)
 })

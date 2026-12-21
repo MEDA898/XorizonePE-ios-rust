@@ -176,6 +176,8 @@ struct AssistantIcon: View {
         case .sphere: sphere(&art, t)
         case .eyes: eyes(&art, t)
         case .pet: pet(&art, t)
+        case .calico, .terrier: pixelFace(&art,t)
+        case .beacon: beacon(&art,t)
         }
         if style == .sphere || style == .star {
             var glass = c
@@ -187,6 +189,14 @@ struct AssistantIcon: View {
         c.stroke(disc, with: .linearGradient(Gradient(colors: [.white.opacity(0.9), rim.opacity(0.28), rim]),
                                             startPoint: CGPoint(x: -30, y: -38), endPoint: CGPoint(x: 30, y: 40)),
                  lineWidth: mood == .idle ? 1.7 : 3.5)
+        // A non-colour signal for recording, visible on every artwork.
+        if mood == .listening {
+            for i in 0..<3 {
+                let h = reduced ? 5.0 : 4 + 3 * (1 + sin(t * 4 + Double(i)))
+                c.fill(Path(roundedRect:CGRect(x:Double(i)*5-7,y:40-h,width:3,height:h),
+                            cornerRadius:1.5),with:.color(.white))
+            }
+        }
         if mood == .processing {
             var arc = Path()
             let angle = t.truncatingRemainder(dividingBy: 2) * 180
@@ -194,6 +204,50 @@ struct AssistantIcon: View {
                        endAngle: .degrees(angle + 105), clockwise: false)
             c.stroke(arc, with: .color(.white), style: StrokeStyle(lineWidth: 5, lineCap: .round))
         }
+    }
+
+    /// Original 13×12 pixel portraits. Square pixels, short idle blink;
+    /// moods change their eyes and the listening light, not their tap target.
+    private func pixelFace(_ c: inout GraphicsContext, _ t:Double) {
+        let cat = style == .calico
+        let rows = cat ? [
+            "..o.......o..","..oo.....oo..","..opo...opo..","..ooooowwoo..",
+            ".ooowwwwwwoo.",".ooewwwwwewo.",".ooewwpwwewo.","..wwwwnwwww..",
+            ".nwwwpppwwwn.","...wwwwwww...","....ttttt....",".....tgt....."
+        ] : [
+            ".ooo.....ooo.",".oooowwwoooo.",".ooowwwwwooo.",".oonwwwwwnoo.",
+            ".oonwewewnoo.","..onwewewno..","...wwwowww...","...wwnnnww...",
+            "....wwpww....","....wpppw....","...ttttttt...",".....gtg....."
+        ]
+        let fur = cat ? Color(red:0.98,green:0.55,blue:0.24) : Color(red:0.63,green:0.38,blue:0.22)
+        let palette:[Character:Color] = ["o":fur,"w":.init(red:1,green:0.88,blue:0.69),"n":Lagoon.night,
+            "p":.pink,"t":.teal,"g":mood == .listening ? .cyan : .yellow,"e":Lagoon.night]
+        let blink = !reduced && t.truncatingRemainder(dividingBy:5.2) > 5.04
+        var draw = c
+        draw.translateBy(x:0,y:reduced ? 0 : sin(t * 1.8) * 1.4)
+        for (r,row) in rows.enumerated() {
+            for (col,pixel) in row.enumerated() {
+                guard let ink = palette[pixel] else { continue }
+                if blink && pixel == "e" && r.isMultiple(of:2) { continue }
+                draw.fill(Path(CGRect(x:Double(col)*5.5-35.75,y:Double(r)*5.5-32,
+                                      width:5.55,height:5.55)),with:.color(ink))
+            }
+        }
+    }
+
+    private func beacon(_ c: inout GraphicsContext, _ t: Double) {
+        var sky = c
+        sky.rotate(by:.degrees(reduced ? -12 : sin(t * 0.75) * 19))
+        for i in 0..<3 {
+            var line = Path()
+            let y = CGFloat(i) * 9 - 18
+            line.move(to:CGPoint(x:-36,y:y))
+            line.addQuadCurve(to:CGPoint(x:36,y:y+3),control:CGPoint(x:5,y:y-27))
+            sky.stroke(line,with:.color([Color.mint,.cyan,.indigo][i]),style:StrokeStyle(lineWidth:5,lineCap:.round))
+        }
+        c.fill(Path(CGRect(x:-5,y:1,width:10,height:20)),with:.color(.white))
+        c.fill(Path(CGRect(x:-8,y:20,width:16,height:4)),with:.color(.teal))
+        c.fill(Path(ellipseIn:CGRect(x:-6,y:-9,width:12,height:12)),with:.color(rim))
     }
 
     private func star(_ c: inout GraphicsContext, _ t: Double) {

@@ -156,6 +156,17 @@ final class AssistantPointer: ObservableObject {
         view.layer.add(animation,forKey:"travel")
     }
 
+    /// The reference view itself can move (e.g. split/rotation) even when a
+    /// control's local frame is unchanged. Check the actual tip before a click.
+    func aimed(_ step:AssistantStep, from source:UIView?, at local:CGPoint) -> Bool {
+        guard self.step == step, let source, let window = source.window, window.isKeyWindow,
+              !window.isHidden, let arrow, arrow.window === window,
+              UIApplication.shared.applicationState == .active else { return false }
+        let expected = source.convert(local,to:window)
+        let actual = arrow.layer.presentation()?.position ?? arrow.layer.position
+        return window.bounds.contains(expected) && hypot(expected.x - actual.x,expected.y - actual.y) < 1
+    }
+
     func click() {
         guard let arrow, let window = arrow.window else { return }
         let ring = CAShapeLayer()

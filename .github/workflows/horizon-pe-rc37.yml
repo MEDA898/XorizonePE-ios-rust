@@ -1,8 +1,8 @@
-name: Horizon PE 0.24.26 Chat and Friends Release
+name: Horizon PE 0.24.27 Assistant Release
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
-    branches: [horizon-pe-02426-candidate]
+    branches: [horizon-pe-02427-candidate]
     paths: ['.github/workflows/horizon-pe-rc37.yml']
   workflow_dispatch:
 permissions:
@@ -19,8 +19,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
-      HPE_RELEASE_VERSION: '0.24.26'
-      HPE_RELEASE_BUILD: '47'
+      HPE_RELEASE_VERSION: '0.24.27'
+      HPE_RELEASE_BUILD: '48'
       HPE_ASSISTANT_ENDPOINT: 'https://horizon-assistant.akulicevt.workers.dev/v1/assistant'
     steps:
       - name: Pin Rust for the signed catalogue verifier
@@ -34,7 +34,9 @@ jobs:
       # Regression includes the canonical local render-scale phrase in mixed plans.
       # Keep the action verb attached to the Play button during dictation.
       - name: Check assistant commands with offline fixtures
-        run: python3 scripts/test-assistant.py
+        run: |
+          node scripts/test-assistant-public-preview.mjs
+          HPE_PREVIEW_FIXTURE="$PWD/experiments/assistant-worker-preview.mjs" python3 scripts/test-assistant.py
       - name: Require chat configuration
         run: python3 scripts/configure_chat.py --require-chat
       - uses: actions/checkout@v4
@@ -1716,12 +1718,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.26-Release.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.27-Release.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.26-build47-iPhone
-          path: dist/Horizon-PE-0.24.26-Release.ipa
+          name: Horizon-PE-0.24.27-build48-iPhone
+          path: dist/Horizon-PE-0.24.27-Release.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

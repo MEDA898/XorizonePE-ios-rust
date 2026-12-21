@@ -4,7 +4,7 @@ enum LauncherAssistantSection: String, CaseIterable {
     case settings = "настройки", controls = "управление", graphics = "графика"
     case resources = "ресурсы", catalog = "дополнения", chat = "чат"
     case profile = "профиль", news = "что нового", assistant = "помощник"
-    case admin = "админ-панель", adminBlocks = "блокировки чата"
+    case admin = "админ-панель", adminBlocks = "блокировки чата", adminRights = "права в админ-панели"
     var title: String { rawValue.capitalized }
 }
 
@@ -510,7 +510,7 @@ extension LauncherAssistantAction {
     var requiresAccount: Bool {
         switch self {
         case .batch(let actions): actions.contains(where: \.requiresAccount)
-        case .publicChat, .renameChat, .directMessage, .openChatPlayer: true
+        case .publicChat, .renameChat, .directMessage, .openChatPlayer, .open(.admin), .open(.adminRights): true
         default: false
         }
     }

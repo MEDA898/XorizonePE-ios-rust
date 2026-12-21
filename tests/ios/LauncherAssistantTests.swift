@@ -39,7 +39,21 @@ struct LauncherAssistantTests {
             precondition(AssistantVisibility.contains(CGRect(x: 10,y: 30,width: 240,height: 40), in:size))
             precondition(!AssistantVisibility.contains(CGRect(x: 10,y: -30,width: 240,height: 40), in:size))
             precondition(!AssistantVisibility.contains(.zero, in:size))
+            for x in [35.0,size.width-52] {
+                let thumb = CGRect(x:x,y:52,width:25,height:25)
+                precondition(AssistantSwitchHit.point(in:thumb,viewport:size,coveredBy:nil)
+                    == CGPoint(x:thumb.midX,y:thumb.midY))
+                precondition(AssistantSwitchHit.point(in:thumb,viewport:size,coveredBy:thumb.insetBy(dx:-1,dy:-1)) == nil)
+                precondition(AssistantSwitchHit.point(in:thumb.offsetBy(dx:0,dy:-55),viewport:size,coveredBy:nil) == nil)
+            }
         }
+        for rtl in [false,true] {
+            precondition(AssistantSwitchHit.swipeValue(CGSize(width:18,height:1),rightToLeft:rtl) == !rtl)
+            precondition(AssistantSwitchHit.swipeValue(CGSize(width:-18,height:1),rightToLeft:rtl) == rtl)
+            precondition(AssistantSwitchHit.swipeValue(CGSize(width:7,height:1),rightToLeft:rtl) == nil)
+            precondition(AssistantSwitchHit.swipeValue(CGSize(width:22,height:32),rightToLeft:rtl) == nil)
+        }
+        print("PASS measured switch centers, clipped and obscured thumb rejected, mirrored manual swipes")
         let narrow = CGRect(x: 24,y: 42,width: 300,height: 180)
         let clamped = AssistantDrag.center(in:narrow,x:0.98,y:0.02)
         let inward = CGSize(width:-10,height:10)
@@ -62,7 +76,7 @@ struct LauncherAssistantTests {
         session.invalidate(in:tiny)
         session.track(inward,in:narrow) // Even a late callback from the old layout is ignored.
         precondition(session.invalidated && session.offset == .zero)
-        print("PASS entries, four styles, migration, orb drag threshold, reflow, cancellation, release and viewport")
+        print("PASS entries, appearance styles, migration, orb drag threshold, reflow, cancellation, release and viewport")
         var speech = AssistantCapture()
         precondition(speech.begin(active:false) == nil)
         let first = speech.id

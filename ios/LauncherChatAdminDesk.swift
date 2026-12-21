@@ -36,6 +36,7 @@ struct ChatAdminDesk<Handle: View>: View {
     let close: () -> Void
     let handle: Handle
     let size: CGSize
+    var openRights = false
     @Environment(\.dynamicTypeSize) private var type
     @State private var selected: AdminSection?
     @State private var metrics: ChatAdminStats?
@@ -77,7 +78,11 @@ struct ChatAdminDesk<Handle: View>: View {
             return true
         }
     }
-    private var section: AdminSection { selected ?? sections.first ?? .tools }
+    private var section: AdminSection {
+        if let selected, sections.contains(selected) { return selected }
+        if openRights && sections.contains(.permissions) { return .permissions }
+        return sections.first ?? .tools
+    }
     private var busy: Bool { request != nil || changing }
 
     var body: some View {

@@ -20,6 +20,7 @@ struct LauncherChatAdminWindow: View {
     @ObservedObject var model: LauncherChatModel
     let close: () -> Void
     let active: Bool
+    var openRights = false
     @Environment(\.accessibilityReduceMotion) private var reduce
     @AppStorage("admin.window.x") private var x = -1.0
     @AppStorage("admin.window.y") private var y = -1.0
@@ -44,7 +45,7 @@ struct LauncherChatAdminWindow: View {
                 Color.black.opacity(0.38).ignoresSafeArea().onTapGesture(perform:close).accessibilityHidden(true)
                 Group {
                     if verified && model.canModerate {
-                        ChatAdminDesk(model:model,close:close,handle:handle(layout),size:rect.size)
+                        ChatAdminDesk(model:model,close:close,handle:handle(layout),size:rect.size,openRights:openRights)
                             .id(accessKey)
                             .opacity(active && !resuming ? 1 : 0)
                             .allowsHitTesting(active && !resuming)

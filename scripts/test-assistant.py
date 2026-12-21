@@ -27,7 +27,7 @@ def host_source(directory, source):
 
 assistant_sources = ["ios/LauncherAssistantCore.swift", "ios/LauncherAssistantInteraction.swift",
                      "ios/LauncherAssistantPlan.swift", "ios/LauncherAssistantWire.swift",
-                     "ios/LauncherAssistantCapabilities.swift", "ios/LauncherAssistantBatch.swift",
+                     "ios/LauncherAssistantPublicPlan.swift", "ios/LauncherAssistantCapabilities.swift", "ios/LauncherAssistantBatch.swift",
                      "ios/LauncherAssistantAdminIntent.swift"]
 run("swiftc", "-frontend", "-parse", "-swift-version", "5", *sorted(ios.glob("*.swift")))
 with tempfile.TemporaryDirectory() as directory:
@@ -44,6 +44,11 @@ with tempfile.TemporaryDirectory() as directory:
     fixture += segment("Host.swift", "enum GameAtlasBudget", "/// The original images")
     fixture += segment("PanoramaWorkspace.swift", "enum PanelChapter", "extension Launcher.Page")
     fixture += '''
+struct Binding<Value> {
+    let get: () -> Value
+    let set: (Value) -> Void
+    var wrappedValue: Value { get { get() } nonmutating set { set(newValue) } }
+}
 struct LauncherAssistantDMRequest { let nickname:String; let draft:String }
 class Pointer {
     var visibleHeader = true
@@ -73,7 +78,7 @@ struct Model {
     var profile:ModelProfile? = ModelProfile()
     var myID:UUID? = UUID()
     var signedIn=true, working=false, configured=true, chatBlocked=false, canModerate=false
-    var beforePageID:Int?, draft=""
+    var beforePageID:Int?, draft="", managesPermissions=false
     enum Right { case blocked }
     func allows(_ right:Right) -> Bool { false }
 }
@@ -84,9 +89,15 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
     var page:Page?, chatModel=Model(), look = Look.panorama
     var appIsActive=true, launchBusy=false, showingChatAdmin=false, editingLayout=false, assistantEnabled=true
     var available=true, legacySelected=false, legacyReady=false, nick="Player", message=""
-    var classicChatOpen=false, chatFull=false, releaseSheet:Int?, gyroscope=false, gyroDeadzone=0.02
-    var fast=false, showTouchHUD=true, swipeSpeed=180.0, gyroHorizontal=150.0, gyroVertical=120.0
-    var renderScale = GameRenderScale.standard, atlasBudget = GameAtlasBudget.gameDefault, memoryProfile = GameMemoryProfile.automatic
+    var classicChatOpen=false, chatFull=false, releaseSheet:Int?, gyroDeadzone=0.02
+    var dropSwitchSaves=false
+    var gyroscope=false { didSet { if !dropSwitchSaves { UserDefaults.standard.set(gyroscope,forKey:"gyroEnabled") } } }
+    var fast=false { didSet { if !dropSwitchSaves { UserDefaults.standard.set(fast,forKey:"hz") } } }
+    var showTouchHUD=true { didSet { if !dropSwitchSaves { UserDefaults.standard.set(showTouchHUD,forKey:"touchHUD") } } }
+    var swipeSpeed=180.0, gyroHorizontal=150.0, gyroVertical=120.0
+    var renderScale = GameRenderScale.standard { didSet { UserDefaults.standard.set(renderScale.rawValue,forKey:"gameRenderScale") } }
+    var atlasBudget = GameAtlasBudget.gameDefault { didSet { UserDefaults.standard.set(atlasBudget.rawValue,forKey:"gameAtlasBudgetMiB") } }
+    var memoryProfile = GameMemoryProfile.automatic { didSet { UserDefaults.standard.set(memoryProfile.rawValue,forKey:"gameMemoryProfile") } }
     func launch() { launchBusy=true }
     func launchGame(benchmark:Bool) { feedback.starting=benchmark }
     func refresh() { available=PersonalResources.isInstalled }
@@ -94,7 +105,7 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
 '''
     fixture += segment("App.swift", "    @State private var panelStep", '    @AppStorage("launcherAssistant.enabled")').replace("@State ", "")
     fixture += segment("App.swift", "    enum Page:", "    enum InventoryMode")
-    fixture += segment("App.swift", "    private var guiding:", "    @ViewBuilder private var assistantCancel")
+    fixture += segment("App.swift", "    private var guiding:", "    private var homeNoticeAlignment:")
     fixture += segment("App.swift", "    private func cancelAssistantNavigation()", "    private func classicLauncher(")
     fixture += '''
     static func main() {
@@ -119,6 +130,20 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
             scene.assistantHomeReached(scene.assistantStep!.id,true)
             precondition(scene.pointer.calls.last == .telegram && !scene.guiding)
         }
+        let adminApp = Launcher()
+        precondition(!adminApp.routeAssistant(.open(.adminRights)).isEmpty && !adminApp.showingChatAdmin)
+        adminApp.chatModel.canModerate=true
+        precondition(!adminApp.routeAssistant(.open(.adminRights)).isEmpty && !adminApp.showingChatAdmin)
+        adminApp.chatModel.managesPermissions=true
+        precondition(adminApp.routeAssistant(.open(.adminRights)).isEmpty && adminApp.assistantStep?.target == .admin)
+        adminApp.chatModel.managesPermissions=false
+        adminApp.assistantHomeReached(adminApp.assistantStep!.id,true)
+        precondition(!adminApp.showingChatAdmin)
+        adminApp.chatModel.managesPermissions=true
+        precondition(adminApp.routeAssistant(.open(.adminRights)).isEmpty)
+        adminApp.assistantHomeReached(adminApp.assistantStep!.id,true)
+        precondition(adminApp.showingChatAdmin && adminApp.assistantRightsTab)
+        print("PASS rights navigation checked before route and at arrival, including revoked access")
         print("PASS two home layouts, window states, private pane guard, missing Telegram/neighbor, real route with stub endpoint")
         let question = "Почему картинка не совсем чёткая?"
         precondition(LauncherAssistantCloud.canonical(question) == "почему картинка не совсем четкая")
@@ -278,8 +303,64 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
             app.assistantHomeReached(app.assistantStep!.id,true)
             return app.assistantControlRequest!
         }
-        app.finishLauncherAssistantControl(reveal(.showGyroscope),true)
-        precondition(!app.gyroscope && !app.guiding)
+        // Test the launcher's typed command entry through home, destination
+        // and actual reached callback; only measured UI geometry is simulated.
+        UIScreen.main.maximumFramesPerSecond = 120
+        let toggles: [(AssistantLauncherSwitch,LauncherAssistantAction,LauncherAssistantAction)] = [
+            (.fps,.fps(120),.fps(60)), (.gyro,.gyroEnabled(true),.gyroEnabled(false)), (.hud,.hud(true),.hud(false))]
+        for look in [Look.classic,.panorama] {
+            app.look = look
+            for (kind,on,off) in toggles {
+                let binding = app.launcherSwitchBinding(kind)
+                binding.wrappedValue = false
+                var req = reveal(on)
+                precondition(req.target == .switchThumb(kind) && !binding.wrappedValue)
+                precondition(app.page == (kind == .fps || look == .panorama ? .settings : .controls))
+                let count = app.pointer.clicks
+                app.finishLauncherAssistantControl(req,true)
+                precondition(binding.wrappedValue && UserDefaults.standard.bool(forKey:kind.storageKey))
+                precondition(app.pointer.clicks == count + 1 && !app.guiding)
+                req = reveal(on)
+                let stillOn = app.pointer.clicks
+                app.finishLauncherAssistantControl(req,true)
+                precondition(binding.wrappedValue && app.pointer.clicks == stillOn)
+                req = reveal(off)
+                let clipped = app.pointer.clicks
+                app.finishLauncherAssistantControl(req,false)
+                precondition(binding.wrappedValue && app.pointer.clicks == clipped && !app.guiding)
+                req = reveal(off)
+                app.pauseAssistant()
+                let stale = app.pointer.clicks
+                app.finishLauncherAssistantControl(req,true)
+                precondition(binding.wrappedValue && app.pointer.clicks == stale && !app.guiding)
+                req = reveal(off)
+                let active = app.pointer.clicks
+                app.finishLauncherAssistantControl(req,true)
+                precondition(!binding.wrappedValue && (UserDefaults.standard.object(forKey:kind.storageKey) as? Bool) == false)
+                precondition(app.pointer.clicks == active + 1 && !app.guiding)
+                if kind != .fps {
+                    let stored = UserDefaults.standard.bool(forKey:kind.storageKey)
+                    app.dropSwitchSaves = true
+                    app.finishLauncherAssistantControl(reveal(on),true)
+                    precondition(!app.guiding && app.assistantNotice.contains("не подтверждено"))
+                    precondition(UserDefaults.standard.bool(forKey:kind.storageKey) == stored)
+                    app.dropSwitchSaves = false
+                    binding.wrappedValue = false
+                }
+            }
+        }
+        let show = reveal(.showGyroscope)
+        let showClicks = app.pointer.clicks
+        precondition(show.target == .switchThumb(.gyro))
+        app.finishLauncherAssistantControl(show,true)
+        precondition(!app.gyroscope && !app.guiding && app.pointer.clicks == showClicks)
+        let blur = reveal(.gyroEnabled(true))
+        app.chatModel.myID = UUID()
+        let blurClicks = app.pointer.clicks
+        app.finishLauncherAssistantControl(blur,true)
+        precondition(!app.gyroscope && !app.guiding && app.pointer.clicks == blurClicks)
+        print("PASS 3 thumb routes × both layouts, storage read-back, no-op/show-only, clipped/paused/changed account")
+        app.look = .panorama
         app.finishLauncherAssistantControl(reveal(.gyroEnabled(true)),false)
         precondition(!app.gyroscope && !app.guiding)
         let stale = reveal(.gyroEnabled(true))
@@ -334,9 +415,39 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
         app.pauseAssistant()
         app.assistantPanelReached(install,true)
         precondition(!app.guiding && !app.pointer.calls.contains(.install("source:id")))
+        app.page = nil
+        app.renderScale = .balanced
+        app.page = .settings
+        let manual = AssistantPresetChoice(browsing:.renderScale,selected:65)!
+        app.manualPreset = manual
+        app.choosePresetRow(manual,75,true)
+        precondition(app.renderScale.rawValue == 75 && app.manualPreset == nil)
+        app.renderScale = .balanced
+        let first = reveal(.renderScale(50))
+        app.finishLauncherAssistantControl(first,true)
+        let staleChoice = app.assistantPreset!
+        precondition(app.renderScale.rawValue == 65 && staleChoice.value == 50 && app.guiding)
+        app.pauseAssistant()
+        app.finishAssistantPreset(staleChoice,50,true)
+        precondition(!app.guiding && app.renderScale.rawValue == 65)
+        app.finishLauncherAssistantControl(reveal(.renderScale(50)),true)
+        app.finishAssistantPreset(staleChoice,50,true)
+        precondition(app.guiding && app.renderScale.rawValue == 65)
+        app.finishAssistantPreset(app.assistantPreset!,50,false)
+        precondition(!app.guiding && app.renderScale.rawValue == 65)
+        app.finishLauncherAssistantControl(reveal(.renderScale(50)),true)
+        app.finishAssistantPreset(app.assistantPreset!,75,true)
+        precondition(!app.guiding && app.renderScale.rawValue == 65)
+        app.finishLauncherAssistantControl(reveal(.renderScale(50)),true)
+        let chosen = app.assistantPreset!
+        app.finishAssistantPreset(chosen,50,true)
+        precondition(!app.guiding && app.renderScale.rawValue == 50 && UserDefaults.standard.integer(forKey:"gameRenderScale") == 50)
+        print("PASS 65 → visible choice 50 → persisted 50, pause and stale/wrong/missing option refused")
         app.finishLauncherAssistantControl(reveal(.audioCache(32)),true)
+        app.finishAssistantPreset(app.assistantPreset!,32,true)
         precondition(app.memoryProfile == .medium && !app.guiding)
         app.finishLauncherAssistantControl(reveal(.atlas(128)),true)
+        app.finishAssistantPreset(app.assistantPreset!,128,true)
         precondition(app.atlasBudget == .balanced && !app.guiding)
         print("PASS search-only route, install paused before invocation, audio cache and atlas presets")
         let chain = LauncherAssistantAction.batch([.quickProfile("Player228"),.fps(120),.renderScale(50),.launch])
@@ -384,6 +495,8 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
             hit(.page(.settings))
             app.finishLauncherAssistantControl(app.assistantControlRequest!,stop != "noTarget")
             if stop == "noTarget" { precondition(!app.guiding && !app.launchBusy); continue }
+            precondition(app.renderScale == .standard && app.assistantPreset?.value == 50)
+            app.finishAssistantPreset(app.assistantPreset!,50,true)
             precondition(app.renderScale.rawValue == 50 && app.guiding)
             advance()
             if stop == "overwritten" { app.fast = false }
@@ -518,17 +631,23 @@ import FoundationNetworking
         if r.httpMethod == "GET" {
             precondition(url.path == "/v1/quota" && r.httpBody == nil)
         } else {
-            precondition(url.path == "/v1/assistant" && r.httpMethod == "POST")
+            precondition(["/v1/assistant","/v3/assistant"].contains(url.path) && r.httpMethod == "POST")
             let obj = try JSONSerialization.jsonObject(with:r.httpBody!) as! [String:Any]
             precondition(obj.count == 3 && obj["consent"] as? Bool == true)
             lastVersion = obj["version"] as! Int
             lastPhrase = obj["phrase"] as! String
-            precondition(r.timeoutInterval == (lastVersion == 2 ? 18 : 8))
+            precondition((url.path == "/v3/assistant") == (lastVersion == 3))
+            precondition(r.timeoutInterval == (lastVersion >= 2 ? 18 : 8))
+        }
+        if url.path == "/v3/assistant", status == 404 {
+            let buffer = Data(#"{"kind":"fallback","reason":"not_found"}"#.utf8)
+            return (AsyncStream { c in for b in buffer { c.yield(b) }; c.finish() },
+                HTTPURLResponse(url:url,statusCode:404,httpVersion:nil,headerFields:["Content-Type":"application/json"])!)
         }
         var response = reply
         if let preview = ProcessInfo.processInfo.environment["HPE_PREVIEW_FIXTURE"],
            r.httpMethod == "POST", status == 200,
-           lastPhrase.hasPrefix("открой ") || lastPhrase.hasPrefix("установи текстуры ") ||
+           lastVersion == 3 || lastPhrase.hasPrefix("открой ") || lastPhrase.hasPrefix("установи текстуры ") ||
            lastPhrase.contains("promotion 120 fps") || lastPhrase.contains("name_slot|") {
             let child = Process(), input = Pipe(), output = Pipe()
             child.executableURL = URL(fileURLWithPath:"/usr/bin/env")
@@ -547,7 +666,7 @@ import FoundationNetworking
             for byte in response.utf8 { continuation.yield(byte) }
             continuation.finish()
         }
-        return (stream,HTTPURLResponse(url:url,statusCode:status,httpVersion:nil,headerFields:["Content-Type":mime])!)
+        return (stream,HTTPURLResponse(url:url,statusCode:status == 404 && url.path == "/v1/assistant" ? 200 : status,httpVersion:nil,headerFields:["Content-Type":mime])!)
     }
     static func main() async {
         defer { defaults.removePersistentDomain(forName:suite) }
@@ -756,6 +875,77 @@ import FoundationNetworking
         precondition(series.receive(multi,id:seriesID) && series.pending.proposal?.action.steps == [.quickProfile("Player228"),.renderScale(50),.launch],lastPhrase)
         precondition(series.takeGemmaSafeAction() == nil)
         print("PASS nickname clarification, redacted plan and launch barrier")
+        func cap(_ id:String,_ value:String,_ proof:String) -> [String:String] {
+            ["kind":"capability","id":id,"value":value,"proof":proof]
+        }
+        let fpsOff = cap("fps","60","выключи promotion 120 fps")
+        let gyroOn = cap("gyro","on","вруби гироскоп")
+        let newPhrase = "Выключи Pal Motion 120 фес и вруби гироскоп"
+        let safePlan = [fpsOff,gyroOn]
+        var spelled = AssistantConversation()
+        guard case .resolve(let spellID) = spelled.send(newPhrase,skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError("v3 request") }
+        reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"plan","steps":safePlan] as [String:Any]),as:UTF8.self)
+        let receivedPublic = try! await LauncherAssistantCloud.checked(spelled.requestText!,publicPlanner:true)
+        precondition(lastVersion == 3 && lastPhrase == "выключи promotion 120 fps и вруби гироскоп")
+        precondition(spelled.receive(receivedPublic,id:spellID) && spelled.takeGemmaSafeAction()?.steps == [.fps(60),.gyroEnabled(true)])
+        precondition(spelled.takeGemmaSafeAction() == nil)
+        let proof = AssistantPublicPlan(newPhrase)!
+        precondition(proof.check([gyroOn,fpsOff]) == nil)
+        precondition(proof.check([fpsOff]) == nil)
+        precondition(proof.check([cap("fps","120",fpsOff["proof"]!),gyroOn]) == nil)
+        precondition(proof.check([fpsOff,cap("gyro","off",gyroOn["proof"]!)]) == nil)
+        precondition(AssistantPublicPlan("не включи ProMotion")?.check([cap("fps","120","не включи promotion")]) == nil)
+        for privateText in ["Напиши игроку Привет","Заблокируй игрока Пётр","https://secret","Открой Token123","Включи гироскоп\u{202e}"] {
+            precondition(AssistantPublicPlan(privateText) == nil)
+        }
+        let barrierText = "Включи ProMotion, затем Играть, затем открой админ-панель, если у меня есть доступ"
+        let barrierRows = [cap("fps","120","включи promotion"),cap("play","start","играть"),cap("admin","open","открой админ-панель если у меня есть доступ")]
+        var guarded = AssistantConversation()
+        guard case .resolve(let guardID) = guarded.send(barrierText,skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError("launch boundary") }
+        precondition(guarded.receive(.plan(barrierRows),id:guardID))
+        precondition(guarded.pending.proposal?.action.steps == [.fps(120),.launch] && guarded.takeGemmaSafeAction() == nil)
+        precondition(guarded.pending.proposal?.summary.contains("не будут выполнены") == true)
+        let rightsText = "Зайди в админ панель и зайди в раздел права"
+        let rightsRows = [cap("admin","open","зайди в админ панель"),cap("rights","open","зайди в раздел права")]
+        guard case .propose(let rights)? = AssistantPublicPlan(rightsText)?.check(rightsRows) else { fatalError("rights route") }
+        precondition(rights.action == .open(.adminRights) && rights.action.requiresAccount)
+        print("PASS v3 chat → endpoint → model-shaped response → verified ordered plan; rejects wrong value, dropped step, reorder, negation, private data; launch boundary and rights")
+        var follow = AssistantConversation()
+        precondition(follow.send("Зайди в дополнения и скачай текстур пак",skipSafe:true,useGemma:true,publicPlanner:true) == .display)
+        precondition(follow.history.last?.text == "Как называется текстурпак?")
+        guard case .resolve(let nextID) = follow.send("Sky Halo",skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError("missing package follow-up") }
+        let resumed = follow.requestText!
+        precondition(AssistantPlanWire(resumed)?.phrase == "установи текстуры query_slot")
+        let packageSteps = [["kind":"open","section":"catalog"],["kind":"search","tab":"textures","slot":"query"],["kind":"requestInstall"]]
+        precondition(follow.receive(.plan(packageSteps),id:nextID))
+        precondition(follow.takeGemmaSafeAction() == .search(.init(tab:.textures,query:"Sky Halo",install:true)))
+        var whichTab = AssistantConversation()
+        precondition(whichTab.send("Зайди в дополнения и скачай Sky Halo",skipSafe:true,useGemma:true,publicPlanner:true) == .display)
+        guard case .resolve = whichTab.send("во вкладке текстуры, скачай Sky Halo",skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError("missing tab") }
+        precondition(AssistantPlanWire(whichTab.requestText!)?.phrase == "установи текстуры query_slot")
+        print("PASS named texture follow-up keeps category, missing tab keeps title, name redacted, install still separate")
+        var clarify = AssistantConversation()
+        guard case .resolve(let cID) = clarify.send("Поменяй рендер",skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError() }
+        precondition(clarify.receive(.clarify("Какой масштаб выбрать?",[]),id:cID))
+        guard case .resolve(let vID) = clarify.send("на 50%",skipSafe:true,useGemma:true,publicPlanner:true),
+              let resumedPublic=clarify.requestText else { fatalError() }
+        precondition(resumedPublic == "поменяй рендер на 50 процентов")
+        precondition(clarify.receive(.plan([cap("render","50",resumedPublic)]),id:vID))
+        precondition(clarify.takeGemmaSafeAction() == .renderScale(50))
+        precondition(AssistantPublicPlan("включи гиросокп")?.phrase == "включи гироскоп")
+        precondition(AssistantPublicPlan("включи гиросокп")?.withDetail("запусти игру") == nil)
+        print("PASS model clarification keeps public context only; isolated typo in public label")
+        let skinText = "Поменяй вид помощника на пиксельную кошку"
+        let skinInput = AssistantPublicPlan(skinText)!
+        guard case .propose(let skin)? = skinInput.check([cap("appearance","calico",skinInput.phrase)]) else { fatalError("appearance") }
+        precondition(skin.action == .appearance(.calico))
+        precondition(skinInput.check([cap("appearance","terrier",skinInput.phrase)]) == nil)
+        print("PASS typed appearance capability binds selected pet, not an arbitrary style")
+        let errCount = calls
+        status = 429
+        do { _ = try await LauncherAssistantCloud.checked(newPhrase,publicPlanner:true); fatalError() }
+        catch { precondition(error as? LauncherAssistantCloud.Problem == .limited && calls == errCount+1) }
+        status = 200
         status = 503
         reply = #"{"kind":"fallback","reason":"invalid_model"}"#
         do { _ = try await LauncherAssistantCloud.checked("открой дополнения"); fatalError() }
@@ -765,6 +955,16 @@ import FoundationNetworking
         status = 200
         reply = #"{"scope":"horizon-assistant","period":"day","status":"no_local_cap","providerQuota":"not_reported"}"#
         guard case .success(.noLocalCap) = await LauncherAssistantCloud.fetchQuota() else { fatalError() }
+        let beforeOld = calls
+        status = 404
+        reply = #"{"kind":"propose","text":"Открыть настройки?","action":{"kind":"open","section":"settings"}}"#
+        var older = AssistantConversation()
+        guard case .resolve(let oldID) = older.send("Зайди в настройки",skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError() }
+        let oldReply = try! await LauncherAssistantCloud.checked(older.requestText!,publicPlanner:true)
+        precondition(calls == beforeOld+2 && lastVersion == 1 && older.receive(oldReply,id:oldID))
+        precondition(older.takeGemmaSafeAction() == .open(.settings))
+        status = 200
+        print("PASS old Worker not_found negotiates old wire; does not execute local fallback")
         mime = "text/html"
         guard case .failure(.invalid) = await LauncherAssistantCloud.fetchQuota() else { fatalError() }
         print("PASS local no HTTP, v1 and v2, slot-only payload, sequence, status 429, quota path, JSON charset and HTML refusal (mock bytes)")
@@ -787,4 +987,7 @@ for view in [chat, settings]:
     assert '@AppStorage("launcherAssistant.remoteEnabled") private var consent = false' in view
     assert "openURL(" not in view
 assert chat.index('guard !needsChoice else') < chat.index('switch chat.send(')
-print("PASS source checks for startup alert removal, shared picker, separate opt-in, no automatic link opening")
+assert "safeAreaInset(edge:.top, alignment:.trailing" not in app
+assert "source:area[anchor]" in app and "assistantPreset == nil ? assistantControlRequest : nil" in app
+assert "fetchQuota()" not in settings and "quotaCard(" not in settings
+print("PASS source checks: layout-neutral banner, anchored real option rows, no quota polling in settings, opt-in and trusted links")

@@ -43,7 +43,7 @@ struct Launcher:View {
     private var canAnimate: Bool { appIsActive && !reduce && !launchBusy }
     private var canTilt: Bool { canAnimate && panoramaEnabled }
     @AppStorage("nick") var nick = "Player67023"
-    @AppStorage("hz") var fast = false
+    @AppStorage(AssistantLauncherSwitch.fps.storageKey) var fast = AssistantLauncherSwitch.fps.defaultValue
     @AppStorage("gameRenderScale") private var renderScale: GameRenderScale = .standard
     @AppStorage("gameMemoryProfile") private var memoryProfile: GameMemoryProfile = .automatic
     @AppStorage("gameAtlasBudgetMiB") private var atlasBudget: GameAtlasBudget = .gameDefault
@@ -57,8 +57,8 @@ struct Launcher:View {
     @State private var layoutError = ""
     @AppStorage("touchDirty") var touchDirty = false
     @AppStorage("inventoryMode") var inventoryMode = 0
-    @AppStorage("touchHUD") var showTouchHUD = true
-    @AppStorage("gyroEnabled") var gyroscope = false
+    @AppStorage(AssistantLauncherSwitch.hud.storageKey) var showTouchHUD = AssistantLauncherSwitch.hud.defaultValue
+    @AppStorage(AssistantLauncherSwitch.gyro.storageKey) var gyroscope = AssistantLauncherSwitch.gyro.defaultValue
     @AppStorage("gyroInvertHorizontal") private var gyroInvertHorizontal = false
     @AppStorage("gyroInvertVertical") private var gyroInvertVertical = false
     @AppStorage(GyroTuning.horizontalKey) private var gyroHorizontal = 100.0
@@ -93,6 +93,9 @@ struct Launcher:View {
     @State private var assistantChatRequest: UUID?
     @State private var assistantDMRequest: LauncherAssistantDMRequest?
     @State private var assistantControlRequest: LauncherAssistantControlRequest?
+    @State private var assistantRightsTab = false
+    @State private var manualPreset: AssistantPresetChoice?
+    @State private var assistantPreset: AssistantPresetChoice?
     @State private var assistantControlAction: LauncherAssistantAction?
     @State private var assistantControlHighlight: LauncherAssistantControl?
     @AppStorage("launcherAssistant.enabled") private var assistantEnabled = false
@@ -114,10 +117,12 @@ struct Launcher:View {
     private func panelClosed() {
         // A late dismissal from the previous sheet must never clear its successor.
         guard page == nil else { return }
+        manualPreset = nil
         if panelStep != nil || assistantControlRequest != nil {
             stopAssistant("Окно закрыто. Действие отменено.")
         }
         assistantControlRequest = nil
+        assistantPreset = nil
         assistantControlAction = nil
         assistantControlHighlight = nil
         assistantDMRequest = nil
@@ -322,10 +327,7 @@ struct Launcher:View {
             }
         }
         .assistantRouteLock(guiding)
-        .safeAreaInset(edge:.top, alignment:.trailing, spacing:0) {
-            if page == nil && guiding { assistantCancel }
-        }
-        .overlay(alignment:.topTrailing) { if page == nil && !guiding { assistantCancel } }
+        .overlay(alignment:homeNoticeAlignment) { if page == nil { assistantCancel } }
         .modifier(LauncherAssistantLayer(visible:assistantHomeVisible, perform:routeAssistant))
         .onPreferenceChange(AssistantDepartureBlock.self) { assistantDepartureBlocked = $0 }
         .environment(\.assistantPointer,pointer)
@@ -342,6 +344,7 @@ struct Launcher:View {
         .onChange(of:guiding) { _, working in
             if !working { assistantTimer?.cancel(); assistantTimer = nil }
         }
+        .onChange(of:showingChatAdmin) { _, visible in if !visible { assistantRightsTab=false } }
         .onChange(of:assistantEnabled) { _, enabled in
             if !enabled { cancelAssistantNavigation(); pointer.clearReceipts() }
         }
@@ -455,15 +458,28 @@ struct Launcher:View {
                 .environment(\.assistantInstall,beginAssistantInstall)
                 .modifier(AssistantGuide(step:panelStep,reader:reader,reached:assistantPanelReached))
                 .assistantRouteLock(guiding)
-                .safeAreaInset(edge:.top, alignment:.trailing, spacing:0) {
-                    if guiding { assistantCancel }
+                .accessibilityHidden(manualPreset != nil)
+                .overlayPreferenceValue(AssistantPresetAnchors.self) { anchors in
+                    if let choice = assistantPreset ?? manualPreset, let anchor = anchors[choice.request.control] {
+                        GeometryReader { area in
+                            if manualPreset != nil {
+                                Color.clear.contentShape(Rectangle()).onTapGesture { manualPreset = nil }
+                                    .accessibilityHidden(true)
+                            }
+                            AssistantPresetPalette(choice:choice,current:presetValue(choice),
+                                source:area[anchor],bounds:area.size,manual:manualPreset != nil,
+                                dismiss:{ manualPreset = nil },reached:choosePresetRow)
+                        }
+                    }
                 }
-                .overlay(alignment:.topTrailing) { if !guiding { assistantCancel } }
+                // Outside the route lock, always tappable; never reserve layout height.
+                .overlay(alignment:.topTrailing) { assistantCancel }
                 .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) { _ in
                     if guiding { stopAssistant("Лаунчер приостановлен. Действие отменено.") }
                 }
                 .modifier(LauncherAssistantLayer(visible:!launchBusy && !editingLayout && !guiding,
                                                  perform:routeAssistant))
+                .environment(\.assistantPointer,pointer)
             }
         }
         .environmentObject(panorama)
@@ -483,7 +499,7 @@ struct Launcher:View {
         .allowsHitTesting(!showingChatAdmin || !chatModel.canModerate)
         .overlay {
             if showingChatAdmin && chatModel.canModerate {
-                LauncherChatAdminWindow(model:chatModel,close:{ showingChatAdmin=false },active:appIsActive)
+                LauncherChatAdminWindow(model:chatModel,close:{ showingChatAdmin=false; assistantRightsTab=false },active:appIsActive,openRights:assistantRightsTab)
             }
         }
         .onChange(of:chatModel.canModerate) { _,allowed in
@@ -541,6 +557,13 @@ struct Launcher:View {
         nextAssistantLeg != nil || assistantStep != nil || panelStep != nil || assistantDeferred != nil || assistantArrival != nil || assistantControlRequest != nil
     }
 
+    private var homeNoticeAlignment: Alignment {
+        switch assistantStep?.target {
+        case .admin, .telegram, .profileMenu, .chat, .page(.news): .bottomLeading
+        default: .topTrailing
+        }
+    }
+
     @ViewBuilder private var assistantCancel: some View {
         if guiding || !assistantNotice.isEmpty {
             AssistantRouteNotice(text:routeStatus, working:guiding,
@@ -559,6 +582,9 @@ struct Launcher:View {
         if case .search(let search) = assistantDestination, panelStep?.target == .catalogSearch { return "Ищу " + search.query + "…" }
         if case .appearance = panelStep?.target { return "Выбираю оформление…" }
         if case .page(let target) = assistantStep?.target { return "Открываю «" + target.rawValue + "»…" }
+        if let choice = assistantPreset, let row = choice.options.first(where:{ $0.value == choice.value }) {
+            return "Выбираю «" + row.label + "»…"
+        }
         if let request = assistantControlRequest { return "Ищу раздел «" + request.chapter.rawValue + "»…" }
         return guiding ? "Перехожу к действию…" : assistantNotice
     }
@@ -581,6 +607,7 @@ struct Launcher:View {
         assistantDestination = nil
         assistantControlAction = nil
         assistantControlRequest = nil
+        assistantPreset = nil
         assistantControlHighlight = nil
         assistantNotice = ""
         retrySection = nil
@@ -656,7 +683,7 @@ struct Launcher:View {
     }
 
     private func routeAssistant(_ action: LauncherAssistantAction) -> String {
-        guard assistantEnabled, appIsActive, !launchBusy, !guiding else { return "Сейчас лаунчер недоступен." }
+        guard manualPreset == nil, assistantEnabled, appIsActive, !launchBusy, !guiding else { return "Сейчас лаунчер недоступен." }
         if showingChatAdmin { return "Заверши работу в админ-панели и закрой её перед переходом." }
         if action == .telegram || action == .neighborNews {
             guard page == nil, releaseSheet == nil, feedback.benchmarkResult == nil,
@@ -792,6 +819,8 @@ struct Launcher:View {
 
     private func assistantValidation(_ action: LauncherAssistantAction, preflight:Bool = false) -> String? {
         switch action {
+        case .open(.adminRights):
+            guard chatModel.canModerate && chatModel.managesPermissions else { return "Нет доступа к разделу «Права»." }
         case .open(.admin):
             guard chatModel.canModerate else { return "Нет доступа к админ-панели." }
         case .benchmark(true), .launch:
@@ -882,7 +911,7 @@ struct Launcher:View {
         case .open(.news): target = .page(.news)
         case .open(.assistant), .appearance: target = .page(.assistant)
         case .open(.chat), .publicChat, .renameChat, .openChatPlayer: target = .chat
-        case .open(.admin): target = .admin
+        case .open(.admin), .open(.adminRights): target = .admin
         case .telegram: target = .telegram
         case .neighborNews: target = .page(.news)
         case .launch: target = .play
@@ -974,7 +1003,12 @@ struct Launcher:View {
                 guard chatModel.configured else { return "Чат не настроен в этой сборке." }
                 if look == .panorama { assistantChatRequest = UUID() }
                 else { classicChatOpen = true }
+            case .adminRights:
+                guard chatModel.canModerate && chatModel.managesPermissions else { return "Нет доступа к разделу «Права»." }
+                assistantRightsTab = true
+                showingChatAdmin = true
             case .admin:
+                assistantRightsTab = false
                 guard chatModel.canModerate else { return "Нет доступа к админ-панели." }
                 showingChatAdmin = true
             case .adminBlocks:
@@ -1080,19 +1114,105 @@ struct Launcher:View {
 
     @MainActor private func finishLauncherAssistantControl(_ request: LauncherAssistantControlRequest, _ revealed: Bool) {
         guard assistantControlRequest?.id == request.id, let action=assistantControlAction else { return }
-        assistantControlAction = nil
-        assistantControlRequest = nil
+        guard assistantPreset == nil else { return }
         guard revealed, assistantEnabled, appIsActive, !launchBusy, page != nil, page == assistantRoutePage, !editingLayout else {
             stopAssistant("Элемент недоступен. Ничего не изменилось.")
             return
         }
+        if request.target.isSwitchThumb && (assistantAccount != chatModel.myID || assistantDepartureBlocked || !message.isEmpty) {
+            stopAssistant("Экран или аккаунт изменился. Настройку не менял."); return
+        }
         if let issue = assistantValidation(action) { stopAssistant(issue); return }
+        if let choice = AssistantPresetChoice(request,action:action) {
+            pointer.click()
+            assistantPreset = choice
+            startAssistantTimer()
+            return   // Opening the field does not change it or advance the plan.
+        }
+        applyRevealedControl(request,action)
+    }
+
+    private func presetValue(_ choice: AssistantPresetChoice) -> Int {
+        switch choice.request.control {
+        case .audio: memoryProfile.rawValue
+        case .memory: atlasBudget.rawValue
+        default: renderScale.rawValue
+        }
+    }
+
+    @MainActor private func choosePresetRow(_ choice: AssistantPresetChoice,_ row:Int,_ visible:Bool) {
+        if manualPreset == choice {
+            defer { manualPreset = nil }
+            guard page == .settings, appIsActive, !launchBusy, !guiding, visible,
+                  choice.options.contains(where:{ $0.value == row }) else { return }
+            if !writePreset(choice.request.control,row) { message = "Не удалось сохранить выбранную настройку." }
+            return
+        }
+        finishAssistantPreset(choice,row,visible)
+    }
+
+    /// The option buttons and validated guide share this selection handler.
+    private func writePreset(_ kind:LauncherAssistantControl,_ n:Int) -> Bool {
+        let defaults=UserDefaults.standard
+        switch kind {
+        case .renderScale:
+            guard let scale=GameRenderScale(rawValue:n) else { return false }
+            renderScale=scale
+            return renderScale == scale && ((defaults.object(forKey:"gameRenderScale") as? NSNumber)?.intValue ?? GameRenderScale.standard.rawValue) == n
+        case .memory:
+            guard let atlas=GameAtlasBudget(rawValue:n) else { return false }
+            atlasBudget=atlas
+            return atlasBudget == atlas && defaults.integer(forKey:"gameAtlasBudgetMiB") == n
+        case .audio:
+            guard let profile=GameMemoryProfile(rawValue:n) else { return false }
+            memoryProfile=profile
+            return memoryProfile == profile && defaults.integer(forKey:"gameMemoryProfile") == n
+        default: return false
+        }
+    }
+
+    @MainActor private func finishAssistantPreset(_ choice: AssistantPresetChoice, _ row: Int, _ visible: Bool) {
+        guard assistantPreset == choice, assistantControlRequest?.id == choice.request.id,
+              let action = assistantControlAction else { return }
+        guard visible, row == choice.value, assistantEnabled, appIsActive, !launchBusy, !editingLayout,
+              page == .settings, page == assistantRoutePage, assistantAccount == chatModel.myID,
+              !assistantDepartureBlocked, message.isEmpty,
+              AssistantPresetChoice(choice.request,action:action) == choice else {
+            stopAssistant("Пункт недоступен. Настройку не менял."); return
+        }
+        if let issue = assistantValidation(action) { stopAssistant(issue); return }
+        applyRevealedControl(choice.request,action)
+    }
+
+    private func launcherSwitchBinding(_ kind:AssistantLauncherSwitch) -> Binding<Bool> {
+        switch kind {
+        case .fps: Binding(get:{ self.fast },set:{ self.fast = $0 })
+        case .gyro: Binding(get:{ self.gyroscope },set:{ self.gyroscope = $0 })
+        case .hud: Binding(get:{ self.showTouchHUD },set:{ self.showTouchHUD = $0 })
+        }
+    }
+
+    /// The guide sets a requested value, never blindly inverts the switch.
+    /// No click at all when the setting already matches, or for show-only.
+    private func writeAssistantSwitch(_ kind:AssistantLauncherSwitch,_ value:Bool) -> Bool {
+        let binding = launcherSwitchBinding(kind)
+        let defaults = UserDefaults.standard
+        let stored = defaults.object(forKey:kind.storageKey) as? Bool
+        if binding.wrappedValue == value && (stored ?? kind.defaultValue) == value { return true }
+        pointer.click()
+        binding.wrappedValue = value
+        return binding.wrappedValue == value && (defaults.object(forKey:kind.storageKey) as? Bool) == value
+    }
+
+    @MainActor private func applyRevealedControl(_ request: LauncherAssistantControlRequest, _ action: LauncherAssistantAction) {
+        assistantPreset = nil
+        assistantControlRequest = nil
+        assistantControlAction = nil
         let result: String
         switch (request.control,action) {
         case (.gyroEnabled,.showGyroscope): result = "Гироскоп · " + (gyroscope ? "включён" : "выключен")
         case (.gyroEnabled,.gyroEnabled(let enabled)) where MotionInput.shared.available:
-            gyroscope = enabled
-            guard gyroscope == enabled else { stopAssistant("Проверка настройки не прошла. План остановлен."); return }
+            guard writeAssistantSwitch(.gyro,enabled) else { stopAssistant("Изменение гироскопа не подтверждено."); return }
             result = gyroscope ? "Гироскоп включён." : "Гироскоп выключен."
         case (.deadzone,.deadzone(let value)) where gyroscope && MotionInput.shared.available && (0...0.08).contains(value):
             gyroDeadzone = value
@@ -1100,9 +1220,7 @@ struct Launcher:View {
             result = "Мёртвая зона · " + gyroDeadzone.formatted() + "°"
         case (.renderScale,.open(.graphics)): result = "Масштаб рендера · " + String(renderScale.rawValue) + "%"
         case (.renderScale,.renderScale(let percent)):
-            guard let scale = GameRenderScale(rawValue:percent) else { stopAssistant("Недоступный масштаб."); return }
-            renderScale = scale
-            guard renderScale == scale else { stopAssistant("Изменение рендера не подтверждено."); return }
+            guard writePreset(.renderScale,percent) else { stopAssistant("Изменение рендера не подтверждено."); return }
             requiredRender = percent
             result = "Рендер · " + String(renderScale.rawValue) + "% при следующем запуске"
         case (.swipe,.sensitivity100(.swipe)) where TouchProfile.validSpeed(100):
@@ -1118,23 +1236,17 @@ struct Launcher:View {
             guard gyroVertical == 100 else { stopAssistant("Проверка настройки не прошла. План остановлен."); return }
             result = "Гироскоп по вертикали · " + gyroVertical.formatted() + "%"
         case (.hud,.hud(let value)):
-            showTouchHUD = value
-            guard showTouchHUD == value else { stopAssistant("Проверка настройки не прошла. План остановлен."); return }
+            guard writeAssistantSwitch(.hud,value) else { stopAssistant("Изменение HUD не подтверждено."); return }
             result = showTouchHUD ? "Кнопки HUD включены." : "Кнопки HUD скрыты."
         case (.fps,.fps(let limit)) where limit == 60 || limit == 120:
-            fast = limit == 120
-            guard fast == (limit == 120) else { stopAssistant("Изменение частоты не подтверждено."); return }
+            guard writeAssistantSwitch(.fps,limit == 120) else { stopAssistant("Изменение частоты не подтверждено."); return }
             requiredFPS = limit
             result = fast ? "Лимит · 120 FPS" : "Лимит · 60 FPS"
         case (.memory,.atlas(let budget)):
-            guard budget > 0, let preset = GameAtlasBudget(rawValue:budget) else { stopAssistant("Недоступный бюджет."); return }
-            atlasBudget = preset
-            guard atlasBudget == preset else { stopAssistant("Проверка настройки не прошла. План остановлен."); return }
+            guard budget > 0, writePreset(.memory,budget) else { stopAssistant("Проверка настройки не прошла. План остановлен."); return }
             result = "Память атласа · " + atlasBudget.title
         case (.audio,.audioCache(let budget)):
-            guard budget > 0, let preset = GameMemoryProfile(rawValue:budget) else { stopAssistant("Недоступный размер кэша."); return }
-            memoryProfile = preset
-            guard memoryProfile == preset else { stopAssistant("Проверка настройки не прошла. План остановлен."); return }
+            guard budget > 0, writePreset(.audio,budget) else { stopAssistant("Проверка настройки не прошла. План остановлен."); return }
             result = "Кэш звуков · " + memoryProfile.title
         case (.hudSection,.controlsPage(.hud)), (.inventory,.controlsPage(.inventory)), (.actions,.controlsPage(.actions)):
             result = "Управление · " + request.chapter.rawValue
@@ -1153,7 +1265,7 @@ struct Launcher:View {
             result = action == .alex ? "Выбран скин «Алекс»." : "Загрузка ресурсов началась."
         default: stopAssistant("Настройка больше недоступна. Действие отменено."); return
         }
-        if !action.readOnly { pointer.click() }
+        if !action.readOnly && !request.target.isSwitchThumb { pointer.click() }
         completeAssistantLeg(result,saved:!action.readOnly && action != .downloadResources)
         assistantControlHighlight = request.control
         Task { @MainActor in
@@ -1539,20 +1651,26 @@ struct Launcher:View {
         }.id(PanelChapter.sneak)
     }
 
+    private func launcherSwitchStyle(_ kind:AssistantLauncherSwitch) -> AssistantSwitchStyle {
+        AssistantSwitchStyle(kind:kind,onColor:look == .panorama ? Lagoon.blue : green,
+                             highlighted:assistantControlHighlight == kind.control)
+    }
+
     private var cameraHUDCard: some View {
         Card {
             PanelHeading(title:"Экран и камера",icon:"viewfinder")
-            Toggle("Наэкранные кнопки HUD",isOn:$showTouchHUD)
-                .launcherAssistantControl(.hud,highlighted:assistantControlHighlight)
+            Toggle("Наэкранные кнопки HUD",isOn:launcherSwitchBinding(.hud))
+                .toggleStyle(launcherSwitchStyle(.hud))
+                .accessibilityIdentifier("touch-hud")
             Text("Скрывает джойстик и кнопки действий. Хотбар и Esc остаются доступны.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Divider()
             VStack(alignment:.leading,spacing:6) {
-                Toggle(isOn:$gyroscope) {
+                Toggle(isOn:launcherSwitchBinding(.gyro)) {
                     Label("Гироскоп",systemImage:"rotate.3d").font(.headline)
                 }
+                .toggleStyle(launcherSwitchStyle(.gyro))
                 .accessibilityIdentifier("gyro-enabled")
-                .launcherAssistantControl(.gyroEnabled, highlighted:assistantControlHighlight)
                 Text(MotionInput.shared.available ? "Поворачивай устройство, чтобы осматриваться в мире."
                      : "На этом устройстве гироскоп недоступен.")
                     .font(.footnote).foregroundStyle(PanelLook.dim)
@@ -1624,7 +1742,7 @@ struct Launcher:View {
         HorizonPanel(title:item.rawValue,subtitle:item.detail.subtitle,icon:item.detail.icon,
                      section:item.detail.section,showsBanner:item != .catalog,chapters:item.chapters,
                      switchesChapters:item == .settings || item == .profile || item == .controls,
-                     assistantRequest:assistantControlRequest,
+                     assistantRequest:assistantPreset == nil ? assistantControlRequest : nil,
                      assistantDidReveal:finishLauncherAssistantControl,
                      close:{page=nil}) {
             switch item {
@@ -1698,6 +1816,19 @@ struct Launcher:View {
         }
     }
 
+    private func presetButton(_ control:LauncherAssistantControl, selected:Int, label:String, name:String) -> some View {
+        Button {
+            guard !guiding else { return }
+            manualPreset = AssistantPresetChoice(browsing:control,selected:selected)
+        } label: {
+            HStack { Text(label); Image(systemName:"chevron.up.chevron.down").font(.caption); Spacer() }
+                .padding(.horizontal,14).frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                .background(Frost(radius:14)).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(Lagoon.ice)
+        .accessibilityLabel(name).accessibilityValue(label)
+        .launcherAssistantControl(control,highlighted:assistantControlHighlight)
+    }
+
     @ViewBuilder private var gameDisplay: some View {
         Card {
             PanelHeading(title:"Ориентация игры",icon:"iphone.gen3.landscape")
@@ -1710,12 +1841,16 @@ struct Launcher:View {
         }
         Card {
             PanelHeading(title:"Масштаб рендера",icon:"viewfinder")
-            Picker("Масштаб рендера",selection:$renderScale) {
-                ForEach(GameRenderScale.allCases,id:\.self) { preset in
-                    Text(preset.title).tag(preset)
-                }
-            }.launcherPicker(look)
-                .launcherAssistantControl(.renderScale, highlighted:assistantControlHighlight)
+            if look == .panorama {
+                presetButton(.renderScale,selected:renderScale.rawValue,label:renderScale.title,name:"Масштаб рендера")
+            } else {
+                Picker("Масштаб рендера",selection:$renderScale) {
+                    ForEach(GameRenderScale.allCases,id:\.self) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }.launcherPicker(look)
+                    .launcherAssistantControl(.renderScale, highlighted:assistantControlHighlight)
+            }
             Text("75% — по умолчанию. 100% — полное разрешение. Меняется только разрешение окна игры, не лаунчера. Применяется при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
@@ -1724,12 +1859,16 @@ struct Launcher:View {
     @ViewBuilder private var gameMemory: some View {
         Card {
             PanelHeading(title:"Память игры",icon:"memorychip")
-            Picker("Память атласа текстур",selection:$atlasBudget) {
-                ForEach(GameAtlasBudget.allCases,id:\.self) { preset in
-                    Text(preset.title).tag(preset)
-                }
-            }.launcherPicker(look)
-                .launcherAssistantControl(.memory,highlighted:assistantControlHighlight)
+            if look == .panorama {
+                presetButton(.memory,selected:atlasBudget.rawValue,label:atlasBudget.title,name:"Память атласа текстур")
+            } else {
+                Picker("Память атласа текстур",selection:$atlasBudget) {
+                    ForEach(GameAtlasBudget.allCases,id:\.self) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }.launcherPicker(look)
+                    .launcherAssistantControl(.memory,highlighted:assistantControlHighlight)
+            }
             Text(atlasBudget.detail)
                 .font(.footnote).foregroundStyle(PanelLook.dim)
             Text("Меньший бюджет может снизить чёткость крупных текстур. Это не лимит всей памяти игры. Применяется при следующем запуске.")
@@ -1737,12 +1876,16 @@ struct Launcher:View {
         }
         Card {
             PanelHeading(title:"Кэш звуков",icon:"speaker.wave.2")
-            Picker("Лимит кэша звуков",selection:$memoryProfile) {
-                ForEach(GameMemoryProfile.allCases,id:\.self) { preset in
-                    Text(preset.title).tag(preset)
-                }
-            }.launcherPicker(look)
-                .launcherAssistantControl(.audio,highlighted:assistantControlHighlight)
+            if look == .panorama {
+                presetButton(.audio,selected:memoryProfile.rawValue,label:memoryProfile.title,name:"Лимит кэша звуков")
+            } else {
+                Picker("Лимит кэша звуков",selection:$memoryProfile) {
+                    ForEach(GameMemoryProfile.allCases,id:\.self) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }.launcherPicker(look)
+                    .launcherAssistantControl(.audio,highlighted:assistantControlHighlight)
+            }
             let budget = memoryProfile.audioCacheMiB(physicalBytes:ProcessInfo.processInfo.physicalMemory)
             Text("Декодированные звуки: до \(budget) МБ. При меньшем лимите звуки чаще загружаются заново. Применяется при следующем запуске игры.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
@@ -1752,8 +1895,9 @@ struct Launcher:View {
     @ViewBuilder private var smoothness: some View {
         Card {
             PanelHeading(title:"Плавность",icon:"speedometer")
-            Toggle("ProMotion 120 Hz",isOn:$fast)
-                .launcherAssistantControl(.fps,highlighted:assistantControlHighlight)
+            Toggle("ProMotion 120 Hz",isOn:launcherSwitchBinding(.fps))
+                .toggleStyle(launcherSwitchStyle(.fps))
+                .accessibilityIdentifier("promotion-fps")
             Text("Лимит \(fast ? 120:60) FPS. Фактическая частота зависит от устройства и мира.")
                 .font(.footnote).foregroundStyle(PanelLook.dim)
         }
