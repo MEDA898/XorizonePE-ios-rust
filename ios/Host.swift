@@ -366,6 +366,7 @@ private struct BenchmarkLivePanel: View {
 }
 
 @MainActor private func showLauncher(_ error: String = "") {
+    GameFriends.shared.stop()
     FramePulse.shared.stop()
     MotionInput.shared.stop()
     let feedback = Feedback.shared

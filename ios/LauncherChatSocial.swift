@@ -25,6 +25,7 @@ enum ChatInviteKind: String, Codable, Sendable {
 struct ChatInviteTarget: Sendable {
     let kind: ChatInviteKind
     let reference: String
+    var inviteID: Int64? = nil
 }
 
 /// The game connector must mint and verify the opaque, expiring reference. The UI never
@@ -32,6 +33,7 @@ struct ChatInviteTarget: Sendable {
 @MainActor final class ChatSocialConnector {
     static let shared=ChatSocialConnector()
     var makeInvite: ((ChatInviteKind) async throws -> ChatInviteTarget)?
+    var supports: ((ChatInviteKind) -> Bool)?
     var join: ((ChatInviteTarget) async throws -> Void)?
 }
 
@@ -764,12 +766,12 @@ struct ChatSocialBanner: View {
                         Button("Скрыть",systemImage:"xmark") { dismissed.insert(invite.id) }
                             .labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
                     }
-                    if ChatSocialConnector.shared.join == nil {
+                    if !canJoin(invite.kind) {
                         Text("В этой сборке подключение по приглашению недоступно.").font(.caption)
                     }
                     HStack {
                         Button("Принять") { Task { await answer(invite,accept:true) } }
-                            .disabled(working || ChatSocialConnector.shared.join == nil)
+                            .disabled(working || !canJoin(invite.kind))
                         Button("Отклонить") { Task { await answer(invite,accept:false) } }.disabled(working)
                     }.frame(minHeight:44)
                 }.padding(10).background(Lagoon.night,in:RoundedRectangle(cornerRadius:12))
@@ -803,6 +805,11 @@ struct ChatSocialBanner: View {
             }
     }
 
+    private func canJoin(_ kind:ChatInviteKind) -> Bool {
+        let connector=ChatSocialConnector.shared
+        return connector.join != nil && (connector.supports?(kind) ?? true)
+    }
+
     private func answer(_ invite:ChatSocialInvite,accept:Bool) async {
         guard !working else { return }
         working=true
@@ -814,7 +821,7 @@ struct ChatSocialBanner: View {
                 guard answer.state=="accepted", let kind=answer.kind, let reference=answer.reference,
                       let join=ChatSocialConnector.shared.join else { return }
                 do {
-                    try await join(.init(kind:kind,reference:reference))
+                    try await join(.init(kind:kind,reference:reference,inviteID:invite.id))
                     response="Подключение подтверждено."
                 } catch { response="Приглашение принято, но подключиться не удалось." }
             }

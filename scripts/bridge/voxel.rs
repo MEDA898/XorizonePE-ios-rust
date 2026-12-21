@@ -586,6 +586,7 @@ impl Host {
         }
     }
     fn leave(&mut self, el: &ActiveEventLoop, error: Option<String>) {
+        super::friends::reset_party();
         if let Some(mut app) = self.game.take() {
             if let App::Ready(owned) = &mut app {
                 owned.game(|split| {
@@ -684,6 +685,9 @@ impl ApplicationHandler for Host {
         }
         if let Some(app) = &mut self.game {
             app.about_to_wait(el);
+            if !benchmark_running() && let App::Ready(owned) = app {
+                owned.game(|split| split.host.pe_party_tick());
+            }
             if let App::Loading(state) = app {
                 if let Some(error) = &state.error {
                     let msg = error.to_string();

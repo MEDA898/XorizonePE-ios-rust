@@ -586,6 +586,21 @@ private enum ChatKeychain {
         return try transport.decode(type,from:bytes)
     }
 
+    func gameInvite<T:Decodable>(_ action:String, ref:UUID, peer:UUID? = nil,
+                                  kind:String? = nil, route:String? = nil, id:Int64? = nil) async throws -> T {
+        try await rpc("game_invite",body:GameInput(p_action:action,p_ref:ref,p_peer:peer,
+            p_kind:kind,p_route:route,p_id:id),as:T.self)
+    }
+
+    private struct GameInput: Encodable {
+        let p_action:String
+        let p_ref:UUID
+        let p_peer:UUID?
+        let p_kind:String?
+        let p_route:String?
+        let p_id:Int64?
+    }
+
     private struct SocialInput: Encodable {
         let p_action: String
         let p_peer: UUID?

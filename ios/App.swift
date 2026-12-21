@@ -297,6 +297,7 @@ struct Launcher:View {
                            inventoryMode:Int32(inventoryMode),showHUD:showTouchHUD,gyroscope:gyroscope,
                            invertHorizontal:gyroInvertHorizontal,invertVertical:gyroInvertVertical,
                            renderScale:renderScale,memoryProfile:memoryProfile,atlasBudget:atlasBudget,benchmark:benchmark)
+            if !benchmark && feedback.starting { GameFriends.shared.monitor(chatModel) }
         } catch {message=error.localizedDescription}
     }
 
@@ -330,6 +331,13 @@ struct Launcher:View {
         .environment(\.assistantPointer,pointer)
         .environment(\.assistantAccount,chatModel.myID)
         .environment(\.assistantChatModel,chatModel)
+        .onAppear {
+            GameFriends.shared.install(chatModel) {
+                guard !launchBusy, legacySelected == false else { return false }
+                launchGame(benchmark:false)
+                return feedback.starting
+            }
+        }
         .onDisappear { if !guiding { pointer.remove() } }
         .onChange(of:guiding) { _, working in
             if !working { assistantTimer?.cancel(); assistantTimer = nil }
