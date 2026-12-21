@@ -276,7 +276,7 @@ enum LauncherAssistantCore {
             }
             return .clarify("Укажи одно число от 0 до 0,080°.",["Установи мёртвую зону 0,012"])
         }
-        for prefix in ["рендер ", "выставь рендер на ", "установи масштаб рендера ","поставь масштаб рендера ","поставь рендер на ","установи рендер на "] where normalized.hasPrefix(prefix) {
+        for prefix in ["рендер ", "выставь рендер на ", "установи масштаб рендера на ", "поставь масштаб рендера на ", "установи масштаб рендера ","поставь масштаб рендера ","поставь рендер на ","установи рендер на "] where normalized.hasPrefix(prefix) {
             var value=String(normalized.dropFirst(prefix.count)).trimmingCharacters(in:.whitespaces)
             for suffix in [" процентов", " процента", " процент", "%"] where value.hasSuffix(suffix) {
                 value=String(value.dropLast(suffix.count)).trimmingCharacters(in:.whitespaces)

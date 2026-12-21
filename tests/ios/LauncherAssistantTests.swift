@@ -286,6 +286,11 @@ struct LauncherAssistantTests {
             precondition(proposal.action == expected,input)
         }
         print("PASS explicit local / Gemma, 14 typed plans with simulated responses, no fallback, only trusted links, private slots, unknown and reordered steps rejected")
+        for wording in ["Поставь масштаб рендера на 50%", "Установи масштаб рендера на 50%", "Поставь масштаб рендера 50%", "Установи масштаб рендера 50%"] {
+            guard case .propose(let proposal) = LauncherAssistantCore.resolve(wording) else { fatalError(wording) }
+            precondition(proposal.action == .renderScale(50), wording)
+        }
+        guard case .clarify = LauncherAssistantCore.resolve("Поставь масштаб рендера на 51%") else { fatalError("invalid render scale") }
         let mixed = "Смени ник на Player 228, включи 120 Гц, поставь рендер на 50% и нажми “Играть”"
         let batchPlan = [nickPlan,plan("settings","settings.fps","120"),
                          [["kind":"open","section":"settings"],["kind":"renderScale","slot":"percent"]],

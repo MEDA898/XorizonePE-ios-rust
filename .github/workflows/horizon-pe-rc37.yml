@@ -30,6 +30,7 @@ jobs:
         with:
           persist-credentials: false
       # Exercise the portable harness with the runner's CoreGraphics module on macOS.
+      # Regression includes the canonical local render-scale phrase in mixed plans.
       - name: Check assistant commands with offline fixtures
         run: python3 scripts/test-assistant.py
       - name: Require chat configuration
