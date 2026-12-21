@@ -588,6 +588,8 @@ import FoundationNetworking
         chainChat.cancel()
         precondition(chainChat.pending.proposal == nil)
         print("PASS reported render 50% / 60 FPS / launch chain; missing or reordered settings rejected; cancellation clears proposal")
+        precondition(AssistantBatch.parts("включи 120 FPS, затем нажми   играть") == ["включи 120 FPS","нажми   играть"])
+        precondition(AssistantBatch.parts("включи 120 FPS и играть") == ["включи 120 FPS","играть"])
         let highFPS = [["kind":"open","section":"settings"],["kind":"control","id":"settings.fps","value":"120"]]
         reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"sequence","plans":[highFPS,launchLast]] as [String:Any]),as:UTF8.self)
         for phrase in [
@@ -601,7 +603,9 @@ import FoundationNetworking
             precondition(!input.lowercased().contains("бенчмарк") && c.pending.proposal == nil)
             precondition(!input.lowercased().contains("поменяй режим"))
             let result = await ask(input)
-            precondition(lastVersion == 2 && lastPhrase.hasPrefix("включи promotion 120 fps|"))
+            let expectedTail = input.lowercased().contains("нажми") ? "нажми играть" : "запусти игру"
+            precondition(lastVersion == 2 && lastPhrase == "включи promotion 120 fps|" + expectedTail,
+                         "fixture: \(phrase); normalized: \(input); wire v\(lastVersion): \(lastPhrase)")
             precondition(c.receive(result,id:ticket) && c.pending.proposal?.action.steps == [.fps(120),.launch])
             precondition(c.takeGemmaSafeAction() == nil)
             c.cancel()
