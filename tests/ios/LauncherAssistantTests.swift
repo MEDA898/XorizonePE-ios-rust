@@ -302,6 +302,19 @@ struct LauncherAssistantTests {
         precondition(followup.pending.proposal?.action.steps == actions)
         precondition(AssistantPlanWire.validateBatch([[["kind":"open","section":"settings"]],batchPlan[3]],
             for:"Открой настройки и включи 120 Гц, нажми играть") == nil)
+        for cloud in [true,false] {
+            var c = AssistantConversation()
+            _ = c.send("Включи раздел „Дополнения“ и скачай первый текстурпак",skipSafe:true,useGemma:cloud)
+            precondition(c.awaitingClarification && c.request == nil && c.pending.proposal == nil)
+        }
+        for phrase in ["Включи шестьдесят FPS","Поставь 60 герц","Установи шестьдесят кадров в секунду"] {
+            var c = AssistantConversation()
+            _ = c.send(phrase,skipSafe:true,useGemma:false)
+            precondition(c.pending.proposal?.action == .fps(60) && c.request == nil)
+        }
+        for phrase in ["Не включи сто двадцать FPS","Отправь в общий чат включи сто двадцать FPS","Включи 120 FPS?","Включи 1200 FPS"] {
+            precondition(AssistantDictation.normalize(phrase) == phrase)
+        }
         let many = Array(repeating:"включи 120 Гц",count:15).joined(separator:", ")
         precondition(AssistantPlanWire.chunks(many)?.count == 3)
         precondition(AssistantBatch.parts(many).count == 15)

@@ -118,3 +118,42 @@ extension LauncherAssistantAction {
         return [self]
     }
 }
+
+// Normalize only complete public clauses before either resolver sees them.
+// Keep the original transcript for display and never rewrite a message body.
+enum AssistantDictation {
+    static func normalize(_ raw:String) -> String {
+        let lower = raw.lowercased()
+        guard raw.utf8.count <= 8192, !raw.contains("?"),
+              lower.range(of:#"(?<![а-я])(?:не|без|нельзя)(?![а-я])"#,options:.regularExpression) == nil,
+              !raw.unicodeScalars.contains(where:{ $0.properties.isBidiControl || CharacterSet.controlCharacters.contains($0) }),
+              !AssistantAdminIntent.isSensitive(raw),
+              !["напиши","отправ","сообщен","лс ","черновик","пароль","токен","личн","секрет"].contains(where:lower.contains)
+        else { return raw }
+        let text = raw.replacingOccurrences(of:#"^(?:(?:привет|здравствуй|пожалуйста|добрый день)[,.! ]+)+"#,
+            with:"",options:[.regularExpression,.caseInsensitive])
+        let clauses = AssistantBatch.parts(text)
+        var output:[String] = []
+        for part in clauses {
+            let value = part.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator:" ")
+                .trimmingCharacters(in:CharacterSet(charactersIn:"!."))
+            if value.range(of:#"^(?:нажми|открой|включи|покажи|перейди)(?: на| в)?(?: раздел| кнопку)? [„“«"]?(?:настройки|параметры)[“”»"]?$"#,options:.regularExpression) != nil {
+                output.append("Открой настройки")
+                continue
+            }
+            let fps = #"^(?:включи|поставь|выставь|задай|установи|активируй|переключи)(?: лимит)?(?: pro ?motion| про ?моушен| про ?моушн)?(?: на)? (?:сто двадцать|шестьдесят|120|60) ?(?:fps|фпс|эф пи эс|кадров в секунду|кадров|гц|герц)$"#
+            if value.range(of:fps,options:.regularExpression) != nil {
+                let high = value.contains("120") || value.contains("сто двадцать")
+                if !high && (value.contains("motion") || value.contains("моуш")) { return raw }
+                // settings.fps itself requires open(settings) as its first step.
+                if output.last == "Открой настройки" { output.removeLast() }
+                output.append(high ? "включи promotion 120 fps" : "поставь 60 fps")
+            } else { output.append(part) }
+        }
+        return output == clauses && text == raw ? raw : output.joined(separator:", ")
+    }
+
+    static func needsPackageName(_ text:String) -> Bool {
+        text.range(of:#"(?i)(?:скачай|установи|загрузи|поставь) (?:самый )?перв(?:ый|ую|ые) (?:текстур[ -]?пак|текстур[уы]|пак текстур|мод|шейдер)(?:[ !.,]|$)"#,options:.regularExpression) != nil
+    }
+}

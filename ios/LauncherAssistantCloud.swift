@@ -112,7 +112,18 @@ struct LauncherAssistantCloud {
         } catch { return .failure(.connection) }
     }
 
-    static func resolve(_ input: String) async -> LauncherAssistantReply? {
+    enum Problem:String, Error {
+        case unsupported = "Не удалось разобрать формулировку. Уточни действие и значение."
+        case network = "Нет связи с Gemma. Проверь интернет и повтори запрос."
+        case server = "Сервер Gemma не вернул корректный ответ. Повтори позже."
+        case limited = "Слишком много запросов. Попробуй позже."
+    }
+
+    static func resolve(_ input:String) async -> LauncherAssistantReply? {
+        try? await checked(input)
+    }
+
+    static func checked(_ input: String) async throws -> LauncherAssistantReply? {
         guard authorized,
               let transportURL=endpoint, !Task.isCancelled, input.utf8.count <= 8192,
               !AssistantAdminIntent.isSensitive(input) else { return nil }
@@ -121,7 +132,7 @@ struct LauncherAssistantCloud {
             var result:[[AssistantPlanWire.Step]] = []
             for chunk in chunks {
                 guard !Task.isCancelled, authorized else { return nil }
-                let response = await request(.init(version:2,phrase:chunk.joined(separator:"|")),to:transportURL)
+                let response = try await request(.init(version:2,phrase:chunk.joined(separator:"|")),to:transportURL)
                 switch response {
                 case .plan(let steps) where chunk.count == 1: result.append(steps)
                 case .sequence(let plans) where chunk.count == plans.count: result += plans
@@ -138,10 +149,10 @@ struct LauncherAssistantCloud {
         } else if let plan = AssistantPlanWire(input) {
             payload = Input(version:2,phrase:plan.phrase)
         } else { return nil }
-        return await request(payload,to:transportURL)
+        return try await request(payload,to:transportURL)
     }
 
-    private static func request(_ payload:Input,to transportURL:URL) async -> LauncherAssistantReply? {
+    private static func request(_ payload:Input,to transportURL:URL) async throws -> LauncherAssistantReply? {
         var request=URLRequest(url:transportURL,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:8)
         request.httpMethod="POST"
         request.setValue("application/json",forHTTPHeaderField:"Content-Type")
@@ -155,18 +166,26 @@ struct LauncherAssistantCloud {
         do {
             guard authorized, !Task.isCancelled else { return nil }
             let (bytes,response)=try await session.bytes(for:request)
-            guard let http=response as? HTTPURLResponse, http.statusCode == 200,
-                  http.mimeType == "application/json" else { return nil }
+            guard let http=response as? HTTPURLResponse else { throw Problem.server }
+            if http.statusCode == 429 { throw Problem.limited }
+            if http.statusCode == 400 { throw Problem.unsupported }
+            guard http.statusCode == 200, http.mimeType == "application/json" else { throw Problem.server }
             var buffer=Data()
             for try await byte in bytes {
-                if buffer.count >= 4096 { return nil }
+                if buffer.count >= 4096 { throw Problem.server }
                 buffer.append(byte)
             }
             guard !Task.isCancelled, authorized else { return nil }
-            if payload.version == 2 { return AssistantPlanWire.decode(buffer) }
+            if payload.version == 2 {
+                guard let decoded = AssistantPlanWire.decode(buffer) else { throw Problem.server }
+                return decoded
+            }
             let result=try JSONDecoder().decode(Output.self,from:buffer)
-            return makeReply(result)
-        } catch { return nil }
+            guard let reply = makeReply(result) else { throw Problem.server }
+            return reply
+        } catch let error as Problem { throw error }
+          catch is URLError { throw Problem.network }
+          catch { throw Problem.server }
     }
 
     private static func makeReply(_ output: Output) -> LauncherAssistantReply? {

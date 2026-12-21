@@ -276,11 +276,15 @@ struct LauncherAssistantLayer: ViewModifier {
         case .resolve(let id):
             guard let payload = chat.requestText else { return }
             resolution = Task { @MainActor in
-                let response = await LauncherAssistantCloud.resolve(payload)
+                var problem = LauncherAssistantCloud.Problem.unsupported
+                var response:LauncherAssistantReply?
+                do { response = try await LauncherAssistantCloud.checked(payload) }
+                catch let error as LauncherAssistantCloud.Problem { problem = error }
+                catch { problem = .server }
                 guard !Task.isCancelled, chat.request == id, available, access == .gemma, active else { return }
                 resolution = nil
                 if !chat.receive(response, id: id) {
-                    issue = "Ответ Gemma не получен. Запрос не поддерживается, исчерпана квота или облако недоступно."
+                    issue = "Ответ Gemma не получен. " + problem.rawValue
                     retryLocal = payload
                 }
                 received()

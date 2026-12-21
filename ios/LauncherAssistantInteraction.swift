@@ -145,7 +145,7 @@ struct AssistantConversation {
     }
 
     mutating func send(_ text: String, skipSafe: Bool, useGemma: Bool) -> Outcome {
-        let input = completedInput(text)
+        let input = AssistantDictation.normalize(completedInput(text))
         clarificationInput = nil
         requestText = nil
         let canSkip = skipSafe && !clarification && !text.hasSuffix("?")
@@ -156,6 +156,10 @@ struct AssistantConversation {
         history.append(Line(text: text, mine: true))
         cloudFailed = false
         proposedByGemma = false
+        if AssistantDictation.needsPackageName(input) {
+            show(.clarify("Как называется пакет? Порядок выдачи меняется. Выберем точный результат и проверим источник перед установкой.",[]))
+            return .display
+        }
         let clauses = AssistantBatch.parts(input)
         if clauses.contains(where:AssistantBatch.invalidGameName) {
             show(.clarify("Какой точный игровой ник сохранить? Допустимы 3–24 латинские буквы, цифры и _ без пробелов.",[]))

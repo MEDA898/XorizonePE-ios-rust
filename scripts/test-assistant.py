@@ -473,6 +473,7 @@ import FoundationNetworking
     static var reply = #"{"kind":"answer","text":"Проверь настройки."}"#
     static var lastVersion = 0, lastPhrase = ""
     static func bytes(_ r:URLRequest) async throws -> (AsyncStream<UInt8>,URLResponse) {
+        if status == -1 { throw URLError(.notConnectedToInternet) }
         calls += 1
         let url = r.url!
         precondition(url.host == "offline-fixture.workers.dev")
@@ -534,7 +535,43 @@ import FoundationNetworking
         guard case .resolve(let id) = chat.send(dual,skipSafe:true,useGemma:true) else { fatalError() }
         let answer = await ask(chat.requestText!)
         precondition(chat.receive(answer,id:id) && chat.pending.proposal?.action.steps == [.quickProfile("Player228"),.fps(120)])
-        precondition(lastPhrase == "поменяй ник игрока на name_slot|включи 120 гц")
+        precondition(lastPhrase == "поменяй ник игрока на name_slot|включи promotion 120 fps")
+        for (code,expected) in [(-1,LauncherAssistantCloud.Problem.network),(503,.server),(400,.unsupported),(429,.limited)] {
+            status = code
+            do { _ = try await LauncherAssistantCloud.checked(question); fatalError() }
+            catch { precondition(error as? LauncherAssistantCloud.Problem == expected) }
+        }
+        status = 200
+        reply = #"{"kind":"plan","steps":[{"kind":"open","section":"settings"},{"kind":"control","id":"settings.fps","value":"120"}]}"#
+        for phrase in ["Включи ProMotion сто двадцать FPS","Включи ProMotion 120 FPS","Привет, нажми „Настройки“ и включи ProMotion 120 FPS","Здравствуй, активируй про моушен сто двадцать герц"] {
+            var c = AssistantConversation()
+            guard case .resolve(let ticket) = c.send(phrase,skipSafe:true,useGemma:true) else { fatalError() }
+            let result = await ask(c.requestText!)
+            precondition(lastPhrase == "включи promotion 120 fps" && lastVersion == 2)
+            precondition(c.receive(result,id:ticket) && c.pending.proposal?.action == .fps(120))
+            c.cancel()
+            precondition(c.pending.proposal == nil)
+        }
+        print("PASS dictation and typed FPS through conversation and mocked HTTP, settings before FPS, cancellation and four failure classes")
+        let exactChain = "Поставь масштаб рендера на 50%, установи лимит 60 FPS и запусти игру."
+        let renderFirst = [["kind":"open","section":"settings"],["kind":"renderScale","slot":"percent"]]
+        let fpsNext = [["kind":"open","section":"settings"],["kind":"control","id":"settings.fps","value":"60"]]
+        let launchLast = [["kind":"open","section":"home"],["kind":"control","id":"home.play","value":"start"]]
+        let ordered = [renderFirst,fpsNext,launchLast]
+        reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"sequence","plans":ordered] as [String:Any]),as:UTF8.self)
+        var chainChat = AssistantConversation()
+        guard case .resolve(let chainTicket) = chainChat.send(exactChain,skipSafe:true,useGemma:true),
+              let normalizedChain = chainChat.requestText else { fatalError("missing exact chain request") }
+        precondition(chainChat.pending.proposal == nil)
+        let chainReply = await ask(normalizedChain)
+        precondition(lastVersion == 2 && lastPhrase == "поставь масштаб рендера на percent_slot|поставь 60 fps|запусти игру")
+        precondition(AssistantPlanWire.validateBatch([renderFirst,[["kind":"open","section":"settings"]],launchLast],for:normalizedChain) == nil)
+        precondition(AssistantPlanWire.validateBatch([renderFirst,launchLast,fpsNext],for:normalizedChain) == nil)
+        precondition(chainChat.receive(chainReply,id:chainTicket))
+        precondition(chainChat.pending.proposal?.action.steps == [.renderScale(50),.fps(60),.launch])
+        chainChat.cancel()
+        precondition(chainChat.pending.proposal == nil)
+        print("PASS reported render 50% / 60 FPS / launch chain; missing or reordered settings rejected; cancellation clears proposal")
         status = 429
         guard case nil = await ask(question), case .failure(.connection) = await LauncherAssistantCloud.fetchQuota() else { fatalError() }
         status = 200
