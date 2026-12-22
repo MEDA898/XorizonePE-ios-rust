@@ -1,13 +1,13 @@
-name: Horizon PE 0.24.33 Optional Popup Release
+name: Horizon PE 0.24.34 Opt-in Launch Statistics Release
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
-    branches: [horizon-pe-02433-popup-candidate]
+    branches: [horizon-pe-02434-stats-candidate]
     paths: ['.github/workflows/horizon-pe-rc37.yml']
 permissions:
   contents: read
 concurrency:
-  group: horizon-pe-build54-popup-candidate
+  group: horizon-pe-build55-stats-candidate
   cancel-in-progress: false
 jobs:
   ios-engine-bridge:
@@ -21,26 +21,26 @@ jobs:
       CARGO_INCREMENTAL: '0'
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
-      HPE_RELEASE_VERSION: '0.24.33'
-      HPE_RELEASE_BUILD: '54'
+      HPE_RELEASE_VERSION: '0.24.34'
+      HPE_RELEASE_BUILD: '55'
       HPE_ASSISTANT_ENDPOINT: 'https://horizon-assistant.akulicevt.workers.dev/v1/assistant'
       HPE_GEMMA_CONTEXT_CANDIDATE: '1'
-      HPE_RELEASE_TELEMETRY: '0'
+      HPE_RELEASE_TELEMETRY: '1'
       HPE_GEMMA_CONTEXT_CANDIDATE_SHARED_HOST: '1'
       HPE_ASSISTANT_CANDIDATE_ENDPOINT: 'https://horizon-assistant.akulicevt.workers.dev/v3/assistant/free-text-preview'
     steps:
       - name: Require only the approved Release candidate ref
         run: |
           test "$GITHUB_REPOSITORY" = MEDA898/XorizonePE-ios-rust
-          test "$GITHUB_REF" = refs/heads/horizon-pe-02433-popup-candidate
+          test "$GITHUB_REF" = refs/heads/horizon-pe-02434-stats-candidate
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 3
-      - name: Apply pinned Build 53 base and isolated optional-popup queue
+      - name: Apply pinned Build 54 and opt-in launch statistics
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = b7e5fc3c5feb13d357c771cb756609f2b251e986
+          test "$(git rev-parse HEAD^)" = 7fb7e5f41d99a3de0529f2a1523e57a908771ad1
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
@@ -65,6 +65,10 @@ jobs:
           printf '%s  %s\n' "968d40c831662af19184e7041aa576f7939aa9ba759aa9f747e469daf6234920" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
           git apply "$patch"
+          patch="patches/hpe-build55-optin-launch-statistics.patch"
+          printf '%s  %s\n' "f68f40108feb2395cc6791e9013722a2e40435eeafc84dcd0e806781fd0151db" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
       # Exercise the portable harness with the runner's CoreGraphics module on macOS.
       # Regression includes the canonical local render-scale phrase in mixed plans.
       # Keep the action verb attached to the Play button during dictation.
@@ -75,6 +79,7 @@ jobs:
           python3 scripts/test-settings-entry.py
           python3 scripts/test-update-policy.py
           python3 scripts/test-optional-popup-only.py
+          python3 scripts/test-release-stats-consent.py
           node scripts/test-assistant-public-preview.mjs
           node scripts/test-assistant-natural-worker.mjs experiments/assistant-worker-context-candidate.mjs
           HPE_GEMMA_CONTEXT_CANDIDATE=1 HPE_PREVIEW_FIXTURE="$PWD/experiments/assistant-worker-preview.mjs" python3 scripts/test-assistant.py
@@ -1750,7 +1755,7 @@ jobs:
               assert info["CFBundleDisplayName"]=="Horizon PE" and info["CFBundleExecutable"]=="HorizonPE"
               assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]
               assert info["CFBundleShortVersionString"]==os.environ["HPE_RELEASE_VERSION"]
-              assert info["HorizonReleaseChannel"]=="release" and not info["HorizonReleaseTelemetryEnabled"]
+              assert info["HorizonReleaseChannel"]=="release" and info["HorizonReleaseTelemetryEnabled"] is True
               assert info["HorizonAssistantEndpoint"]==os.environ["HPE_ASSISTANT_ENDPOINT"]
               assert info["HorizonAssistantCandidateEndpoint"]==os.environ["HPE_ASSISTANT_CANDIDATE_ENDPOINT"]
               assert info["HorizonAssistantCandidateSharedGateway"] is True
@@ -1776,12 +1781,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.33-Release.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.34-Release.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.33-build54-iPhone
-          path: dist/Horizon-PE-0.24.33-Release.ipa
+          name: Horizon-PE-0.24.34-build55-iPhone
+          path: dist/Horizon-PE-0.24.34-Release.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

@@ -1,0 +1,502 @@
+diff --git a/ios/App.swift b/ios/App.swift
+index 49e285e..5fd1042 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -2311,8 +2311,12 @@ struct Launcher:View {
+     @ViewBuilder private var about: some View {
+         if releaseTelemetryAvailable {
+             Card {
+-                Toggle("Статистика запусков",isOn:$releaseTelemetryConsent)
+-                Text("При согласии отправляется случайный идентификатор установки и факт запуска. Вход не нужен; почта, ник и переписка не отправляются.")
++                Toggle("Статистика запусков",isOn:Binding(get:{ releaseTelemetryConsent },set:{ enabled in
++                    if !enabled { ReleaseInstallReporter.noteWithdrawal() }
++                    releaseTelemetryConsent=enabled
++                    if !enabled { Task { await ReleaseInstallReporter.shared.discardWithdrawnQueue() } }
++                }))
++                Text("По желанию: считать запуски этой установки по случайному коду, без почты, ника и переписки. При выключении неотправленные запуски удаляются; уже полученные учитываются в итогах.")
+                     .font(.footnote).foregroundStyle(PanelLook.dim)
+             }
+         }
+diff --git a/ios/LauncherChatService.swift b/ios/LauncherChatService.swift
+index 530a68a..6830c79 100644
+--- a/ios/LauncherChatService.swift
++++ b/ios/LauncherChatService.swift
+@@ -1178,10 +1178,21 @@ private enum ChatKeychain {
+     // Release endpoints are individually authorized. An optional migration
+     // missing or owner access changing must not disable the rest of the desk.
+     func releaseLaunchStats() async throws -> ReleaseLaunchStats {
+-        guard allows(.stats) else { throw ChatFailure.response(403,"") }
+-        let result=try await rpc("hpe_release_launch_stats",body:[String:String](),as:ReleaseLaunchStats.self)
+-        guard allows(.stats) else { throw CancellationError() }
+-        return result
++        guard allows(.stats) else { throw ReleaseStatsReadError.permission }
++        let epoch=generation
++        do {
++            let result=try await rpc("hpe_release_launch_stats",body:[String:String](),as:ReleaseLaunchStats.self)
++            guard epoch==generation, allows(.stats) else { throw CancellationError() }
++            return result
++        } catch let failure as ChatFailure {
++            guard epoch==generation, allows(.stats) else { throw CancellationError() }
++            switch failure {
++            case .response(404,_), .response(_,"PGRST202"): throw ReleaseStatsReadError.configure
++            case .response(401,_), .response(403,_): throw ReleaseStatsReadError.permission
++            case .transport: throw ReleaseStatsReadError.network
++            default: throw ReleaseStatsReadError.response
++            }
++        }
+     }
+ 
+     func releaseOwnerAccounts(after:UUID?) async throws -> [ReleaseRegisteredAccount] {
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+index c681246..c65e67b 100644
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -188,7 +188,7 @@ struct ReleaseNotesCard: View {
+     }
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     private var lines: [(String, String)] {
+-        if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
++        if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33" || PanelLook.version == "0.24.34", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+             return [
+                 ("rectangle.2.swap","В «Панораме» и классическом виде можно выбрать фон; в панораме доступно своё фото."),
+                 ("bubble.left.and.bubble.right","Окно общего чата можно двигать, растягивать и разворачивать. Есть личные сообщения и оформление сообщений автора."),
+@@ -286,7 +286,7 @@ struct ReleaseNotesCard: View {
+         }
+     }
+     private var summary: String {
+-        if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return PanelLook.version == "0.24.33" ? "Главное с 0.24.11 (28) по 0.24.33 (54)" : "Главное с 0.24.11 (28) по 0.24.32 (53)" }
++        if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33" || PanelLook.version == "0.24.34", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return PanelLook.version == "0.24.34" ? "Главное с 0.24.11 (28) по 0.24.34 (55)" : PanelLook.version == "0.24.33" ? "Главное с 0.24.11 (28) по 0.24.33 (54)" : "Главное с 0.24.11 (28) по 0.24.32 (53)" }
+         if PanelLook.version == "0.24.31", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Клавиатура, настройки и голосовые уточнения" }
+         if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Точный курсор и новые облики помощника" }
+         if PanelLook.version == "0.24.14" { return "Чат, админ-панель и дополнения" }
+diff --git a/ios/ReleaseDashboard.swift b/ios/ReleaseDashboard.swift
+index b5d4918..f589e5b 100644
+--- a/ios/ReleaseDashboard.swift
++++ b/ios/ReleaseDashboard.swift
+@@ -4,7 +4,7 @@ struct ReleaseLaunchStatsCard: View {
+     @ObservedObject var model: LauncherChatModel
+     @State private var stats: ReleaseLaunchStats?
+     @State private var ticket: UUID?
+-    @State private var unavailable = false
++    @State private var issue: String?
+ 
+     var body: some View {
+         Card {
+@@ -16,8 +16,8 @@ struct ReleaseLaunchStatsCard: View {
+                 LabeledContent("Скачивания IPA",value:downloadLabel(stats))
+                 Text("Счётчики по полученным запускам. Это не число людей или скачиваний.")
+                     .font(.footnote).foregroundStyle(PanelLook.dim)
+-            } else if unavailable {
+-                Text("Статистика запусков пока недоступна.")
++            } else if let issue {
++                Text(issue)
+                     .font(.subheadline).accessibilityIdentifier("release-stats-unavailable")
+                 Text("Скачивания IPA: счётчик недоступен.").font(.footnote).foregroundStyle(PanelLook.dim)
+             } else if ticket != nil {
+@@ -27,7 +27,7 @@ struct ReleaseLaunchStatsCard: View {
+                 .disabled(ticket != nil)
+         }.accessibilityIdentifier("release-launch-stats")
+             .task(id:model.myID) { await load() }
+-            .onDisappear { ticket=nil; stats=nil; unavailable=false }
++            .onDisappear { ticket=nil; stats=nil; issue=nil }
+     }
+ 
+     private func downloadLabel(_ stats:ReleaseLaunchStats) -> String {
+@@ -40,7 +40,7 @@ struct ReleaseLaunchStatsCard: View {
+         guard model.allows(.stats),ticket == nil else { return }
+         let id=UUID()
+         ticket=id
+-        unavailable=false
++        issue=nil
+         defer { if ticket==id { ticket=nil } }
+         do {
+             let result=try await model.releaseLaunchStats()
+@@ -50,7 +50,7 @@ struct ReleaseLaunchStatsCard: View {
+             if ticket==id { stats=nil }
+         } catch {
+             guard ticket==id,!Task.isCancelled else { return }
+-            stats=nil; unavailable=true
++            stats=nil; issue=(error as? ReleaseStatsReadError)?.message ?? "Статистика запусков пока недоступна. Проверь соединение и обнови статистику."
+         }
+     }
+ }
+diff --git a/ios/ReleaseInstallReporter.swift b/ios/ReleaseInstallReporter.swift
+index 9acf95c..0962693 100644
+--- a/ios/ReleaseInstallReporter.swift
++++ b/ios/ReleaseInstallReporter.swift
+@@ -26,6 +26,35 @@ actor ReleaseInstallReporter {
+         }
+     }
+ 
++    static let consentKey = "hpe.releaseTelemetry.consent"
++    private static let withdrawalKey = "hpe.releaseTelemetry.dropUnsent"
++    private var generation = 0
++    private var activeSession: URLSession?
++    private var hasConsent: Bool {
++        Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseTelemetryEnabled") as? Bool == true &&
++        UserDefaults.standard.bool(forKey:Self.consentKey)
++    }
++    // Persist intent synchronously. Even a kill before the actor runs cannot
++    // cause an old unsent batch to be sent after a later opt-in.
++    nonisolated static func noteWithdrawal() {
++        UserDefaults.standard.set(true,forKey:withdrawalKey)
++    }
++    @discardableResult func discardWithdrawnQueue() -> Bool {
++        guard UserDefaults.standard.bool(forKey:Self.withdrawalKey) else { return true }
++        generation &+= 1
++        activeSession?.invalidateAndCancel()
++        do {
++            let file=try queueFile(createDirectory:false)
++            if FileManager.default.fileExists(atPath:file.path) {
++                var queue=try load(file)
++                queue.launches.removeAll()
++                try save(queue,to:file) // retain the random installation identity, not old launches
++            }
++            UserDefaults.standard.removeObject(forKey:Self.withdrawalKey)
++            return true
++        } catch { return false } // fail closed until the old queue can be discarded
++    }
++
+     private let processLaunch = UUID()
+     private var enqueued = false
+     private var sending = false
+@@ -34,7 +63,9 @@ actor ReleaseInstallReporter {
+     /// Call at launcher startup and again on foreground. Repeated calls in the
+     /// same process retry the same durable queue; they do not count as another launch.
+     func recordLaunchAndFlush() async {
+-        guard !sending,let config=LauncherChatConfiguration.load() else { return }
++        guard discardWithdrawnQueue(), hasConsent, !Task.isCancelled, !sending,
++              let config=LauncherChatConfiguration.load() else { return }
++        let ticket = generation
+         sending=true
+         defer { sending=false }
+         do {
+@@ -56,13 +87,14 @@ actor ReleaseInstallReporter {
+             sessionConfig.timeoutIntervalForRequest=8
+             sessionConfig.timeoutIntervalForResource=12
+             let session=URLSession(configuration:sessionConfig,delegate:NoRedirect(),delegateQueue:nil)
+-            defer { session.finishTasksAndInvalidate() }
++            activeSession = session
++            defer { activeSession=nil; session.finishTasksAndInvalidate() }
+ 
+             // Keep each foreground retry bounded. On a network/server failure the
+             // original UUIDs remain, including in the case of a lost acknowledgement.
+             for _ in 0..<4 {
+                 let batch=Array(queue.launches.prefix(32))
+-                guard !batch.isEmpty,!Task.isCancelled else { return }
++                guard !batch.isEmpty,!Task.isCancelled,hasConsent,ticket == generation else { return }
+                 let endpoint=config.project.appendingPathComponent("rest/v1/rpc/hpe_release_launch_report")
+                 var request=URLRequest(url:endpoint)
+                 request.httpMethod="POST"
+@@ -79,15 +111,16 @@ actor ReleaseInstallReporter {
+                     guard data.count<32 else { return }
+                     data.append(byte)
+                 }
+-                guard try JSONDecoder().decode(Bool.self,from:data) else { return }
++                guard !Task.isCancelled, hasConsent, ticket == generation, try JSONDecoder().decode(Bool.self,from:data) else { return }
+                 queue.launches.removeFirst(batch.count)
+                 try save(queue,to:file)
+             }
+         } catch { /* Reporting cannot block gameplay or log identifying data. */ }
+     }
+ 
+-    private func queueFile() throws -> URL {
++    private func queueFile(createDirectory:Bool = true) throws -> URL {
+         var dir=URL.applicationSupportDirectory.appendingPathComponent("hpe-release-launch-stats",isDirectory:true)
++        if !createDirectory { return dir.appendingPathComponent("queue.json",isDirectory:false) }
+         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+         var values=URLResourceValues()
+         values.isExcludedFromBackup=true
+@@ -131,3 +164,15 @@ struct ReleaseRegisteredAccount: Decodable, Identifiable, Sendable {
+     let email: String
+     let created_at: String
+ }
++
++enum ReleaseStatsReadError: Error {
++    case configure, permission, network, response
++    var message:String {
++        switch self {
++        case .configure: "Сервис статистики не найден. Проверь установку миграции статистики в Supabase."
++        case .permission: "Нет доступа к статистике. Проверь вход и право «Статистика»."
++        case .network: "Нет связи со статистикой. Проверь интернет и нажми «Обновить статистику лаунчера»."
++        case .response: "Сервис статистики вернул неожиданный ответ. Проверь версию миграции и попробуй ещё раз."
++        }
++    }
++}
+diff --git a/scripts/test-aggregate-stats-db.mjs b/scripts/test-aggregate-stats-db.mjs
+new file mode 100644
+index 0000000..92e34ab
+--- /dev/null
++++ b/scripts/test-aggregate-stats-db.mjs
+@@ -0,0 +1,31 @@
++const {PGlite}=await import(process.env.HPE_PGLITE_MODULE || '@electric-sql/pglite')
++import assert from 'node:assert/strict'
++import {readFileSync} from 'node:fs'
++const full=readFileSync(new URL('../supabase/migrations/202612230055_optional_launch_statistics.sql',import.meta.url),'utf8')
++const mod=readFileSync(new URL('../supabase/migrations/202612180009_global_chat_moderation.sql',import.meta.url),'utf8')
++const roleFn=k=>{const idx=mod.indexOf('create function horizon_chat_private.'+k+'(');assert(idx>=0);return mod.slice(idx,mod.indexOf('$$;',idx)+3)}
++const db=new PGlite()
++async function fail(sql,regex){let msg;try{await db.exec(sql)}catch(e){msg=e.message}assert.match(msg||'',regex)}
++await db.waitReady
++await fail(full,/HPE_STOP: existing chat permission/);await db.exec('ROLLBACK')
++await db.exec("create role anon;create role authenticated;create role service_role;create schema horizon_chat_private;create table horizon_chat_private.owners(user_id uuid);create table horizon_chat_private.admins(user_id uuid,capabilities text[]);create function horizon_chat_private.require_actor() returns uuid language sql stable as $$select current_setting('test.uid',true)::uuid$$;")
++await db.exec(['capability_names','is_owner','capabilities','require_capabilities'].map(roleFn).join('\n'))
++await db.exec('create table horizon_chat_private.release_installations(id int)')
++await fail(full,/partial existing statistics schema/);await db.exec('ROLLBACK; drop table horizon_chat_private.release_installations')
++await db.exec(full)
++const rpt="select public.hpe_release_launch_report('00000000-0000-4000-8000-000000000101','00000000-0000-4000-8000-000000000102',array['00000000-0000-4000-8000-000000000103']::uuid[])"
++await db.exec("set role anon");await db.exec(rpt);await db.exec(rpt)
++await fail('select public.hpe_release_launch_stats()',/permission denied/)
++await fail('select * from horizon_chat_private.release_installations',/permission denied/)
++await db.exec("reset role; insert into horizon_chat_private.owners values('00000000-0000-4000-8000-000000000001');set role authenticated;set test.uid='00000000-0000-4000-8000-000000000002'")
++await fail('select public.hpe_release_launch_stats()',/chat_admin_required/)
++await db.exec("set test.uid='00000000-0000-4000-8000-000000000001'")
++async function stats(){return (await db.query('select public.hpe_release_launch_stats() as s')).rows[0].s}
++const expected={first_online_installations:1,active_installations_72h:1,received_unique_launches:1,ipa_downloads:null,ipa_downloads_available:false}
++assert.deepEqual(await stats(),expected)
++await fail('select * from horizon_chat_private.release_launches',/permission denied/)
++await db.exec('reset role');await db.exec(full);await db.exec('set role authenticated')
++assert.deepEqual(await stats(),expected)
++assert.equal((await db.query("select to_regprocedure('public.hpe_release_owner_accounts(uuid)') as n")).rows[0].n,null)
++console.log('PASS disposable PostgreSQL: missing dependency, partial schema rollback, install/reapply, guest report/dedup, owner read, nonstaff/guest denied, no raw rows/email directory/download count.')
++await db.close()
+diff --git a/scripts/test-candidate-assistant-config.py b/scripts/test-candidate-assistant-config.py
+index 4cea17d..d1de3ec 100644
+--- a/scripts/test-candidate-assistant-config.py
++++ b/scripts/test-candidate-assistant-config.py
+@@ -28,6 +28,9 @@ with tempfile.TemporaryDirectory() as working:
+     assert data["HorizonAssistantCandidateSharedGateway"] is True
+     assert data["CFBundleShortVersionString"]=="0.24.30" and data["CFBundleVersion"]=="51"
+     assert data["HorizonReleaseChannel"]=="release" and not data["HorizonReleaseTelemetryEnabled"]
++    assert run({"HPE_RELEASE_TELEMETRY":"1"}).returncode==0
++    assert plistlib.loads(plist.read_bytes())["HorizonReleaseTelemetryEnabled"] is True
++    assert run({"HPE_RELEASE_TELEMETRY":"true"}).returncode!=0
+     for bad in ["",candidate.replace("primary","different"),candidate.replace("/free-text-preview",""),candidate.replace("https:","http:"),
+                 candidate+"?tracking=true",candidate.replace("workers.dev","workers.dev:443"),
+                 candidate.replace("https://","https://user@"),candidate+"/",candidate.replace("workers.dev","example.com")]:
+diff --git a/scripts/test-release-stats-consent.py b/scripts/test-release-stats-consent.py
+new file mode 100644
+index 0000000..901e07b
+--- /dev/null
++++ b/scripts/test-release-stats-consent.py
+@@ -0,0 +1,21 @@
++"""Execute real production reporter/queue, isolated defaults/files and fake transport; no network or third-party identifiers."""
++from pathlib import Path
++import subprocess,os,tempfile
++r=Path(__file__).resolve().parents[1]
++a=(r/'ios/App.swift').read_text();code=(r/'ios/ReleaseInstallReporter.swift').read_text()
++assert '@AppStorage("hpe.releaseTelemetry.consent") private var releaseTelemetryConsent = false' in a
++assert '.task(id:appIsActive && releaseTelemetryAvailable && releaseTelemetryConsent)' in a
++assert 'if !enabled { ReleaseInstallReporter.noteWithdrawal() }' in a
++assert 'PanoramaChapterContent(chapter:.about) { about }' in a and 'DeferredLauncherSection { about }' in a
++assert 'sessionConfig.httpShouldSetCookies=false' in code and 'completionHandler(nil)' in code
++svc=(r/'ios/LauncherChatService.swift').read_text()
++assert 'guard epoch==generation, allows(.stats)' in svc and 'throw ReleaseStatsReadError.configure' in svc
++assert 'guard stats.ipa_downloads_available,let verifiedCount=stats.ipa_downloads' in (r/'ios/ReleaseDashboard.swift').read_text()
++with tempfile.TemporaryDirectory() as tmp:
++ s=code.replace('Bundle.main.object','FixtureBundle.object').replace('UserDefaults.standard','fixtures')
++ s=s.replace('URL.applicationSupportDirectory','fixtureFolder').replace('try dir.setResourceValues(values)','_ = values').replace('options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication]','options:[.atomic]')
++ s=s.replace('try await session.bytes(for:request)','try await Probe.response(request)')
++ # Leave the actual POST construction, opt-in checks, file queue and acknowledgment logic intact.
++ assert 'session.bytes(for:' not in s
++ (Path(tmp)/'main.swift').write_text('#if canImport(FoundationNetworking)\nimport FoundationNetworking\n#endif\n'+s+'\n'+(r/'tests/ios/ReleaseStatsConsentFixtures.swift').read_text())
++ subprocess.run([os.environ.get('SWIFT','swift'),'-swift-version','5',str(Path(tmp)/'main.swift'),tmp],check=True)
+diff --git a/supabase/migrations/202612230055_optional_launch_statistics.sql b/supabase/migrations/202612230055_optional_launch_statistics.sql
+new file mode 100644
+index 0000000..26cb17e
+--- /dev/null
++++ b/supabase/migrations/202612230055_optional_launch_statistics.sql
+@@ -0,0 +1,132 @@
++-- Horizon PE 55: только статистика запусков. Не устанавливает каталог email.
++-- Выполнять в SQL Editor своего существующего Supabase от владельца базы.
++-- SQL не включает сбор на устройствах. Клиенту нужна версия 55+ и личное согласие.
++begin;
++do $hpe_install_stats55$
++declare present_count integer;
++begin
++    perform pg_catalog.pg_advisory_xact_lock(737310,55);
++    if pg_catalog.to_regprocedure('horizon_chat_private.require_capabilities(text[])') is null then
++        raise exception 'HPE_STOP: existing chat permission migration 009 is required. No changes.';
++    end if;
++    select (to_regprocedure('public.hpe_release_launch_report(uuid,uuid,uuid[])') is not null)::int
++            + (to_regprocedure('public.hpe_release_launch_stats()') is not null)::int
++            + (to_regclass('horizon_chat_private.release_installations') is not null)::int
++            + (to_regclass('horizon_chat_private.release_launches') is not null)::int
++            + (to_regclass('horizon_chat_private.release_ingest_hour') is not null)::int into present_count;
++    if present_count = 5 then
++        raise notice 'HPE: all expected objects already exist. They were not replaced.';
++        return;
++    elsif present_count <> 0 then
++        raise exception 'HPE_STOP: partial existing statistics schema. No changes; review before continuing.';
++    end if;
++    execute $hpe_stats_ddl$
++create table horizon_chat_private.release_installations (
++    id uuid primary key,
++    proof_hash bytea not null check (octet_length(proof_hash)=32),
++    first_online_at timestamptz not null,
++    last_online_at timestamptz not null
++);
++create index release_installations_recent on horizon_chat_private.release_installations(last_online_at);
++create table horizon_chat_private.release_launches (
++    install_id uuid not null references horizon_chat_private.release_installations(id),
++    event_id uuid not null,
++    received_at timestamptz not null,
++    primary key(install_id,event_id)
++);
++create index release_launches_install_recent on horizon_chat_private.release_launches(install_id,received_at);
++create table horizon_chat_private.release_ingest_hour (
++    hour timestamptz primary key,
++    new_installs integer not null check(new_installs between 0 and 1500),
++    new_launches integer not null check(new_launches between 0 and 12000)
++);
++alter table horizon_chat_private.release_installations enable row level security;
++alter table horizon_chat_private.release_launches enable row level security;
++alter table horizon_chat_private.release_ingest_hour enable row level security;
++revoke all on horizon_chat_private.release_installations,horizon_chat_private.release_launches,
++    horizon_chat_private.release_ingest_hour from public,anon,authenticated,service_role;
++
++create function public.hpe_release_launch_report(p_install_id uuid,p_install_proof uuid,p_events uuid[])
++returns boolean language plpgsql volatile security definer set search_path = '' as $$
++declare
++    v_now timestamptz := pg_catalog.clock_timestamp();
++    v_hour timestamptz := pg_catalog.date_bin('1 hour',v_now,'2000-01-01 00:00:00+00'::timestamptz);
++    v_hash bytea;
++    v_expected bytea;
++    v_created integer;
++    v_new integer;
++    v_recent integer;
++    v_format constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$';
++begin
++    -- Random v4 UUIDs only. No account IDs, device information, IPs or client timestamps.
++    if p_install_id is null or p_install_proof is null or p_install_id=p_install_proof
++       or p_install_id::text !~ v_format or p_install_proof::text !~ v_format
++       or coalesce(pg_catalog.array_ndims(p_events),0)<>1
++       or pg_catalog.cardinality(p_events) not between 1 and 32
++       or exists(select from pg_catalog.unnest(p_events) e where e is null or e::text !~ v_format
++                  or e=p_install_id or e=p_install_proof)
++       or pg_catalog.cardinality(p_events)<>(select count(distinct e) from pg_catalog.unnest(p_events) e) then
++        raise sqlstate 'PT400' using message='invalid_launch_report';
++    end if;
++    v_hash := pg_catalog.sha256(pg_catalog.uuid_send(p_install_proof));
++    insert into horizon_chat_private.release_installations(id,proof_hash,first_online_at,last_online_at)
++    values(p_install_id,v_hash,v_now,v_now) on conflict(id) do nothing;
++    get diagnostics v_created = row_count;
++    select i.proof_hash into strict v_expected from horizon_chat_private.release_installations i
++    where i.id=p_install_id for update;
++    if v_hash<>v_expected then raise sqlstate 'PT403' using message='invalid_install_credential'; end if;
++
++    -- Serialize only this installation and the small global rate budget.
++    -- A retry with no new UUID is an acknowledgement, not another launch or recent activity.
++    select count(*) into v_new from pg_catalog.unnest(p_events) e where not exists(
++        select from horizon_chat_private.release_launches l where l.install_id=p_install_id and l.event_id=e);
++    if v_new=0 then return true; end if;
++    select count(*) into v_recent from horizon_chat_private.release_launches l
++    where l.install_id=p_install_id and l.received_at>=v_now-interval '1 hour';
++    if v_recent + v_new > 64 then raise sqlstate 'PT429' using message='launch_report_rate_limited'; end if;
++
++    insert into horizon_chat_private.release_ingest_hour(hour,new_installs,new_launches)
++    values(v_hour,v_created,v_new) on conflict(hour) do update
++    set new_installs=release_ingest_hour.new_installs+excluded.new_installs,
++        new_launches=release_ingest_hour.new_launches+excluded.new_launches
++    where release_ingest_hour.new_installs+excluded.new_installs<=1500
++      and release_ingest_hour.new_launches+excluded.new_launches<=12000;
++    if not found then raise sqlstate 'PT429' using message='launch_report_budget_exhausted'; end if;
++
++    insert into horizon_chat_private.release_launches(install_id,event_id,received_at)
++    select p_install_id,e,v_now from pg_catalog.unnest(p_events) e
++    on conflict do nothing;
++    update horizon_chat_private.release_installations set last_online_at=greatest(last_online_at,v_now)
++    where id=p_install_id;
++    return true;
++end;
++$$;
++
++create function public.hpe_release_launch_stats()
++returns jsonb language plpgsql stable security definer set search_path = '' as $$
++begin
++    perform horizon_chat_private.require_capabilities(array['stats']);
++    return pg_catalog.jsonb_build_object(
++        'first_online_installations',(select count(*) from horizon_chat_private.release_installations),
++        'active_installations_72h',(select count(*) from horizon_chat_private.release_installations
++             where last_online_at>=pg_catalog.statement_timestamp()-interval '72 hours'),
++        'received_unique_launches',(select count(*) from horizon_chat_private.release_launches),
++        'ipa_downloads',null,'ipa_downloads_available',false);
++end;
++$$;
++
++revoke all on function public.hpe_release_launch_report(uuid,uuid,uuid[]), public.hpe_release_launch_stats() from public,anon,authenticated,service_role;
++grant execute on function public.hpe_release_launch_report(uuid,uuid,uuid[]) to anon,authenticated;
++grant execute on function public.hpe_release_launch_stats() to authenticated;
++$hpe_stats_ddl$;
++    perform pg_catalog.pg_notify('pgrst', 'reload schema');
++end;
++$hpe_install_stats55$;
++commit;
++-- Только проверка структуры: не читает аккаунты и события и ничего не изменяет.
++select to_regprocedure('horizon_chat_private.require_capabilities(text[])') is not null as has_existing_stats_permission,
++       to_regprocedure('public.hpe_release_launch_report(uuid,uuid,uuid[])') is not null as has_report_rpc,
++       to_regprocedure('public.hpe_release_launch_stats()') is not null as has_stats_rpc,
++       to_regclass('horizon_chat_private.release_installations') is not null as has_install_table,
++       to_regclass('horizon_chat_private.release_launches') is not null as has_launch_table,
++       to_regclass('horizon_chat_private.release_ingest_hour') is not null as has_budget_table;
+diff --git a/tests/ios/ReleaseStatsConsentFixtures.swift b/tests/ios/ReleaseStatsConsentFixtures.swift
+new file mode 100644
+index 0000000..0dcb0f2
+--- /dev/null
++++ b/tests/ios/ReleaseStatsConsentFixtures.swift
+@@ -0,0 +1,55 @@
++import Foundation
++let fixtureFolder=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
++let suite="hpe.launch.fixture."+UUID().uuidString
++let fixtures=UserDefaults(suiteName:suite)!
++enum FixtureBundle { static var enabled=true;static func object(forInfoDictionaryKey:String)->Any? { enabled } }
++struct LauncherChatConfiguration {
++    let project=URL(string:"https://invalid.example")!,publishableKey="fixture_public_key"
++    static func load()->Self? {Self()}
++}
++enum Probe {
++    static var attempts = 0,success=false
++    static var requestBody:[String:Any]=[:]
++    static func response(_ r:URLRequest) async throws -> (AsyncStream<UInt8>,URLResponse) {
++        precondition(r.httpMethod=="POST" && r.url!.path=="/rest/v1/rpc/hpe_release_launch_report")
++        precondition(r.value(forHTTPHeaderField:"Authorization")==nil)
++        requestBody=try JSONSerialization.jsonObject(with:r.httpBody!) as! [String:Any]
++        precondition(Set(requestBody.keys)==["p_install_id","p_install_proof","p_events"])
++        precondition(requestBody["p_install_id"] as? String != requestBody["p_install_proof"] as? String)
++        attempts+=1
++        if !success { throw URLError(.notConnectedToInternet) }
++        let stream=AsyncStream<UInt8>{ continuation in for byte in "true".utf8{continuation.yield(byte)};continuation.finish()}
++        return(stream,HTTPURLResponse(url:r.url!,statusCode:200,httpVersion:nil,headerFields:nil)!)
++    }
++}
++func testReporter() async throws {
++    defer{fixtures.removePersistentDomain(forName:suite)}
++    let q=fixtureFolder.appendingPathComponent("hpe-release-launch-stats/queue.json")
++    func queued() throws ->[String:Any] {try JSONSerialization.jsonObject(with:Data(contentsOf:q)) as! [String:Any]}
++    let a=ReleaseInstallReporter()
++    await a.recordLaunchAndFlush()
++    precondition(Probe.attempts==0 && !FileManager.default.fileExists(atPath:q.path))
++    fixtures.set(true,forKey:ReleaseInstallReporter.consentKey)
++    FixtureBundle.enabled=false;await a.recordLaunchAndFlush();precondition(Probe.attempts==0)
++    FixtureBundle.enabled=true;await a.recordLaunchAndFlush()
++    let queuedOffline=try queued()
++    let events=queuedOffline["launches"] as! [String];precondition(events.count==1 && Probe.attempts==1)
++    Probe.success=true;await a.recordLaunchAndFlush()
++    precondition(Probe.requestBody["p_events"] as! [String]==events && Probe.attempts==2)
++    let sent=try queued();precondition((sent["launches"] as! [String]).isEmpty)
++    await a.recordLaunchAndFlush();precondition(Probe.attempts==2)
++    let b=ReleaseInstallReporter();Probe.success=false;await b.recordLaunchAndFlush()
++    let before=try queued();precondition((before["launches"] as! [String]).count==1)
++    ReleaseInstallReporter.noteWithdrawal();fixtures.set(false,forKey:ReleaseInstallReporter.consentKey)
++    _=await b.discardWithdrawnQueue()
++    let dropped=try queued();precondition((dropped["launches"] as! [String]).isEmpty)
++    precondition(dropped["installID"] as! String == before["installID"] as! String)
++    let n=Probe.attempts;await b.recordLaunchAndFlush();precondition(Probe.attempts==n)
++    // If iOS closed before the purge ran, next activation purges first, never sends the old event.
++    fixtures.set(true,forKey:ReleaseInstallReporter.consentKey);let c=ReleaseInstallReporter();await c.recordLaunchAndFlush()
++    let pending=Probe.requestBody["p_events"] as! [String];ReleaseInstallReporter.noteWithdrawal()
++    let d=ReleaseInstallReporter();Probe.success=true;await d.recordLaunchAndFlush()
++    let last=Probe.requestBody["p_events"] as! [String];precondition(last.count==1 && last != pending)
++    print("PASS real reporter: default off, packaging off, consent-on → offline queue/dedup/retry, opt-out/deletion of unsent events, retained random ID, no old events after restart, no account fields.")
++}
++try await testReporter()
