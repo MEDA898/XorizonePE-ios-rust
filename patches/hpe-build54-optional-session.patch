@@ -1,0 +1,325 @@
+diff --git a/ios/App.swift b/ios/App.swift
+index f7ff4cb..937055e 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -27,10 +27,9 @@ struct Launcher:View {
+     @Environment(\.dynamicTypeSize) private var type
+     @ObservedObject var feedback = Feedback.shared
+     @Environment(\.accessibilityReduceMotion) var reduce
+-    @AppStorage("releaseNotice.cachedJSON") private var cachedReleaseJSON = ""
+-    // A view can be recreated while the app process stays alive.
+-    @MainActor private static var didPresentReleaseThisProcess = false
+-    @State private var announcedRelease: ReleaseAnnouncement?
++    @ObservedObject private var optionalOffers = LauncherOptionalOffers.shared
++    private var announcedRelease: ReleaseAnnouncement? { optionalOffers.current }
++    @State private var launcherPanelPresented = false
+     @State private var releaseSheet: ReleaseAnnouncement?
+     @ObservedObject private var updateGate = LauncherUpdateGate.shared
+     @AppStorage("hpe.changelog.lastShownBuild") private var lastNotesBuild = 0
+@@ -385,7 +384,7 @@ struct Launcher:View {
+             managesPermissions:chatModel.managesPermissions,mayViewReports:chatModel.allows(.reports),
+             submit:submitAssistantAdminNavigation))
+         .onAppear {
+-            presentInstalledNotesIfReady()
++            reconcileReleaseNotices()
+             GameFriends.shared.install(chatModel) {
+                 guard !launchBusy, legacySelected == false else { return false }
+                 launchGame(benchmark:false)
+@@ -401,6 +400,9 @@ struct Launcher:View {
+             if !visible {assistantRightsTab=false;assistantAdminTabRequest=nil}
+         }
+         .onChange(of:chatModel.myID) { _,_ in assistantAdminTabRequest=nil;assistantAdminPresentation=UUID() }
++        .onChange(of:releaseHostIsClear) { _, clear in
++            if clear { reconcileReleaseNotices() }
++        }
+         .onChange(of:appIsActive) { _, active in if !active {assistantAdminTabRequest=nil;assistantAdminPresentation=UUID()} }
+         .onChange(of:assistantEnabled) { _, enabled in
+             if !enabled { cancelAssistantNavigation(); pointer.clearReceipts() }
+@@ -494,7 +496,11 @@ struct Launcher:View {
+             LabMenu(route: route).interactiveDismissDisabled()
+         }
+         #endif
+-        .sheet(item:$page, onDismiss:panelClosed) { item in
++        .sheet(item:$page, onDismiss:{
++            panelClosed()
++            launcherPanelPresented = false
++            reconcileReleaseNotices()
++        }) { item in
+             ScrollViewReader { reader in
+                 Group {
+                     if item == .resources {
+@@ -512,6 +518,7 @@ struct Launcher:View {
+                     }
+                 }
+                 .onAppear {
++                    launcherPanelPresented = true
+                     assistantPanelAppeared(item)
+                     if item == .news, PanelLook.isRelease, updateGate.required == nil {
+                         lastNotesBuild = max(lastNotesBuild, installedNotesBuild)
+@@ -579,8 +586,8 @@ struct Launcher:View {
+                 await ReleaseInstallReporter.shared.recordLaunchAndFlush()
+             }
+         }
+-        .sheet(item: $releaseSheet) { release in
+-            ReleaseAnnouncementSheet(release:release)
++        .sheet(item: $releaseSheet) { _ in
++            LiveOptionalReleaseSheet(offers:optionalOffers)
+                 .modifier(LauncherAssistantLayer(perform:routeAssistant))
+         }
+         .sheet(item: $feedback.benchmarkResult) { result in
+@@ -608,46 +615,42 @@ struct Launcher:View {
+         #endif
+     }
+ 
+-    @MainActor private func checkReleaseAnnouncement(manual:Bool = false) async {
+-#if HORIZON_CATALOG_TEST
+-        return
+-#else
+-        let channel = (Bundle.main.object(forInfoDictionaryKey: "HorizonReleaseChannel") as? String)?.lowercased()
+-        guard channel != "test", channel != "demo" else { return }
+-        let version = PanelLook.version
+-        announcedRelease = ReleaseAnnouncement.decode(Data(cachedReleaseJSON.utf8), currentVersion: version)
+-        guard let result = await updateGate.refresh(manual:manual), !Task.isCancelled else { return }
++    // Sheets stay busy until UIKit's onDismiss, not just until page becomes nil.
++    private var releaseHostIsClear: Bool {
++        appIsActive && assistantHomeVisible && !launcherPanelPresented && !showingChatAdmin && !editingLayout
++    }
++
++    @MainActor private func reconcileReleaseNotices() {
++        #if !HORIZON_CATALOG_TEST
++        guard updateGate.checked else { return }
+         if updateGate.required != nil {
+             if page == .news { page = nil }
++            launcherPanelPresented = false
+             releaseSheet = nil
+-            announcedRelease = nil
+             return
+         }
+-        switch result {
+-        case let .available(release, json):
+-            let installedBuild = Int(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "") ?? 0
+-            guard release.isNewer(than:version) || (release.version == version && installedBuild > 0 && (release.updatePolicy?.latestBuild ?? 0) > installedBuild) else {
+-                cachedReleaseJSON = ""; announcedRelease = nil
+-                return
+-            }
+-            cachedReleaseJSON = json
+-            announcedRelease = release
+-            // Mandatory > installed notes > optional offer. Optional update
+-            // remains available from its badge/link if the news sheet wins.
+-            if InstalledNotes.due(installed:installedNotesBuild,lastShown:lastNotesBuild) && PanelLook.isRelease {
+-                presentInstalledNotesIfReady(); return
+-            }
+-            guard page == nil, !launchBusy, !guiding, feedback.benchmarkResult == nil,
+-                  message.isEmpty, !Self.didPresentReleaseThisProcess else { return }
+-            Self.didPresentReleaseThisProcess = true
+-            releaseSheet = release
+-        case .absent:
+-            cachedReleaseJSON = ""
+-            announcedRelease = nil
+-        case .unavailable:
+-            break
+-        }
+-#endif
++        if optionalOffers.current == nil { releaseSheet = nil }
++        guard releaseHostIsClear else { return }
++        if PanelLook.isRelease && PanelLook.approvedReleaseNotes &&
++            InstalledNotes.due(installed:installedNotesBuild,lastShown:lastNotesBuild) {
++            presentInstalledNotesIfReady()
++            return
++        }
++        // This is a pending presentation until the actual sheet appears.
++        // 'Later' suppresses it in this process only, not the manual link.
++        if let next = optionalOffers.next(when:releaseHostIsClear) { releaseSheet = next }
++        #endif
++    }
++
++    @MainActor private func checkReleaseAnnouncement(manual:Bool = false) async {
++        #if !HORIZON_CATALOG_TEST
++        let channel = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String)?.lowercased()
++        guard channel != "test", channel != "demo" else { return }
++        if let result = await updateGate.refresh(manual:manual), !Task.isCancelled {
++            optionalOffers.update(result,version:PanelLook.version,build:installedNotesBuild,mandatory:updateGate.required != nil)
++        }
++        if !Task.isCancelled { reconcileReleaseNotices() }
++        #endif
+     }
+ 
+     private var guiding: Bool {
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+index f964bac..1025044 100644
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -188,7 +188,7 @@ struct ReleaseNotesCard: View {
+     }
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     private var lines: [(String, String)] {
+-        if PanelLook.version == "0.24.32", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
++        if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+             return [
+                 ("rectangle.2.swap","В «Панораме» и классическом виде можно выбрать фон; в панораме доступно своё фото."),
+                 ("bubble.left.and.bubble.right","Окно общего чата можно двигать, растягивать и разворачивать. Есть личные сообщения и оформление сообщений автора."),
+@@ -196,7 +196,7 @@ struct ReleaseNotesCard: View {
+                 ("gamecontroller","Для сенсорного управления есть редактор HUD; для гироскопа отдельно настраиваются чувствительность, инверсия и мёртвая зона."),
+                 ("cursorarrow.click","У помощника есть указатель, голосовой ввод и новые облики. Отвечать голосом на уточнение можно без озвучки ответов."),
+                 ("keyboard.chevron.compact.down","В игре и лаунчере клавиатуру можно скрыть, не отправляя текст и не закрывая форму."),
+-                ("arrow.down.circle","Обычное обновление можно отложить. Для срочных выпусков добавлен отдельный экран с проверкой версии и официальной ссылкой.")
++                ("arrow.down.circle","Обычное обновление можно отложить до следующего запуска. Для срочных выпусков есть отдельный экран с проверкой версии и официальной ссылкой.")
+             ]
+         }
+         if PanelLook.version == "0.24.31", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+@@ -286,7 +286,7 @@ struct ReleaseNotesCard: View {
+         }
+     }
+     private var summary: String {
+-        if PanelLook.version == "0.24.32", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 (28) по 0.24.32 (53)" }
++        if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return PanelLook.version == "0.24.33" ? "Главное с 0.24.11 (28) по 0.24.33 (54)" : "Главное с 0.24.11 (28) по 0.24.32 (53)" }
+         if PanelLook.version == "0.24.31", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Клавиатура, настройки и голосовые уточнения" }
+         if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Точный курсор и новые облики помощника" }
+         if PanelLook.version == "0.24.14" { return "Чат, админ-панель и дополнения" }
+diff --git a/ios/ReleaseAnnouncement.swift b/ios/ReleaseAnnouncement.swift
+index 3a0c341..2d714d2 100644
+--- a/ios/ReleaseAnnouncement.swift
++++ b/ios/ReleaseAnnouncement.swift
+@@ -200,3 +200,40 @@ struct RequiredLauncherUpdate: View {
+         }.preferredColorScheme(.dark)
+     }
+ }
++
++// Process lifetime, not installation lifetime. Never persist an optional
++// dismissal or show a previously cached offer on a fresh, unverified launch.
++@MainActor final class LauncherOptionalOffers: ObservableObject {
++    static let shared = LauncherOptionalOffers()
++    @Published private(set) var current: ReleaseAnnouncement?
++    private var didAppear = false
++
++    func update(_ result: ReleaseAnnouncement.Check, version:String, build:Int, mandatory:Bool) {
++        if mandatory { current = nil; return }
++        switch result {
++        case .absent: current = nil
++        case .unavailable: break // retain only a previously confirmed in-process offer
++        case let .available(doc, _):
++            let sameVersionHotfix = doc.version == version && build > 0 && (doc.updatePolicy?.latestBuild ?? 0) > build
++            current = (doc.isNewer(than:version) || sameVersionHotfix) ? doc : nil
++        }
++    }
++    func next(when hostIsClear:Bool) -> ReleaseAnnouncement? {
++        hostIsClear && !didAppear ? current : nil
++    }
++    func appeared() { didAppear = true }
++}
++
++// Keep the already open sheet reactive when the official text/link changes
++// without a version bump. A withdrawal removes the content immediately.
++struct LiveOptionalReleaseSheet: View {
++    @ObservedObject var offers: LauncherOptionalOffers
++    var body: some View {
++        Group {
++            if let fresh = offers.current {
++                ReleaseAnnouncementSheet(release:fresh)
++                    .onAppear { offers.appeared() }
++            }
++        }
++    }
++}
+diff --git a/scripts/test-optional-offer-session.py b/scripts/test-optional-offer-session.py
+new file mode 100644
+index 0000000..eadb474
+--- /dev/null
++++ b/scripts/test-optional-offer-session.py
+@@ -0,0 +1,23 @@
++"""Linux/macOS; same actual Launcher check function and process session. No public writes or network."""
++from pathlib import Path
++import os,subprocess,tempfile
++r=Path(__file__).resolve().parents[1]
++a=(r/'ios/App.swift').read_text();w=(r/'ios/ReleaseAnnouncement.swift').read_text()
++def section(s,b,e): return s[s.index(b):s.index(e,s.index(b))]
++logic=section(a,'    private func presentInstalledNotesIfReady()', '    private var guiding: Bool')
++logic=logic.replace('Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel")','FixtureBundle.channel')
++offers=section(w,'@MainActor final class LauncherOptionalOffers:', '// Keep the already open sheet reactive').replace(': ObservableObject','').replace('@Published ','')
++assert 'UserDefaults' not in offers and '@AppStorage' not in offers
++assert '.onChange(of:releaseHostIsClear)' in a and '.sheet(item:$page, onDismiss:{' in a and 'launcherPanelPresented = false\n            reconcileReleaseNotices()' in a
++assert 'LiveOptionalReleaseSheet(offers:optionalOffers)' in a and 'if let fresh = offers.current' in w and 'ReleaseAnnouncementSheet(release:fresh)' in w and '.onAppear { offers.appeared() }' in w and 'Button("Позже") { dismiss() }' in w
++assert 'updatePostURL:announcedRelease?.postURL' in a and 'if let release = announcedRelease' in a
++assert 'lastNotesBuild = max(lastNotesBuild, installedNotesBuild)' in a and 'case .news:' in a
++assert 'if let required = updateGate.required' in a and 'guard updateGate.permitsLaunch' in a
++assert 'cachedReleaseJSON' not in a and 'didPresentReleaseThisProcess' not in a
++core=(r/'ios/ReleasePolicyCore.swift').read_text()
++harness=(r/'tests/ios/OptionalOfferSessionFixtures.swift').read_text()
++with tempfile.TemporaryDirectory() as tmp:
++ f=Path(tmp)/'offer.swift'; store=Path(tmp)/'lastNotesBuild'
++ f.write_text(core+'\n'+offers+'\n'+harness.replace('/* LIVE_LAUNCHER_METHODS */',logic))
++ for run in ['cold','relaunch']:
++  subprocess.run([os.environ.get('SWIFT','swift'),'-swift-version','5',str(f),run,str(store)],check=True)
+diff --git a/tests/ios/OptionalOfferSessionFixtures.swift b/tests/ios/OptionalOfferSessionFixtures.swift
+new file mode 100644
+index 0000000..ef87c7b
+--- /dev/null
++++ b/tests/ios/OptionalOfferSessionFixtures.swift
+@@ -0,0 +1,67 @@
++import Foundation
++extension ReleaseAnnouncement { enum Check { case available(ReleaseAnnouncement,String),absent,unavailable } }
++enum FixtureBundle { static let channel: Any? = "release" }
++enum PanelLook { static let isRelease=true,approvedReleaseNotes=true,version="0.24.33" }
++@MainActor final class FixtureGate {
++    var checked=true, required:Int?
++    var response:ReleaseAnnouncement.Check?
++    func refresh(manual:Bool) async -> ReleaseAnnouncement.Check? { response }
++}
++@MainActor final class FixtureLauncher {
++    let optionalOffers=LauncherOptionalOffers.shared,updateGate=FixtureGate(),installedNotesBuild=54
++    var lastNotesBuild=0, appIsActive=true,launcherPanelPresented=false,showingChatAdmin=false,editingLayout=false
++    var launchBusy=false,guiding=false,message="",releaseSheet:ReleaseAnnouncement?
++    enum Page {case news,settings}
++    var page:Page?
++    struct Feedback {var benchmarkResult:Int?=nil};var feedback=Feedback()
++    var assistantHomeVisible:Bool { page == nil && releaseSheet == nil && feedback.benchmarkResult == nil && !launchBusy && !guiding && message.isEmpty }
++    /* LIVE_LAUNCHER_METHODS */
++    func runCheck(_ doc:ReleaseAnnouncement.Check?) async {updateGate.response=doc;await checkReleaseAnnouncement(manual:true)}
++    func settle(){reconcileReleaseNotices()}
++}
++func offer(_ text:String,version:String="0.24.34",post:Int=101,hotfix:Int?=nil) -> ReleaseAnnouncement.Check {
++    var payload:[String:Any]=["schema":1,"version":version,"changes":[text],"postURL":"https://t.me/HorizonePE/"+String(post)]
++    if let hotfix {payload["updatePolicy"]=["format":1,"revision":1,"mode":"optional","latestBuild":hotfix] as [String:Any]}
++    let data=try! JSONSerialization.data(withJSONObject:payload)
++    return .available(ReleaseAnnouncement.decode(data)!,String(decoding:data,as:UTF8.self))
++}
++@MainActor func test() async {
++    let mode=CommandLine.arguments[1], path=URL(fileURLWithPath:CommandLine.arguments[2]), l=FixtureLauncher()
++    l.lastNotesBuild=(try? String(contentsOf:path,encoding:.utf8)).flatMap {Int($0)} ?? 0
++    // A previously withdrawn/unreachable announcement must not animate from persistent storage.
++    precondition(l.optionalOffers.current == nil)
++    await l.runCheck(offer("Исходный текст"))
++    if mode == "cold" {
++        precondition(l.page == .news && l.releaseSheet == nil)
++        l.lastNotesBuild=54 // same point as SwiftUI news .onAppear
++        try! "54".write(to:path,atomically:true,encoding:.utf8)
++        l.launcherPanelPresented=true; l.page=nil; l.settle()
++        precondition(l.releaseSheet == nil) // let UIKit dismiss first
++        l.launcherPanelPresented=false;l.settle()
++    } else { precondition(l.lastNotesBuild == 54 && l.page == nil) }
++    precondition(l.releaseSheet?.version == "0.24.34")
++    l.optionalOffers.appeared() // the actual optional sheet .onAppear
++    await l.runCheck(offer("Изменённый текст",post:202))
++    precondition(l.optionalOffers.current?.changes == ["Изменённый текст"] && l.optionalOffers.current?.postURL.lastPathComponent=="202")
++    l.releaseSheet=nil // «Позже» dismisses the modal without erasing the manual button.
++    l.appIsActive=false;l.settle();l.appIsActive=true;await l.runCheck(offer("Проверка после возврата",post:303))
++    precondition(l.releaseSheet == nil && l.optionalOffers.current?.postURL.lastPathComponent=="303")
++    let another=FixtureLauncher();another.lastNotesBuild=54
++    await another.runCheck(offer("Новая копия View в том же процессе"))
++    precondition(another.releaseSheet == nil && another.optionalOffers.current != nil)
++    // A result withdrawing/replacing the announcement also closes an already shown modal.
++    if case let .available(doc,_) = offer("Тест") { l.releaseSheet=doc }
++    await l.runCheck(.absent)
++    precondition(l.releaseSheet == nil && l.optionalOffers.current == nil)
++    await l.runCheck(offer("Временно снято",version:"0.24.11"))
++    precondition(l.releaseSheet == nil && l.optionalOffers.current == nil)
++    await l.runCheck(.unavailable)
++    precondition(l.optionalOffers.current == nil)
++    await l.runCheck(offer("Одинаковая версия",version:"0.24.33",hotfix:54));precondition(l.optionalOffers.current == nil)
++    await l.runCheck(offer("Старшая сборка",version:"0.24.33",hotfix:55));precondition(l.optionalOffers.current != nil && l.releaseSheet == nil)
++    l.updateGate.required=1
++    await l.runCheck(offer("Срочное обновление"))
++    precondition(l.optionalOffers.current == nil && l.releaseSheet == nil)
++    print("PASS real process",mode,": launch → installed news → offer; refreshed text/link; Later + resume + rebuilt View; withdrawal; same-version hotfix; mandatory priority.")
++}
++await test()
