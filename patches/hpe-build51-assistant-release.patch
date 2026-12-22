@@ -994,7 +994,7 @@ index 454a7f7df62a9c3f504bad9493ff238e0cf2e050..cc39065d548d2fb4f99e75948924bb8e
              }
          }
 diff --git a/ios/App.swift b/ios/App.swift
-index d492ab326bf2bb1946cb5c64990bb2b83e28dab2..41b49c02bb34972a13214fce2fc309e08b2a22b6 100644
+index d492ab326bf2bb1946cb5c64990bb2b83e28dab2..3af9ce7f0bea33bddce9ae8a4b43aa57e4d5d70c 100644
 --- a/ios/App.swift
 +++ b/ios/App.swift
 @@ -33,6 +33,8 @@ struct Launcher:View {
@@ -1032,7 +1032,7 @@ index d492ab326bf2bb1946cb5c64990bb2b83e28dab2..41b49c02bb34972a13214fce2fc309e0
      @State private var manualPreset: AssistantPresetChoice?
      @State private var assistantPreset: AssistantPresetChoice?
      @State private var assistantControlAction: LauncherAssistantAction?
-@@ -126,12 +133,22 @@ struct Launcher:View {
+@@ -126,9 +133,19 @@ struct Launcher:View {
          assistantControlAction = nil
          assistantControlHighlight = nil
          assistantDMRequest = nil
@@ -1051,11 +1051,7 @@ index d492ab326bf2bb1946cb5c64990bb2b83e28dab2..41b49c02bb34972a13214fce2fc309e0
 +            }
          }
          // UIKit may still be tearing down a full-screen presentation here.
--        DispatchQueue.main.async { applyLauncherOrientation() }
-+        DispatchQueue.main.async { self.applyLauncherOrientation() }
-     }
- 
-     @State var available = false
+         DispatchQueue.main.async { applyLauncherOrientation() }
 @@ -333,6 +350,12 @@ struct Launcher:View {
          .environment(\.assistantPointer,pointer)
          .environment(\.assistantAccount,chatModel.myID)
@@ -3843,7 +3839,7 @@ index 0000000000000000000000000000000000000000..1a6ae65de79f1be6c16146737eba8ccb
 +console.log('PASS natural route: bounds in prompt, checked values, context round trip and mismatch, exact proof, consent, no history, candidate gate. Mock model only.');
 +console.log('PASS one-hop clarification (chat/public + private unsupported, render, FPS), one question, no transcript, rejected fabricated context/actions, distinct unsupported, malformed output and unavailable provider.');
 diff --git a/scripts/test-assistant.py b/scripts/test-assistant.py
-index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee362da20df 100644
+index b10fda6bae1d0c5dda0740484bef591c4e466ce3..b89f71dfcf9a6555607bfecd0236fdae456c6bc3 100644
 --- a/scripts/test-assistant.py
 +++ b/scripts/test-assistant.py
 @@ -1,5 +1,6 @@
@@ -3896,7 +3892,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
  struct UIScreen { static var main = UIScreen(); var maximumFramesPerSecond = 120 }
  struct MotionInput { static var shared = MotionInput(); var available = true }
  struct PersonalResources { static var isInstalled = true }
-@@ -79,7 +89,7 @@ struct Model {
+@@ -79,14 +89,35 @@ struct Model {
      var myID:UUID? = UUID()
      var signedIn=true, working=false, configured=true, chatBlocked=false, canModerate=false
      var beforePageID:Int?, draft="", managesPermissions=false
@@ -3905,13 +3901,14 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
      func allows(_ right:Right) -> Bool { false }
  }
  struct ModelProfile { var avatar_mode = "none" }
-@@ -87,6 +97,26 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
++// Unlike the Launcher fixture, App.swift gets this global from Host.swift.
++@MainActor func applyLauncherOrientation() {}
+ class Feedback { var starting=false; var benchmarkResult:Int? }
  @MainActor @main final class Launcher {
      let pointer = Pointer(), feedback = Feedback()
      var page:Page?, chatModel=Model(), look = Look.panorama
 +    var nextLook:LauncherLook?, assistantLookReceipt:LauncherLook?
 +    var reduce=false
-+    func applyLauncherOrientation() {}
 +    init() {
 +        pointer.onInvoke={ [weak self] target,action in
 +            guard let self else {return "Launcher gone"}
@@ -3932,7 +3929,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
      var appIsActive=true, launchBusy=false, showingChatAdmin=false, editingLayout=false, assistantEnabled=true
      var available=true, legacySelected=false, legacyReady=false, nick="Player", message=""
      var classicChatOpen=false, chatFull=false, releaseSheet:Int?, gyroDeadzone=0.02
-@@ -105,6 +135,7 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
+@@ -105,6 +136,7 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
  '''
      fixture += segment("App.swift", "    @State private var panelStep", '    @AppStorage("launcherAssistant.enabled")').replace("@State ", "")
      fixture += segment("App.swift", "    enum Page:", "    enum InventoryMode")
@@ -3940,7 +3937,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
      fixture += segment("App.swift", "    private var guiding:", "    private var homeNoticeAlignment:")
      fixture += segment("App.swift", "    private func cancelAssistantNavigation()", "    private func classicLauncher(")
      fixture += '''
-@@ -116,7 +147,13 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
+@@ -116,7 +148,13 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
              precondition(scene.routeAssistant(.chatWindow(.show)).isEmpty && scene.classicChatOpen)
              precondition(scene.routeAssistant(.chatWindow(.leftSmall)).isEmpty && scene.pointer.calls.last == .chatGrabber)
              precondition(scene.routeAssistant(.chatWindow(.expand)).isEmpty && scene.chatFull)
@@ -3955,7 +3952,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
              scene.assistantDepartureBlocked = true
              precondition(!scene.routeAssistant(.chatWindow(.show)).isEmpty && !scene.guiding)
              scene.assistantDepartureBlocked = false
-@@ -130,6 +167,43 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
+@@ -130,6 +168,43 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
              scene.assistantHomeReached(scene.assistantStep!.id,true)
              precondition(scene.pointer.calls.last == .telegram && !scene.guiding)
          }
@@ -3999,7 +3996,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
          let adminApp = Launcher()
          precondition(!adminApp.routeAssistant(.open(.adminRights)).isEmpty && !adminApp.showingChatAdmin)
          adminApp.chatModel.canModerate=true
-@@ -234,7 +308,7 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
+@@ -234,7 +309,7 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
                  app.page = source
                  app.gyroscope = false
                  precondition(app.routeAssistant(.gyroEnabled(true)).isEmpty && app.guiding)
@@ -4008,7 +4005,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
                  app.assistantPanelReached(app.panelStep!.id,true)
                  precondition(app.page == nil && app.guiding)
                  app.resumeAssistantNavigation(app.assistantDeferred!.id)
-@@ -463,7 +537,7 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
+@@ -463,7 +538,7 @@ class Feedback { var starting=false; var benchmarkResult:Int? }
          func advance() {
              app.advanceAssistantLeg(app.nextAssistantLeg!.id)
              if let close = app.panelStep {
@@ -4017,7 +4014,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
                  app.assistantPanelReached(close.id,true)
                  app.resumeAssistantNavigation(app.assistantDeferred!.id)
              }
-@@ -607,6 +681,8 @@ import Foundation
+@@ -607,6 +682,8 @@ import Foundation
      transport = (ios / "LauncherAssistantCloud.swift").read_text()
      transport = transport.replace('Bundle.main.object(forInfoDictionaryKey:"HorizonAssistantEndpoint") as? String',
                                    'Fixture.endpoint')
@@ -4026,7 +4023,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
      transport = transport.replace("UserDefaults.standard","Fixture.defaults")
      transport = transport.replace("session.bytes(for:request)", "Fixture.bytes(request)")
      assert "session.bytes(" not in transport
-@@ -621,6 +697,10 @@ import FoundationNetworking
+@@ -621,6 +698,10 @@ import FoundationNetworking
      static var status = 200, calls = 0
      static var mime = "application/json; charset=utf-8"
      static var reply = #"{"kind":"answer","text":"Проверь настройки."}"#
@@ -4037,7 +4034,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
      static var lastVersion = 0, lastPhrase = ""
      static func bytes(_ r:URLRequest) async throws -> (AsyncStream<UInt8>,URLResponse) {
          if status == -1 { throw URLError(.notConnectedToInternet) }
-@@ -631,12 +711,23 @@ import FoundationNetworking
+@@ -631,12 +712,23 @@ import FoundationNetworking
          if r.httpMethod == "GET" {
              precondition(url.path == "/v1/quota" && r.httpBody == nil)
          } else {
@@ -4064,7 +4061,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
              precondition(r.timeoutInterval == (lastVersion >= 2 ? 18 : 8))
          }
          if url.path == "/v3/assistant", status == 404 {
-@@ -646,7 +737,7 @@ import FoundationNetworking
+@@ -646,7 +738,7 @@ import FoundationNetworking
          }
          var response = reply
          if let preview = ProcessInfo.processInfo.environment["HPE_PREVIEW_FIXTURE"],
@@ -4073,7 +4070,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
             lastVersion == 3 || lastPhrase.hasPrefix("открой ") || lastPhrase.hasPrefix("установи текстуры ") ||
             lastPhrase.contains("promotion 120 fps") || lastPhrase.contains("name_slot|") {
              let child = Process(), input = Pipe(), output = Pipe()
-@@ -673,6 +764,107 @@ import FoundationNetworking
+@@ -673,6 +765,107 @@ import FoundationNetworking
          defaults.set(true,forKey:"launcherAssistant.enabled")
          let ask = LauncherAssistantCloud.resolve
          let question = "Почему картинка не совсем чёткая?"
@@ -4181,7 +4178,7 @@ index b10fda6bae1d0c5dda0740484bef591c4e466ce3..e0aee9627bc155578ad8d8b444a20ee3
          let initial = AssistantChatMode.restored(defaults)
          precondition(initial == .gemma && initial.access(consent:false,available:true) == .consentRequired)
          precondition(initial.access(consent:true,available:false) == .unavailable)
-@@ -1107,7 +1299,7 @@ import FoundationNetworking
+@@ -1107,7 +1300,7 @@ import FoundationNetworking
  }
  '''
      harness.write_text(host_geometry + transport)
