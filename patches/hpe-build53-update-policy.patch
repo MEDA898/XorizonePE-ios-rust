@@ -1,0 +1,723 @@
+diff --git a/docs/update-policy-ru.md b/docs/update-policy-ru.md
+new file mode 100644
+index 0000000..ff934f3
+--- /dev/null
++++ b/docs/update-policy-ru.md
+@@ -0,0 +1,33 @@
++# Horizon PE: как предложить или потребовать обновление
++
++Начиная с 0.24.32 Release (53), лаунчер понимает обязательный минимальный номер сборки. Сборка 52 и более ранние показывают только обычные уведомления: сделать в них обновление обязательным задним числом нельзя.
++
++Ничего включать для установки 53 не нужно. Сама сборка не публикует и не изменяет настройки. Переключатель находится в существующем [файле объявления на GitHub](https://github.com/MEDA898/XorizonePE-ios-rust/blob/main/.well-known/horizon-pe-release.json), ветка main. Редактируется только он, без нового Worker и без новой компиляции.
++
++1. Сначала опубликуй новый установочный файл и проверь на iPhone, что ссылка открывает нужный выпуск с правильным номером сборки и тем же Bundle ID.
++2. Обнови в файле обычные поля: schema: 1, version (например, 0.24.33), changes (от одной до пяти коротких строк), postURL (точный адрес публикации в канале HorizonePE).
++3. Для обычного предложения без прежнего обязательного правила достаточно этих полей. Пользователь сможет нажать «Позже». Чтобы явно включить обычный режим или отменить прежнее требование, добавь внутрь главного объекта поле:
++
++    "updatePolicy": {"format":1,"revision":2,"mode":"optional","latestBuild":54}
++
++4. Чтобы потребовать обновление в будущем, замени это поле по шаблону ниже. Это иллюстрация, НЕ рабочая команда: подставь точные данные опубликованного выпуска, будущую дату UTC и числовой номер реального поста. Для каждого изменения ставь revision больше предыдущего.
++
++    "updatePolicy": {
++      "format": 1,
++      "revision": 3,
++      "mode": "required",
++      "latestBuild": 54,
++      "minimumBuild": 54,
++      "expiresAt": "ГГГГ-ММ-ДДTчч:мм:ссZ",
++      "downloadURL": "https://t.me/HorizonePE/НОМЕР_ПОСТА"
++    }
++
++5. При таком примере 53 попросит обновиться, а 54 и новее останутся доступны. Если доступен 55, а 54 ещё поддерживается, укажи latestBuild: 55 и minimumBuild: 54. Не ставь минимум выше уже опубликованной рабочей сборки. Сохрани файл в main только когда действительно решил применить правило.
++6. Срочная отмена: укажи mode: "optional", поставь новый больший revision (в примере 4) и убери minimumBuild, expiresAt и downloadURL. Старая версия понимает отмену при следующей проверке. Простое удаление updatePolicy не отменяет уже подтверждённое действующее правило у офлайн-клиента.
++
++Ограничения для защиты от случайной блокировки:
++- expiresAt задаётся в UTC (Z), максимум на 7 дней вперёд. Для продления нужны новая дата и больший revision. Начни, например, с 24 или 48 часов.
++- downloadURL должен совпадать с postURL или вести прямо на официальный файл данного выпуска: https://github.com/MEDA898/XorizonePE-ios-rust/releases/download/ТЕГ/Horizon-PE-ВЕРСИЯ-Release.ipa. Пост обязан содержать доступную рабочую ссылку. Лаунчер сам ничего не устанавливает и не удаляет.
++- При активном правиле открывается экран «Требуется обновление» с официальной ссылкой и «Проверить ещё раз». Новые запуски игры блокируются; уже открытый мир не прерывается. После обновления запускается обычный лаунчер.
++- Действующее правило обновляется при запуске, возвращении в лаунчер, вручную или примерно каждые две минуты в активном лаунчере. Недоступный сервер сам по себе ничего не блокирует. Сохранённое требование без подтверждения сети действует не дольше 24 часов и никогда не дольше expiresAt.
++- «Что нового» закрывается и затем не всплывает снова на той же установленной сборке. Его всегда можно открыть в самом лаунчере.
+diff --git a/ios/App.swift b/ios/App.swift
+index 1843d82..f7ff4cb 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -32,6 +32,8 @@ struct Launcher:View {
+     @MainActor private static var didPresentReleaseThisProcess = false
+     @State private var announcedRelease: ReleaseAnnouncement?
+     @State private var releaseSheet: ReleaseAnnouncement?
++    @ObservedObject private var updateGate = LauncherUpdateGate.shared
++    @AppStorage("hpe.changelog.lastShownBuild") private var lastNotesBuild = 0
+     @AppStorage("ambientStyle") private var ambientStylePreference = ""
+     @AppStorage(Scenery.key) private var panoramaScenery:Scenery = .defaultScene
+     @AppStorage(Scenery.classicKey) private var classicScenery:Scenery = .valley
+@@ -246,6 +248,7 @@ struct Launcher:View {
+     private var readyForPlay: Bool { legacySelected ? legacyReady : available }
+ 
+     func launch() {
++        guard updateGate.permitsLaunch else { return }
+         #if HPE_NATIVE_LEGACY
+         if legacySelected {
+             guard legacy.canPlay, let pack = legacy.pack else {
+@@ -294,7 +297,7 @@ struct Launcher:View {
+             } onCancel: { preparation.cancel() }
+             try await Task.sleep(until: earliestMenu, clock: .continuous)
+             try Task.checkCancellation()
+-            guard pendingLegacyLaunch?.id == request.id else { return }
++            guard pendingLegacyLaunch?.id == request.id, updateGate.permitsLaunch else { return }
+             legacyRoute=route
+         } catch is CancellationError {
+             // The launcher went away; do not present a stale menu.
+@@ -306,6 +309,7 @@ struct Launcher:View {
+     #endif
+ 
+     private func launchGame(benchmark: Bool) {
++        guard updateGate.permitsLaunch else { return }
+         refresh()
+         guard available else {message=report;return}
+         guard rust(nick) != nil else {message="Проверь ник в разделе «Профиль»";return}
+@@ -325,6 +329,29 @@ struct Launcher:View {
+     }
+ 
+     var body: some View {
++        ZStack {
++            if let required = updateGate.required {
++                // Entire normal view (including its modals and assistant) is absent.
++                RequiredLauncherUpdate(release:required,checking:updateGate.checking,lastUnavailable:updateGate.lastUnavailable) {
++                    Task { await checkReleaseAnnouncement(manual:true) }
++                }
++            } else if !updateGate.checked {
++                ProgressView("Проверяем обновления…").frame(maxWidth:.infinity,maxHeight:.infinity)
++            } else { normalLauncher }
++        }
++        .task {
++            await checkReleaseAnnouncement()
++            while !Task.isCancelled {
++                do { try await Task.sleep(nanoseconds:120_000_000_000) } catch { return }
++                if UIApplication.shared.applicationState == .active && !feedback.starting { await checkReleaseAnnouncement() }
++            }
++        }
++        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
++            if !feedback.starting { Task { await checkReleaseAnnouncement() } }
++        }
++    }
++
++    private var normalLauncher: some View {
+         ScrollViewReader { reader in
+             launcherHome
+                 .environment(\.assistantGuiding,assistantStep?.target.isHome == true)
+@@ -358,6 +385,7 @@ struct Launcher:View {
+             managesPermissions:chatModel.managesPermissions,mayViewReports:chatModel.allows(.reports),
+             submit:submitAssistantAdminNavigation))
+         .onAppear {
++            presentInstalledNotesIfReady()
+             GameFriends.shared.install(chatModel) {
+                 guard !launchBusy, legacySelected == false else { return false }
+                 launchGame(benchmark:false)
+@@ -483,7 +511,12 @@ struct Launcher:View {
+                         launcherPanel(item)
+                     }
+                 }
+-                .onAppear { assistantPanelAppeared(item) }
++                .onAppear {
++                    assistantPanelAppeared(item)
++                    if item == .news, PanelLook.isRelease, updateGate.required == nil {
++                        lastNotesBuild = max(lastNotesBuild, installedNotesBuild)
++                    }
++                }
+                 .onPreferenceChange(AssistantDepartureBlock.self) { assistantSheetDepartureBlocked = $0 }
+                 .environment(\.assistantInstall,beginAssistantInstall)
+                 .environment(\.assistantPublicScreen,AssistantNatural.Screen(page:item.rawValue))
+@@ -546,7 +579,6 @@ struct Launcher:View {
+                 await ReleaseInstallReporter.shared.recordLaunchAndFlush()
+             }
+         }
+-        .task { await checkReleaseAnnouncement() }
+         .sheet(item: $releaseSheet) { release in
+             ReleaseAnnouncementSheet(release:release)
+                 .modifier(LauncherAssistantLayer(perform:routeAssistant))
+@@ -559,7 +591,24 @@ struct Launcher:View {
+         } message:{Text(message)}
+     }
+ 
+-    @MainActor private func checkReleaseAnnouncement() async {
++    private var installedNotesBuild:Int {
++        Int(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "") ?? 0
++    }
++
++    private func presentInstalledNotesIfReady() {
++        #if !HORIZON_CATALOG_TEST
++        guard PanelLook.isRelease, PanelLook.approvedReleaseNotes,
++              InstalledNotes.due(installed:installedNotesBuild,lastShown:lastNotesBuild),
++              updateGate.checked, updateGate.required == nil, !launchBusy, !guiding,
++              !showingChatAdmin, !editingLayout, releaseSheet == nil,
++              feedback.benchmarkResult == nil, message.isEmpty, page == nil else { return }
++        // Present the SAME dismissible destination used by the manual news button.
++        // Mark it seen only in the actual page's onAppear.
++        page = .news
++        #endif
++    }
++
++    @MainActor private func checkReleaseAnnouncement(manual:Bool = false) async {
+ #if HORIZON_CATALOG_TEST
+         return
+ #else
+@@ -567,12 +616,27 @@ struct Launcher:View {
+         guard channel != "test", channel != "demo" else { return }
+         let version = PanelLook.version
+         announcedRelease = ReleaseAnnouncement.decode(Data(cachedReleaseJSON.utf8), currentVersion: version)
+-        let result = await ReleaseAnnouncement.fetch(currentVersion: version)
+-        guard !Task.isCancelled else { return }
++        guard let result = await updateGate.refresh(manual:manual), !Task.isCancelled else { return }
++        if updateGate.required != nil {
++            if page == .news { page = nil }
++            releaseSheet = nil
++            announcedRelease = nil
++            return
++        }
+         switch result {
+         case let .available(release, json):
++            let installedBuild = Int(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "") ?? 0
++            guard release.isNewer(than:version) || (release.version == version && installedBuild > 0 && (release.updatePolicy?.latestBuild ?? 0) > installedBuild) else {
++                cachedReleaseJSON = ""; announcedRelease = nil
++                return
++            }
+             cachedReleaseJSON = json
+             announcedRelease = release
++            // Mandatory > installed notes > optional offer. Optional update
++            // remains available from its badge/link if the news sheet wins.
++            if InstalledNotes.due(installed:installedNotesBuild,lastShown:lastNotesBuild) && PanelLook.isRelease {
++                presentInstalledNotesIfReady(); return
++            }
+             guard page == nil, !launchBusy, !guiding, feedback.benchmarkResult == nil,
+                   message.isEmpty, !Self.didPresentReleaseThisProcess else { return }
+             Self.didPresentReleaseThisProcess = true
+diff --git a/ios/Host.swift b/ios/Host.swift
+index 9e29b81..84292f7 100644
+--- a/ios/Host.swift
++++ b/ios/Host.swift
+@@ -323,7 +323,7 @@ private struct BenchmarkLivePanel: View {
+                invertHorizontal: Bool, invertVertical: Bool,
+                renderScale: GameRenderScale, memoryProfile: GameMemoryProfile,
+                atlasBudget: GameAtlasBudget, benchmark: Bool = false) {
+-        guard !starting, let window = launcherWindow,
++        guard LauncherUpdateGate.shared.permitsLaunch, !starting, let window = launcherWindow,
+               let controller = window.rootViewController as? LauncherController else { return }
+         benchmarkResult = nil
+         benchmarkLive = nil
+@@ -347,6 +347,9 @@ private struct BenchmarkLivePanel: View {
+             self.lines = ["iOS \(UIDevice.current.systemVersion)  •  Java 26.3", benchmark ? "Подготовка тестового мира…" : "Загрузка Horizon…"]
+             // Let SwiftUI commit a frame before winit starts the Metal device.
+             try? await Task.sleep(nanoseconds: 65_000_000)
++            // Policy may have arrived during rotation or the splash delay. Never
++            // terminate an existing world: this is before the first engine call.
++            guard LauncherUpdateGate.shared.permitsLaunch else { showLauncher(); return }
+             let tag = Locale.preferredLanguages.first ?? "en-US"
+             let screen = window.windowScene?.screen ?? window.screen
+             let fps = Int32(highRefresh ? min(120, max(60, screen.maximumFramesPerSecond)) : 60)
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+index de67407..f964bac 100644
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -188,6 +188,17 @@ struct ReleaseNotesCard: View {
+     }
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     private var lines: [(String, String)] {
++        if PanelLook.version == "0.24.32", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
++            return [
++                ("rectangle.2.swap","В «Панораме» и классическом виде можно выбрать фон; в панораме доступно своё фото."),
++                ("bubble.left.and.bubble.right","Окно общего чата можно двигать, растягивать и разворачивать. Есть личные сообщения и оформление сообщений автора."),
++                ("person.crop.circle","В профилях и общем чате видны аватары и декоративные префиксы игроков."),
++                ("gamecontroller","Для сенсорного управления есть редактор HUD; для гироскопа отдельно настраиваются чувствительность, инверсия и мёртвая зона."),
++                ("cursorarrow.click","У помощника есть указатель, голосовой ввод и новые облики. Отвечать голосом на уточнение можно без озвучки ответов."),
++                ("keyboard.chevron.compact.down","В игре и лаунчере клавиатуру можно скрыть, не отправляя текст и не закрывая форму."),
++                ("arrow.down.circle","Обычное обновление можно отложить. Для срочных выпусков добавлен отдельный экран с проверкой версии и официальной ссылкой.")
++            ]
++        }
+         if PanelLook.version == "0.24.31", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+             return [
+                 ("keyboard.chevron.compact.down","Клавиатуру можно скрыть кнопкой или одним касанием в стороне. Текст в поле остаётся; это не отправка и не выход с экрана."),
+@@ -275,6 +286,7 @@ struct ReleaseNotesCard: View {
+         }
+     }
+     private var summary: String {
++        if PanelLook.version == "0.24.32", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 (28) по 0.24.32 (53)" }
+         if PanelLook.version == "0.24.31", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Клавиатура, настройки и голосовые уточнения" }
+         if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Точный курсор и новые облики помощника" }
+         if PanelLook.version == "0.24.14" { return "Чат, админ-панель и дополнения" }
+diff --git a/ios/ReleaseAnnouncement.swift b/ios/ReleaseAnnouncement.swift
+index 9e4f219..3a0c341 100644
+--- a/ios/ReleaseAnnouncement.swift
++++ b/ios/ReleaseAnnouncement.swift
+@@ -1,58 +1,8 @@
+ import Foundation
+ import SwiftUI
+ 
+-struct ReleaseAnnouncement: Identifiable, Sendable {
+-    let version: String
+-    let changes: [String]
+-    let postURL: URL
+-    var id: String { version }
+-
+-    private static let maxBytes = 8192
++extension ReleaseAnnouncement {
+     private static let endpoint = URL(string: "https://raw.githubusercontent.com/MEDA898/XorizonePE-ios-rust/main/.well-known/horizon-pe-release.json")!
+-    private static let telegramPrefix = "https://t.me/HorizonePE/"
+-
+-    private struct Manifest: Decodable {
+-        let schema: Int
+-        let version: String
+-        let changes: [String]
+-        let postURL: String
+-    }
+-
+-    private static func versionParts(_ value: String) -> [UInt16]? {
+-        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+-        guard parts.count == 3 else { return nil }
+-        var result: [UInt16] = []
+-        for part in parts {
+-            guard !part.isEmpty, part.utf8.count <= 5, part.utf8.allSatisfy({ (48...57).contains($0) }),
+-                  part.count == 1 || part.first != "0", let number = UInt16(part) else { return nil }
+-            result.append(number)
+-        }
+-        return result
+-    }
+-
+-    private static func isNewer(_ candidate: String, than installed: String) -> Bool {
+-        guard let next = versionParts(candidate), let current = versionParts(installed) else { return false }
+-        return current.lexicographicallyPrecedes(next)
+-    }
+-
+-    func isNewer(than version: String) -> Bool {
+-        version.isEmpty || Self.isNewer(self.version, than: version)
+-    }
+-
+-    static func decode(_ data: Data, currentVersion: String? = nil) -> ReleaseAnnouncement? {
+-        guard (1...maxBytes).contains(data.count),
+-              let manifest = try? JSONDecoder().decode(Manifest.self, from: data), manifest.schema == 1,
+-              (currentVersion.map { isNewer(manifest.version, than: $0) } ?? (versionParts(manifest.version) != nil)),
+-              (1...5).contains(manifest.changes.count),
+-              manifest.postURL.hasPrefix(telegramPrefix), let url = URL(string: manifest.postURL) else { return nil }
+-        let postID = manifest.postURL.dropFirst(telegramPrefix.count)
+-        guard (1...18).contains(postID.utf8.count), postID.first != "0",
+-              postID.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+-        let changes = manifest.changes.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+-        guard changes.allSatisfy({ (1...160).contains($0.count) && $0.rangeOfCharacter(from: .controlCharacters) == nil }) else { return nil }
+-        return ReleaseAnnouncement(version: manifest.version, changes: changes, postURL: url)
+-    }
+-
+     enum Check: Sendable { case available(ReleaseAnnouncement, String), absent, unavailable }
+ 
+     private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+@@ -69,6 +19,7 @@ struct ReleaseAnnouncement: Identifiable, Sendable {
+         config.timeoutIntervalForRequest = 4
+         config.timeoutIntervalForResource = 6
+         config.waitsForConnectivity = false
++        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+         let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+         defer { session.invalidateAndCancel() }
+         do {
+@@ -82,7 +33,7 @@ struct ReleaseAnnouncement: Identifiable, Sendable {
+                 data.append(byte)
+             }
+             guard let release = decode(data), let json = String(data: data, encoding: .utf8) else { return .unavailable }
+-            guard release.isNewer(than: currentVersion) else { return .absent }
++            // Even a same-version document can revoke an older mandatory rule.
+             return .available(release, json)
+         } catch { return .unavailable }
+     }
+@@ -151,3 +102,101 @@ struct ReleaseAnnouncementSheet: View {
+         .preferredColorScheme(.dark)
+     }
+ }
++
++@MainActor final class LauncherUpdateGate: ObservableObject {
++    static let shared = LauncherUpdateGate()
++    private static let key = "hpe.releaseGate.v1"
++    private let release: Bool
++    private let polling: Bool
++    private let version: String
++    private let build: Int
++    private var cache: ReleaseGateCache
++    @Published private(set) var required: ReleaseAnnouncement?
++    @Published private(set) var checked = false
++    @Published private(set) var checking = false
++    @Published private(set) var lastUnavailable = false
++    private var lastAttempt: TimeInterval?
++    private var expireTask: Task<Void,Never>?
++
++    private init() {
++        version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
++        build = Int(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "") ?? 0
++        #if HORIZON_CATALOG_TEST
++        release = false
++        polling = false
++        #else
++        let channel = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String)?.lowercased()
++        release = channel == "release" && build > 0
++        polling = channel != "test" && channel != "demo"
++        #endif
++        if let blob = UserDefaults.standard.data(forKey:Self.key), blob.count <= 16_384,
++           let saved = try? JSONDecoder().decode(ReleaseGateCache.self,from:blob) {
++            cache = saved
++        } else { cache = ReleaseGateCache() }
++        checked = !release
++        updateBlock()
++    }
++
++    var permitsLaunch: Bool {
++        !release || (checked && cache.blocking(now:Date().timeIntervalSince1970,installedVersion:version,installedBuild:build) == nil)
++    }
++
++    private func updateBlock() {
++        let now = Date().timeIntervalSince1970
++        let next = release ? cache.blocking(now:now,installedVersion:version,installedBuild:build) : nil
++        if required?.updatePolicy != next?.updatePolicy || required?.version != next?.version { required = next }
++        expireTask?.cancel()
++        if let end = next?.updatePolicy?.expiry, let received = cache.receivedAt {
++            let remaining = max(0.1, min(end,received + LauncherUpdatePolicy.day) - now)
++            expireTask = Task { [weak self] in
++                do { try await Task.sleep(nanoseconds:UInt64(remaining * 1_000_000_000)) } catch { return }
++                self?.updateBlock()
++            }
++        }
++    }
++
++    func refresh(manual: Bool = false) async -> ReleaseAnnouncement.Check? {
++        guard polling, !checking else { return nil }
++        let uptime = ProcessInfo.processInfo.systemUptime
++        if !manual, let lastAttempt, uptime - lastAttempt < 8 { return nil }
++        lastAttempt = uptime
++        checking = true
++        defer { checking = false; checked = true; updateBlock() }
++        let result = await ReleaseAnnouncement.fetch(currentVersion:version)
++        if case .unavailable = result { lastUnavailable = true } else { lastUnavailable = false }
++        if release, case let .available(doc, json) = result, doc.updatePolicy != nil {
++            if cache.receive(Data(json.utf8),now:Date().timeIntervalSince1970) {
++                if let data=try? JSONEncoder().encode(cache) { UserDefaults.standard.set(data,forKey:Self.key) }
++            } else { lastUnavailable = true; return .unavailable }
++        }
++        // Malformed/unreachable/older manifests never renew or extend a cached block.
++        return result
++    }
++}
++
++struct RequiredLauncherUpdate: View {
++    let release: ReleaseAnnouncement
++    let checking: Bool
++    let lastUnavailable: Bool
++    let retry: () -> Void
++    @Environment(\.openURL) private var openURL
++    @State private var couldNotOpen = false
++    var body: some View {
++        ScrollView {
++            VStack(alignment:.leading,spacing:16) {
++                Image(systemName:"arrow.down.circle.fill").font(.largeTitle).accessibilityHidden(true)
++                Text("Требуется обновление").font(.title.bold()).accessibilityAddTraits(.isHeader)
++                Text("Чтобы открыть лаунчер и запустить игру, установи Horizon PE "+release.version+". Сохранённые миры удалять не нужно.")
++                ForEach(release.changes.indices, id:\.self) { Text("• "+release.changes[$0]) }
++                Button("Открыть обновление") {
++                    guard let text=release.updatePolicy?.downloadURL, let url=URL(string:text) else {return}
++                    openURL(url) { accepted in if !accepted { couldNotOpen=true } }
++                }.buttonStyle(.borderedProminent).accessibilityIdentifier("update.open")
++                if couldNotOpen { Text("Не удалось открыть ссылку. Проверь подключение и попробуй снова.").font(.footnote) }
++                if lastUnavailable { Text("Не удалось подтвердить новую инструкцию сервера. Сохранено предыдущее требование; можно повторить проверку.").font(.footnote) }
++                Button(checking ? "Проверяем…" : "Проверить ещё раз", action:retry)
++                    .disabled(checking).accessibilityIdentifier("update.retry")
++            }.padding(24).frame(maxWidth:580,alignment:.leading).frame(maxWidth:.infinity)
++        }.preferredColorScheme(.dark)
++    }
++}
+diff --git a/ios/ReleasePolicyCore.swift b/ios/ReleasePolicyCore.swift
+new file mode 100644
+index 0000000..3b4cc9b
+--- /dev/null
++++ b/ios/ReleasePolicyCore.swift
+@@ -0,0 +1,136 @@
++import Foundation
++
++struct ReleaseAnnouncement: Identifiable, Sendable {
++    let version: String
++    let changes: [String]
++    let postURL: URL
++    let updatePolicy: LauncherUpdatePolicy?
++    var id: String { version }
++
++    static let maxBytes = 8192
++    private static let telegramPrefix = "https://t.me/HorizonePE/"
++
++    private struct Manifest: Decodable {
++        let updatePolicy: LauncherUpdatePolicy?
++        let schema: Int
++        let version: String
++        let changes: [String]
++        let postURL: String
++    }
++
++    static func versionParts(_ value: String) -> [UInt16]? {
++        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
++        guard parts.count == 3 else { return nil }
++        var result: [UInt16] = []
++        for part in parts {
++            guard !part.isEmpty, part.utf8.count <= 5, part.utf8.allSatisfy({ (48...57).contains($0) }),
++                  part.count == 1 || part.first != "0", let number = UInt16(part) else { return nil }
++            result.append(number)
++        }
++        return result
++    }
++
++    private static func isNewer(_ candidate: String, than installed: String) -> Bool {
++        guard let next = versionParts(candidate), let current = versionParts(installed) else { return false }
++        return current.lexicographicallyPrecedes(next)
++    }
++
++    func isNewer(than version: String) -> Bool {
++        version.isEmpty || Self.isNewer(self.version, than: version)
++    }
++
++    static func decode(_ data: Data, currentVersion: String? = nil) -> ReleaseAnnouncement? {
++        guard (1...maxBytes).contains(data.count),
++              let manifest = try? JSONDecoder().decode(Manifest.self, from: data), manifest.schema == 1,
++              (currentVersion.map { isNewer(manifest.version, than: $0) } ?? (versionParts(manifest.version) != nil)),
++              (1...5).contains(manifest.changes.count),
++              manifest.postURL.hasPrefix(telegramPrefix), let url = URL(string: manifest.postURL) else { return nil }
++        let postID = manifest.postURL.dropFirst(telegramPrefix.count)
++        guard (1...18).contains(postID.utf8.count), postID.first != "0",
++              postID.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
++        let changes = manifest.changes.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
++        guard changes.allSatisfy({ (1...160).contains($0.count) && $0.rangeOfCharacter(from: .controlCharacters) == nil }) else { return nil }
++        if let policy = manifest.updatePolicy, !policy.valid(version: manifest.version, postURL: url) { return nil }
++        return ReleaseAnnouncement(version: manifest.version, changes: changes, postURL: url, updatePolicy: manifest.updatePolicy)
++    }
++
++}
++
++/// Optional schema-1 extension; older clients ignore it. No arbitrary host or IPC.
++struct LauncherUpdatePolicy: Codable, Equatable, Sendable {
++    enum Mode: String, Codable, Sendable { case optional, required }
++    let format: Int
++    let revision: Int
++    let mode: Mode
++    let latestBuild: Int?
++    let minimumBuild: Int?
++    let expiresAt: String?
++    let downloadURL: String?
++    static let day = 86_400.0
++
++    var expiry: TimeInterval? {
++        guard let expiresAt, expiresAt.utf8.count == 20, expiresAt.hasSuffix("Z") else { return nil }
++        let f = ISO8601DateFormatter()
++        guard let d = f.date(from: expiresAt), f.string(from:d) == expiresAt else { return nil }
++        return d.timeIntervalSince1970
++    }
++
++    private func allowedURL(version: String, postURL: URL) -> Bool {
++        guard let downloadURL else { return false }
++        if downloadURL == postURL.absoluteString { return true } // already exact official channel and post
++        let prefix = "https://github.com/MEDA898/XorizonePE-ios-rust/releases/download/"
++        guard downloadURL.hasPrefix(prefix) else { return false }
++        let parts = downloadURL.dropFirst(prefix.count).split(separator:"/", omittingEmptySubsequences:false)
++        guard parts.count == 2, (1...80).contains(parts[0].utf8.count),
++              parts[0] != ".", parts[0] != "..", parts[0].utf8.allSatisfy({
++                  (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45,46,95].contains($0)
++              }) else { return false }
++        return parts[1] == "Horizon-PE-" + version + "-Release.ipa"
++    }
++    func valid(version: String, postURL: URL) -> Bool {
++        guard format == 1, (1...1_000_000_000).contains(revision) else { return false }
++        if let latestBuild, !(1...1_000_000).contains(latestBuild) { return false }
++        if mode == .optional {
++            return minimumBuild == nil && expiresAt == nil && (downloadURL == nil || allowedURL(version:version,postURL:postURL))
++        }
++        guard let minimumBuild, let latestBuild, minimumBuild > 0, minimumBuild <= latestBuild,
++              expiry != nil, allowedURL(version:version,postURL:postURL) else { return false }
++        return true
++    }
++}
++
++struct ReleaseGateCache: Codable {
++    private(set) var rawDocument: Data?
++    private(set) var receivedAt: TimeInterval?
++    var document: ReleaseAnnouncement? { rawDocument.flatMap { ReleaseAnnouncement.decode($0) } }
++
++    /// Ignore older revisions and conflicting reuse. An optional higher revision
++    /// revokes immediately, even when its announced version is older or the same.
++    @discardableResult
++    mutating func receive(_ data: Data, now: TimeInterval) -> Bool {
++        guard now.isFinite, let doc = ReleaseAnnouncement.decode(data), let rule = doc.updatePolicy else { return false }
++        if rule.mode == .required {
++            guard let until = rule.expiry, until <= now + 7 * LauncherUpdatePolicy.day else { return false }
++        }
++        if let old = document, let prev = old.updatePolicy {
++            guard rule.revision >= prev.revision else { return false }
++            if rule.revision == prev.revision &&
++                (rule != prev || doc.version != old.version || doc.postURL != old.postURL) { return false }
++        }
++        rawDocument = data; receivedAt = now
++        return true
++    }
++    func blocking(now: TimeInterval, installedVersion: String, installedBuild: Int) -> ReleaseAnnouncement? {
++        guard installedBuild > 0, now.isFinite, let rec = receivedAt, rec.isFinite,
++              now >= rec, now - rec < LauncherUpdatePolicy.day,
++              let doc = document, let rule = doc.updatePolicy, rule.mode == .required,
++              let minimum = rule.minimumBuild, installedBuild < minimum, let expiry = rule.expiry,
++              expiry > now, expiry <= rec + 7 * LauncherUpdatePolicy.day,
++              doc.version == installedVersion || doc.isNewer(than:installedVersion) else { return nil }
++        return doc
++    }
++}
++
++enum InstalledNotes {
++    static func due(installed: Int, lastShown: Int) -> Bool { installed > 0 && installed > max(0,lastShown) }
++}
+diff --git a/scripts/test-update-policy.py b/scripts/test-update-policy.py
+new file mode 100644
+index 0000000..96be3e9
+--- /dev/null
++++ b/scripts/test-update-policy.py
+@@ -0,0 +1,36 @@
++"""Portable real Swift fixtures and wiring check of every launcher start. No network."""
++import os,subprocess,tempfile
++from pathlib import Path
++root=Path(__file__).resolve().parents[1]
++def read(n):return (root/n).read_text()
++a=read('ios/App.swift');h=read('ios/Host.swift');w=read('ios/ReleaseAnnouncement.swift');p=read('ios/PanelDesign.swift')
++assert 'func launch() {\n        guard updateGate.permitsLaunch else { return }' in a
++assert 'func launchGame(benchmark: Bool) {\n        guard updateGate.permitsLaunch else { return }' in a
++assert a.count('feedback.start(')==1 and a.count('legacyRoute=route')==1
++assert 'guard pendingLegacyLaunch?.id == request.id, updateGate.permitsLaunch' in a
++assert 'startModern:{ launchGame(benchmark:true) }' in a and 'GameFriends.shared.install(chatModel)' in a
++assert 'guard LauncherUpdateGate.shared.permitsLaunch, !starting' in h
++tail=h[h.index('func start(_ nickname:'):h.index('@MainActor private func showLauncher')]
++assert tail.index('try? await Task.sleep(nanoseconds: 65_000_000)')<tail.index('guard LauncherUpdateGate.shared.permitsLaunch else { showLauncher()')<tail.index('prepareGame(')<tail.index('playWorld(')
++assert a.index('if let required = updateGate.required') < a.index('else if !updateGate.checked') < a.index('else { normalLauncher }')
++assert 'lastNotesBuild = max(lastNotesBuild, installedNotesBuild)' in a and 'case .news:' in a and 'ReleaseNotesCard(announcement:announcedRelease,initiallyExpanded:true)' in a
++for text in ['https://raw.githubusercontent.com/MEDA898/XorizonePE-ios-rust/main/.well-known/horizon-pe-release.json','completionHandler(nil)','config.timeoutIntervalForResource = 6','http.url == endpoint','update.retry','update.open']:
++ assert text in w,text
++new=p.split('if PanelLook.version == "0.24.32"',1)[1].split('if PanelLook.version == "0.24.31"',1)[0].lower()
++assert all(x not in new for x in ('админ','рейтинг','владел','права'))
++assert all(x in new for x in ('личные сообщения','префиксы','клавиатуру','обновление'))
++with tempfile.TemporaryDirectory() as d:
++ script=Path(d)/'main.swift';script.write_text(read('ios/ReleasePolicyCore.swift')+'\n'+read('tests/ios/ReleasePolicyFixtures.swift'))
++ subprocess.run([os.environ.get('SWIFT','swift'), '-swift-version','5',str(script)],check=True)
++print('PASS: Classic/Panorama/assistant/benchmark/invite routing, pre-FFI race guard, mandatory before news/optional; current changelog shared with manual news tab')
++
++# Run the actual coordinator state transitions without an iPhone or network.
++# Supply only test environment dependencies; do not mock the decision, storage,
++# refresh, time limits, retry, or launch predicates under test.
++with tempfile.TemporaryDirectory() as d:
++ coordinator=w.split('@MainActor final class LauncherUpdateGate',1)[1].split('struct RequiredLauncherUpdate: View',1)[0]
++ coordinator=('@MainActor final class LauncherUpdateGate'+coordinator).replace(': ObservableObject','').replace('@Published ','').replace('Bundle.main.object','FixtureBundle.object').replace('UserDefaults.standard','fixtureStorage')
++ harn=read('tests/ios/LauncherGateFixtures.swift')
++ script=Path(d)/'gate.swift'
++ script.write_text(read('ios/ReleasePolicyCore.swift')+'\n'+coordinator+'\n'+harn)
++ subprocess.run([os.environ.get('SWIFT','swift'),'-swift-version','5',str(script)],check=True)
+diff --git a/tests/ios/LauncherGateFixtures.swift b/tests/ios/LauncherGateFixtures.swift
+new file mode 100644
+index 0000000..26c39d9
+--- /dev/null
++++ b/tests/ios/LauncherGateFixtures.swift
+@@ -0,0 +1,42 @@
++import Foundation
++enum FixtureBundle {
++    static func object(forInfoDictionaryKey key: String) -> Any? {
++        ["CFBundleShortVersionString":"0.24.32","CFBundleVersion":"53","HorizonReleaseChannel":"release"][key]
++    }
++}
++let suite = "hpe.release.fixture." + UUID().uuidString
++let fixtureStorage = UserDefaults(suiteName:suite)!
++extension ReleaseAnnouncement {
++    enum Check { case available(ReleaseAnnouncement,String), absent, unavailable }
++    static var next: Check = .unavailable
++    @MainActor static func fetch(currentVersion:String) async -> Check { next }
++}
++@MainActor func exercise() async {
++    defer { fixtureStorage.removePersistentDomain(forName:suite) }
++    let g=LauncherUpdateGate.shared
++    precondition(!g.permitsLaunch && !g.checked)
++    _ = await g.refresh(manual:true)
++    precondition(g.checked && g.permitsLaunch && g.required == nil && g.lastUnavailable)
++    let date=ISO8601DateFormatter().string(from:Date().addingTimeInterval(3600))
++    let url="https://t.me/HorizonePE/777"
++    func deliver(_ rule:[String:Any]) async {
++        let doc:[String:Any] = ["schema":1,"version":"0.24.33","changes":["Обновление."],"postURL":url,"updatePolicy":rule]
++        let bytes=try! JSONSerialization.data(withJSONObject:doc)
++        ReleaseAnnouncement.next = .available(ReleaseAnnouncement.decode(bytes)!,String(decoding:bytes,as:UTF8.self))
++        _ = await g.refresh(manual:true)
++    }
++    await deliver(["format":1,"mode":"required","revision":5,"latestBuild":54,"minimumBuild":54,"expiresAt":date,"downloadURL":url])
++    precondition(g.required?.version == "0.24.33" && !g.permitsLaunch && !g.lastUnavailable)
++    precondition(fixtureStorage.data(forKey:"hpe.releaseGate.v1") != nil)
++    ReleaseAnnouncement.next = .unavailable
++    _ = await g.refresh(manual:true)
++    precondition(!g.permitsLaunch && g.required != nil && g.lastUnavailable)
++    await deliver(["format":1,"mode":"optional","revision":4,"latestBuild":54])
++    precondition(!g.permitsLaunch && g.lastUnavailable)
++    await deliver(["format":1,"mode":"optional","revision":6,"latestBuild":54])
++    precondition(g.permitsLaunch && g.required == nil && !g.lastUnavailable)
++    await deliver(["format":1,"mode":"required","revision":7,"latestBuild":54,"minimumBuild":53,"expiresAt":date,"downloadURL":url])
++    precondition(g.permitsLaunch && g.required == nil)
++    print("PASS real launcher coordinator: fresh offline, persisted mandatory gate, transient outage, stale revision, cancel, current build")
++}
++await exercise()
+diff --git a/tests/ios/ReleasePolicyFixtures.swift b/tests/ios/ReleasePolicyFixtures.swift
+new file mode 100644
+index 0000000..62a80a6
+--- /dev/null
++++ b/tests/ios/ReleasePolicyFixtures.swift
+@@ -0,0 +1,56 @@
++// Append to ios/ReleasePolicyCore.swift with scripts/test-update-policy.py.
++// All offers, timestamps, URLs and clocks are local test data. No network.
++let now = ISO8601DateFormatter().date(from:"2027-01-19T12:00:00Z")!.timeIntervalSince1970
++func stamp(_ t: Double)->String { ISO8601DateFormatter().string(from:Date(timeIntervalSince1970:t)) }
++let post="https://t.me/HorizonePE/901"
++func object(_ rule:[String:Any]?=nil,version:String="0.24.33",url:String=post)->Data {
++    var v:[String:Any]=["schema":1,"version":version,"changes":["Локальный тест."],"postURL":url]
++    if let rule {v["updatePolicy"]=rule}
++    return try! JSONSerialization.data(withJSONObject:v)
++}
++let required:[String:Any]=["format":1,"revision":7,"mode":"required","minimumBuild":54,"latestBuild":54,
++  "expiresAt":stamp(now+3*86400),"downloadURL":post]
++var tests=0
++func check(_ value:Bool,_ what:String) {precondition(value,what);tests+=1}
++func merged(_ base:[String:Any], _ patch:[String:Any])->[String:Any] {base.merging(patch){_,b in b}}
++func gated(_ c:ReleaseGateCache,_ time:Double=now,_ build:Int=53,_ version:String="0.24.32")->Bool {
++    c.blocking(now:time,installedVersion:version,installedBuild:build) != nil
++}
++var cache=ReleaseGateCache()
++check(!gated(cache),"default is open")
++check(ReleaseAnnouncement.decode(object()) != nil,"old valid optional announcement")
++check(!cache.receive(object(),now:now) && !gated(cache),"legacy cannot block")
++check(cache.receive(object(required),now:now),"validated official instruction")
++check(gated(cache) && !gated(cache,now,54) && !gated(cache,now,55),"threshold strict: old only")
++check(gated(cache,now,53,"0.24.33") && !gated(cache,now,53,"0.24.34"),"same-version hotfix or newer client")
++check(!gated(cache,now,0),"unknown build cannot lock")
++let saved=try! JSONEncoder().encode(cache)
++check(gated(try! JSONDecoder().decode(ReleaseGateCache.self,from:saved)),"bounded persistence")
++let amt=cache.receivedAt
++for bad in [
++    merged(required,["mode":"require"]), merged(required,["format":2]),merged(required,["revision":-1]),
++    merged(required,["minimumBuild":0]),merged(required,["minimumBuild":55]),merged(required,["latestBuild":"54"]),
++    merged(required,["expiresAt":"later"]), merged(required,["expiresAt":stamp(now+8*86400)]),
++    merged(required,["downloadURL":"http://t.me/HorizonePE/901"]), merged(required,["downloadURL":"https://t.me/Evil/4"]),
++    merged(required,["downloadURL":post+"?redirect=x"]),merged(required,["downloadURL":"https://github.com.evil.example/a"]),
++    merged(required,["downloadURL":"https://github.com/MEDA898/XorizonePE-ios-rust/releases/download/../Horizon-PE-0.24.33-Release.ipa"]),
++    merged(required,["downloadURL":"https://github.com/MEDA898/XorizonePE-ios-rust/releases/download/vx/Horizon-PE-0.24.32-Release.ipa"])] {
++    check(!cache.receive(object(bad),now:now+5),"reject nonsense/link/revision")
++}
++check(cache.receivedAt == amt && gated(cache),"malformed doesn't renew cache")
++check(!cache.receive(Data("{".utf8),now:now+20) && !cache.receive(Data(repeating:32,count:8200),now:now),"malformed & oversized")
++check(!cache.receive(object(required,url:"https://t.me/HorizonePE/0"),now:now),"untrusted post")
++check(!cache.receive(object(merged(required,["revision":6])),now:now+10),"replay ignored")
++check(!cache.receive(object(merged(required,["minimumBuild":53])),now:now+10),"mutated same revision ignored")
++check(gated(cache,now+86399) && !gated(cache,now+86400) && !gated(cache,now-30),"offline TTL and rollback clock")
++check(cache.receive(object(required),now:now+2*86400) && !gated(cache,now+3*86400),"verified renewal cannot outlive explicit expiry")
++let cancel:[String:Any]=["format":1,"revision":8,"mode":"optional"]
++check(cache.receive(object(cancel,version:"0.24.10"),now:now+20) && !gated(cache,now+20),"owner rollback even via older semantic version")
++check(!cache.receive(object(required),now:now+21) && !gated(cache,now+21),"stale CDN cannot relock after rollback")
++let asset="https://github.com/MEDA898/XorizonePE-ios-rust/releases/download/v0.24.33/Horizon-PE-0.24.33-Release.ipa"
++check(cache.receive(object(merged(required,["revision":9,"downloadURL":asset])),now:now) && gated(cache),"canonical release asset")
++check(!cache.receive(object(merged(required,["revision":10,"downloadURL":asset+"?token=x"])),now:now),"no query data")
++check(!cache.receive(object(merged(cancel,["revision":11,"minimumBuild":100])),now:now),"contradictory optional instruction rejected")
++check(InstalledNotes.due(installed:53,lastShown:0) && InstalledNotes.due(installed:53,lastShown:52) &&
++      !InstalledNotes.due(installed:53,lastShown:53) && !InstalledNotes.due(installed:52,lastShown:53),"show once, not on downgrade")
++print("PASS",tests,"production update-policy & once-per-build checks")
