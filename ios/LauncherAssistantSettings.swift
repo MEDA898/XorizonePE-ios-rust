@@ -12,6 +12,7 @@ struct LauncherAssistantSettingsView: View {
     @AppStorage("launcherAssistant.style") private var appearance = ""
     @AppStorage("launcherAssistant.skipSafeConfirmation") private var skipSafe = false
     @AppStorage("launcherAssistant.speakAnswers") private var speak = false
+    @AppStorage("launcherAssistant.voiceClarification") private var voiceClarification = false
     @AppStorage("launcherAssistant.horizonPointer") private var horizonPointer = false
     @State private var preview: AssistantStyle?
     @AppStorage("launcherAssistant.linger") private var linger = false
@@ -37,7 +38,10 @@ struct LauncherAssistantSettingsView: View {
                 PanelHeading(title: "Голос и ввод", icon: "hand.tap")
                 mode(false, title: "Открыть чат", detail: "Написать вопрос или включить микрофон вручную.", icon: "bubble.left")
                 mode(true, title: "Слушать на месте", detail: "Одна фраза и ответ рядом с кнопкой. После паузы запрос отправится автоматически.", icon: "waveform")
-                option("Озвучивать ответы", "Русский голос iOS. Микрофон включается по нажатию.", "speaker.wave.2", $speak)
+                option("Озвучивать ответы", "Русский голос iOS для ответов и вопросов.", "speaker.wave.2", $speak)
+                if speak && inPlace {
+                    option("Ответить голосом на уточнение", "После вопроса Gemma микрофон включится один раз на 8 секунд. Можно остановить в любой момент.", "mic.badge.plus", $voiceClarification)
+                }
             }
             Card {
                 PanelHeading(title:"Указатель и выполнение",icon:"cursorarrow")

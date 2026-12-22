@@ -62,6 +62,13 @@ struct AssistantCapture {
         return advance(active: active)
     }
 
+    mutating func beginGranted(active:Bool) -> Effect? {
+        guard active, phase == .idle else { return nil }
+        id=UUID()
+        phase = .ready
+        return advance(active:true)
+    }
+
     mutating func permission(id: UUID, for expected: Phase, granted: Bool, active: Bool) -> Effect? {
         guard self.id == id, phase == expected, waitingForCallback else { return nil }
         waitingForCallback = false
@@ -88,6 +95,23 @@ struct AssistantCapture {
     }
 
     mutating func cancel() { self = AssistantCapture() }
+}
+
+/// A TTS callback may arrive after cancel, view teardown, or a new turn.
+struct AssistantClarificationVoice {
+    private var ticket: (UUID,TimeInterval)?
+    var waitingForSpeech: Bool { ticket != nil }
+    mutating func arm(now:TimeInterval) -> UUID {
+        let id=UUID()
+        ticket=(id,now)
+        return id
+    }
+    mutating func take(_ id:UUID,now:TimeInterval,allowed:Bool) -> Bool {
+        guard let (asked,started)=ticket, asked==id else { return false }
+        ticket=nil
+        return allowed && (0...20).contains(now-started)
+    }
+    mutating func cancel() { ticket=nil }
 }
 
 struct AssistantDrag: Equatable {
@@ -147,9 +171,20 @@ struct AssistantConversation {
     private(set) var requestText: String?
     private var clarificationInput: String?
     private var publicFollow: (AssistantPublicPlan,TimeInterval)?
+    private var publicHelpFollow: (AssistantPublicPlan,TimeInterval)?
+    private var carriedHelpContext = false
     private var publicPlan: AssistantPublicPlan?
+    private var requiresNoisyConfirmation = false
     private var publicProfileTarget: AssistantPublicProfileTarget?
     var awaitingClarification:Bool { clarificationInput != nil }
+    var awaitingSpokenValue:Bool {
+        guard let (input,since)=publicFollow, ProcessInfo.processInfo.systemUptime-since<120 else { return false }
+        return input.acceptsSpokenValue
+    }
+    func acceptsAutomaticVoiceReply(_ text:String) -> Bool {
+        guard awaitingSpokenValue, let (input,_)=publicFollow else { return false }
+        return input.withDetail(text) != nil
+    }
 
     private func completedInput(_ text:String) -> String {
         if let (prior,since) = publicFollow, ProcessInfo.processInfo.systemUptime-since < 120,
@@ -174,7 +209,14 @@ struct AssistantConversation {
 
     mutating func send(_ text: String, skipSafe: Bool, useGemma: Bool,
                        publicProfile: AssistantPublicProfileTarget? = nil, publicPlanner: Bool = AssistantPublicPlan.enabled) -> Outcome {
-        let completed = completedInput(text)
+        let help = publicHelpFollow.flatMap { prior,since in
+            useGemma && publicPlanner && ProcessInfo.processInfo.systemUptime-since < 120
+                ? prior.withHelpFollowUp(text) : nil
+        }
+        let completed = help?.phrase ?? completedInput(text)
+        let resumesNoisyValue = publicFollow?.0.noisy==true && completed != text && help==nil
+        carriedHelpContext = help != nil
+        publicHelpFollow = nil
         publicFollow = nil
         let preflight = AssistantDictation.preflight(completed)
         clarificationInput = nil
@@ -189,10 +231,12 @@ struct AssistantConversation {
         proposedByGemma = false
         publicProfileTarget = nil
         publicPlan = nil
+        requiresNoisyConfirmation = false
         if publicPlanner, useGemma, publicProfile == nil, let publicInput = AssistantPublicPlan(completed) {
             // Preserve the intent/ordering. Only normalized public words go to
             // this endpoint; no synthesized plan or current account information.
             publicPlan = publicInput
+            requiresNoisyConfirmation = publicInput.noisy || resumesNoisyValue
             requestText = publicInput.phrase
             let id = UUID(); request = id
             return .resolve(id)
@@ -303,6 +347,14 @@ struct AssistantConversation {
         else { question = wireQuestion }
         request = nil
         requestText = nil
+        if publicInput?.readOnly == true {
+            // Even an older Worker negotiated after a v3 404 cannot turn a
+            // question, negation, or spoken correction into an action.
+            switch response {
+            case .answer, .clarify: break
+            default: cloudFailed = true; return false
+            }
+        }
         if question == AssistantHeaderIntent.canonical {
             guard case .plan(let steps) = response, steps == AssistantHeaderIntent.steps else { cloudFailed = true; return false }
             show(.propose(AssistantHeaderIntent.proposal),gemma:true)
@@ -339,6 +391,9 @@ struct AssistantConversation {
         }
         guard let checked else { cloudFailed = true; return false }
         show(checked,gemma:true)
+        if case .answer = checked, let publicInput, publicInput.readOnly, !carriedHelpContext {
+            publicHelpFollow = (publicInput,ProcessInfo.processInfo.systemUptime)
+        }
         if clarification {
             clarificationInput = question
             if let publicInput { publicFollow=(publicInput,ProcessInfo.processInfo.systemUptime) }
@@ -365,7 +420,7 @@ struct AssistantConversation {
     }
 
     mutating func takeGemmaSafeAction() -> LauncherAssistantAction? {
-        guard proposedByGemma, let proposal = pending.proposal,
+        guard proposedByGemma, !requiresNoisyConfirmation, let proposal = pending.proposal,
               AssistantBatch.mayAutoRunGemma(proposal.action) else { return nil }
         return pending.confirm(proposal.id)
     }
@@ -375,7 +430,7 @@ struct AssistantConversation {
         show(.propose(.init(action:.neighborNews,summary:"Справа от Telegram находится «Что нового». Открыть этот раздел?")))
     }
     mutating func confirm(_ id: UUID) -> LauncherAssistantAction? { pending.confirm(id) }
-    mutating func cancel() { publicFollow = nil; publicPlan = nil; pending.cancel(); request = nil; requestText = nil; publicProfileTarget = nil; clarificationInput = nil; clarification = false }
+    mutating func cancel() { publicFollow = nil; publicHelpFollow = nil; carriedHelpContext = false; publicPlan = nil; requiresNoisyConfirmation = false; pending.cancel(); request = nil; requestText = nil; publicProfileTarget = nil; clarificationInput = nil; clarification = false }
 }
 
 /// For switches, a partially clipped or obstructed thumb isn't a destination.

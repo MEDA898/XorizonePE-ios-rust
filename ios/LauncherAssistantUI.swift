@@ -37,6 +37,9 @@ struct LauncherAssistantLayer: ViewModifier {
     @AppStorage("launcherAssistant.listenInPlace") private var inPlace = false
     @AppStorage("launcherAssistant.skipSafeConfirmation") private var skipSafe = false
     @AppStorage("launcherAssistant.speakAnswers") private var speakAnswers = false
+    @AppStorage("launcherAssistant.voiceClarification") private var voiceClarification = false
+    @State private var clarificationVoice = AssistantClarificationVoice()
+    @State private var listeningForValue = false
     @AppStorage("launcherAssistant.glowStyle") private var legacyGlow = false
     @AppStorage("launcherAssistant.style") private var appearance = ""
     @State private var showText = false
@@ -109,9 +112,21 @@ struct LauncherAssistantLayer: ViewModifier {
                     }
                     return
                 }
+                let answering = listeningForValue
+                listeningForValue = false
                 if compact && transcript.final {
-                    send(transcript.text)
+                    let cleaned=transcript.text.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:" .!"))
+                    if answering && ["не надо","отмена","нет","стоп"].contains(cleaned) {
+                        chat.cancel(); issue = "Уточнение отменено."; return
+                    }
+                    if answering && !chat.acceptsAutomaticVoiceReply(transcript.text) {
+                        chat.cancel(); issue = "Ответ не похож на нужное значение. Нажми микрофон для нового запроса."; return
+                    }
+                    send(transcript.text,forceConfirmation:answering,voiceOrigin:!answering)
                 } else {
+                    if answering {
+                        chat.cancel(); issue = "Не расслышал значение. Нажми микрофон, чтобы начать заново."; return
+                    }
                     draft += draft.isEmpty ? transcript.text : " " + transcript.text
                     if !transcript.final { issue = "Фраза распознана частично. Проверь текст перед отправкой." }
                     react(.message)
@@ -131,7 +146,17 @@ struct LauncherAssistantLayer: ViewModifier {
             } message: {
                 Text("Разрешённые слова запроса передаются в Cloudflare. Имена, сообщения, файлы и данные входа остаются на устройстве.")
             }
-            .onChange(of: speakAnswers) { _, value in if !value { speech.stopSpeaking() } }
+            .onChange(of: speakAnswers) { _, value in if !value { stopQuestionSpeech() } }
+            .onChange(of: voiceClarification) { _, value in
+                if !value && (clarificationVoice.waitingForSpeech || listeningForValue) { interrupt() }
+            }
+            .onChange(of: speech.status) { _, status in
+                if status != nil && listeningForValue {
+                    listeningForValue=false
+                    clarificationVoice.cancel()
+                    chat.cancel()
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 if available && flow.surface != .closed { speech.becameActive() }
             }
@@ -148,7 +173,10 @@ struct LauncherAssistantLayer: ViewModifier {
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
                 if let kind = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                   kind == AVAudioSession.InterruptionType.began.rawValue { speech.interrupt() }
+                   kind == AVAudioSession.InterruptionType.began.rawValue {
+                    if listeningForValue || clarificationVoice.waitingForSpeech { interrupt() }
+                    else { speech.interrupt() }
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for:AssistantPointer.catalogUpdate)) { event in
                 guard let pointer, event.object as? AssistantPointer === pointer,
@@ -166,7 +194,7 @@ struct LauncherAssistantLayer: ViewModifier {
         guard available else { return }
         if review != nil && source == .circle { return }
         if source == .circle && speech.speaking {
-            speech.stopSpeaking()
+            stopQuestionSpeech()
             react(.stopped)
             return
         }
@@ -180,6 +208,7 @@ struct LauncherAssistantLayer: ViewModifier {
         }
         switch flow.tap(source, inPlace: inPlace, capture: speech.phase) {
         case .showText:
+            if listeningForValue || clarificationVoice.waitingForSpeech { interrupt() }
             if speech.busy && !speech.partial.isEmpty { draft = speech.partial }
             speech.cancel()
             issue = nil
@@ -219,7 +248,14 @@ struct LauncherAssistantLayer: ViewModifier {
         chat.offerNeighbor()
     }
 
+    private func stopQuestionSpeech() {
+        if listeningForValue || clarificationVoice.waitingForSpeech { interrupt() }
+        else { speech.stopSpeaking() }
+    }
+
     private func interrupt() {
+        clarificationVoice.cancel()
+        listeningForValue=false
         spoken = nil
         pointer?.forgetMovement()
         explainedTelegram = nil
@@ -233,6 +269,8 @@ struct LauncherAssistantLayer: ViewModifier {
     }
 
     private func close() {
+        clarificationVoice.cancel()
+        listeningForValue=false
         explainedTelegram = nil
         spoken = nil
         focused = false
@@ -273,7 +311,7 @@ struct LauncherAssistantLayer: ViewModifier {
         else { issue = result }
     }
 
-    private func send(_ input: String, forceConfirmation: Bool = false) {
+    private func send(_ input: String, forceConfirmation: Bool = false, voiceOrigin:Bool = false) {
         var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !loading, !speech.busy, chat.pending.proposal == nil else { return }
         guard active && available else { issue = "Лаунчер приостановлен. Повтори отправку."; return }
@@ -284,6 +322,7 @@ struct LauncherAssistantLayer: ViewModifier {
         }
         focused = false
         draft = ""
+        clarificationVoice.cancel()
         speech.cancel()
         issue = nil
         let previousExplanation = explainedTelegram
@@ -368,20 +407,32 @@ struct LauncherAssistantLayer: ViewModifier {
                 if !chat.receive(response, id: id) {
                     issue = response == nil ? problem.rawValue : LauncherAssistantCloud.Problem.invalidPlan.rawValue
                     retryLocal = publicProfile == nil ? payload : text
-                } else if let action = chat.takeGemmaSafeAction() {
+                } else if !forceConfirmation, let action = chat.takeGemmaSafeAction() {
                     execute(action)
                     return
                 }
-                received()
+                received(allowSpokenFollowUp:voiceOrigin)
             }
         }
     }
 
-    private func received() {
+    private func received(allowSpokenFollowUp:Bool = false) {
         react(.message)
-        if speakAnswers, let answer = chat.history.last, !answer.mine {
+        guard speakAnswers, let answer=chat.history.last, !answer.mine else { return }
+        guard allowSpokenFollowUp, voiceClarification, compact, access == .gemma, chat.awaitingSpokenValue,
+              available, active, review == nil, chat.pending.proposal == nil else {
             speech.speak(answer.text)
+            return
         }
+        let ticket=clarificationVoice.arm(now:ProcessInfo.processInfo.systemUptime)
+        let started=speech.speak(answer.text) {
+            let allowed = voiceClarification && speakAnswers && active && available && compact && access == .gemma &&
+                !loading && review == nil && chat.pending.proposal == nil && chat.awaitingSpokenValue &&
+                chat.history.last?.id == answer.id
+            guard clarificationVoice.take(ticket,now:ProcessInfo.processInfo.systemUptime,allowed:allowed) else { return }
+            listeningForValue=speech.beginFollowUp()
+        }
+        if !started { clarificationVoice.cancel() }
     }
 }
 
@@ -541,7 +592,7 @@ private extension LauncherAssistantLayer {
                 .buttonStyle(.bordered).controlSize(.large)
         }
         if speech.speaking {
-            Button { speech.stopSpeaking() } label: {
+            Button { stopQuestionSpeech() } label: {
                 Label("Остановить озвучку",systemImage:"speaker.slash").frame(minHeight:44)
             }.font(.footnote.bold())
         }
@@ -554,7 +605,14 @@ private extension LauncherAssistantLayer {
             }.font(.subheadline)
         }
         if speech.busy {
-            Label(voiceLabel, systemImage: "waveform").foregroundStyle(Lagoon.ice).font(.subheadline)
+            if listeningForValue {
+                HStack {
+                    Label("Слушаю ответ на уточнение…",systemImage:"waveform").foregroundStyle(Lagoon.ice)
+                    Button("Стоп",action:interrupt).frame(minHeight:44).accessibilityIdentifier("assistant.stopClarification")
+                }.font(.subheadline)
+            } else {
+                Label(voiceLabel, systemImage: "waveform").foregroundStyle(Lagoon.ice).font(.subheadline)
+            }
             if !speech.partial.isEmpty { Text(speech.partial) }
         }
         if let message = speech.status ?? issue {

@@ -30,14 +30,32 @@ final class LauncherAssistantSpeech: NSObject, ObservableObject, AVSpeechSynthes
     private var activeAudio = false
     private var oldAudio: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
     private var speaker: AVSpeechSynthesizer?
+    private var spokeQuestion: (() -> Void)?
+    private var shortCapture = false
     private var active: Bool { UIApplication.shared.applicationState == .active }
+    private var declared: Bool {
+        ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"].allSatisfy {
+            !(Bundle.main.object(forInfoDictionaryKey:$0) as? String ?? "").isEmpty
+        }
+    }
+
+    /// The follow-up never asks for new permissions or starts a permission
+    /// flow that could continue after leaving the launcher.
+    @discardableResult
+    func beginFollowUp() -> Bool {
+        guard active, declared, !busy, !speaking,
+              AVAudioApplication.shared.recordPermission == .granted,
+              SFSpeechRecognizer.authorizationStatus() == .authorized else { return false }
+        cancel()
+        shortCapture=true
+        apply(capture.beginGranted(active:active))
+        return busy
+    }
 
     func begin() {
         Self.currentSpeaker?.stopSpeaking()
         cancel()
-        guard ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"].allSatisfy({
-            !(Bundle.main.object(forInfoDictionaryKey: $0) as? String ?? "").isEmpty
-        }) else {
+        guard declared else {
             status = "В этой сборке нет разрешений для голоса. Напиши сообщение."
             return
         }
@@ -119,8 +137,9 @@ final class LauncherAssistantSpeech: NSObject, ObservableObject, AVSpeechSynthes
                     if final || failed { self.complete(final: final && !failed) }
                 }
             }
+            let limit = shortCapture ? 8 : 20
             timeout = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                do { try await Task.sleep(for: .seconds(limit)) } catch { return }
                 guard let self, self.capture.id == id else { return }
                 self.finishCapture()
             }
@@ -179,10 +198,11 @@ final class LauncherAssistantSpeech: NSObject, ObservableObject, AVSpeechSynthes
         result = Transcript(text: text, final: final)
     }
 
-    func speak(_ text: String) {
+    @discardableResult
+    func speak(_ text: String, onFinish:(() -> Void)? = nil) -> Bool {
         guard active, !busy, let voice = AVSpeechSynthesisVoice(language: "ru-RU") else {
             status = "Озвучка на русском недоступна."
-            return
+            return false
         }
         stopSpeaking()
         Self.currentSpeaker?.stopSpeaking()
@@ -192,20 +212,27 @@ final class LauncherAssistantSpeech: NSObject, ObservableObject, AVSpeechSynthes
         speaking = true
         synth.usesApplicationAudioSession = false
         speaker = synth
+        spokeQuestion = onFinish
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
         synth.speak(utterance)
+        return true
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in
-            if self?.speaker === synthesizer { self?.speaking = false }
+            guard let self, self.speaker === synthesizer else { return }
+            let completion=self.spokeQuestion
+            self.spokeQuestion=nil
+            self.speaking=false
+            completion?()
         }
     }
 
     func stopSpeaking() {
         if Self.currentSpeaker === self { Self.currentSpeaker = nil }
         speaking = false
+        spokeQuestion = nil
         speaker?.stopSpeaking(at: .immediate)
         speaker = nil
     }
@@ -217,6 +244,7 @@ final class LauncherAssistantSpeech: NSObject, ObservableObject, AVSpeechSynthes
 
     func cancel() {
         capture.cancel()
+        shortCapture=false
         stopSpeaking()
         partial = ""
         status = nil

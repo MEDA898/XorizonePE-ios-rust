@@ -898,6 +898,140 @@ import FoundationNetworking
         for privateText in ["Напиши игроку Привет","Заблокируй игрока Пётр","https://secret","Открой Token123","Включи гироскоп\u{202e}"] {
             precondition(AssistantPublicPlan(privateText) == nil)
         }
+        // The dashboard incidents use literal v3 bodies, not canned plans.
+        for (utterance,rows,expected) in [
+            ("убери режим promotion а потом вруби гироскоп",
+             [cap("fps","60","«Убери режим PROMOTION,»"),cap("gyro","on","а   потом вруби гироскоп!")],
+             [LauncherAssistantAction.fps(60),.gyroEnabled(true)]),
+            ("включи гироскоп",[cap("gyro","on","включи гироскоп")],[.gyroEnabled(true)]),
+            ("поставь 60 fps затем включи гироскоп",[cap("fps","60","поставь 60 fps"),cap("gyro","on","включи гироскоп")],[.fps(60),.gyroEnabled(true)]),
+            ("пожалуйста выруби promotion 120 fps и переключи рендер на 65 процентов",
+             [cap("fps","60","пожалуйста выруби promotion 120 fps"),cap("render","65","переключи рендер на 65 процентов")],[.fps(60),.renderScale(65)]),
+            ("сначала отключай hud после этого откройте управление",
+             [cap("hud","off","отключай hud"),cap("controls","open","откройте управление")],[.hud(false),.open(.controls)])
+        ] {
+            var c = AssistantConversation()
+            guard case .resolve(let inputID) = c.send(utterance,skipSafe:true,useGemma:true,publicPlanner:true)
+            else { fatalError("must use Gemma: " + utterance) }
+            precondition(c.requestText == utterance)
+            reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"plan","steps":rows]),as:UTF8.self)
+            let answer = try! await LauncherAssistantCloud.checked(c.requestText!,publicPlanner:true)
+            precondition(c.receive(answer,id:inputID) && c.pending.proposal?.action.steps == expected,utterance)
+        }
+        let blockPlan = [
+            ("не включи гироскоп","gyro","on"), ("включи гироскоп ?","gyro","on"),
+            ("включи promotion нет точнее выключи promotion","fps","60"),
+            ("включи гироскоп после включи promotion","gyro","on"),
+            ("включи гироскоп сначала включи promotion","gyro","on"),
+            ("поставь fps до 60 процентов","fps","60"),
+            ("открой права","rights","grant"), ("включи гироскоп затем","gyro","on"),
+            ("включи гироскоп если у меня есть доступ","gyro","on"),
+        ]
+        for (text,kind,value) in blockPlan {
+            let input=AssistantPublicPlan(text)!
+            precondition(input.check([cap(kind,value,input.phrase)]) == nil,text)
+        }
+        precondition(AssistantPublicPlan("поставь шестьдесят фпс")?.phrase == "поставь 60 фпс")
+        var help = AssistantConversation()
+        guard case .resolve(let hID) = help.send("Что такое гироскоп?",skipSafe:true,useGemma:true,publicPlanner:true)
+        else { fatalError("help") }
+        precondition(help.requestText == "что такое гироскоп ?")
+        reply = #"{"kind":"answer","text":"Гироскоп поворачивает камеру при наклоне iPhone."}"#
+        let publicAnswer = try! await LauncherAssistantCloud.checked(help.requestText!,publicPlanner:true)
+        precondition(help.receive(publicAnswer,id:hID) && help.pending.proposal == nil)
+        guard case .resolve(let h2ID) = help.send("А подробнее?",skipSafe:true,useGemma:true,publicPlanner:true)
+        else { fatalError("help follow-up") }
+        precondition(help.requestText == "что такое гироскоп а подробнее ?")
+        precondition(help.receive(.answer("Наклони телефон вправо, чтобы повернуть камеру."),id:h2ID))
+        guard case .resolve(let h3ID) = help.send("А подробнее?",skipSafe:true,useGemma:true,publicPlanner:true)
+        else { fatalError("new context-free turn") }
+        precondition(help.requestText == "а подробнее ?")
+        precondition(!help.receive(.plan([cap("gyro","on","гироскоп")]),id:h3ID))
+        var correction = AssistantConversation()
+        guard case .resolve(let cCorrection) = correction.send("Включи ProMotion, нет, точнее выключи ProMotion",skipSafe:true,useGemma:true,publicPlanner:true)
+        else { fatalError("correction") }
+        precondition(correction.receive(.clarify("Какой лимит оставить: 60 или 120 FPS?",[]),id:cCorrection))
+        precondition(correction.pending.proposal == nil)
+        guard case .resolve(let plain) = correction.send("Поставь 60 FPS",skipSafe:true,useGemma:true,publicPlanner:true)
+        else { fatalError("explicit corrected command") }
+        precondition(correction.receive(.plan([cap("fps","60","поставь 60 fps")]),id:plain))
+        precondition(correction.takeGemmaSafeAction() == .fps(60))
+        print("PASS exact reported Preview inputs, natural variants, proof formatting, read-only help and correction, one-turn public context")
+        let asrText = "вруби геро скоп патом убири прамаушын и пастаф шысат эфпээс и играть"
+        let asrPlan = [cap("gyro","on","вруби геро скоп"),cap("fps","60","убири прамаушын"),
+                       cap("fps","60","пастаф шысат эфпээс"),cap("play","start","играть")]
+        var asr = AssistantConversation()
+        guard case .resolve(let asrID) = asr.send(asrText,skipSafe:true,useGemma:true,publicPlanner:true)
+        else { fatalError("noisy voice input") }
+        precondition(asr.requestText == asrText)
+        reply = String(decoding:try! JSONSerialization.data(withJSONObject:["kind":"plan","steps":asrPlan]),as:UTF8.self)
+        let asrResult = try! await LauncherAssistantCloud.checked(asr.requestText!,publicPlanner:true)
+        precondition(lastVersion == 3 && lastPhrase == asrText)
+        precondition(asr.receive(asrResult,id:asrID))
+        precondition(asr.pending.proposal?.action.steps == [.gyroEnabled(true),.fps(60),.fps(60),.launch])
+        precondition(asr.takeGemmaSafeAction() == nil)
+        let noisyInput=AssistantPublicPlan(asrText)!
+        precondition(noisyInput.check(Array(asrPlan.reversed())) == nil)
+        precondition(noisyInput.check([cap("gyro","off","вруби геро скоп")]+asrPlan.dropFirst()) == nil)
+        precondition(noisyInput.check([cap("gyro","on","вруби геро")]+asrPlan.dropFirst()) == nil)
+        precondition(noisyInput.check([cap("gyro","on","вруби гироскоп")]+asrPlan.dropFirst()) == nil)
+        for unsafe in [
+            asrText+" Hunter123", asrText+" m@example.com", asrText+" https://invalid.example/x",
+            "пароль прамаушын вруби геро скоп","вруби геро скоп и пароль шысат","вруби геро скоп напиши привет в личку",
+            "вруби геро скоп ник прамаушын","вруби геро скоп и скачай Sky Halo",
+            "ни вруби геро скоп","не вруби геро скоп","вруби геро скоп потом админ права",
+            "вруби геро скоп потом убири секрет"
+        ] { precondition(AssistantPublicPlan(unsafe) == nil,unsafe) }
+        var cautious = AssistantConversation()
+        let single = "вруби геро скоп"
+        guard case .resolve(let onlyID) = cautious.send(single,skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError() }
+        precondition(cautious.receive(.plan([cap("gyro","on",single)]),id:onlyID))
+        precondition(cautious.pending.proposal?.action == .gyroEnabled(true) && cautious.takeGemmaSafeAction() == nil)
+        var askValue = AssistantConversation()
+        let unfilled = "вруби геро скоп патом пастаф эфпээс и играть"
+        guard case .resolve(let uID) = askValue.send(unfilled,skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError("missing value") }
+        precondition(askValue.receive(.clarify("Какой лимит FPS?",[]),id:uID))
+        precondition(askValue.awaitingSpokenValue && askValue.acceptsAutomaticVoiceReply("60 FPS"))
+        precondition(!askValue.acceptsAutomaticVoiceReply("мой пароль шысат") && !askValue.acceptsAutomaticVoiceReply("включи гироскоп"))
+        guard case .resolve(let answerID) = askValue.send("60 FPS",skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError("spoken detail") }
+        precondition(askValue.requestText == "вруби геро скоп патом пастаф эфпээс 60 и играть")
+        precondition(!askValue.awaitingSpokenValue)
+        precondition(askValue.receive(.plan([cap("gyro","on","вруби геро скоп"),cap("fps","60","пастаф эфпээс 60"),cap("play","start","играть")]),id:answerID))
+        precondition(askValue.pending.proposal?.action.steps == [.gyroEnabled(true),.fps(60),.launch])
+        precondition(askValue.takeGemmaSafeAction() == nil)
+        var newTopic = AssistantConversation()
+        guard case .resolve(let oldID) = newTopic.send(unfilled,skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError() }
+        precondition(newTopic.receive(.clarify("Какой лимит FPS?",[]),id:oldID))
+        guard case .resolve = newTopic.send("включи гироскоп",skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError() }
+        precondition(newTopic.requestText == "включи гироскоп")
+        newTopic.cancel()
+        precondition(!newTopic.awaitingSpokenValue)
+        let volunteered = "поставь шысат fps"
+        var paced = AssistantConversation()
+        guard case .resolve(let v1) = paced.send(volunteered,skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError() }
+        precondition(paced.receive(.clarify("Какой лимит FPS?",[]),id:v1) && paced.awaitingSpokenValue)
+        guard case .resolve(let v2) = paced.send("60 FPS",skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError() }
+        precondition(paced.requestText == "поставь 60 fps")
+        precondition(paced.receive(.plan([cap("fps","60","поставь 60 fps")]),id:v2))
+        precondition(paced.pending.proposal?.action == .fps(60) && paced.takeGemmaSafeAction() == nil)
+        let asked = "вруби геро скоп патом пастаф шысат или сто двацать эфпээс и играть"
+        var alternate = AssistantConversation()
+        guard case .resolve(let alt1) = alternate.send(asked,skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError("ambiguous chain") }
+        precondition(alternate.requestText == asked && AssistantPublicPlan(asked)?.readOnly == true)
+        precondition(AssistantPublicPlan(asked)?.check([cap("fps","60",asked)]) == nil)
+        precondition(alternate.receive(.clarify("Какой лимит FPS: 60 или 120?",[]),id:alt1))
+        precondition(alternate.awaitingSpokenValue && !alternate.acceptsAutomaticVoiceReply("65 FPS"))
+        guard case .resolve(let alt2) = alternate.send("120 FPS",skipSafe:true,useGemma:true,publicPlanner:true) else { fatalError("explicit numeric answer") }
+        precondition(alternate.requestText == "вруби геро скоп патом пастаф 120 эфпээс и играть")
+        precondition(alternate.receive(.plan([cap("gyro","on","вруби геро скоп"),cap("fps","120","пастаф 120 эфпээс"),cap("play","start","играть")]),id:alt2))
+        precondition(alternate.pending.proposal?.action.steps == [.gyroEnabled(true),.fps(120),.launch])
+        precondition(alternate.takeGemmaSafeAction() == nil)
+        let chooseAfterSound = AssistantPublicPlan(asrText)!
+        precondition(chooseAfterSound.withDetail("120 FPS")?.phrase ==
+            "вруби геро скоп патом убири прамаушын и пастаф 120 эфпээс и играть")
+        precondition(chooseAfterSound.withDetail("60 или 120 FPS") == nil)
+        precondition(AssistantPublicPlan("вруби геро скоп патом пастаф шысат или сохрани пароль эфпээс") == nil)
+        print("PASS exact noisy preview body unchanged, clarified or alternative FPS slot stays in order, and launch/noisy confirmation stays mandatory")
         let barrierText = "Включи ProMotion, затем Играть, затем открой админ-панель, если у меня есть доступ"
         let barrierRows = [cap("fps","120","включи promotion"),cap("play","start","играть"),cap("admin","open","открой админ-панель если у меня есть доступ")]
         var guarded = AssistantConversation()
@@ -932,7 +1066,8 @@ import FoundationNetworking
         precondition(resumedPublic == "поменяй рендер на 50 процентов")
         precondition(clarify.receive(.plan([cap("render","50",resumedPublic)]),id:vID))
         precondition(clarify.takeGemmaSafeAction() == .renderScale(50))
-        precondition(AssistantPublicPlan("включи гиросокп")?.phrase == "включи гироскоп")
+        precondition(AssistantPublicPlan("включи гиросокп")?.phrase == "включи гиросокп")
+        precondition(AssistantPublicPlan("включи гиросокп")?.noisy == true)
         precondition(AssistantPublicPlan("включи гиросокп")?.withDetail("запусти игру") == nil)
         print("PASS model clarification keeps public context only; isolated typo in public label")
         let skinText = "Поменяй вид помощника на пиксельную кошку"
