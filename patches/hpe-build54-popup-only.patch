@@ -1,0 +1,260 @@
+diff --git a/ios/App.swift b/ios/App.swift
+index f7ff4cb..49e285e 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -30,6 +30,9 @@ struct Launcher:View {
+     @AppStorage("releaseNotice.cachedJSON") private var cachedReleaseJSON = ""
+     // A view can be recreated while the app process stays alive.
+     @MainActor private static var didPresentReleaseThisProcess = false
++    // UI scheduling only. Neither field is saved; a new process starts fresh.
++    @MainActor private static var pendingOptionalPopup: ReleaseAnnouncement?
++    @State private var launcherPageIsPresented = false
+     @State private var announcedRelease: ReleaseAnnouncement?
+     @State private var releaseSheet: ReleaseAnnouncement?
+     @ObservedObject private var updateGate = LauncherUpdateGate.shared
+@@ -386,6 +389,7 @@ struct Launcher:View {
+             submit:submitAssistantAdminNavigation))
+         .onAppear {
+             presentInstalledNotesIfReady()
++            presentPendingOptionalPopup()
+             GameFriends.shared.install(chatModel) {
+                 guard !launchBusy, legacySelected == false else { return false }
+                 launchGame(benchmark:false)
+@@ -401,6 +405,9 @@ struct Launcher:View {
+             if !visible {assistantRightsTab=false;assistantAdminTabRequest=nil}
+         }
+         .onChange(of:chatModel.myID) { _,_ in assistantAdminTabRequest=nil;assistantAdminPresentation=UUID() }
++        .onChange(of:optionalPopupHostReady) { _, ready in
++            if ready { presentPendingOptionalPopup() }
++        }
+         .onChange(of:appIsActive) { _, active in if !active {assistantAdminTabRequest=nil;assistantAdminPresentation=UUID()} }
+         .onChange(of:assistantEnabled) { _, enabled in
+             if !enabled { cancelAssistantNavigation(); pointer.clearReceipts() }
+@@ -494,7 +501,11 @@ struct Launcher:View {
+             LabMenu(route: route).interactiveDismissDisabled()
+         }
+         #endif
+-        .sheet(item:$page, onDismiss:panelClosed) { item in
++        .sheet(item:$page, onDismiss:{
++            panelClosed()
++            launcherPageIsPresented = false
++            presentPendingOptionalPopup()
++        }) { item in
+             ScrollViewReader { reader in
+                 Group {
+                     if item == .resources {
+@@ -512,6 +523,7 @@ struct Launcher:View {
+                     }
+                 }
+                 .onAppear {
++                    launcherPageIsPresented = true
+                     assistantPanelAppeared(item)
+                     if item == .news, PanelLook.isRelease, updateGate.required == nil {
+                         lastNotesBuild = max(lastNotesBuild, installedNotesBuild)
+@@ -581,6 +593,7 @@ struct Launcher:View {
+         }
+         .sheet(item: $releaseSheet) { release in
+             ReleaseAnnouncementSheet(release:release)
++                .onAppear { optionalPopupAppeared() }
+                 .modifier(LauncherAssistantLayer(perform:routeAssistant))
+         }
+         .sheet(item: $feedback.benchmarkResult) { result in
+@@ -608,6 +621,28 @@ struct Launcher:View {
+         #endif
+     }
+ 
++    private var optionalPopupHostReady: Bool {
++        appIsActive && assistantHomeVisible && !launcherPageIsPresented && !showingChatAdmin && !editingLayout
++    }
++
++    @MainActor private func presentPendingOptionalPopup() {
++        guard updateGate.checked,
++              updateGate.required == nil, !Self.didPresentReleaseThisProcess,
++              let offer = Self.pendingOptionalPopup, optionalPopupHostReady else { return }
++        if PanelLook.isRelease && PanelLook.approvedReleaseNotes &&
++            InstalledNotes.due(installed:installedNotesBuild,lastShown:lastNotesBuild) {
++            presentInstalledNotesIfReady()
++            return
++        }
++        releaseSheet = offer
++    }
++
++    @MainActor private func optionalPopupAppeared() {
++        guard releaseSheet != nil, updateGate.required == nil else { return }
++        Self.didPresentReleaseThisProcess = true
++        Self.pendingOptionalPopup = nil
++    }
++
+     @MainActor private func checkReleaseAnnouncement(manual:Bool = false) async {
+ #if HORIZON_CATALOG_TEST
+         return
+@@ -619,6 +654,8 @@ struct Launcher:View {
+         guard let result = await updateGate.refresh(manual:manual), !Task.isCancelled else { return }
+         if updateGate.required != nil {
+             if page == .news { page = nil }
++            Self.pendingOptionalPopup = nil
++            launcherPageIsPresented = false
+             releaseSheet = nil
+             announcedRelease = nil
+             return
+@@ -628,20 +665,20 @@ struct Launcher:View {
+             let installedBuild = Int(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "") ?? 0
+             guard release.isNewer(than:version) || (release.version == version && installedBuild > 0 && (release.updatePolicy?.latestBuild ?? 0) > installedBuild) else {
+                 cachedReleaseJSON = ""; announcedRelease = nil
++                Self.pendingOptionalPopup = nil
++                releaseSheet = nil
+                 return
+             }
+             cachedReleaseJSON = json
+             announcedRelease = release
+-            // Mandatory > installed notes > optional offer. Optional update
+-            // remains available from its badge/link if the news sheet wins.
+-            if InstalledNotes.due(installed:installedNotesBuild,lastShown:lastNotesBuild) && PanelLook.isRelease {
+-                presentInstalledNotesIfReady(); return
+-            }
+-            guard page == nil, !launchBusy, !guiding, feedback.benchmarkResult == nil,
+-                  message.isEmpty, !Self.didPresentReleaseThisProcess else { return }
+-            Self.didPresentReleaseThisProcess = true
+-            releaseSheet = release
++            // Keep the verified offer queued while another window is in front.
++            // Only the actual popup's appearance suppresses subsequent automatic
++            // presentations, and "Later" never writes a dismissal to disk.
++            if !Self.didPresentReleaseThisProcess { Self.pendingOptionalPopup = release }
++            presentPendingOptionalPopup()
+         case .absent:
++            Self.pendingOptionalPopup = nil
++            releaseSheet = nil
+             cachedReleaseJSON = ""
+             announcedRelease = nil
+         case .unavailable:
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+index f964bac..c681246 100644
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -188,7 +188,7 @@ struct ReleaseNotesCard: View {
+     }
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     private var lines: [(String, String)] {
+-        if PanelLook.version == "0.24.32", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
++        if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+             return [
+                 ("rectangle.2.swap","В «Панораме» и классическом виде можно выбрать фон; в панораме доступно своё фото."),
+                 ("bubble.left.and.bubble.right","Окно общего чата можно двигать, растягивать и разворачивать. Есть личные сообщения и оформление сообщений автора."),
+@@ -286,7 +286,7 @@ struct ReleaseNotesCard: View {
+         }
+     }
+     private var summary: String {
+-        if PanelLook.version == "0.24.32", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 (28) по 0.24.32 (53)" }
++        if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return PanelLook.version == "0.24.33" ? "Главное с 0.24.11 (28) по 0.24.33 (54)" : "Главное с 0.24.11 (28) по 0.24.32 (53)" }
+         if PanelLook.version == "0.24.31", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Клавиатура, настройки и голосовые уточнения" }
+         if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Точный курсор и новые облики помощника" }
+         if PanelLook.version == "0.24.14" { return "Чат, админ-панель и дополнения" }
+diff --git a/scripts/test-optional-popup-only.py b/scripts/test-optional-popup-only.py
+new file mode 100644
+index 0000000..a9b6a04
+--- /dev/null
++++ b/scripts/test-optional-popup-only.py
+@@ -0,0 +1,27 @@
++"""Two real processes, shared installed-build/data files. Exercise the production Launcher popup entry point."""
++from pathlib import Path
++import hashlib,os,subprocess,tempfile
++root=Path(__file__).resolve().parents[1];read=lambda name:(root/name).read_text()
++a=read('ios/App.swift')
++def part(s,lo,hi): return s[s.index(lo):s.index(hi,s.index(lo))]
++def sha(s): return hashlib.sha256(s.encode()).hexdigest()
++# Hash the exact build-53 implementations, independently of presentation.
++baseline={
++'panorama':('e64984d7fb703aa15237894f4307b8efce50df3eb4a9065fc120c14125e7c674',read('ios/PanoramaHome.swift')),
++'classic':('e4aecf8bcb1023e305eb7502b0f74449c31a598a068465cab57284447276d07b',part(a,'            if let release = announcedRelease {','            Button(action:toggleClassicChat)')),
++'bindings':('9cfb3e35666e38ecf75eeef8eec524452e67c5402fd64ff06aeea219d8bdf8b7','\n'.join(l for l in a.splitlines() if 'announcedRelease' in l or 'cachedReleaseJSON' in l)),
++'gate':('7df158f7520c1f45126e8be03936c5d880907323c3c5bf29ef34b13f9bd02d64',read('ios/ReleaseAnnouncement.swift')),
++'decode':('b5e3c60b387da0f0d476d7bb2bfe086f98176dcff99fa46481a0327d6d8620c7',read('ios/ReleasePolicyCore.swift'))}
++for key,(expected,data) in baseline.items(): assert sha(data)==expected,'build 53 '+key+' changed'
++assert '.sheet(item: $releaseSheet)' in a and '.onAppear { optionalPopupAppeared() }' in a
++assert 'launcherPageIsPresented = false\n            presentPendingOptionalPopup()' in a and '.onChange(of:optionalPopupHostReady)' in a
++assert '@MainActor private static var pendingOptionalPopup:' in a and '@MainActor private static var didPresentReleaseThisProcess = false' in a
++assert 'lastNotesBuild = max(lastNotesBuild, installedNotesBuild)' in a
++assert 'if let required = updateGate.required' in a and 'guard updateGate.permitsLaunch' in a
++logic=part(a,'    private func presentInstalledNotesIfReady()', '    private var guiding: Bool').replace('Bundle.main.object','FixtureBundle.object')
++harness=read('tests/ios/OptionalPopupOnlyFixtures.swift').replace('/* LIVE_METHODS */',logic)
++with tempfile.TemporaryDirectory() as tmp:
++ f=Path(tmp)/'main.swift';f.write_text(read('ios/ReleasePolicyCore.swift')+'\n'+harness)
++ for run in ['cold','relaunch','direct']:
++  subprocess.run([os.environ.get('SWIFT','swift'),'-swift-version','5',str(f),run,tmp],check=True)
++print('PASS build-53 Classic/Panorama upper buttons, their cache and assignment paths, manifest decoding and mandatory gate byte-identical.')
+diff --git a/tests/ios/OptionalPopupOnlyFixtures.swift b/tests/ios/OptionalPopupOnlyFixtures.swift
+new file mode 100644
+index 0000000..d6577b6
+--- /dev/null
++++ b/tests/ios/OptionalPopupOnlyFixtures.swift
+@@ -0,0 +1,70 @@
++import Foundation
++extension ReleaseAnnouncement { enum Check {case available(ReleaseAnnouncement,String),absent,unavailable} }
++enum FixtureBundle {
++    static func object(forInfoDictionaryKey key:String)->Any? {
++        ["HorizonReleaseChannel":"release","CFBundleVersion":"54"][key]
++    }
++}
++enum PanelLook { static let isRelease=true, approvedReleaseNotes=true, version="0.24.33" }
++@MainActor final class Gate {
++    var checked=true,required:Int?
++    var next:ReleaseAnnouncement.Check?
++    func refresh(manual:Bool) async -> ReleaseAnnouncement.Check? { next }
++}
++@MainActor final class Launcher {
++    static var didPresentReleaseThisProcess=false
++    static var pendingOptionalPopup:ReleaseAnnouncement?
++    let updateGate=Gate(), installedNotesBuild=54
++    var releaseSheet:ReleaseAnnouncement?, announcedRelease:ReleaseAnnouncement?, cachedReleaseJSON=""
++    var lastNotesBuild=0, appIsActive=true, launcherPageIsPresented=false, showingChatAdmin=false, editingLayout=false
++    var launchBusy=false,guiding=false,message=""
++    struct Feedback { var benchmarkResult:Int? }; let feedback=Feedback()
++    enum Page { case news,settings }; var page:Page?
++    var assistantHomeVisible:Bool {page == nil && releaseSheet == nil && feedback.benchmarkResult == nil && !launchBusy && !guiding && message.isEmpty}
++    /* LIVE_METHODS */
++    func retrieve(_ doc:ReleaseAnnouncement.Check?) async {updateGate.next=doc;await checkReleaseAnnouncement(manual:true)}
++    func settle(){presentPendingOptionalPopup()}
++    func appear(){optionalPopupAppeared()}
++}
++func offer(_ version:String="0.24.34")->ReleaseAnnouncement.Check {
++    let data=try! JSONSerialization.data(withJSONObject:["schema":1,"version":version,"changes":["Тест"],"postURL":"https://t.me/HorizonePE/777"])
++    return .available(ReleaseAnnouncement.decode(data)!,String(decoding:data,as:UTF8.self))
++}
++@MainActor func exercise() async {
++    let mode=CommandLine.arguments[1],dir=URL(fileURLWithPath:CommandLine.arguments[2])
++    let saved=dir.appendingPathComponent("installed"),cache=dir.appendingPathComponent("offer")
++    let l=Launcher()
++    l.lastNotesBuild=(try? String(contentsOf:saved,encoding:.utf8)).flatMap {Int($0)} ?? 0
++    l.cachedReleaseJSON=(try? String(contentsOf:cache,encoding:.utf8)) ?? ""
++    precondition(!Launcher.didPresentReleaseThisProcess && Launcher.pendingOptionalPopup == nil)
++    if mode=="cold" {
++        await l.retrieve(offer());precondition(l.page == .news && l.releaseSheet == nil && l.announcedRelease != nil)
++        // Actual screen-appearance effect is AppStorage.lastNotesBuild at .news onAppear.
++        l.lastNotesBuild=54;try! "54".write(to:saved,atomically:true,encoding:.utf8)
++    } else if mode=="relaunch" {
++        precondition(l.lastNotesBuild==54 && !l.cachedReleaseJSON.isEmpty)
++        // A different panel consumes the first normal check; then it closes.
++        l.page = .settings
++        await l.retrieve(offer());precondition(l.releaseSheet == nil)
++    }
++    if mode == "direct" {
++        precondition(l.page == nil && l.lastNotesBuild==54)
++        await l.retrieve(.absent);precondition(l.releaseSheet == nil)
++        await l.retrieve(offer())
++    } else {
++        l.launcherPageIsPresented=true;l.page=nil;l.settle();precondition(l.releaseSheet == nil)
++        l.launcherPageIsPresented=false;l.settle()
++    }
++    precondition(l.releaseSheet?.version == "0.24.34" && !Launcher.didPresentReleaseThisProcess)
++    l.appear();l.releaseSheet=nil // the existing 'Позже' button simply dismisses
++    try! l.cachedReleaseJSON.write(to:cache,atomically:true,encoding:.utf8)
++    l.appIsActive=false;l.settle();l.appIsActive=true;await l.retrieve(offer())
++    precondition(l.releaseSheet == nil && l.announcedRelease?.version == "0.24.34")
++    let nextView=Launcher();nextView.lastNotesBuild=54;await nextView.retrieve(offer())
++    precondition(nextView.releaseSheet == nil && nextView.announcedRelease != nil)
++    await l.retrieve(.absent);precondition(l.releaseSheet == nil && l.announcedRelease == nil && l.cachedReleaseJSON.isEmpty)
++    await l.retrieve(offer("0.24.11"));precondition(l.releaseSheet == nil && l.announcedRelease == nil)
++    l.updateGate.required=1;await l.retrieve(offer());precondition(l.releaseSheet == nil && l.announcedRelease == nil && Launcher.pendingOptionalPopup == nil)
++    print("PASS",mode,": actual Launcher check, queued popup after another screen, Later, foreground, View recreation, absence, older manifest, mandatory gate.")
++}
++await exercise()
