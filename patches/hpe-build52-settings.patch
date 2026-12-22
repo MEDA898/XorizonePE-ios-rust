@@ -1,0 +1,180 @@
+diff --git a/ios/App.swift b/ios/App.swift
+index 41a9a20..1843d82 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -1617,6 +1617,7 @@ struct Launcher:View {
+             }.buttonStyle(PixelPress())
+             .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(PanelLook.stroke))
+             .accessibilityLabel("Настройки")
++            .accessibilityIdentifier("launcher.classic.settings")
+             .assistantTarget(.page(.settings))
+         }.foregroundStyle(.white)
+     }
+@@ -2021,7 +2022,10 @@ struct Launcher:View {
+             case .controls: controls
+             case .profile: profile
+             case .catalog: Catalog(legacyMode:legacySelected)
+-            case .settings: settings(decoding:decoding,wallpaperIssue:wallpaperIssue,chooseWallpaper:chooseWallpaper)
++            case .settings:
++                DeferredLauncherSection {
++                    settings(decoding:decoding,wallpaperIssue:wallpaperIssue,chooseWallpaper:chooseWallpaper)
++                }
+             case .news:
+                 ReleaseNotesCard(announcement:announcedRelease,initiallyExpanded:true)
+                 Link(destination:URL(string:"https://t.me/HorizonePE")!) {
+@@ -2071,13 +2075,16 @@ struct Launcher:View {
+             PanoramaChapterContent(chapter:.benchmark) { benchmarkCard }
+             PanoramaChapterContent(chapter:.about) { about }
+         } else {
+-            launcherViewCard
+-            gameDisplay
+-            gameMemory
+-            smoothness
+-            benchmarkCard
+-            appearance()
+-            about
++            // Classic shows every section in the same order. Their bodies are
++            // resolved individually by SwiftUI instead of constructed as one
++            // large eager tuple at the moment the sheet is presented.
++            DeferredLauncherSection { launcherViewCard }
++            DeferredLauncherSection { gameDisplay }
++            DeferredLauncherSection { gameMemory }
++            DeferredLauncherSection { smoothness }
++            DeferredLauncherSection { benchmarkCard }
++            DeferredLauncherSection { appearance() }
++            DeferredLauncherSection { about }
+         }
+     }
+ 
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+index 037012c..de67407 100644
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -188,6 +188,14 @@ struct ReleaseNotesCard: View {
+     }
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     private var lines: [(String, String)] {
++        if PanelLook.version == "0.24.31", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
++            return [
++                ("keyboard.chevron.compact.down","Клавиатуру можно скрыть кнопкой или одним касанием в стороне. Текст в поле остаётся; это не отправка и не выход с экрана."),
++                ("gearshape","В классическом виде и панораме карточки настроек создаются отдельно при открытии раздела."),
++                ("mic","Ответ голосом на уточнение больше не требует включать озвучку ответов."),
++                ("hand.draw","В компактном общем чате добавлены действия помощника для сдвига, размера и возврата окна. Для облачных команд нужен совместимый сервер.")
++            ]
++        }
+         if PanelLook.isRelease && PanelLook.approvedReleaseNotes {
+             return [
+                 ("cursorarrow.click","Курсор помощника показывает выбор конкретного значения и наводится прямо на переключатели ProMotion, гироскопа и кнопок HUD."),
+@@ -267,6 +275,7 @@ struct ReleaseNotesCard: View {
+         }
+     }
+     private var summary: String {
++        if PanelLook.version == "0.24.31", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Клавиатура, настройки и голосовые уточнения" }
+         if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Точный курсор и новые облики помощника" }
+         if PanelLook.version == "0.24.14" { return "Чат, админ-панель и дополнения" }
+         if PanelLook.version == "0.22.2" { return "Новая витрина дополнений" }
+diff --git a/ios/PanoramaWorkspace.swift b/ios/PanoramaWorkspace.swift
+index d9794ff..5c37b48 100644
+--- a/ios/PanoramaWorkspace.swift
++++ b/ios/PanoramaWorkspace.swift
+@@ -57,16 +57,23 @@ private extension EnvironmentValues {
+ 
+ struct PanoramaChapterContent<Content: View>: View {
+     let chapter: PanelChapter
+-    @ViewBuilder var content: Content
++    @ViewBuilder var content: () -> Content
+     @Environment(\.selectedPanoramaChapter) private var selection
+ 
+     var body: some View {
+         if selection == nil || selection == chapter {
+-            content
++            content()
+         }
+     }
+ }
+ 
++/// Keep only a builder at the parent boundary. Do not retain an eagerly
++/// constructed tuple of every settings control on the sheet-building stack.
++struct DeferredLauncherSection<Content: View>: View {
++    @ViewBuilder var content: () -> Content
++    var body: some View { content() }
++}
++
+ struct PanoramaWorkspace<Rail: View, Content: View>: View {
+     let title: String
+     let subtitle: String
+diff --git a/scripts/test-settings-entry.py b/scripts/test-settings-entry.py
+new file mode 100644
+index 0000000..dabfa46
+--- /dev/null
++++ b/scripts/test-settings-entry.py
+@@ -0,0 +1,17 @@
++"""Source integration and retention checks; not a simulator or stack-size benchmark."""
++from pathlib import Path
++root=Path(__file__).resolve().parents[1]
++a=(root/'ios/App.swift').read_text(); p=(root/'ios/PanoramaWorkspace.swift').read_text()
++assert 'Button { page = .settings } label:' in a and '.accessibilityIdentifier("launcher.classic.settings")' in a
++assert 'case .settings:\n                DeferredLauncherSection {\n                    settings(' in a
++assert 'destination(.settings)' in (root/'ios/PanoramaHome.swift').read_text()
++ss=a[a.index('@ViewBuilder private func settings('):a.index('private func presetButton(')]
++c=ss[ss.index('} else {'):]
++keys=('launcherViewCard','gameDisplay','gameMemory','smoothness','benchmarkCard','appearance()','about')
++assert c.count('DeferredLauncherSection {')==len(keys)
++indices=[c.index('DeferredLauncherSection { '+key+' }') for key in keys];assert indices==sorted(indices)
++assert all('PanoramaChapterContent(chapter:.'+v+')' in ss for v in ('theme','layout','display','memory','benchmark','about'))
++assert 'if selection == nil || selection == chapter {\n            content()' in p
++assert 'struct DeferredLauncherSection<Content: View>: View {\n    @ViewBuilder var content: () -> Content' in p
++assert 'guard choice != look else { return }\n            nextLook = choice\n            page = nil' in a
++print('PASS: real Classic gear and Panorama button still route to Settings; seven Classic sections retain order without eager builds; six Panorama chapters instantiate only when visible; dismiss-before-style-change retained.')
+diff --git a/tests/LauncherSettingsEntryUITests.swift b/tests/LauncherSettingsEntryUITests.swift
+new file mode 100644
+index 0000000..2a4c7bb
+--- /dev/null
++++ b/tests/LauncherSettingsEntryUITests.swift
+@@ -0,0 +1,46 @@
++// For an iOS UI testing bundle. No production hooks or app data resets.
++// Tests only a simulator test instance with ordinary launcher UI (no game boot).
++import XCTest
++
++@MainActor final class LauncherSettingsEntryUITests: XCTestCase {
++    func testRealGearAndPanoramaEntry() throws {
++        let app = XCUIApplication(bundleIdentifier: "dev.horizonpe.ios.orbitalalpha")
++        // Argument domain sets a starting theme for the first cold launch.
++        // Later cold launches explicitly select their own theme.
++        app.launchArguments = ["-launcher.look", "classic"]
++        app.launch()
++        let gear = app.buttons["launcher.classic.settings"]
++        XCTAssertTrue(gear.waitForExistence(timeout: 20))
++        gear.tap()
++        let close = app.buttons["Закрыть"]
++        XCTAssertTrue(close.waitForExistence(timeout: 7))
++        XCTAssertEqual(app.state, .runningForeground)
++        close.tap()
++        XCTAssertTrue(gear.waitForExistence(timeout: 5))
++        // Reopening, with the assistant on, covers the state in the report.
++        app.terminate()
++        app.launchArguments = ["-launcher.look", "classic", "-launcherAssistant.enabled", "YES",
++                               "-ambientStyle", "fireflies"]
++        app.launch()
++        for _ in 0..<2 {
++            XCTAssertTrue(gear.waitForExistence(timeout: 20))
++            gear.tap()
++            XCTAssertTrue(close.waitForExistence(timeout: 7))
++            XCTAssertEqual(app.state, .runningForeground)
++            close.tap()
++        }
++        // Check the other layout in the same test. The panorama button is
++        // identified by its visible title; its back affordance is different.
++        app.terminate()
++        app.launchArguments = ["-launcher.look", "panorama"]
++        app.launch()
++        let panorama = app.buttons["Настройки"]
++        XCTAssertTrue(panorama.waitForExistence(timeout: 20))
++        panorama.tap()
++        let back = app.buttons["На главную"]
++        XCTAssertTrue(back.waitForExistence(timeout: 7))
++        XCTAssertEqual(app.state, .runningForeground)
++        back.tap()
++        XCTAssertTrue(panorama.waitForExistence(timeout: 5))
++    }
++}

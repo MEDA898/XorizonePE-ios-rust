@@ -1,0 +1,534 @@
+diff --git a/ios/HorizonKeyboardWindow.swift b/ios/HorizonKeyboardWindow.swift
+new file mode 100644
+index 0000000..6a69d07
+--- /dev/null
++++ b/ios/HorizonKeyboardWindow.swift
+@@ -0,0 +1,106 @@
++import UIKit
++
++/// Only the launcher's own window is opt-in. The system keyboard, sheets
++/// belonging to other apps and the game's winit window are never subclassed.
++@MainActor final class HorizonKeyboardWindow: UIWindow {
++    private final class DismissSurface: UIControl {
++        var nativeKeyboardArea = CGRect.null
++        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
++            !nativeKeyboardArea.contains(point) && super.point(inside: point, with: event)
++        }
++    }
++    private let shield = DismissSurface()
++    private let hideKey = UIButton(type: .system)
++    private var frameOnScreen: CGRect?
++    private var observing = false
++
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        configureKeyboardControl()
++    }
++    required init?(coder: NSCoder) {
++        super.init(coder: coder)
++        configureKeyboardControl()
++    }
++
++    private func configureKeyboardControl() {
++        shield.isAccessibilityElement = false
++        shield.backgroundColor = .clear
++        shield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        shield.addTarget(self, action: #selector(hideOnly), for: .touchUpInside)
++        var config = UIButton.Configuration.filled()
++        config.image = UIImage(systemName: "keyboard.chevron.compact.down")
++        config.title = "Скрыть"
++        config.imagePadding = 5
++        config.cornerStyle = .capsule
++        config.baseBackgroundColor = .secondarySystemBackground
++        config.baseForegroundColor = .label
++        config.buttonSize = .small
++        hideKey.configuration = config
++        hideKey.accessibilityLabel = "Скрыть клавиатуру"
++        hideKey.accessibilityIdentifier = "hpe.hideKeyboard"
++        hideKey.translatesAutoresizingMaskIntoConstraints = false
++        hideKey.addTarget(self, action: #selector(hideOnly), for: .touchUpInside)
++        shield.addSubview(hideKey)
++        NSLayoutConstraint.activate([
++            hideKey.topAnchor.constraint(equalTo: shield.safeAreaLayoutGuide.topAnchor, constant: 2),
++            hideKey.trailingAnchor.constraint(equalTo: shield.safeAreaLayoutGuide.trailingAnchor, constant: -6),
++            hideKey.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
++            hideKey.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
++        ])
++        let center = NotificationCenter.default
++        for name in [UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillChangeFrameNotification,
++                     UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardDidShowNotification] {
++            center.addObserver(self, selector: #selector(keyboardChanged(_:)), name: name, object: nil)
++        }
++        center.addObserver(self, selector: #selector(keyboardHidden(_:)), name: UIResponder.keyboardDidHideNotification, object: nil)
++        center.addObserver(self, selector: #selector(windowLeft(_:)), name: UIWindow.didResignKeyNotification, object: self)
++        center.addObserver(self, selector: #selector(windowLeft(_:)), name: UIWindow.didBecomeHiddenNotification, object: self)
++        observing = true
++    }
++
++    private func local(_ n: Notification) -> Bool {
++        if let source = n.object as? UIScreen, source !== screen { return false }
++        return (n.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? NSNumber)?.boolValue != false
++    }
++    private func ownsInput(_ view: UIView) -> Bool {
++        if view.isFirstResponder && view is UIKeyInput { return true }
++        return view.subviews.contains { ownsInput($0) }
++    }
++    @objc private func keyboardChanged(_ n: Notification) {
++        guard local(n), isKeyWindow, !isHidden,
++              let value = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else { return }
++        let rect = value.cgRectValue
++        let overlap = bounds.intersection(convert(rect, from: screen.coordinateSpace))
++        guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { clearShield(); return }
++        guard ownsInput(self) else { clearShield(); return }
++        frameOnScreen = rect
++        shield.nativeKeyboardArea = overlap
++        shield.frame = bounds
++        if shield.superview == nil { addSubview(shield) }
++        bringSubviewToFront(shield)
++    }
++    @objc private func keyboardHidden(_ n: Notification) { if local(n) { clearShield() } }
++    @objc private func windowLeft(_ n: Notification) { clearShield() }
++    private func clearShield() {
++        frameOnScreen = nil
++        shield.removeFromSuperview()
++    }
++    @objc private func hideOnly() {
++        // Do not send Return/Escape, submit a form, or dismiss its controller.
++        // The touch is owned by a sibling of the underlying UI for its whole lifetime.
++        _ = endEditing(true)
++    }
++    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
++        guard observing, isKeyWindow, !isHidden, bounds.contains(point),
++              let frame = frameOnScreen, shield.superview === self else { return super.hitTest(point, with: event) }
++        if convert(frame, from: screen.coordinateSpace).contains(point) {
++            // The system keyboard normally has its own window. Never steal
++            // input from it or any accessory hosted in this same window.
++            return super.hitTest(point, with: event)
++        }
++        // Select a concrete target before UIKit routes touch-down. A tap
++        // recognizer on the root would be too late for sheets or onPress.
++        return shield.hitTest(convert(point, to: shield), with: event)
++    }
++}
+diff --git a/ios/Host.swift b/ios/Host.swift
+index a74250d..9e29b81 100644
+--- a/ios/Host.swift
++++ b/ios/Host.swift
+@@ -382,7 +382,7 @@ private struct BenchmarkLivePanel: View {
+     }
+     if !error.isEmpty { feedback.benchmarkThermalStart = nil }
+     // Do not install a second app/scene delegate. The existing loop owns UIKit.
+-    let window = launcherWindow ?? UIWindow(frame: UIScreen.main.bounds)
++    let window = launcherWindow ?? HorizonKeyboardWindow(frame: UIScreen.main.bounds)
+     if window.rootViewController == nil {
+         let controller = LauncherController(rootView: AnyView(Launcher().preferredColorScheme(.dark)))
+         controller.mask = LauncherLook.saved().prefersLandscape ? .landscape : .portrait
+diff --git a/scripts/bridge/pe_soft_keyboard.rs b/scripts/bridge/pe_soft_keyboard.rs
+new file mode 100644
+index 0000000..d2e7668
+--- /dev/null
++++ b/scripts/bridge/pe_soft_keyboard.rs
+@@ -0,0 +1,80 @@
++//! Per-Game soft keyboard visibility, independent of the focused editor/draft.
++//! UIKit sends key events, not game-screen touches, for native keyboard keys.
++use std::collections::BTreeMap;
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub(super) enum Phase { Down, Move, Up, Cancel }
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub(super) enum Route { Pass, Consume, Changed }
++
++#[derive(Default)]
++pub(super) struct Gate {
++    hidden: bool,
++    // Snapshot intent on Down; another finger's Up must never toggle us back.
++    held: BTreeMap<u64, bool>,
++}
++
++impl Gate {
++    pub(super) fn wants(&mut self, field: bool) -> bool {
++        if !field { self.hidden = false; }
++        field && !self.hidden
++    }
++    pub(super) fn hidden(&self) -> bool { self.hidden }
++    pub(super) fn field_tapped(&mut self) { self.hidden = false; }
++
++    pub(super) fn touch(&mut self, id: u64, phase: Phase, visible: bool, reopen: bool) -> Route {
++        match phase {
++            Phase::Down if self.held.contains_key(&id) => Route::Consume,
++            Phase::Down if visible || (self.hidden && reopen) || !self.held.is_empty() => {
++                let hide = visible || self.held.values().next().copied().unwrap_or(false);
++                self.held.insert(id, hide);
++                Route::Consume
++            }
++            Phase::Move if self.held.contains_key(&id) => Route::Consume,
++            Phase::Cancel if self.held.remove(&id).is_some() => Route::Consume,
++            Phase::Up => match self.held.remove(&id) {
++                Some(target) if self.hidden != target => { self.hidden = target; Route::Changed }
++                Some(_) => Route::Consume,
++                None => Route::Pass,
++            },
++            _ => Route::Pass
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test] fn hide_is_not_a_click_and_second_tap_is_normal() {
++        let mut g=Gate::default(); assert!(g.wants(true));
++        for (ph,expect) in [(Phase::Down,Route::Consume),(Phase::Move,Route::Consume),(Phase::Up,Route::Changed)] {
++            assert_eq!(g.touch(3,ph,true,false),expect)
++        }
++        assert!(!g.wants(true)); assert!(!g.wants(true));
++        for ph in [Phase::Down,Phase::Up] { assert_eq!(g.touch(4,ph,false,false),Route::Pass); }
++        g.field_tapped(); assert!(g.wants(true));
++    }
++    #[test] fn two_fingers_cannot_hide_then_reopen_or_submit() {
++        let mut g=Gate::default();
++        for id in [8,2] { assert_eq!(g.touch(id,Phase::Down,true,false),Route::Consume); }
++        assert_eq!(g.touch(8,Phase::Up,true,false),Route::Changed);
++        assert_eq!(g.touch(2,Phase::Up,false,true),Route::Consume); assert!(g.hidden());
++        assert_eq!(g.touch(1,Phase::Down,false,true),Route::Consume);
++        assert_eq!(g.touch(1,Phase::Up,false,true),Route::Changed); assert!(g.wants(true));
++    }
++    #[test] fn cancel_does_not_change_focus_and_new_editor_opens() {
++        let mut g=Gate::default();
++        assert_eq!(g.touch(1,Phase::Down,true,false),Route::Consume);
++        assert_eq!(g.touch(1,Phase::Cancel,true,false),Route::Consume); assert!(g.wants(true));
++        assert_eq!(g.touch(1,Phase::Down,true,false),Route::Consume);
++        assert_eq!(g.touch(1,Phase::Up,true,false),Route::Changed);
++        assert!(!g.wants(false)); assert!(g.wants(true));
++    }
++    #[test] fn never_steal_key_events_or_the_finger_that_opened_ime() {
++        let mut g=Gate::default();
++        assert_eq!(g.touch(4,Phase::Down,false,false),Route::Pass);
++        assert_eq!(g.touch(4,Phase::Up,true,false),Route::Pass);
++        assert_eq!(g.touch(1,Phase::Down,false,false),Route::Pass);
++        assert_eq!(g.touch(1,Phase::Up,false,false),Route::Pass);
++    }
++}
+diff --git a/scripts/bridge/pe_soft_keyboard_touch.rs b/scripts/bridge/pe_soft_keyboard_touch.rs
+new file mode 100644
+index 0000000..22c9dcd
+--- /dev/null
++++ b/scripts/bridge/pe_soft_keyboard_touch.rs
+@@ -0,0 +1,52 @@
++    // Fired only for touches delivered to the game surface, never iOS keyboard keys.
++    #[cfg(target_os = "ios")]
++    pub(super) fn pe_soft_keyboard_touch(&mut self, touch: &Touch) -> bool {
++        use super::pe_soft_keyboard::{Phase, Route};
++        let phase = match touch.phase { TouchPhase::Started => Phase::Down,
++            TouchPhase::Moved => Phase::Move, TouchPhase::Ended => Phase::Up,
++            TouchPhase::Cancelled => Phase::Cancel };
++        let open = self.ime_allowed && horizon_client::screen_keyboard::height_points() > 0.0;
++        let reopen = self.pe_soft_keyboard.hidden() && phase == Phase::Down
++            && self.gui_scale().is_some_and(|b| {
++                let a = self.pe_ime_button(&b);
++                a.contains((touch.location.x as f32 / b.scale, touch.location.y as f32 / b.scale))
++            });
++        match self.pe_soft_keyboard.touch(touch.id, phase, open, reopen) {
++            Route::Pass => false,
++            Route::Consume => true,
++            Route::Changed => { self.sync_ime(); true },
++        }
++    }
++
++    #[cfg(target_os = "ios")]
++    fn pe_ime_button(&self, b: &HudBatch) -> Area {
++        let safe = self.touch_safe(b.width, b.height, b.scale);
++        // Keep a 44-point target despite the user's rendering/GUI scale.
++        let factor = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32) / b.scale;
++        let side = (44.0 * factor).min(safe.w).min(safe.h);
++        let margin = (6.0 * factor).min((safe.w-side).max(0.0)).min((safe.h-side).max(0.0));
++        Area { x: safe.x + safe.w - side - margin, y: safe.y + margin, w: side, h: side }
++    }
++
++    #[cfg(target_os = "ios")]
++    pub(super) fn pe_draw_ime_button(&self, b: &mut HudBatch) {
++        let hidden = self.pe_soft_keyboard.hidden();
++        if !hidden && !(self.ime_allowed && horizon_client::screen_keyboard::height_points() > 0.0) { return; }
++        let a = self.pe_ime_button(b); if a.w <= 0.0 { return; }
++        let atlas = &self.gui.atlas;
++        b.fill(atlas, a.x, a.y, a.w, a.h, 0xd8252630);
++        // Pixel keyboard and up/down chevron: no language/font/glyph dependency.
++        let p=a.w/22.0; let x=a.x+3.0*p; let y=a.y+4.0*p;
++        b.fill(atlas,x,y,16.0*p,9.0*p,0xffeeeeee);
++        b.fill(atlas,x+p,y+p,14.0*p,7.0*p,0xff30303a);
++        for row in 0..2 { for col in 0..5 {
++            b.fill(atlas,x+(2.0+2.7*col as f32)*p,y+(2.0+2.0*row as f32)*p,1.8*p,p,INK);
++        }}
++        b.fill(atlas,x+5.0*p,y+6.0*p,6.0*p,p,INK);
++        for n in 0..4 {
++            let d=if hidden { 3-n } else { n };
++            for cx in [4.0+n as f32,10.0-n as f32] {
++                b.fill(atlas,x+cx*p,y+(11.0+d as f32)*p,2.0*p,1.6*p,INK);
++            }
++        }
++    }
+diff --git a/scripts/integrate.py b/scripts/integrate.py
+index dbf33ba..561b0a1 100644
+--- a/scripts/integrate.py
++++ b/scripts/integrate.py
+@@ -5,6 +5,7 @@ from hud import install_hud
+ from live_hud import install_live_hud
+ from game_invites import install_invites
+ from server_keyboard import install_server_keyboard
++from soft_keyboard import install_soft_keyboard
+ import json
+ import os
+ import sys
+@@ -14,6 +15,7 @@ base = Path(__file__).resolve().parents[1]
+ crates = Path(sys.argv[1]) / 'crates'
+ src = crates / 'horizon-client/src'
+ install_server_keyboard(src)
++install_soft_keyboard(src)
+ 
+ def once(s, before, after):
+     if s.count(before) != 1:
+diff --git a/scripts/server_keyboard.py b/scripts/server_keyboard.py
+index 7f37b0a..96d81a8 100644
+--- a/scripts/server_keyboard.py
++++ b/scripts/server_keyboard.py
+@@ -12,9 +12,6 @@ def install_server_keyboard(src: Path) -> None:
+             raise ValueError(f'Unexpected server editor source around {before!r}')
+         code = code.replace(before, after)
+ 
+-    once('''            Self::Edit { address, packs, .. } => vec![''',
+-         '''            Self::Edit { address, packs, .. } => {
+-                let mut buttons = vec![''')
+     once('''                    &crate::lang::get_or("gui.done", "Done"),
+                     servers::parse_address(address).is_some(),
+                     50,''',
+@@ -25,24 +22,8 @@ def install_server_keyboard(src: Path) -> None:
+                     },
+                     servers::parse_address(address).is_some(),
+                     50,''')
+-    once('''            ],
+-            // ConfirmScreen's two 150-wide buttons, 4 apart, under the message.''',
+-         '''                ];
+-                if cfg!(target_os = "ios") && self.focused_box((w, h)).is_some() {
+-                    // Keep the dismissal control above the fields, away from the OS keyboard.
+-                    buttons.push(b(
+-                        half(w) - 48.0, 29.0, 96.0,
+-                        &crate::lang::get_or("gui.done", "Done"), true, 61,
+-                    ));
+-                }
+-                buttons
+-            }
+-            // ConfirmScreen's two 150-wide buttons, 4 apart, under the message.''')
+     once('''            (Self::Edit { .. } | Self::Friend { .. }, None) => {''',
+-         '''            (Self::Edit { focus, .. }, Some(61)) if cfg!(target_os = "ios") => {
+-                *focus = 2;
+-            }
+-            (Self::Edit { focus, .. }, None) if cfg!(target_os = "ios") => {
++         '''            (Self::Edit { focus, .. }, None) if cfg!(target_os = "ios") => {
+                 *focus = if (half(w) - 100.0..half(w) + 100.0).contains(&x) {
+                     if (66.0..86.0).contains(&y) { 0 }
+                     else if (106.0..126.0).contains(&y) { 1 }
+diff --git a/scripts/soft_keyboard.py b/scripts/soft_keyboard.py
+new file mode 100644
+index 0000000..8478f2d
+--- /dev/null
++++ b/scripts/soft_keyboard.py
+@@ -0,0 +1,38 @@
++"""Install the per-editor iOS soft-keyboard gate in the exact pinned engine source."""
++from pathlib import Path
++from shutil import copyfile
++
++def install_soft_keyboard(src: Path) -> None:
++    bridge = Path(__file__).parent / "bridge"
++    game = src / "game.rs"
++    touch = src / "game/touch.rs"
++    ime = src / "game/ime.rs"
++    pad = src / "game/pad_menu.rs"
++    def insert(p, before, after):
++        code = p.read_text()
++        if code.count(before) != 1:
++            raise ValueError(f"{p.name}: expected exactly one keyboard integration point: {before!r}")
++        p.write_text(code.replace(before, after))
++    copyfile(bridge / "pe_soft_keyboard.rs", src / "game/pe_soft_keyboard.rs")
++    insert(game, "mod ime;", "mod ime;\n#[cfg(target_os = \"ios\")]\nmod pe_soft_keyboard;")
++    insert(game,"    ime_allowed: bool,",
++           '    #[cfg(target_os = "ios")]\n    pe_soft_keyboard: pe_soft_keyboard::Gate,\n    ime_allowed: bool,')
++    insert(game,"            ime_allowed: false,",
++           '            #[cfg(target_os = "ios")]\n            pe_soft_keyboard: Default::default(),\n            ime_allowed: false,')
++    insert(game,"        self.ime_allowed = false;",
++           '        #[cfg(target_os = "ios")]\n        { self.pe_soft_keyboard = Default::default(); }\n        self.ime_allowed = false;')
++    # The outer iOS branch comes before touch_event, GUI buttons, virtual mouse,
++    # inventory gestures and the Xbox-style pad. Never synthesize Escape/Return.
++    insert(game,"        if let WindowEvent::Touch(touch) = event {",
++           """        if let WindowEvent::Touch(touch) = event {
++            if self.window.as_ref().is_some_and(|w| w.id() == id) && self.pe_soft_keyboard_touch(&touch) {
++                return;
++            }""")
++    insert(game, "        self.native_gui_render_post(&mut hud, self.ui.hide_gui, self.focused);",
++           '        self.native_gui_render_post(&mut hud, self.ui.hide_gui, self.focused);\n        #[cfg(target_os = "ios")]\n        self.pe_draw_ime_button(&mut hud);')
++    insert(ime,"        let want = self.text_field_focused();",
++           '        let want = self.text_field_focused();\n        #[cfg(target_os = "ios")]\n        let want = self.pe_soft_keyboard.wants(want);')
++    old = "        if self.pad.menu.osk.is_none() && field_at(&self.pad_targets(), self.cursor) {"
++    insert(pad, old, old + '\n            #[cfg(target_os = "ios")]\n            self.pe_soft_keyboard.field_tapped();')
++    anchor = "    /// The controls' layout on this window, in GUI units, and the GUI scale."
++    insert(touch, anchor, (bridge / "pe_soft_keyboard_touch.rs").read_text() + "\n" + anchor)
+diff --git a/scripts/test-soft-keyboard.py b/scripts/test-soft-keyboard.py
+new file mode 100644
+index 0000000..4201c81
+--- /dev/null
++++ b/scripts/test-soft-keyboard.py
+@@ -0,0 +1,30 @@
++"""Run real keyboard gate/touch implementations with mock OS boundaries; check wired entry points."""
++import argparse, os, subprocess, tempfile
++from pathlib import Path
++p=argparse.ArgumentParser()
++p.add_argument('--integrated-engine',type=Path,required=True,help='pinned engine after scripts/integrate.py')
++args=p.parse_args()
++root=Path(__file__).resolve().parents[1]
++src=args.integrated_engine / 'crates/horizon-client/src'
++game=(src/'game.rs').read_text();touch=(src/'game/touch.rs').read_text();ime=(src/'game/ime.rs').read_text()
++assert game.index('self.pe_soft_keyboard_touch(&touch)') < game.index('self.touch_event(touch)')
++assert game.index('self.native_gui_render_post(&mut hud') < game.index('self.pe_draw_ime_button(&mut hud)')
++assert 'let want = self.pe_soft_keyboard.wants(want);' in ime and 'window.set_ime_allowed(want);' in ime
++assert all(x in ime for x in ('Screen::Chat','Screen::Creative','Screen::Inventory','self.title.as_mut()'))
++assert 'self.pe_soft_keyboard.field_tapped()' in (src/'game/pad_menu.rs').read_text()
++impl=(root/'scripts/bridge/pe_soft_keyboard_touch.rs').read_text()
++assert impl in touch
++assert ((src/'game/pe_soft_keyboard.rs').read_bytes() == (root/'scripts/bridge/pe_soft_keyboard.rs').read_bytes())
++host=(root/'ios/Host.swift').read_text();ux=(root/'ios/HorizonKeyboardWindow.swift').read_text()
++assert 'launcherWindow ?? HorizonKeyboardWindow(' in host and 'swift_sources=(ios/*.swift)' in (root/'scripts/package.sh').read_text()
++assert all(x in ux for x in ('override func hitTest','return shield.hitTest','_ = endEditing(true)','keyboardDidHideNotification',
++    'UIWindow.didBecomeHiddenNotification','ownsInput(self)','safeAreaLayoutGuide','keyboard.chevron.compact.down'))
++assert all(x not in ux for x in ('dismiss(animated:', 'sendAction(', '.onSubmit(', 'accessibilityPerformEscape'))
++print('PASS: post51 host and pinned game wiring, game first-tap handler before virtual mouse; HUD drawn after widgets; no submit path')
++with tempfile.TemporaryDirectory() as d:
++    d=Path(d);fixture=(root/'tests/SoftKeyboardTouchFixtures.rs').read_text()
++    fixture=fixture.replace('..'+'/scripts/bridge/pe_soft_keyboard.rs',str(src.resolve()/'game/pe_soft_keyboard.rs'))
++    fixture=fixture.replace('/* INSERT_ACTUAL_TOUCH_IMPL */',impl); case=d/'keyboard.rs';case.write_text(fixture)
++    subprocess.run([os.environ.get('RUSTC','rustc'),'--edition=2024','--test','--cfg','target_os="ios"',
++        '-Aexplicit_builtin_cfgs_in_flags',case,'-o',d/'keyboard-test'],check=True)
++    subprocess.run([d/'keyboard-test'],check=True)
+diff --git a/tests/HorizonKeyboardWindowTests.swift b/tests/HorizonKeyboardWindowTests.swift
+new file mode 100644
+index 0000000..aee1756
+--- /dev/null
++++ b/tests/HorizonKeyboardWindowTests.swift
+@@ -0,0 +1,34 @@
++// For an app-hosted iOS XCTest target including ios/HorizonKeyboardWindow.swift.
++// Exercises actual UIKit hit testing. The keyboard frame notification is synthetic;
++// full OS keyboard/sheet/rotation coverage still requires the device checklist.
++import UIKit
++import XCTest
++
++@MainActor final class HorizonKeyboardWindowTests: XCTestCase {
++    func testFirstHitIsShieldAndDraftRemains() throws {
++        let w = HorizonKeyboardWindow(frame: UIScreen.main.bounds)
++        let before = UIApplication.shared.windows.first { $0.isKeyWindow }
++        let controller = UIViewController()
++        let edit = UITextField(frame: CGRect(x: 8, y: 90, width: 140, height: 44))
++        edit.text = "example.net:25565"
++        let save = UIButton(frame: CGRect(x: 30, y: 150, width: 130, height: 44))
++        controller.view.addSubview(edit); controller.view.addSubview(save)
++        w.rootViewController = controller; w.makeKeyAndVisible(); w.layoutIfNeeded()
++        defer { w.isHidden = true; before?.makeKeyAndVisible() }
++        XCTAssertTrue(edit.becomeFirstResponder())
++        let frame = CGRect(x: 0, y: w.bounds.maxY - 180, width: w.bounds.width, height: 180)
++        let screenFrame = w.convert(frame, to: w.screen.coordinateSpace)
++        NotificationCenter.default.post(name: UIResponder.keyboardWillShowNotification, object: w.screen,
++            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: screenFrame),
++                       UIResponder.keyboardIsLocalUserInfoKey: NSNumber(value: true)])
++        let p = save.convert(CGPoint(x: 20, y: 20), to: w)
++        let hit = try XCTUnwrap(w.hitTest(p, with: nil) as? UIControl)
++        XCTAssertFalse(hit === save)
++        hit.sendActions(for: .touchUpInside)
++        XCTAssertFalse(edit.isFirstResponder)
++        XCTAssertEqual(edit.text, "example.net:25565")
++        XCTAssertTrue(w.rootViewController === controller)
++        NotificationCenter.default.post(name: UIResponder.keyboardDidHideNotification, object: w.screen)
++        XCTAssertTrue(w.hitTest(p, with: nil) === save)
++    }
++}
+diff --git a/tests/SoftKeyboardTouchFixtures.rs b/tests/SoftKeyboardTouchFixtures.rs
+new file mode 100644
+index 0000000..52f3971
+--- /dev/null
++++ b/tests/SoftKeyboardTouchFixtures.rs
+@@ -0,0 +1,79 @@
++// Compiles the actual production gate and game touch/HUD methods against a
++// minimal winit/render surface. Not a substitute for the iOS SDK or device.
++extern crate self as horizon_client;
++pub mod screen_keyboard {
++    use std::cell::Cell;
++    thread_local! { static HEIGHT: Cell<f64> = const { Cell::new(0.0) }; }
++    pub fn height_points() -> f64 { HEIGHT.with(Cell::get) }
++    pub fn set(h: f64) { HEIGHT.with(|v| v.set(h)) }
++}
++#[path="../scripts/bridge/pe_soft_keyboard.rs"]
++mod pe_soft_keyboard;
++mod game {
++    use super::*;
++    const INK: u32=0xffffffff;
++    struct Area { x:f32,y:f32,w:f32,h:f32 }
++    impl Area { fn contains(&self,(x,y):(f32,f32)) -> bool { x>=self.x && x<self.x+self.w && y>=self.y && y<self.y+self.h } }
++    #[derive(Copy,Clone)]
++    enum TouchPhase { Started, Moved, Ended, Cancelled }
++    use TouchPhase::*;
++    struct Location { x:f64,y:f64 }
++    struct Touch { phase:TouchPhase,id:u64,location:Location }
++    struct Win;
++    impl Win { fn scale_factor(&self) -> f64 { 2.0 } }
++    struct Gui { atlas: () }
++    struct HudBatch { width:f32,height:f32,scale:f32, fills:Vec<(f32,f32,f32,f32)> }
++    impl HudBatch {
++        fn fill(&mut self, _: &(),x:f32,y:f32,w:f32,h:f32,_:u32) { self.fills.push((x,y,w,h)) }
++    }
++    struct Game {
++        gui:Gui,window:Option<Win>, landscape:bool, pe_soft_keyboard:pe_soft_keyboard::Gate,
++        ime_allowed:bool, field:bool, draft:&'static str, native_clicks:usize, submit:usize
++    }
++    impl Game {
++        fn pinned(field:bool) -> Self {
++            Self { gui:Gui{atlas:()},window:Some(Win), landscape:false,pe_soft_keyboard:Default::default(),
++                ime_allowed:field, field, draft:"не отправлять 🐈", native_clicks:0, submit:0 }
++        }
++        fn touch_safe(&self,w:f32,h:f32,_:f32)->Area { Area{x:9.0,y:8.0,w:w-18.0,h:h-16.0} }
++        fn gui_scale(&self)->Option<HudBatch> { Some(HudBatch{width:if self.landscape {420.0}else{240.0},
++            height:if self.landscape {240.0}else{420.0},scale:3.0,fills:vec![]}) }
++        fn sync_ime(&mut self) {
++            self.ime_allowed=self.pe_soft_keyboard.wants(self.field);
++            screen_keyboard::set(if self.ime_allowed { 160.0 } else {0.0});
++        }
++        fn surface(&mut self,ph:TouchPhase,id:u64,p:(f32,f32)) {
++            if self.pe_soft_keyboard_touch(&Touch { phase:ph,id,location:Location{
++                x:p.0 as f64*3.0,y:p.1 as f64*3.0} }) { return }
++            if matches!(ph,Ended) { self.native_clicks+=1; if p==(83.0,66.0) {self.submit+=1} }
++        }
++        fn tap(&mut self,p:(f32,f32)) { self.surface(Started,1,p);self.surface(Ended,1,p) }
++        // Production methods inserted here by the script in a temporary directory.
++        /* INSERT_ACTUAL_TOUCH_IMPL */
++    }
++    #[test] fn server_save_chat_send_inventory_slots_get_no_first_click() {
++        for target in [(83.,66.),(21.,205.),(42.,78.),(14.,55.)] {
++            let mut g=Game::pinned(true); g.sync_ime(); g.tap(target);
++            assert!(!g.ime_allowed);assert!(g.field);assert_eq!(g.native_clicks,0);
++            assert_eq!(g.submit,0);assert_eq!(g.draft,"не отправлять 🐈");
++            for _ in 0..120 {g.sync_ime();assert!(!g.ime_allowed)}
++            g.tap(target);assert_eq!(g.native_clicks,1);
++        }
++    }
++    #[test] fn toggle_reopens_same_field_no_text_loss_after_rotation() {
++        let mut g=Game::pinned(true);g.sync_ime();
++        let mut b=g.gui_scale().unwrap();g.pe_draw_ime_button(&mut b);assert!(!b.fills.is_empty());
++        g.tap((5.,10.)); assert!(g.pe_soft_keyboard.hidden());g.landscape=true;
++        let mut b=g.gui_scale().unwrap();g.pe_draw_ime_button(&mut b);
++        let (x,y,w,h)=b.fills[0];assert!(x>=9. && y>=8. && x+w<=b.width-9. && y+h<=b.height-8.);
++        assert!((h*b.scale/2.-44.).abs()<0.01);
++        g.tap((x+w/2.,y+h/2.));assert!(g.ime_allowed);assert_eq!(g.native_clicks,0);
++        assert_eq!(g.draft,"не отправлять 🐈");
++        g.field=false;g.sync_ime();b.fills.clear();g.pe_draw_ime_button(&mut b);assert!(b.fills.is_empty());
++    }
++    #[test] fn cancel_and_drag_do_not_click_underneath() {
++        let mut g=Game::pinned(true);g.sync_ime();g.surface(Started,2,(11.,11.));g.surface(Moved,2,(59.,80.));
++        g.surface(Cancelled,2,(15.,12.));assert_eq!(g.native_clicks,0);assert!(g.ime_allowed);
++        g.tap((42.,75.));assert!(!g.ime_allowed);g.pe_soft_keyboard.field_tapped();g.sync_ime();assert!(g.ime_allowed);
++    }
++}

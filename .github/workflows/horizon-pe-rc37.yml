@@ -1,13 +1,13 @@
-name: Horizon PE 0.24.30 Assistant Release
+name: Horizon PE 0.24.31 Assistant Release
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
-    branches: [horizon-pe-02430-candidate]
+    branches: [horizon-pe-02431-candidate]
     paths: ['.github/workflows/horizon-pe-rc37.yml']
 permissions:
   contents: read
 concurrency:
-  group: horizon-pe-build51-original
+  group: horizon-pe-build52-candidate
   cancel-in-progress: false
 jobs:
   ios-engine-bridge:
@@ -21,8 +21,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
-      HPE_RELEASE_VERSION: '0.24.30'
-      HPE_RELEASE_BUILD: '51'
+      HPE_RELEASE_VERSION: '0.24.31'
+      HPE_RELEASE_BUILD: '52'
       HPE_ASSISTANT_ENDPOINT: 'https://horizon-assistant.akulicevt.workers.dev/v1/assistant'
       HPE_GEMMA_CONTEXT_CANDIDATE: '1'
       HPE_RELEASE_TELEMETRY: '0'
@@ -32,18 +32,29 @@ jobs:
       - name: Require only the approved Release candidate ref
         run: |
           test "$GITHUB_REPOSITORY" = MEDA898/XorizonePE-ios-rust
-          test "$GITHUB_REF" = refs/heads/horizon-pe-02430-candidate
+          test "$GITHUB_REF" = refs/heads/horizon-pe-02431-candidate
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 3
-      - name: Apply exact Build 51 expanded launcher candidate changes
+      - name: Apply pinned Build 51 base and compatible Build 52 candidate patches
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = b902803eca01a53a231047e202f9b92a1719c00d
-          test "$(git rev-parse HEAD~2)" = a309404c9ace955dfc2309f7711a9573e10ffcef
+          test "$(git rev-parse HEAD^)" = 92577d2b58400e563f870466cc84f6135fd7e69a
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          patch="patches/hpe-post51-context-consent-chat-motion.patch"
+          printf '%s  %s\n' "91933009142d2bfe6ba2b03fb5f4113ea7dd909f2e520af9a2ff8b82eaa3e2c6" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          patch="patches/hpe-post51-keyboard.patch"
+          printf '%s  %s\n' "596a0e04b9e52d4821a3efe9e7311a9050d5782955873d0a78eb2867fbc8511d" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          patch="patches/hpe-build52-settings.patch"
+          printf '%s  %s\n' "fad6b7bd328e7bbe0ee216dcad6ca7b680cdd31561d179dca59779293118715e" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
           git apply "$patch"
       # Exercise the portable harness with the runner's CoreGraphics module on macOS.
@@ -53,6 +64,7 @@ jobs:
         run: |
           python3 scripts/candidate_assistant_config.py
           python3 scripts/test-candidate-assistant-config.py
+          python3 scripts/test-settings-entry.py
           node scripts/test-assistant-public-preview.mjs
           node scripts/test-assistant-natural-worker.mjs experiments/assistant-worker-context-candidate.mjs
           HPE_GEMMA_CONTEXT_CANDIDATE=1 HPE_PREVIEW_FIXTURE="$PWD/experiments/assistant-worker-preview.mjs" python3 scripts/test-assistant.py
@@ -1524,6 +1536,7 @@ jobs:
           read -r HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256 < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["runtime_sha256"],p["content_sha256"])' "$HORIZON_ORBITAL_PACKAGES/package.json")
           export HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256
           python3 scripts/integrate.py engine
+          python3 scripts/test-soft-keyboard.py --integrated-engine engine
           for patch in horizon-11944-ios-provenance.patch horizon-12043-ios-provenance.patch; do
             git -C engine apply --check "$GITHUB_WORKSPACE/patches/$patch"
             git -C engine apply "$GITHUB_WORKSPACE/patches/$patch"
@@ -1753,12 +1766,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.30-Release.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.31-Release.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.30-build51-iPhone
-          path: dist/Horizon-PE-0.24.30-Release.ipa
+          name: Horizon-PE-0.24.31-build52-iPhone
+          path: dist/Horizon-PE-0.24.31-Release.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
