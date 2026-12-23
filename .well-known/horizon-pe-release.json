@@ -9,11 +9,11 @@
   "postURL": "https://t.me/HorizonePE/78",
   "updatePolicy": {
     "format": 1,
-    "revision": 5,
+    "revision": 6,
     "mode": "required",
     "latestBuild": 57,
     "minimumBuild": 57,
-    "expiresAt": "2026-12-25T01:49:55Z",
+    "expiresAt": "2026-12-30T00:51:21Z",
     "downloadURL": "https://t.me/HorizonePE/78"
   }
 }
