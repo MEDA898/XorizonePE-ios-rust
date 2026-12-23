@@ -1,14 +1,19 @@
 {
   "schema": 1,
-  "version": "0.0.0",
+  "version": "0.24.33",
   "changes": [
-    "Уведомления об обновлении временно отключены."
+    "Обязательное обновление до Horizon PE 0.24.33 Release (build 57).",
+    "Размер IPA уменьшен со 142,09 МБ до 52,74 МБ (почти на 63%).",
+    "Предыдущий релиз 0.24.32 отозван. Скачайте и установите актуальную версию из официального канала."
   ],
-  "postURL": "https://t.me/HorizonePE/73",
+  "postURL": "https://t.me/HorizonePE/78",
   "updatePolicy": {
     "format": 1,
-    "revision": 4,
-    "mode": "optional",
-    "latestBuild": 1
+    "revision": 5,
+    "mode": "required",
+    "latestBuild": 57,
+    "minimumBuild": 57,
+    "expiresAt": "2026-12-25T01:49:55Z",
+    "downloadURL": "https://t.me/HorizonePE/78"
   }
 }
