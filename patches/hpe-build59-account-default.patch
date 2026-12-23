@@ -1,0 +1,597 @@
+diff --git a/docs/account-default-new-check.sql b/docs/account-default-new-check.sql
+new file mode 100644
+index 0000000..8b061a9
+--- /dev/null
++++ b/docs/account-default-new-check.sql
+@@ -0,0 +1,13 @@
++-- Проверка без чтения записей пользователей и без изменения базы.
++select to_regclass('horizon_chat_private.release_account_participation') is not null
++ and to_regprocedure('public.hpe_account_stats_choice(boolean)') is not null
++ and to_regprocedure('public.hpe_account_stats_touch()') is not null
++ and to_regprocedure('public.hpe_account_stats_totals()') is not null
++ and exists(select from pg_catalog.pg_attribute where attrelid=to_regclass('auth.users') and attname='created_at' and not attisdropped) as base_ready,
++ (select count(*) from (values
++ (to_regclass('horizon_chat_private.account_default_cutover')::oid,'pg_class'),
++ (to_regclass('horizon_chat_private.account_stats_declined')::oid,'pg_class'),
++ (to_regprocedure('public.hpe_account_stats_start_window()')::oid,'pg_proc'),
++ (to_regprocedure('public.hpe_account_stats_resolve(timestamp with time zone)')::oid,'pg_proc'),
++ (to_regprocedure('public.hpe_account_stats_choice(boolean)')::oid,'pg_proc')
++ )t(id,c) where id is not null and pg_catalog.obj_description(id,c::name)='HPE new accounts default v1') as account_default_objects;
+diff --git a/ios/AccountActivityConsent.swift b/ios/AccountActivityConsent.swift
+index 9064b34..4ffcc7f 100644
+--- a/ios/AccountActivityConsent.swift
++++ b/ios/AccountActivityConsent.swift
+@@ -1,26 +1,39 @@
+ import Foundation
+ 
+ // Independent from the anonymous installation identifier/queue. The old 55
+-// setting alone must NEVER enroll a signed-in account. Keyed per signed-in
++// setting alone never enrolls an existing account. Keyed per signed-in
+ // account on this device; never encode a local key in a network payload.
+ enum AccountActivityChoice: Int { case off=0, on=1, forget=2 }
+ struct AccountActivityDefaults {
+     let defaults:UserDefaults
+-    init(_ defaults:UserDefaults = .standard) { self.defaults=defaults }
++    init(_ defaults:UserDefaults = .standard) {
++        self.defaults=defaults
++        // A crash between a write and its acknowledgement must not leave the
++        // toggle showing OFF while a membership may have been created.
++        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(pendingPrefix) {
++            guard let actor=UUID(uuidString:String(key.dropFirst(pendingPrefix.count))) else { continue }
++            if !hasDecision(actor) { set(.forget,for:actor) }
++            endAttempt(actor)
++        }
++    }
++    private let pendingPrefix="hpe.releaseAccountActivity.pendingDefault."
++    func beginAttempt(_ id:UUID) {defaults.set(true,forKey:pendingPrefix+id.uuidString)}
++    func endAttempt(_ id:UUID) {defaults.removeObject(forKey:pendingPrefix+id.uuidString)}
+     private let prefix="hpe.releaseAccountActivity.v1."
+     func choice(_ account:UUID) -> AccountActivityChoice {
+         AccountActivityChoice(rawValue:defaults.integer(forKey:prefix+account.uuidString)) ?? .off
+     }
++    func hasDecision(_ account:UUID) -> Bool { defaults.object(forKey:prefix+account.uuidString) != nil }
+     func set(_ choice:AccountActivityChoice,for account:UUID) {
+         let key=prefix+account.uuidString
+-        if choice == .off { defaults.removeObject(forKey:key) }
+-        else { defaults.set(choice.rawValue,forKey:key) }
++        defaults.set(choice.rawValue,forKey:key) // persist explicit OFF, not just automatic missing state
+     }
+     // Master switch OFF: no previously enrolled local account silently restarts
+     // after master is enabled. A pending erasure runs only as the matching actor.
+     func withdrawAll() {
+         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+             guard let id=UUID(uuidString:String(key.dropFirst(prefix.count))) else { continue }
++            guard choice(id) != .off else { continue }
+             set(.forget,for:id)
+         }
+     }
+@@ -34,4 +47,5 @@ struct AccountActivityTotals:Decodable {
+ struct AccountActivityJob:Equatable {
+     let actor:UUID
+     let choice:AccountActivityChoice
++    var registrationStart:String?=nil
+ }
+diff --git a/ios/App.swift b/ios/App.swift
+index 61fba25..5a874a3 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -2330,7 +2330,7 @@ struct Launcher:View {
+                     releaseTelemetryConsent=enabled
+                     if !enabled { Task { await ReleaseInstallReporter.shared.discardWithdrawnQueue() } }
+                 }))
+-                Text("По желанию. Рекомендуем оставить включённым: обезличенная статистика помогает команде Horizon PE понимать, сколько установок активно и как часто открывают лаунчер. Команда видит сводные числа. Никнеймы, почта, переписки и IP-адреса для этих счётчиков не собираются. Вы можете отключить отправку в любое время. Тогда очередь удалится, а ранее учтённые запуски останутся в итогах. Гостевой код для переустановки и учёт аккаунта включаются отдельно.")
++                Text("По желанию. Рекомендуем оставить включённым: обезличенная статистика помогает команде Horizon PE понимать, сколько установок активно и как часто открывают лаунчер. Команда видит сводные числа. Никнеймы, почта, переписки и IP-адреса для этих счётчиков не собираются. Вы можете отключить отправку в любое время. Тогда очередь удалится, а ранее учтённые запуски останутся в итогах. Гостевой код включается отдельно. При создании нового аккаунта учёт его активности включён по умолчанию; здесь его можно отключить.")
+                     .font(.footnote).foregroundStyle(PanelLook.dim)
+                 if let actor=chatModel.myID {
+                     Divider()
+diff --git a/ios/Info.plist b/ios/Info.plist
+index 609cb60..139b735 100644
+--- a/ios/Info.plist
++++ b/ios/Info.plist
+@@ -29,7 +29,7 @@
+ 	<key>CFBundlePackageType</key>
+ 	<string>APPL</string>
+ 	<key>CFBundleShortVersionString</key>
+-	<string>0.24.36</string>
++	<string>0.24.37</string>
+ 	<key>CFBundleSupportedPlatforms</key>
+ 	<array>
+ 		<string>iPhoneOS</string>
+@@ -46,7 +46,7 @@
+ 		</dict>
+ 	</array>
+ 	<key>CFBundleVersion</key>
+-	<string>58</string>
++	<string>59</string>
+ 	<key>HorizonReleaseChannel</key>
+ 	<string>alpha</string>
+ 	<key>HorizonReleaseNotesApproved</key>
+diff --git a/ios/LauncherChatPanel.swift b/ios/LauncherChatPanel.swift
+index c91afbe..290a002 100644
+--- a/ios/LauncherChatPanel.swift
++++ b/ios/LauncherChatPanel.swift
+@@ -404,6 +404,11 @@ struct LauncherChatPanel<Handle: View>: View {
+             case .ready(let messages): transcript(messages)
+             case .unavailable: Text("Лента пока недоступна.").frame(maxHeight:.infinity)
+             }
++            if Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseTelemetryEnabled") as? Bool == true {
++                Text("Для новых аккаунтов включён счётчик активности. Его можно отключить в «Настройки → О приложении».")
++                    .font(.caption).foregroundStyle(PanelLook.dim).multilineTextAlignment(.center)
++                    .padding(.horizontal,8)
++            }
+             Button {
+                 Task {
+                     await model.authenticateGoogle { url,scheme in
+diff --git a/ios/LauncherChatService.swift b/ios/LauncherChatService.swift
+index d05d7e1..90bb7d7 100644
+--- a/ios/LauncherChatService.swift
++++ b/ios/LauncherChatService.swift
+@@ -332,6 +332,7 @@ private enum ChatKeychain {
+     @Published private(set) var accountChoiceBusy:UUID?
+     @Published private(set) var accountChoiceRevision=0
+     @Published private(set) var accountActivityIssue:String?
++    @Published private var accountWindow:String?
+     private let accountDefaults=AccountActivityDefaults()
+     private let guestConsent=GuestActivityConsent(marker:FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("hpe-guest-statistics/consent-v1.json"),vault:DeviceGuestVault())
+     @Published private(set) var guestChoiceRevision=0
+@@ -445,6 +446,11 @@ private enum ChatKeychain {
+         working = true; note = nil; problem = nil
+         defer { working = false }
+         let epoch = generation
++        let settingsAtStart=consentEpoch
++        // Does not delay opening Google's UI. This anonymous, read-only RPC returns only server time.
++        let opening=Task { await self.accountRegistrationStart() }
++        var handedOff=false
++        defer { if !handedOff { opening.cancel() } }
+         var step = GoogleStep.preparation
+         do {
+             var bytes = Data(count:32)
+@@ -483,6 +489,15 @@ private enum ChatKeychain {
+             }
+             step = .storage
+             try keep(session)
++            handedOff=true
++            let currentEpoch=generation
++            Task {
++                // Optional; never block sign-in, never enroll a restored/old account if it fails.
++                guard let stamp=await opening.value, currentEpoch==generation, session.user==myID,
++                      settingsAtStart==consentEpoch, accountMasterConsent,
++                      !accountDefaults.hasDecision(session.user) else { return }
++                accountWindow=stamp
++            }
+         } catch is CancellationError {} catch {
+             if epoch == generation { problem=Self.googleFailureMessage(error,step:step) }
+         }
+@@ -580,7 +595,7 @@ private enum ChatKeychain {
+ 
+     func signOut(revoke:Bool = false) {
+         let oldSession=session
+-        accountActivityIssue=nil; lastAccountTouch=nil
++        accountActivityIssue=nil; lastAccountTouch=nil;accountWindow=nil
+         generation=UUID()
+         refresh?.cancel()
+         refresh=nil
+@@ -1238,14 +1253,26 @@ private enum ChatKeychain {
+         accountDefaults.set(value,for:actor);accountChoiceRevision &+= 1
+     }
+     func withdrawAccountChoices() {
+-        consentEpoch=UUID();accountDefaults.withdrawAll();lastAccountTouch=nil;accountChoiceRevision &+= 1
++        consentEpoch=UUID();accountWindow=nil;accountDefaults.withdrawAll()
++        if let actor=myID { accountDefaults.set(.forget,for:actor) }
++        lastAccountTouch=nil;accountChoiceRevision &+= 1
++    }
++
++    private func accountRegistrationStart() async -> String? {
++        guard accountBuildFlag,accountMasterConsent,!signedIn,let transport else { return nil }
++        do {
++            let bytes=try await transport.request(["rest","v1","rpc","hpe_account_stats_start_window"],
++                body:Data("{}".utf8))
++            try Task.checkCancellation()
++            return try transport.decode(String.self,from:bytes)
++        } catch { return nil }
+     }
+ 
+     // Recheck consent, cancellation and actor AFTER any asynchronous token
+     // refresh, before sending an authenticated request. Do not reuse the
+     // anonymous install reporter, and never include account/installation IDs
+     // or event history in the body. Auth uses the existing account session.
+-    private func accountSignal(_ route:String,actor:UUID,body:[String:Bool],allowed:() -> Bool) async throws -> Bool {
++    private func accountSignal<B:Encodable>(_ route:String,actor:UUID,body:B,allowed:() -> Bool) async throws -> Bool {
+         guard let transport, accountBuildFlag,actor==myID,signedIn,allowed() else { throw CancellationError() }
+         let epoch=generation, token=try await access()
+         try Task.checkCancellation()
+@@ -1257,12 +1284,11 @@ private enum ChatKeychain {
+         return try transport.decode(Bool.self,from:bytes)
+     }
+ 
+-    // Only an explicit switch action can call this with true. Never enroll on
+-    // login, reinstall, foreground, or receipt of an old offline heartbeat.
++    // Manual switch is the only route allowed to override an explicit refusal.
+     func changeAccountChoice(_ enable:Bool,actor:UUID) async {
+         guard accountBuildFlag,signedIn,actor==myID,accountChoiceBusy==nil,deletingAccount==nil else { return }
+         guard !enable || (accountMasterConsent && localAccountChoice(actor) == .off) else { return }
+-        accountChoiceBusy=actor;accountActivityIssue=nil;lastAccountTouch=nil
++        accountWindow=nil;accountChoiceBusy=actor;accountActivityIssue=nil;lastAccountTouch=nil
+         defer { accountChoiceBusy=nil }
+         // If acknowledgement of an enrollment is lost, err toward removing it,
+         // including after a crash. No queued opt-in; withdrawal is retryable.
+@@ -1282,12 +1308,39 @@ private enum ChatKeychain {
+     func accountJob(active:Bool) -> AccountActivityJob? {
+         guard active,accountBuildFlag,signedIn,let actor=myID,accountChoiceBusy == nil else { return nil }
+         let choice=localAccountChoice(actor)
++        if choice == .off && accountMasterConsent && !accountDefaults.hasDecision(actor) {
++            return .init(actor:actor,choice:.off,registrationStart:accountWindow)
++        }
+         if choice == .forget || (choice == .on && accountMasterConsent) { return .init(actor:actor,choice:choice) }
+         return nil
+     }
+ 
+     func runAccountJob(_ job:AccountActivityJob) async {
+         guard !Task.isCancelled,accountJob(active:true)==job else { return }
++        if job.choice == .off {
++            // No local decision. Without a fresh Google window the server may only
++            // restore a pre-existing, post-cutover membership; never create or touch it.
++            let expected=consentEpoch
++            let writing=job.registrationStart != nil
++            if writing { accountDefaults.beginAttempt(job.actor) }
++            var certain = false
++            defer {
++                if writing {
++                    if !certain && !accountDefaults.hasDecision(job.actor) { storeChoice(.forget,job.actor) }
++                    accountDefaults.endAttempt(job.actor)
++                }
++            }
++            do {
++                let on=try await accountSignal("hpe_account_stats_resolve",actor:job.actor,
++                    body:["p_started":job.registrationStart]) {
++                    self.accountJob(active:true)==job && self.consentEpoch==expected
++                }
++                guard accountJob(active:true)==job,consentEpoch==expected,!Task.isCancelled else { return }
++                if on { storeChoice(.on,job.actor) }
++                certain=true
++            } catch { /* Older/missing server or offline: fail closed; auth and ordinary stats are unaffected. */ }
++            return
++        }
+         if job.choice == .forget {
+             guard deletingAccount==nil else {return};deletingAccount=job.actor
+             defer {deletingAccount=nil}
+@@ -1306,7 +1359,7 @@ private enum ChatKeychain {
+         while !Task.isCancelled,accountJob(active:true)==job {
+             if lastAccountTouch?.0 != job.actor || Date().timeIntervalSince(lastAccountTouch?.1 ?? .distantPast)>=840 {
+                 do {
+-                    let accepted=try await accountSignal("hpe_account_stats_touch",actor:job.actor,body:[:]) {
++                    let accepted=try await accountSignal("hpe_account_stats_touch",actor:job.actor,body:[String:Bool]()) {
+                         self.accountMasterConsent && self.localAccountChoice(job.actor) == .on
+                     }
+                     guard accountJob(active:true)==job else { return }
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+index aa76013..1f3fff1 100644
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -189,7 +189,7 @@ struct ReleaseNotesCard: View {
+     }
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     private var lines: [(String, String)] {
+-        if PanelLook.version == "0.24.36", PanelLook.build == 58, PanelLook.isRelease, PanelLook.approvedReleaseNotes {
++        if (PanelLook.version == "0.24.36" && PanelLook.build == 58 || PanelLook.version == "0.24.37" && PanelLook.build == 59), PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+             return [
+                 ("shippingbox", "Облегчённая упаковка: IPA примерно на 63% меньше, чем в 0.24.32. Графика и содержимое Orbital Laser сохранены."),
+                 ("person.crop.circle", "Аватар в «Панораме» остаётся на месте и не подсвечивается при открытии и закрытии карточки профиля."),
+@@ -306,6 +306,7 @@ struct ReleaseNotesCard: View {
+         }
+     }
+     private var summary: String {
++        if PanelLook.version == "0.24.37", PanelLook.build == 59, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 по 0.24.37 (59)" }
+         if PanelLook.version == "0.24.36", PanelLook.build == 58, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 по 0.24.36 (58)" }
+         if PanelLook.version == "0.24.33", PanelLook.build == 57, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.32 (53) по 0.24.33 (57)" }
+         if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33" || PanelLook.version == "0.24.34", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return PanelLook.version == "0.24.34" ? "Главное с 0.24.11 (28) по 0.24.34 (55)" : PanelLook.version == "0.24.33" ? "Главное с 0.24.11 (28) по 0.24.33 (54)" : "Главное с 0.24.11 (28) по 0.24.32 (53)" }
+diff --git a/ios/ReleaseDashboard.swift b/ios/ReleaseDashboard.swift
+index 0a1255a..b3af0f2 100644
+--- a/ios/ReleaseDashboard.swift
++++ b/ios/ReleaseDashboard.swift
+@@ -97,7 +97,7 @@ struct ReleaseAccountConsentControl:View {
+             get:{ choice == .on },
+             set:{ enable in Task { await model.changeAccountChoice(enable,actor:actor) } }))
+             .disabled(!master || model.accountChoiceBusy != nil || choice == .forget)
+-        Text("Необязательно. Сервер использует твой вход и хранит только отметку участия и время последней активности. Владелец видит общие числа, без списка. Установки с аккаунтом не связываются. Выключение удаляет запись аккаунта на сервере при наличии связи.")
++        Text("Для новых аккаунтов учёт включён по умолчанию. Сервер хранит отметку участия и время последней активности. В админке видны только общие числа, без привязки к установкам. При отключении активность удаляется, а отказ сохраняется для других устройств после связи с сервером.")
+             .font(.footnote).foregroundStyle(PanelLook.dim)
+         if choice == .forget {
+             Text("Отправка активности остановлена. Удаление записи ожидает подтверждения.")
+diff --git a/scripts/check_chat_model.py b/scripts/check_chat_model.py
+index db3e416..98f2cfd 100644
+--- a/scripts/check_chat_model.py
++++ b/scripts/check_chat_model.py
+@@ -19,6 +19,8 @@ enum LauncherChatSkinFace { static func selectedBase64() -> String? { nil } }
+ 
+ actor Wire {
+     static let shared = Wire()
++    var accountDeclined=false
++    func freshRegistrationFixture() {accountEnrolled=false;accountDeclined=false}
+     var accountEnrolled=false
+     var sockets = 0
+     var revoked = false
+@@ -48,6 +50,8 @@ actor Wire {
+         var row:[String:Any] = ["id":1,"nickname":"Sample","created_at":"2026-12-10T00:01:02Z","body":"Public"]
+         let value:Any
+         switch name {
++        case "hpe_account_stats_start_window":
++            precondition(bearer == nil && body.isEmpty);value="2026-12-23T12:00:00Z"
+         case "token":
+             precondition(bearer == nil && body["auth_code"] as? String == "sample")
+             value = ["access_token":"fake","refresh_token":"fake-2","expires_in":3600,"user":["id":user]]
+@@ -75,7 +79,10 @@ actor Wire {
+             case "hpe_account_stats_choice":
+                 precondition(Set(body.keys)==["p_enable"])
+                 accountEnrolled=body["p_enable"] as? Bool == true
+-                value=true
++                accountDeclined = !accountEnrolled;value=true
++            case "hpe_account_stats_resolve":
++                precondition(Set(body.keys) == ["p_started"])
++                if body["p_started"] is String && !accountDeclined { accountEnrolled=true };value=accountEnrolled
+             case "hpe_account_stats_touch":
+                 precondition(body.isEmpty);value=accountEnrolled
+             case "hpe_account_stats_totals":
+@@ -244,7 +251,9 @@ fixture += r'''
+         let actorID = model.myID!
+         precondition(model.localAccountChoice(actorID) == .off)
+         UserDefaults.standard.set(true,forKey:ReleaseInstallReporter.consentKey)
+-        precondition(model.accountJob(active:true)==nil) // old anonymous consent must not enroll accounts
++        guard let restore=model.accountJob(active:true),restore.registrationStart==nil else {fatalError("restore expected")}
++        await model.runAccountJob(restore)
++        precondition(model.localAccountChoice(actorID) == .off) // no prior option; restore cannot enroll
+         await model.changeAccountChoice(true,actor:actorID)
+         precondition(model.localAccountChoice(actorID) == .on && model.accountJob(active:false)==nil)
+         let counted=try await model.releaseAccountTotals()
+@@ -341,6 +350,32 @@ fixture += r'''
+         await model.refreshVisibleFeed()
+         guard case .ready(let retainedGuest)=model.guestFeed,
+               retainedGuest.map(\.id)==[1], model.feedIssue != nil else { fatalError("guest refresh removed page") }
++        // A *new fixture actor* using a newly installed app. Model, OAuth, task selection and choice
++        // transitions are production; fake transport supplies the controlled registration outcome.
++        UserDefaults.standard.set(true,forKey:ReleaseInstallReporter.consentKey)
++        let testLocalKey="hpe.releaseAccountActivity.v1."+actorID.uuidString
++        UserDefaults.standard.removeObject(forKey:testLocalKey)
++        await Wire.shared.changeRole("owner");await Wire.shared.freshRegistrationFixture()
++        await model.authenticateGoogle { _,_ in URL(string:"dev.horizonpe.chat://oauth/callback?code=sample")! }
++        for _ in 0..<50 where model.accountJob(active:true)?.registrationStart == nil {
++            try await Task.sleep(nanoseconds:1_000_000)
++        }
++        guard let freshJob=model.accountJob(active:true),freshJob.registrationStart != nil else {fatalError("no fresh sign-in window")}
++        await model.runAccountJob(freshJob)
++        precondition(model.localAccountChoice(actorID) == .on)
++        await model.changeAccountChoice(false,actor:actorID)
++        precondition(model.localAccountChoice(actorID) == .off)
++        model.signOut()
++        UserDefaults.standard.removeObject(forKey:testLocalKey) // reinstallation: no local preference remains
++        await model.authenticateGoogle { _,_ in URL(string:"dev.horizonpe.chat://oauth/callback?code=sample")! }
++        for _ in 0..<50 where model.accountJob(active:true)?.registrationStart == nil {
++            try await Task.sleep(nanoseconds:1_000_000)
++        }
++        guard let reinstallJob=model.accountJob(active:true) else {fatalError("no reinstall choice sync")}
++        await model.runAccountJob(reinstallJob)
++        precondition(model.localAccountChoice(actorID) == .off)
++        print("PASS actual Google sign-in -> default on for fresh registration -> manual off -> reinstall stays off, no popup")
++        model.signOut();UserDefaults.standard.removeObject(forKey:ReleaseInstallReporter.consentKey)
+         print("PASS member status, empty room, block race, grants, role refresh, menu and report actions")
+         print("PASS model with fake transport, Google callback, relogin, guest/member feeds, avatar, restoration, role revocation, cancellation and draft")
+     }
+diff --git a/scripts/test-default-account-db.mjs b/scripts/test-default-account-db.mjs
+new file mode 100644
+index 0000000..8d085de
+--- /dev/null
++++ b/scripts/test-default-account-db.mjs
+@@ -0,0 +1,55 @@
++import assert from 'node:assert/strict'
++import {readFileSync as read} from 'node:fs'
++const {PGlite}=await import(process.env.HPE_PGLITE_MODULE || '@electric-sql/pglite')
++const db=new PGlite(), e=s=>db.exec(s), q=async s=>(await db.query(s)).rows[0].v
++const sql=name=>read(new URL('../supabase/migrations/'+name,import.meta.url),'utf8')
++const change=sql('202612230060_account_default_new_only.sql')
++const old='00000000-0000-4000-8000-000000000001', fresh=old.slice(0,-1)+'2', other=old.slice(0,-1)+'3'
++const role=(r,id='',anonymous=false)=>e(`reset role;set role ${r};set app.actor='${id}';set app.guest='${anonymous}'`)
++const resolve=t=>`select public.hpe_account_stats_resolve(${t||'NULL'}) as v`
++const window="(now()-interval '2 seconds')",future="(now()+interval '2 minutes')"
++const choice=b=>`select public.hpe_account_stats_choice(${b}) as v`
++const touch='select public.hpe_account_stats_touch() as v'
++await db.waitReady
++await assert.rejects(e(change),/missing base/);await e('rollback')
++await e(`create role anon;create role authenticated;create role service_role;create schema auth;create schema horizon_chat_private;
++create table auth.users(id uuid primary key, created_at timestamptz not null default now());
++create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('app.actor',true),'')::uuid$$;
++create function auth.jwt() returns jsonb language sql stable as $$select jsonb_build_object('is_anonymous',current_setting('app.guest',true))$$;
++create function horizon_chat_private.is_owner(uuid) returns boolean language sql stable as $$select $1='${old}'::uuid$$;
++create function horizon_chat_private.require_capabilities(text[]) returns uuid language sql stable as $$select auth.uid()$$;
++insert into auth.users(id,created_at) values('${old}',now()-interval '6 months')`)
++await e(sql('202612230055_optional_launch_statistics.sql'));await e(sql('202612230056_optin_account_activity.sql'))
++await role('authenticated',old);await q(choice(true));await q(choice(false));await e('reset role')
++const check=read(new URL('../docs/account-default-new-check.sql',import.meta.url),'utf8')
++assert.deepEqual((await db.query(check)).rows,[{base_ready:true,account_default_objects:0}])
++await e(change);const cut=await q('select since::text as v from horizon_chat_private.account_default_cutover')
++await e(change);assert.equal(await q('select since::text as v from horizon_chat_private.account_default_cutover'),cut)
++assert.deepEqual((await db.query(check)).rows,[{base_ready:true,account_default_objects:5}])
++await role('authenticated',old);assert.equal(await q(resolve(window)),false);assert.equal(await q(resolve()),false)
++await role('anon');assert.ok(await q('select hpe_account_stats_start_window() as v'))
++await assert.rejects(e(resolve()),/permission denied/);await assert.rejects(e(choice(false)),/permission denied/)
++await e(`reset role;insert into auth.users(id) values ('${fresh}'),('${other}')`)
++await role('authenticated',fresh,true);await assert.rejects(e(resolve(window)),/account_sign_in_required/)
++await role('authenticated',fresh)
++assert.equal(await q(resolve()),false);assert.equal(await q(resolve(future)),false)
++assert.equal(await q(resolve("(now()-interval '20 minutes')")),false)
++assert.equal(await q(resolve("now()")),false) // registration predated this later sign-in
++assert.equal(await q(resolve(window)),true);assert.equal(await q(resolve(window)),true)
++await e('reset role');const saved=await q('select last_seen::text as v from horizon_chat_private.release_account_participation')
++await role('authenticated',fresh);assert.equal(await q(resolve()),true);await e('reset role')
++assert.equal(await q('select last_seen::text as v from horizon_chat_private.release_account_participation'),saved)
++await role('authenticated',fresh);await q(choice(false));assert.equal(await q(touch),false)
++assert.equal(await q(resolve(window)),false);assert.equal(await q(resolve()),false) // stale enrollment, new install or second device
++await assert.rejects(e('select * from horizon_chat_private.account_stats_declined'),/permission denied/)
++await assert.rejects(e('select public.hpe_account_stats_totals()'),/owner_required/)
++await role('authenticated',old)
++assert.deepEqual(await q('select public.hpe_account_stats_totals() v'),{active_accounts_72h:0,participating_accounts:0,guest_codes_180d:0,active_guest_codes_72h:0})
++await role('authenticated',fresh);await q(choice(true));assert.equal(await q(touch),true) // explicit re-enable
++await role('authenticated',other);assert.equal(await q(resolve()),false);assert.equal(await q(touch),false)
++await role('authenticated',old);const stats=await q('select public.hpe_account_stats_totals() v')
++assert.equal(stats.participating_accounts,1);assert.equal(stats.active_accounts_72h,1);assert.ok(!JSON.stringify(stats).includes(fresh))
++await role('authenticated',fresh);await q(choice(false));await e('reset role');await e(`delete from auth.users where id='${fresh}'`)
++assert.equal(await q('select count(*)::int v from horizon_chat_private.account_stats_declined'),0)
++console.log('PASS PostgreSQL: atomic guard, repeat install stable cutoff, existing ambiguous OFF, fresh registration only, no retroactive or anonymous enrollment, old switch support, durable OFF vs stale open/new install/device, restore does not update activity, explicit re-enable, aggregates only, Auth deletion cascade.')
++await db.close()
+diff --git a/scripts/test-release-stats-consent.py b/scripts/test-release-stats-consent.py
+index fe3f871..45d3387 100644
+--- a/scripts/test-release-stats-consent.py
++++ b/scripts/test-release-stats-consent.py
+@@ -5,7 +5,7 @@ r=Path(__file__).resolve().parents[1]
+ a=(r/'ios/App.swift').read_text();code=(r/'ios/ReleaseInstallReporter.swift').read_text()
+ assert '@AppStorage("hpe.releaseTelemetry.consent") private var releaseTelemetryConsent = false' in a
+ h=(r/'ios/Host.swift').read_text()
+-assert 'О сборе аналитики' in a and 'Делиться статистикой запусков' in a and 'Команда видит сводные числа' in a and 'Гостевой код для переустановки и учёт аккаунта включаются отдельно.' in a
++assert 'О сборе аналитики' in a and 'Делиться статистикой запусков' in a and 'Команда видит сводные числа' in a and 'Гостевой код включается отдельно. При создании нового аккаунта учёт его активности включён по умолчанию; здесь его можно отключить.' in a
+ assert h.index('ReleaseInstallReporter.prepareOrdinaryChoice(') < h.index('LauncherController(rootView: AnyView(Launcher()')
+ assert '.task(id:appIsActive && releaseTelemetryAvailable && releaseTelemetryConsent)' in a
+ assert 'if !enabled { ReleaseInstallReporter.noteWithdrawal() }' in a
+diff --git a/scripts/test-release58-avatar-catalog.py b/scripts/test-release58-avatar-catalog.py
+index d76c4ba..3a08393 100644
+--- a/scripts/test-release58-avatar-catalog.py
++++ b/scripts/test-release58-avatar-catalog.py
+@@ -59,7 +59,8 @@ assert 'if install && cards.len()!=1' in rs
+ print("PASS: single anchored avatar, no press brightness or scale, and skin refresh retained; mod metadata list is separate from fresh verified installation.")
+ 
+ panel=(r/'ios/PanelDesign.swift').read_text()
+-notes=panel.split('PanelLook.version == "0.24.36", PanelLook.build == 58',1)[1].split('PanelLook.version == "0.24.33", PanelLook.build == 57',1)[0].lower()
++assert 'PanelLook.version == "0.24.37" && PanelLook.build == 59' in panel and 'Главное с 0.24.11 по 0.24.37 (59)' in panel
++notes=panel.split('PanelLook.version == "0.24.36" && PanelLook.build == 58',1)[1].split('PanelLook.version == "0.24.33", PanelLook.build == 57',1)[0].lower()
+ assert 'Главное с 0.24.11 по 0.24.36 (58)' in panel
+ assert all(x in notes for x in ('63%', 'orbital laser','аватар','модов','своё фото','личные сообщения','гироскоп','указатель','клавиатуру','следующем запуске'))
+ assert not any(x in notes for x in ('статистик','аналитик','диагностик','админ','приглашен'))
+diff --git a/supabase/migrations/202612230060_account_default_new_only.sql b/supabase/migrations/202612230060_account_default_new_only.sql
+new file mode 100644
+index 0000000..4a751b7
+--- /dev/null
++++ b/supabase/migrations/202612230060_account_default_new_only.sql
+@@ -0,0 +1,109 @@
++-- Only account-count preferences. No grant to admins; no new user registration triggers,
++-- no backfill, and no association with anonymous installations. Entire migration is atomic.
++begin;
++set local search_path='';
++select pg_catalog.pg_advisory_xact_lock(737310,60);
++do $check$
++begin
++ if to_regclass('horizon_chat_private.release_account_participation') is null
++ or to_regprocedure('public.hpe_account_stats_touch()') is null
++ or to_regprocedure('public.hpe_account_stats_choice(boolean)') is null
++ or to_regprocedure('public.hpe_account_stats_totals()') is null
++ or not exists(select 1 from pg_catalog.pg_attribute where attrelid=to_regclass('auth.users') and attname='created_at' and not attisdropped)
++ then raise exception 'HPE: missing base 056 or Auth registration date; no changes';end if;
++ if exists(select from (values
++ (to_regclass('horizon_chat_private.account_default_cutover')::oid,'pg_class'),
++ (to_regclass('horizon_chat_private.account_stats_declined')::oid,'pg_class'),
++ (to_regprocedure('public.hpe_account_stats_start_window()')::oid,'pg_proc'),
++ (to_regprocedure('public.hpe_account_stats_resolve(timestamp with time zone)')::oid,'pg_proc')
++ )v(id,c) where id is not null and pg_catalog.obj_description(id,c::name) is distinct from 'HPE new accounts default v1') then
++ raise exception 'HPE: object collision; no changes';end if;
++ -- Existing explicit choice is the only RPC we replace: leave any divergent deployment alone.
++ if pg_catalog.obj_description(to_regprocedure('public.hpe_account_stats_choice(boolean)')::oid,'pg_proc') is distinct from 'HPE new accounts default v1'
++ and (select pg_catalog.btrim(prosrc) from pg_catalog.pg_proc where oid=to_regprocedure('public.hpe_account_stats_choice(boolean)'))
++ is distinct from pg_catalog.btrim($expected$
++declare who uuid:=auth.uid();
++begin
++    if who is null or coalesce(auth.jwt()->>'is_anonymous','false') <> 'false' then
++        raise sqlstate 'PT403' using message='account_sign_in_required';
++    end if;
++    if p_enable is null then raise sqlstate 'PT400' using message='invalid_choice'; end if;
++    if p_enable then
++        insert into horizon_chat_private.release_account_participation(account_id,last_seen)
++            values(who,pg_catalog.statement_timestamp()) on conflict(account_id) do update
++            set last_seen=greatest(release_account_participation.last_seen,excluded.last_seen);
++    else
++        delete from horizon_chat_private.release_account_participation where account_id=who;
++    end if;
++    return true;
++end;
++$expected$) then
++ raise exception 'HPE: unexpected version of existing account choice; no changes';end if;
++end
++$check$;
++create table if not exists horizon_chat_private.account_default_cutover (
++ singleton boolean primary key check(singleton), since timestamptz not null default pg_catalog.clock_timestamp()
++);
++create table if not exists horizon_chat_private.account_stats_declined(
++ account_id uuid primary key references auth.users(id) on delete cascade
++);
++comment on table horizon_chat_private.account_default_cutover is 'HPE new accounts default v1';
++comment on table horizon_chat_private.account_stats_declined is 'HPE new accounts default v1';
++alter table horizon_chat_private.account_default_cutover enable row level security;
++alter table horizon_chat_private.account_stats_declined enable row level security;
++revoke all on horizon_chat_private.account_default_cutover,horizon_chat_private.account_stats_declined
++ from public,anon,authenticated,service_role;
++insert into horizon_chat_private.account_default_cutover(singleton) values(true) on conflict do nothing;
++
++-- Legacy *explicit* switches keep working. Disabling removes last_seen and membership,
++-- retaining just the user's private refusal so a fresh device cannot undo it.
++create or replace function public.hpe_account_stats_choice(p_enable boolean)
++returns boolean language plpgsql volatile security definer set search_path='' as $fn$
++declare who uuid:=auth.uid();
++begin
++ if who is null or coalesce(auth.jwt()->>'is_anonymous','false')<>'false' then
++ raise sqlstate 'PT403' using message='account_sign_in_required';end if;
++ if p_enable is null then raise sqlstate 'PT400' using message='invalid_choice';end if;
++ perform pg_catalog.pg_advisory_xact_lock(737360,pg_catalog.hashtext(who::text));
++ if p_enable then
++  delete from horizon_chat_private.account_stats_declined where account_id=who;
++  insert into horizon_chat_private.release_account_participation(account_id,last_seen) values(who,pg_catalog.statement_timestamp())
++    on conflict(account_id) do update set last_seen=greatest(release_account_participation.last_seen,excluded.last_seen);
++ else
++  delete from horizon_chat_private.release_account_participation where account_id=who;
++  insert into horizon_chat_private.account_stats_declined(account_id) values(who) on conflict do nothing;
++ end if;
++ return true;
++end
++$fn$;
++-- UTC server start of this interactive sign-in, taken before registration. No write,
++-- access to account data, caller ID, cookies or client clock needed for this call.
++create or replace function public.hpe_account_stats_start_window() returns timestamptz
++language sql stable security invoker set search_path='' as $$select pg_catalog.statement_timestamp()$$;
++
++-- Null window is a read-only restore on a fresh installation. It never creates or touches rows.
++create or replace function public.hpe_account_stats_resolve(p_started timestamptz default null)
++returns boolean language plpgsql volatile security definer set search_path='' as $fn$
++declare who uuid:=auth.uid(); registered timestamptz; t timestamptz:=pg_catalog.statement_timestamp();
++begin
++ if who is null or coalesce(auth.jwt()->>'is_anonymous','false')<>'false' then
++ raise sqlstate 'PT403' using message='account_sign_in_required';end if;
++ perform pg_catalog.pg_advisory_xact_lock(737360,pg_catalog.hashtext(who::text));
++ select u.created_at into registered from auth.users u cross join horizon_chat_private.account_default_cutover x
++   where u.id=who and x.singleton and u.created_at>=x.since;
++ if registered is null or registered>t or exists(select from horizon_chat_private.account_stats_declined where account_id=who)
++ then return false;end if;
++ if exists(select from horizon_chat_private.release_account_participation where account_id=who) then return true;end if;
++ if p_started is null or p_started>t or p_started< t-interval '15 minutes' or registered<p_started then return false;end if;
++ insert into horizon_chat_private.release_account_participation(account_id,last_seen) values(who,t) on conflict do nothing;
++ return true;
++end
++$fn$;
++comment on function public.hpe_account_stats_choice(boolean) is 'HPE new accounts default v1';
++comment on function public.hpe_account_stats_start_window() is 'HPE new accounts default v1';
++comment on function public.hpe_account_stats_resolve(timestamptz) is 'HPE new accounts default v1';
++revoke all on function public.hpe_account_stats_start_window(),public.hpe_account_stats_resolve(timestamptz),public.hpe_account_stats_choice(boolean) from public,anon,authenticated,service_role;
++grant execute on function public.hpe_account_stats_start_window() to anon;
++grant execute on function public.hpe_account_stats_resolve(timestamptz),public.hpe_account_stats_choice(boolean) to authenticated;
++notify pgrst,'reload schema';
++commit;
+diff --git a/tests/ios/GuestAccount56.swift b/tests/ios/GuestAccount56.swift
+index bceb038..f32ea6d 100644
+--- a/tests/ios/GuestAccount56.swift
++++ b/tests/ios/GuestAccount56.swift
+@@ -28,6 +28,11 @@ final class Vault:GuestActivityVault {
+    precondition(ac.choice(one) == .off && ac.choice(two) == .off)
+    ac.set(.on,for:one);precondition(ac.choice(two) == .off);ac.withdrawAll();precondition(ac.choice(one) == .forget)
+    ac.set(.off,for:one);precondition(ac.choice(one) == .off)
++   precondition(ac.hasDecision(one) && !ac.hasDecision(two))
++   ac.beginAttempt(two)
++   let recovered=AccountActivityDefaults(defs)
++   precondition(recovered.choice(two) == .forget && recovered.choice(one) == .off)
++   print("PASS new-account default: explicit OFF survives reload, missing state remains distinct, interrupted write fails closed")
+    print("PASS guest: no lookup without fresh consent, signed-out only, reinstall, locked fallback, reset/failed erase, separate accounts.")
+  }
+ }
