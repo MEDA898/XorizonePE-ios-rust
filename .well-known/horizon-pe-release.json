@@ -1,17 +1,14 @@
 {
   "schema": 1,
-  "version": "0.24.33",
+  "version": "0.0.0",
   "changes": [
-    "ТЕСТ обязательного обновления. Обычный режим автоматически вернётся в 03:24 МСК. Устанавливать новую версию не требуется."
+    "Уведомления об обновлении временно отключены."
   ],
   "postURL": "https://t.me/HorizonePE/73",
   "updatePolicy": {
     "format": 1,
-    "revision": 3,
-    "mode": "required",
-    "latestBuild": 54,
-    "minimumBuild": 54,
-    "expiresAt": "2026-12-23T00:24:00Z",
-    "downloadURL": "https://t.me/HorizonePE/73"
+    "revision": 4,
+    "mode": "optional",
+    "latestBuild": 1
   }
 }
