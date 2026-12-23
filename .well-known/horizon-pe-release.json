@@ -2,18 +2,18 @@
   "schema": 1,
   "version": "0.24.36",
   "changes": [
-    "Horizon PE 0.24.36 Release (build 58) уже доступен.",
+    "Требуется обновление до Horizon PE 0.24.36 Release (build 58).",
     "Ускорена загрузка каталога модов, исправлены изображения карточек и мерцание аватарки.",
-    "Размер IPA — 52,77 МБ. Предыдущие сборки ниже 57 больше не поддерживаются."
+    "Размер IPA — 52,77 МБ. Предыдущие сборки больше не поддерживаются."
   ],
   "postURL": "https://t.me/HorizonePE/78",
   "updatePolicy": {
     "format": 1,
-    "revision": 7,
+    "revision": 8,
     "mode": "required",
     "latestBuild": 58,
-    "minimumBuild": 57,
-    "expiresAt": "2026-12-30T03:40:42Z",
+    "minimumBuild": 58,
+    "expiresAt": "2026-12-30T03:43:21Z",
     "downloadURL": "https://t.me/HorizonePE/78"
   }
 }
