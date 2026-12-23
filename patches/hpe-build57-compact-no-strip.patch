@@ -1,0 +1,1297 @@
+diff --git a/ios/App.swift b/ios/App.swift
+index 5d6dc9c158a53bff3012184c8371983c0bd662e9..dbb4596fd05778023d51f1ecc7cce19979827598 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -2321,13 +2321,16 @@ struct Launcher:View {
+     @ViewBuilder private var about: some View {
+         if releaseTelemetryAvailable {
+             Card {
+-                Toggle("Статистика запусков",isOn:Binding(get:{ releaseTelemetryConsent },set:{ enabled in
++                PanelHeading(title:"О сборе аналитики",icon:"chart.bar")
++                Text("На новой установке отправка включена. Используется случайный код установки. Без интернета сохраняются до 256 открытий: они отправятся при следующем входе с сетью.")
++                    .font(.footnote).foregroundStyle(PanelLook.dim)
++                Toggle("Делиться статистикой запусков",isOn:Binding(get:{ releaseTelemetryConsent },set:{ enabled in
+                     if !enabled { ReleaseInstallReporter.noteWithdrawal() }
+                     if !enabled { chatModel.withdrawAccountChoices();chatModel.changeGuestChoice(false) }
+                     releaseTelemetryConsent=enabled
+                     if !enabled { Task { await ReleaseInstallReporter.shared.discardWithdrawnQueue() } }
+                 }))
+-                Text("По желанию: считать запуски этой установки по случайному коду, без почты, ника и переписки. Без сети до 256 запусков ждут отправки при следующем открытии с интернетом. При выключении очередь удаляется; уже полученные запуски остаются в итогах.")
++                Text("По желанию. Рекомендуем оставить включённым: обезличенная статистика помогает команде Horizon PE понимать, сколько установок активно и как часто открывают лаунчер. Команда видит сводные числа. Никнеймы, почта, переписки и IP-адреса для этих счётчиков не собираются. Вы можете отключить отправку в любое время. Тогда очередь удалится, а ранее учтённые запуски останутся в итогах. Гостевой код для переустановки и учёт аккаунта включаются отдельно.")
+                     .font(.footnote).foregroundStyle(PanelLook.dim)
+                 if let actor=chatModel.myID {
+                     Divider()
+diff --git a/ios/Host.swift b/ios/Host.swift
+index 84292f781f6a40693941474028aa8042295e476c..7709ff5fd899f6a19bb8a13f91500c8364ca6bbb 100644
+--- a/ios/Host.swift
++++ b/ios/Host.swift
+@@ -369,6 +369,8 @@ private struct BenchmarkLivePanel: View {
+ }
+ 
+ @MainActor private func showLauncher(_ error: String = "") {
++    ReleaseInstallReporter.prepareOrdinaryChoice(defaults:.standard,domain:Bundle.main.bundleIdentifier,
++        releaseAllowed: PanelLook.isRelease && Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseTelemetryEnabled") as? Bool == true)
+     GameFriends.shared.stop()
+     FramePulse.shared.stop()
+     MotionInput.shared.stop()
+diff --git a/ios/OrbitalPreview.swift b/ios/OrbitalPreview.swift
+index 1c416cba4f25f7e62c1d00ef7c99d66cf62a0fa8..cafb17b08b6249a0293cd445160709f8df9ec6f1 100644
+--- a/ios/OrbitalPreview.swift
++++ b/ios/OrbitalPreview.swift
+@@ -21,6 +21,8 @@ enum OrbitalPreview {
+         let content_sha256: String
+         let content_url: URL?
+         let content_bytes: Int?
++        let runtime_recipe_sha256: String?
++        let runtime_fragments_sha256: String?
+     }
+     enum State: Sendable, Equatable { case missing, installed, enabled }
+     enum Action: Sendable { case install, enable, disable, remove }
+@@ -61,6 +63,11 @@ enum OrbitalPreview {
+             guard contentReleaseURLs.contains(url.absoluteString),
+                   let count = p.content_bytes, (1...110_000_000).contains(count) else { throw Failure.invalid }
+         } else if p.content_bytes != nil { throw Failure.invalid }
++        if p.runtime_recipe_sha256 != nil || p.runtime_fragments_sha256 != nil {
++            guard let recipe = p.runtime_recipe_sha256, let fragments = p.runtime_fragments_sha256,
++                  valid(recipe), valid(fragments), p.content_url != nil, p.content_bytes != nil
++                  else { throw Failure.invalid }
++        }
+         return (directory, p)
+     }
+     private final class ContentDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+@@ -198,7 +205,8 @@ enum OrbitalPreview {
+             } else {
+                 contentSource = packagedContent
+             }
+-            let packages = [(bundle.appendingPathComponent("runtime/orbital.hmod"), runtime, p.runtime_sha256),
++            let fullRuntime: URL? = p.runtime_recipe_sha256 == nil ? bundle.appendingPathComponent("runtime/orbital.hmod") : nil
++            let packages: [(URL?, URL, String)] = [(fullRuntime, runtime, p.runtime_sha256),
+                             (contentSource, content, p.content_sha256)]
+             for dir in [privateDir, modsDir] {
+                 try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+@@ -206,7 +214,7 @@ enum OrbitalPreview {
+                 guard v.isDirectory == true, v.isSymbolicLink != true else { throw Failure.invalid }
+             }
+             for (source, target, hash) in packages {
+-                guard try matches(source, hash: hash) else { throw Failure.invalid }
++                if let source, try !matches(source, hash: hash) { throw Failure.invalid }
+                 if fm.fileExists(atPath: target.path) {
+                     guard try matches(target, hash: hash) else { throw Failure.occupied }
+                 }
+@@ -219,9 +227,25 @@ enum OrbitalPreview {
+                 for (source, target, hash) in packages where !fm.fileExists(atPath: target.path) {
+                     let temp = target.deletingLastPathComponent().appendingPathComponent(".orbital-\(UUID().uuidString).tmp")
+                     staged.append((temp, target))
+-                    try fm.copyItem(at: source, to: temp)
+-                    guard try matches(temp, hash: hash) else { throw Failure.invalid }
++                    try Task.checkCancellation()
++                    if let source {
++                        try fm.copyItem(at: source, to: temp)
++                        guard try matches(temp, hash: hash) else { throw Failure.invalid }
++                    } else {
++                        guard target == runtime, let recipe = p.runtime_recipe_sha256,
++                              let fragments = p.runtime_fragments_sha256, let byteCount = p.content_bytes
++                              else { throw Failure.invalid }
++                        do {
++                            try OrbitalRuntimeRecipe.stage(bundle: bundle, content: contentSource, into: temp,
++                                contentHash: p.content_sha256, runtimeHash: p.runtime_sha256, recipeHash: recipe,
++                                fragmentHash: fragments, serverContentBytes: byteCount,
++                                check: { try matches($0, hash: $1) })
++                        } catch is OrbitalRuntimeRecipe.Invalid { throw Failure.invalid }
++                        catch is DecodingError { throw Failure.invalid }
++                    }
+                 }
++                // Cancel before committing; once commit begins, finish synchronously or roll back.
++                try Task.checkCancellation()
+                 for (file, target) in staged { try fm.moveItem(at: file, to: target); moved.append(target) }
+                 if !hadReceipt {
+                     try Data("0.5.20\n".utf8).write(to: ready, options: .atomic)
+diff --git a/ios/OrbitalRuntimeRecipe.swift b/ios/OrbitalRuntimeRecipe.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba62b7ee1da777eec309e23f7efdf984d29183a2
+--- /dev/null
++++ b/ios/OrbitalRuntimeRecipe.swift
+@@ -0,0 +1,76 @@
++import Foundation
++#if canImport(Darwin)
++import Darwin
++#else
++import Glibc
++#endif
++
++// The reference file is the same validated content the installer already requires.
++// No URL, archive extraction, code loading, user path, or remote command comes from a recipe.
++enum OrbitalRuntimeRecipe {
++    private struct Recipe: Decodable {
++        let format, contentBytes, runtimeBytes, fragmentBytes: Int
++        let parts: [[Int]]
++    }
++    enum Invalid: Error { case data }
++    private static func regularSize(_ file: URL) throws -> Int {
++        let v = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
++        guard v.isRegularFile == true, v.isSymbolicLink != true, let n = v.fileSize, n > 0
++        else { throw Invalid.data }
++        return n
++    }
++    static func stage(bundle: URL, content: URL, into output: URL,
++                      contentHash: String, runtimeHash: String, recipeHash: String, fragmentHash: String,
++                      serverContentBytes: Int, check: (URL,String) throws -> Bool,
++                      cancel: () throws -> Void = { try Task.checkCancellation() }) throws {
++        try cancel()
++        let recipeURL = bundle.appendingPathComponent("runtime-recipe-v1.json")
++        let fragments = bundle.appendingPathComponent("runtime-fragments-v1.bin")
++        let contentBytes = try regularSize(content), literalBytes = try regularSize(fragments)
++        guard try regularSize(recipeURL) <= 512 * 1024, literalBytes <= 16 * 1024 * 1024,
++              contentBytes <= 110_000_000, contentBytes == serverContentBytes,
++              try check(recipeURL,recipeHash), try check(fragments,fragmentHash),
++              try check(content,contentHash) else { throw Invalid.data }
++        let r = try JSONDecoder().decode(Recipe.self, from: Data(contentsOf: recipeURL))
++        guard r.format == 1, r.contentBytes == contentBytes, r.fragmentBytes == literalBytes,
++              r.runtimeBytes > 0, r.runtimeBytes <= 225 * 1024 * 1024,
++              !r.parts.isEmpty, r.parts.count <= 4096 else { throw Invalid.data }
++        let base = try FileHandle(forReadingFrom: content)
++        defer { try? base.close() }
++        let extra = try FileHandle(forReadingFrom: fragments)
++        defer { try? extra.close() }
++        // Never truncate an existing file or follow a symlink when staging.
++        let fd = output.withUnsafeFileSystemRepresentation { ptr -> Int32 in
++            guard let ptr else { return -1 }
++            return open(ptr,O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,0o600)
++        }
++        guard fd >= 0 else { throw Invalid.data }
++        let out = FileHandle(fileDescriptor:fd,closeOnDealloc:true)
++        var kept = false
++        defer {
++            try? out.close()
++            if !kept { try? FileManager.default.removeItem(at: output) }
++        }
++        var total = 0
++        for p in r.parts {
++            guard p.count == 3, p[0] == 0 || p[0] == 1, p[1] >= 0, p[2] > 0,
++                  p[2] <= r.runtimeBytes - total else { throw Invalid.data }
++            let extent = p[0] == 0 ? contentBytes : literalBytes
++            guard p[1] <= extent, p[2] <= extent - p[1] else { throw Invalid.data }
++            let input = p[0] == 0 ? base : extra
++            try input.seek(toOffset:UInt64(p[1]))
++            var left = p[2]
++            while left > 0 {
++                try cancel()
++                guard let block = try input.read(upToCount:min(left,128*1024)), !block.isEmpty else { throw Invalid.data }
++                try out.write(contentsOf:block)
++                left -= block.count
++            }
++            total += p[2]
++        }
++        try out.synchronize()
++        guard total == r.runtimeBytes, try check(output,runtimeHash) else { throw Invalid.data }
++        try cancel()
++        kept = true
++    }
++}
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+index c65e67bd30df034144f825561f5092d34ce61042..d12faa250cc178ad97212295c3ea20b85fc7020f 100644
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -5,6 +5,7 @@ enum PanelLook {
+     static let stroke = Color.white.opacity(0.10)
+     static let dim = Color(red:0.69,green:0.70,blue:0.76)
+     static let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.24.14"
++    static let build = Int(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "") ?? 0
+     private static let releaseChannel = (Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseChannel") as? String)?.lowercased()
+     static let isAlpha = releaseChannel == "alpha"
+     static let isRelease = releaseChannel == "release"
+@@ -188,6 +189,12 @@ struct ReleaseNotesCard: View {
+     }
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     private var lines: [(String, String)] {
++        if PanelLook.version == "0.24.33", PanelLook.build == 57, PanelLook.isRelease, PanelLook.approvedReleaseNotes {
++            return [
++                ("shippingbox", "Файл для установки стал меньше. Графика и содержимое Orbital Laser остались прежними."),
++                ("arrow.down.circle", "Если отложить обновление, лаунчер напомнит о нём при следующем запуске.")
++            ]
++        }
+         if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33" || PanelLook.version == "0.24.34", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+             return [
+                 ("rectangle.2.swap","В «Панораме» и классическом виде можно выбрать фон; в панораме доступно своё фото."),
+@@ -286,6 +293,7 @@ struct ReleaseNotesCard: View {
+         }
+     }
+     private var summary: String {
++        if PanelLook.version == "0.24.33", PanelLook.build == 57, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.32 (53) по 0.24.33 (57)" }
+         if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33" || PanelLook.version == "0.24.34", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return PanelLook.version == "0.24.34" ? "Главное с 0.24.11 (28) по 0.24.34 (55)" : PanelLook.version == "0.24.33" ? "Главное с 0.24.11 (28) по 0.24.33 (54)" : "Главное с 0.24.11 (28) по 0.24.32 (53)" }
+         if PanelLook.version == "0.24.31", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Клавиатура, настройки и голосовые уточнения" }
+         if PanelLook.isRelease && PanelLook.approvedReleaseNotes { return "Точный курсор и новые облики помощника" }
+diff --git a/ios/ReleaseInstallReporter.swift b/ios/ReleaseInstallReporter.swift
+index 0962693584822cc8b5da89d28977e4a701220359..534220945821c36aa2ac0420a57f661eb99e9ffe 100644
+--- a/ios/ReleaseInstallReporter.swift
++++ b/ios/ReleaseInstallReporter.swift
+@@ -27,6 +27,18 @@ actor ReleaseInstallReporter {
+     }
+ 
+     static let consentKey = "hpe.releaseTelemetry.consent"
++    // Assign an initial ordinary per-install preference once, before SwiftUI
++    // registers @AppStorage fallbacks. Never change a stored OFF, restore
++    // account enrollment or touch the separate durable guest identity.
++    nonisolated static func prepareOrdinaryChoice(defaults: UserDefaults, domain: String?,
++                                                   releaseAllowed: Bool) {
++        guard releaseAllowed, let domain, !domain.isEmpty else { return }
++        let persisted=defaults.persistentDomain(forName:domain) ?? [:]
++        guard persisted[consentKey] == nil else { return }
++        let priorKeys=["hpe.changelog.lastShownBuild","releaseNotice.cachedJSON","hpe.releaseGate.v1","hpe.releaseTelemetry.dropUnsent"]
++        let prior=priorKeys.contains { persisted[$0] != nil } || persisted.keys.contains { $0.hasPrefix("hpe.releaseAccountActivity.") }
++        defaults.set(!prior,forKey:consentKey)
++    }
+     private static let withdrawalKey = "hpe.releaseTelemetry.dropUnsent"
+     private var generation = 0
+     private var activeSession: URLSession?
+diff --git a/scripts/compact_release_pngs.py b/scripts/compact_release_pngs.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8e46f4a56f6275ef770498d4225e7d99a886d5d
+--- /dev/null
++++ b/scripts/compact_release_pngs.py
+@@ -0,0 +1,106 @@
++"""Lossless release staging for six named UI images. Refuse signatures/unknown
++metadata, compare IDAT-decoded image bytes, palette and every ancillary chunk.
++Only staging files change. PNG colour model and dimensions must stay identical.
++"""
++from pathlib import Path
++import argparse,os,struct,tempfile,zlib
++from recompress_release_ipa import compress,native
++
++SELECTED={"Icon.png","Blossom.png","Orchard.png","Twilight.png","AppIcon60x60@2x.png","AppIcon60x60@3x.png"}
++ALLOWED={b"IHDR",b"PLTE",b"tRNS",b"IDAT",b"IEND",b"sRGB",b"eXIf"}
++SIG=b"\x89PNG\r\n\x1a\n"
++def require(ok):
++    if not ok:raise ValueError("invalid or unsupported static PNG")
++
++def paeth(a,b,c):
++    v=a+b-c;x=abs(v-a);y=abs(v-b);z=abs(v-c)
++    return a if x<=y and x<=z else (b if y<=z else c)
++
++def analyse(b):
++    require(len(b)<16<<20 and b[:8]==SIG);p=8;chunks=[]
++    while p<len(b):
++        require(p+12<=len(b));n,k=struct.unpack_from(">I4s",b,p)
++        require(k in ALLOWED and n<=len(b)-p-12)
++        data=b[p+8:p+8+n]; require(zlib.crc32(k+data)&0xffffffff==struct.unpack_from(">I",b,p+8+n)[0])
++        chunks.append((k,data));p+=12+n
++    keys=[k for k,_ in chunks]
++    require(keys[0]==b"IHDR" and keys[-1]==b"IEND" and keys.count(b"IHDR")==keys.count(b"IEND")==1)
++    i=keys.index(b"IDAT");j=i+keys.count(b"IDAT");require(all(k==b"IDAT" for k in keys[i:j]))
++    w,h,depth,kind,cm,flt,inter=struct.unpack(">IIBBBBB",chunks[0][1])
++    require(0<w<=4096 and 0<h<=4096 and depth==8 and kind in (2,3) and cm==flt==inter==0)
++    channels=3 if kind==2 else 1;stride=w*channels;total=h*(stride+1);require(total<=32<<20)
++    d=zlib.decompressobj();raw=d.decompress(b"".join(v for _,v in chunks[i:j]),total+1)
++    require(len(raw)==total and d.eof and not d.unused_data and not d.unconsumed_tail)
++    return chunks[:i],chunks[j:],raw,stride,channels
++
++def transform(raw,stride,ch,*,as_paeth=False):
++    # To verify an alternate filter, decode the actual PNG rows on BOTH sides.
++    n=stride+1;out=bytearray();prev=bytearray(stride)
++    for start in range(0,len(raw),n):
++        fil=raw[start];require(fil<=4)
++        row=bytearray(raw[start+1:start+n])
++        for i in range(stride):
++            a=row[i-ch] if i>=ch else 0;b=prev[i];c=prev[i-ch] if i>=ch else 0
++            v=0 if fil==0 else a if fil==1 else b if fil==2 else (a+b)//2 if fil==3 else paeth(a,b,c)
++            row[i]=(row[i]+v)&255
++        if as_paeth:
++            out.append(4)
++            for i,value in enumerate(row):
++                a=row[i-ch] if i>=ch else 0;b=prev[i];c=prev[i-ch] if i>=ch else 0
++                out.append((value-paeth(a,b,c))&255)
++        else:out+=row
++        prev=row
++    return bytes(out)
++
++def equivalent(original,result):
++    if original==result:return True
++    a,h,x,w,c=analyse(original);b,j,y,z,k=analyse(result)
++    return (a,h,w,c)==(b,j,z,k) and (x==y or transform(x,w,c)==transform(y,w,c))
++
++def encode(before,after,rows,lib,raw_deflate=None):
++    wire=b"\x78\xda"+(raw_deflate if raw_deflate is not None else compress(rows,lib))+struct.pack(">I",zlib.adler32(rows)&0xffffffff)
++    return SIG+b"".join(struct.pack(">I",len(v))+k+v+struct.pack(">I",zlib.crc32(k+v)&0xffffffff)
++                        for k,v in before+[(b"IDAT",wire)]+after)
++
++def optimize(path,lib):
++    if path.name not in SELECTED:return False
++    data=path.read_bytes()
++    try: before,after,raw,stride,ch=analyse(data)
++    except (ValueError,zlib.error,struct.error):return False # e.g. caBX: keep EXACT original
++    candidates=[data,encode(before,after,raw,lib)]
++    if path.name=="Icon.png":
++        candidates.append(encode(before,after,transform(raw,stride,ch,as_paeth=True),lib))
++    best=min(candidates,key=lambda v:len(compress(v,lib)))
++    if os.environ.get("HPE_EXTRA_DEFLATE") == "2":
++        from max_ipa_deflate import alternate_stream
++        h,t,rows,_,_=analyse(best)
++        alt=alternate_stream(rows,15)
++        if alt is not None:
++            candidate=encode(h,t,rows,lib,alt)
++            def outer_score(image):
++                normal=len(compress(image,lib))
++                zopfli=alternate_stream(image,15)
++                return min(normal,len(zopfli)) if zopfli is not None else normal
++            if len(candidate)<=len(best) and outer_score(candidate)<outer_score(best):
++                best=candidate
++    if best==data or len(best)>len(data):return False
++    require(equivalent(data,best))
++    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as t:
++        tmp=Path(t.name)
++        try: t.write(best);t.flush();os.fchmod(t.fileno(),path.stat().st_mode & 0o777)
++        except BaseException:tmp.unlink(missing_ok=True);raise
++    try:os.replace(tmp,path)
++    finally:tmp.unlink(missing_ok=True)
++    print(f"Identical pixels and metadata: {path.name}, {len(data)} -> {len(best)}")
++    return True
++
++def matches(name,before,after,enabled):
++    return before==after or bool(enabled and name in SELECTED and equivalent(before,after))
++
++if __name__=="__main__":
++    parser=argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("app",type=Path);ns=parser.parse_args()
++    lib=native()
++    for name in sorted(SELECTED):
++        f=ns.app/name
++        if f.is_file():optimize(f,lib)
+diff --git a/scripts/enable_orbital_compact_workflow.py b/scripts/enable_orbital_compact_workflow.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c95991c7369f02abb03deebf798df46857002ff
+--- /dev/null
++++ b/scripts/enable_orbital_compact_workflow.py
+@@ -0,0 +1,25 @@
++"""Apply to the NEXT isolated candidate's workflow copy, not a running release.
++The copy must preserve all existing build/version/parent checks appropriate to it.
++"""
++import argparse
++from pathlib import Path
++p=argparse.ArgumentParser()
++p.add_argument("workflow",type=Path)
++p.add_argument("--write",action="store_true")
++a=p.parse_args(); s=a.workflow.read_text()
++def change(old,new):
++    global s
++    if s.count(old)!=1: raise SystemExit("workflow anchor changed; do not guess: "+old[:90])
++    s=s.replace(old,new)
++change('          cp -R "$HORIZON_ORBITAL_PACKAGES/runtime" "$app/OrbitalPreview/"\n'
++       '          cp "$HORIZON_ORBITAL_PACKAGES/package.json" "$app/OrbitalPreview/"',
++       '          python3 scripts/orbital_delta.py "$HORIZON_ORBITAL_PACKAGES" "$app/OrbitalPreview"')
++change('              assert hashlib.sha256(z.read(root+"runtime/orbital.hmod")).hexdigest()==m["runtime_sha256"]',
++'''              sys.path.insert(0,"scripts")
++              from orbital_delta import RECIPE, FRAGMENTS, restore
++              assert root+"runtime/orbital.hmod" not in z.namelist()
++              rebuilt=restore(z.read(root+RECIPE),z.read(root+FRAGMENTS),content.read_bytes(),m)
++              assert rebuilt==(content.parent.parent/"runtime/orbital.hmod").read_bytes()
++              assert z.read(root+"Horizon-PE-THIRD-PARTY-NOTICE.txt")==Path("orbital-source/LICENSE").read_bytes()''')
++if a.write: a.workflow.write_text(s)
++else: print("Verified packaging and structural-check anchors; no file changed.")
+diff --git a/scripts/max_ipa_deflate.py b/scripts/max_ipa_deflate.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..167ffa92536d2212ecc79292793c6101b89c642f
+--- /dev/null
++++ b/scripts/max_ipa_deflate.py
+@@ -0,0 +1,20 @@
++"""Optional host-only Zopfli pass for a single release binary, not an iOS dependency."""
++import ctypes as C
++from ctypes.util import find_library
++def alternate_stream(data,iterations=5):
++    if iterations not in (5,15):raise ValueError("unsupported build-host compression effort")
++    for path in filter(None,[find_library("zopfli"),"/opt/homebrew/opt/zopfli/lib/libzopfli.dylib","/usr/local/opt/zopfli/lib/libzopfli.dylib"]):
++        try:
++            lib=C.CDLL(path);init=lib.ZopfliInitOptions;codec=lib.ZopfliCompress
++        except (OSError,AttributeError):continue
++        options=(C.c_int*6)()
++        init.argtypes=[C.c_void_p];init.restype=None;init(C.byref(options));options[2]=iterations
++        codec.argtypes=[C.c_void_p,C.c_int,C.c_void_p,C.c_size_t,C.POINTER(C.c_void_p),C.POINTER(C.c_size_t)]
++        codec.restype=None;out=C.c_void_p();n=C.c_size_t()
++        codec(C.byref(options),2,data,len(data),C.byref(out),C.byref(n))
++        if not out or n.value==0:raise RuntimeError("extra DEFLATE encoder failed")
++        try:return C.string_at(out,n.value)
++        finally:
++            free=C.CDLL(None).free;free.argtypes=[C.c_void_p];free.restype=None;free(out)
++    print("Zopfli unavailable on this build host; using ordinary release packing.")
++    return None
+diff --git a/scripts/orbital_delta.py b/scripts/orbital_delta.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ccd8c9fba067d59e738f4c0ac36144614beaca22
+--- /dev/null
++++ b/scripts/orbital_delta.py
+@@ -0,0 +1,116 @@
++"""Lossless build-host encoder and independent verifier of the release Orbital recipe.
++Only immutable ZIP records that compare byte for byte can be referenced as a range.
++iOS reads two fixed files; no archive extraction, filenames, or executable downloads.
++"""
++import argparse
++import hashlib
++import io
++import json
++from pathlib import Path
++import zipfile
++
++RECIPE = "runtime-recipe-v1.json"
++FRAGMENTS = "runtime-fragments-v1.bin"
++NOTICE = "Horizon-PE-THIRD-PARTY-NOTICE.txt"
++MAX_RUNTIME = 225 * 1024 * 1024
++MAX_CONTENT = 110_000_000
++MAX_PARTS = 4096
++MAX_RECIPE = 512 * 1024
++MAX_FRAGMENTS = 16 * 1024 * 1024
++
++
++def require(ok, message):
++    if not ok:
++        raise ValueError(message)
++
++
++def digest(data):
++    return hashlib.sha256(data).hexdigest()
++
++
++def records(raw):
++    with zipfile.ZipFile(io.BytesIO(raw)) as z:
++        entries = sorted(z.infolist(), key=lambda x: x.header_offset)
++        require(0 < len(entries) <= 5000 and entries[0].header_offset == 0, "record count/prefix")
++        require(len({e.filename for e in entries}) == len(entries), "duplicate member")
++        return [(x.filename, x.header_offset,
++                 entries[i + 1].header_offset if i + 1 < len(entries) else z.start_dir)
++                for i, x in enumerate(entries)]
++
++
++def make(runtime, content):
++    require(0 < len(content) <= MAX_CONTENT and 0 < len(runtime) <= MAX_RUNTIME, "inputs too large")
++    index = {n: (s,e) for n,s,e in records(content)}
++    parts = []
++    def add(src, offset, size):
++        if not size: return
++        if parts and parts[-1][0] == src and parts[-1][1] + parts[-1][2] == offset:
++            parts[-1][2] += size
++        else:
++            parts.append([src, offset, size])
++    end = 0
++    for name, start, end in records(runtime):
++        first,last = index.get(name, (0,0))
++        if end-start == last-first and memoryview(runtime)[start:end] == memoryview(content)[first:last]:
++            add(0, first, end-start)
++        else:
++            add(1, start, end-start)
++    add(1, end, len(runtime)-end)
++    literal = bytearray()
++    for part in parts:
++        src,offset,n = part
++        if src == 1:
++            part[1] = len(literal)
++            literal.extend(runtime[offset:offset+n])
++    require(0 < len(literal) <= MAX_FRAGMENTS and len(parts) <= MAX_PARTS, "outside compact size guard")
++    r = {"format":1,"contentBytes":len(content),"runtimeBytes":len(runtime),
++         "fragmentBytes":len(literal),"parts":parts}
++    return (json.dumps(r, sort_keys=True, separators=(",",":"))+"\n").encode(),bytes(literal)
++
++
++def restore(recipe, fragments, content, metadata):
++    require(len(recipe) <= MAX_RECIPE and digest(recipe) == metadata["runtime_recipe_sha256"],"recipe integrity")
++    require(len(fragments) <= MAX_FRAGMENTS and digest(fragments) == metadata["runtime_fragments_sha256"],"fragment integrity")
++    require(0 < len(content) <= MAX_CONTENT and digest(content) == metadata["content_sha256"],"content integrity")
++    r=json.loads(recipe)
++    require(r["format"]==1 and r["contentBytes"]==len(content)==metadata["content_bytes"]
++            and r["fragmentBytes"]==len(fragments) and 0 < r["runtimeBytes"]<=MAX_RUNTIME,"recipe header")
++    require(isinstance(r["parts"],list) and 0 < len(r["parts"])<=MAX_PARTS,"part count")
++    output = bytearray()
++    for p in r["parts"]:
++        require(isinstance(p,list) and len(p)==3 and all(type(v) is int for v in p),"bad part")
++        src,offset,n=p
++        require(src in (0,1) and n>0 and offset>=0 and n<=r["runtimeBytes"]-len(output),"bad span")
++        source=content if src==0 else fragments
++        require(offset<=len(source) and n<=len(source)-offset,"span bounds")
++        output.extend(memoryview(source)[offset:offset+n])
++    require(len(output)==r["runtimeBytes"] and digest(output)==metadata["runtime_sha256"],"runtime integrity")
++    return output
++
++
++def pack(packages, target):
++    runtime_path=packages/"runtime/orbital.hmod"; content_path=packages/"content/orbital.hmod"
++    require(runtime_path.stat().st_size<=MAX_RUNTIME and content_path.stat().st_size<=MAX_CONTENT,"file limits")
++    content=content_path.read_bytes(); runtime=runtime_path.read_bytes()
++    metadata=json.loads((packages/"package.json").read_bytes())
++    require(digest(content)==metadata["content_sha256"] and digest(runtime)==metadata["runtime_sha256"]
++            and len(content)==metadata["content_bytes"] and metadata["content_url"],"source manifest mismatch")
++    recipe,fragments=make(runtime,content)
++    metadata.update(runtime_recipe_sha256=digest(recipe),runtime_fragments_sha256=digest(fragments))
++    require(restore(recipe,fragments,content,metadata)==runtime,"round-trip mismatch")
++    with zipfile.ZipFile(io.BytesIO(runtime)) as z:
++        notice=z.read(NOTICE)
++    require(0<len(notice)<1024*1024,"missing attribution")
++    target.mkdir(parents=True,exist_ok=True)
++    # Fresh build directory only. Never mutate the pinned source archives.
++    require(not any(target.iterdir()),"Orbital staging directory is not empty")
++    for name,data in [(RECIPE,recipe),(FRAGMENTS,fragments),(NOTICE,notice),
++                      ("package.json",(json.dumps(metadata,sort_keys=True)+"\n").encode())]:
++        (target/name).write_bytes(data)
++    print(f"Verified {len(runtime):,} identical reconstructed runtime bytes; {len(fragments):,} literal bytes.")
++
++
++if __name__=="__main__":
++    p=argparse.ArgumentParser(description=__doc__)
++    p.add_argument("packages",type=Path);p.add_argument("target",type=Path)
++    a=p.parse_args();pack(a.packages,a.target)
+diff --git a/scripts/package.sh b/scripts/package.sh
+index 1104e365b83beeb8f130082d26ec65acddd9f80d..5df70bf3d8f8ed77467620a07e49027cf9e728f8 100644
+--- a/scripts/package.sh
++++ b/scripts/package.sh
+@@ -112,8 +112,12 @@ grep -q 'horizon_world' dist/defined.txt
+ grep -q 'wgpu' dist/defined.txt
+ grep -q 'horizon_client' dist/defined.txt
+ test "$(grep -c ' _voxel_' dist/symbols.txt)" -eq 7
++if [[ "${HPE_PUBLIC_RELEASE:-0}" == 1 ]]; then
++  if [[ "${HPE_COMPACT_PNG:-0}" == 1 ]]; then python3 scripts/compact_release_pngs.py "$app"; fi
++fi
+ cd dist
+ ditto -c -k --keepParent Payload Horizon-PE.ipa
++if [[ "${HPE_PUBLIC_RELEASE:-0}" == 1 ]]; then python3 ../scripts/recompress_release_ipa.py Horizon-PE.ipa; fi
+ unzip -tq Horizon-PE.ipa
+ python3 ../scripts/verify_ipa.py Horizon-PE.ipa | tee verification.json
+ # Verify the delivered notices against the exact upstream references.
+diff --git a/scripts/recompress_release_ipa.py b/scripts/recompress_release_ipa.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf0c985a3cc92e7dbc5830e9089f2b1bec187184
+--- /dev/null
++++ b/scripts/recompress_release_ipa.py
+@@ -0,0 +1,198 @@
++"""Tighten only raw DEFLATE streams in our ditto-produced ZIP32 IPA.
++
++Do not re-sign, strip, edit a bundle member, change compression method, or
++rebuild the ZIP metadata through zipfile. Copy the original headers, timestamps,
++local/central extra fields, mode bits, descriptors and comments. Only offsets and
++compressed sizes are patched. A separate reader must verify every member before
++atomic replacement. Unknown ZIP variants are left unchanged.
++"""
++import argparse
++import ctypes as C
++from ctypes.util import find_library
++import os
++from pathlib import Path
++import shutil
++import struct
++import tempfile
++import zipfile
++import zlib
++
++
++class Unsupported(Exception):
++    pass
++
++
++def need(ok):
++    if not ok:
++        raise Unsupported("unsupported ZIP layout")
++
++
++def u16(buf, pos): return struct.unpack_from("<H", buf, pos)[0]
++def u32(buf, pos): return struct.unpack_from("<I", buf, pos)[0]
++def set32(buf, pos, value): struct.pack_into("<I", buf, pos, value)
++
++
++def native():
++    # Optional build-host tool; the app gets no new dependency. No downloads.
++    candidates = [find_library("deflate"), "/opt/homebrew/opt/libdeflate/lib/libdeflate.dylib",
++                  "/usr/local/opt/libdeflate/lib/libdeflate.dylib"]
++    for path in filter(None, candidates):
++        try:
++            lib = C.CDLL(path)
++            for name, result, args in [
++                ("alloc_compressor", C.c_void_p, [C.c_int]),
++                ("free_compressor", None, [C.c_void_p]),
++                ("deflate_compress_bound", C.c_size_t, [C.c_void_p, C.c_size_t]),
++                ("deflate_compress", C.c_size_t, [C.c_void_p, C.c_void_p, C.c_size_t, C.c_void_p, C.c_size_t]),
++            ]:
++                method = getattr(lib, "libdeflate_" + name)
++                method.restype = result
++                method.argtypes = args
++            return lib
++        except (OSError, AttributeError):
++            continue
++
++
++def compress(data, lib):
++    if lib is None:
++        encoder = zlib.compressobj(9, zlib.DEFLATED, -15)
++        return encoder.compress(data) + encoder.flush()
++    ctl = lib.libdeflate_alloc_compressor(12)
++    if not ctl:
++        raise MemoryError("libdeflate compressor")
++    try:
++        bound = lib.libdeflate_deflate_compress_bound(ctl, len(data))
++        out = C.create_string_buffer(bound)
++        size = lib.libdeflate_deflate_compress(ctl, data, len(data), out, bound)
++        if not size:
++            raise RuntimeError("compression failed")
++        return out[:size]
++    finally:
++        lib.libdeflate_free_compressor(ctl)
++
++
++def members(z):
++    return [(x.filename, x.orig_filename, x.date_time, x.CRC, x.file_size,
++             x.compress_type, x.flag_bits, x.external_attr, x.internal_attr,
++             x.create_system, x.create_version, x.extract_version, x.extra, x.comment)
++            for x in z.infolist()]
++
++
++def verify(before, after):
++    with zipfile.ZipFile(before) as a, zipfile.ZipFile(after) as b:
++        if members(a) != members(b) or a.comment != b.comment:
++            raise RuntimeError("IPA metadata mismatch")
++        for x, y in zip(a.infolist(), b.infolist()):
++            with a.open(x) as left, b.open(y) as right:
++                while True:
++                    chunk = left.read(1 << 20)
++                    if chunk != right.read(1 << 20):
++                        raise RuntimeError("IPA contents differ: " + x.filename)
++                    if not chunk:
++                        break
++
++
++def rewrite(path, output, lib):
++    with zipfile.ZipFile(path) as z, open(path, "rb") as src, open(output, "wb") as dest:
++        xs = z.infolist()
++        need(0 < len(xs) < 65535 and len({x.filename for x in xs}) == len(xs))
++        size = os.fstat(src.fileno()).st_size
++        need(size < (1 << 32) and sum(x.file_size for x in xs) <= 768 << 20)
++        order = sorted(xs, key=lambda i: i.header_offset)
++        need(order[0].header_offset == 0)
++        changes = {}
++        for i, x in enumerate(order):
++            off = x.header_offset
++            need(src.tell() == off and x.volume == 0 and x.compress_type in (0, 8))
++            need(x.flag_bits & ~0x80E == 0 and x.file_size <= 256 << 20)
++            header = bytearray(src.read(30))
++            need(header[:4] == b"PK\x03\x04" and u16(header, 6) == x.flag_bits
++                 and u16(header, 8) == x.compress_type)
++            fields = src.read(u16(header, 26) + u16(header, 28))
++            # ZIP64, AES, split and streaming unknown-size variants are not our format.
++            need(0xFFFFFFFF not in (u32(header, 18), u32(header, 22)))
++            original = src.read(x.compress_size)
++            need(len(original) == x.compress_size)
++            replacement = original
++            if x.compress_type == 8 and x.file_size:
++                payload = z.read(x)
++                candidate = compress(payload, lib)
++                effort = os.environ.get("HPE_EXTRA_DEFLATE", "0")
++                program = x.filename == "Payload/HorizonPE.app/HorizonPE"
++                if effort == "2" or (effort == "1" and program):
++                    from max_ipa_deflate import alternate_stream
++                    for rounds in ((5,15) if program and effort == "2" else ((15,) if effort == "2" else (5,))):
++                        alternate = alternate_stream(payload,rounds)
++                        if alternate is not None and len(alternate) < len(candidate):
++                            candidate = alternate
++                        del alternate
++                del payload
++                if len(candidate) < len(original):
++                    replacement = candidate
++                del candidate
++            new_size = len(replacement)
++            end = order[i + 1].header_offset if i + 1 < len(order) else z.start_dir
++            tail_size = end - src.tell()
++            need(tail_size in (0, 12, 16))
++            desc = bytearray(src.read(tail_size))
++            if x.flag_bits & 8:
++                need(tail_size in (12, 16))
++                p = 4 if tail_size == 16 else 0
++                need(not p or desc[:4] == b"PK\x07\x08")
++                need(struct.unpack_from("<III", desc, p) == (x.CRC, x.compress_size, x.file_size))
++                if u32(header, 18):
++                    need(u32(header, 18) == x.compress_size)
++                    set32(header, 18, new_size)
++                set32(desc, p + 4, new_size)
++            else:
++                need(not tail_size and u32(header, 18) == x.compress_size)
++                set32(header, 18, new_size)
++            changes[off] = (dest.tell(), new_size)
++            dest.write(header); dest.write(fields); dest.write(replacement); dest.write(desc)
++        new_central = dest.tell()
++        for x in xs:
++            rec = bytearray(src.read(46))
++            need(rec[:4] == b"PK\x01\x02" and u32(rec, 42) == x.header_offset
++                 and u32(rec, 20) == x.compress_size and u16(rec, 34) == 0)
++            fields = src.read(sum(u16(rec, p) for p in (28, 30, 32)))
++            pos, new_size = changes[x.header_offset]
++            set32(rec, 42, pos); set32(rec, 20, new_size)
++            dest.write(rec); dest.write(fields)
++        central_size = dest.tell() - new_central
++        tail = bytearray(src.read())
++        need(tail[:4] == b"PK\x05\x06" and len(tail) >= 22)
++        need(not any(tail[4:8]) and u16(tail, 8) == u16(tail, 10) == len(xs)
++             and u32(tail, 12) == central_size and u32(tail, 16) == z.start_dir
++             and len(tail) == 22 + u16(tail, 20))
++        set32(tail, 16, new_central)
++        dest.write(tail)
++
++
++def optimize(path, prefer_native=True):
++    path = Path(path)
++    start = path.stat().st_size
++    lib = native() if prefer_native else None
++    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".ipa-repack-") as td:
++        output = Path(td) / "repacked.ipa"
++        try:
++            rewrite(path, output, lib)
++        except Unsupported as exc:
++            print(f"{exc}; original IPA retained.")
++            return
++        end = output.stat().st_size
++        if end > start:
++            raise RuntimeError("optimized IPA grew")
++        verify(path, output)
++        if end < start:
++            shutil.copymode(path, output)
++            os.replace(output, path)
++        print(f"Verified identical bundle contents; {start} -> {end} bytes, "
++              f"saved {start-end}, encoder: {'libdeflate-12' if lib else 'zlib-9'}.")
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("ipa", type=Path)
++    parser.add_argument("--stdlib-only", action="store_true")
++    args = parser.parse_args()
++    optimize(args.ipa, prefer_native=not args.stdlib_only)
+diff --git a/scripts/test-release-stats-consent.py b/scripts/test-release-stats-consent.py
+index 901e07baaa9f0efc97728082248ea1e915888c44..fe3f871261cab1e16bcceaa34e6fee145ee8e091 100644
+--- a/scripts/test-release-stats-consent.py
++++ b/scripts/test-release-stats-consent.py
+@@ -4,6 +4,9 @@ import subprocess,os,tempfile
+ r=Path(__file__).resolve().parents[1]
+ a=(r/'ios/App.swift').read_text();code=(r/'ios/ReleaseInstallReporter.swift').read_text()
+ assert '@AppStorage("hpe.releaseTelemetry.consent") private var releaseTelemetryConsent = false' in a
++h=(r/'ios/Host.swift').read_text()
++assert 'О сборе аналитики' in a and 'Делиться статистикой запусков' in a and 'Команда видит сводные числа' in a and 'Гостевой код для переустановки и учёт аккаунта включаются отдельно.' in a
++assert h.index('ReleaseInstallReporter.prepareOrdinaryChoice(') < h.index('LauncherController(rootView: AnyView(Launcher()')
+ assert '.task(id:appIsActive && releaseTelemetryAvailable && releaseTelemetryConsent)' in a
+ assert 'if !enabled { ReleaseInstallReporter.noteWithdrawal() }' in a
+ assert 'PanoramaChapterContent(chapter:.about) { about }' in a and 'DeferredLauncherSection { about }' in a
+diff --git a/scripts/test-release57-copy.py b/scripts/test-release57-copy.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c12816e9aab10ae886259241a14443b92d0963a3
+--- /dev/null
++++ b/scripts/test-release57-copy.py
+@@ -0,0 +1,14 @@
++"""Check the player-facing local update contents and actual automatic/manual destinations."""
++from pathlib import Path
++import plistlib
++r=Path(__file__).resolve().parents[1]
++s=(r/'ios/PanelDesign.swift').read_text()
++notes=s.split('    private var lines: [(String, String)] {',1)[1].split('        if PanelLook.version == "0.24.32"',1)[0]
++assert 'PanelLook.version == "0.24.33", PanelLook.build == 57' in notes and 'Orbital Laser' in notes and 'следующем запуске' in notes
++assert 'Главное с 0.24.32 (53) по 0.24.33 (57)' in s
++assert not any(x in notes.lower() for x in ['админ','аналитик','статистик','диагностик','тест','провер','счётчик','счетчик'])
++a=(r/'ios/App.swift').read_text()
++assert 'private func presentInstalledNotesIfReady()' in a and 'lastNotesBuild = max(lastNotesBuild, installedNotesBuild)' in a
++assert 'ReleaseNotesCard(announcement:announcedRelease,initiallyExpanded:true)' in a
++assert plistlib.loads((r/'ios/Info.plist').read_bytes())['HorizonReleaseNotesApproved'] is True
++print('PASS short public 57 notes, no analytics/internal terms, same popup and manual card')
+diff --git a/scripts/test_compact_release_assets.py b/scripts/test_compact_release_assets.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..23c2135e23d4118df643f9c51a6b465f47dba0c4
+--- /dev/null
++++ b/scripts/test_compact_release_assets.py
+@@ -0,0 +1,29 @@
++"""Portable tests for the optical identity and no-change boundaries."""
++import struct,tempfile,zlib,unittest
++from pathlib import Path
++from compact_release_pngs import SIG,analyse,equivalent,matches,optimize
++def chunk(k,v):
++    return struct.pack(">I",len(v))+k+v+struct.pack(">I",zlib.crc32(k+v)&0xffffffff)
++def image(raw,extra=(),level=1):
++    return SIG+chunk(b"IHDR",struct.pack(">IIBBBBB",2,1,8,2,0,0,0))+b"".join(chunk(k,v) for k,v in extra)+chunk(b"IDAT",zlib.compress(raw,level))+chunk(b"IEND",b"")
++class Tests(unittest.TestCase):
++    def test_filter_equivalence(self):
++        rgb=bytes([100,111,122,40,80,77])
++        a=image(b"\0"+rgb);b=image(bytes([1,100,111,122,196,225,211]),level=9)
++        self.assertTrue(equivalent(a,b));self.assertTrue(matches("Icon.png",a,b,True))
++        self.assertFalse(matches("Icon.png",a,b,False));self.assertFalse(matches("SplashPortrait.png",a,b,True))
++        self.assertFalse(equivalent(a,image(bytes([1,100,111,122,196,225,213]))))
++    def test_chunk_content_must_match(self):
++        a=image(bytes(7),[(b"sRGB",b"\0")]);b=image(bytes(7),[(b"sRGB",b"\1")])
++        self.assertFalse(equivalent(a,b))
++    def test_provenance_and_unknown_format_left_as_is(self):
++        with tempfile.TemporaryDirectory() as td:
++            p=Path(td)/"Icon.png"
++            for k in (b"caBX",b"acTL",b"XXyy"):
++                a=image(bytes(7),[(k,b"required data")]);p.write_bytes(a)
++                self.assertFalse(optimize(p,None));self.assertEqual(p.read_bytes(),a)
++    def test_bad_integrity_rejected(self):
++        bad=bytearray(image(bytes(7)));bad[-1]^=1
++        with self.assertRaises(ValueError): analyse(bad)
++
++if __name__=="__main__":unittest.main()
+diff --git a/scripts/test_ipa_recompression.py b/scripts/test_ipa_recompression.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1efab8b9052632b4bcfda286a889bd64d2cb1b41
+--- /dev/null
++++ b/scripts/test_ipa_recompression.py
+@@ -0,0 +1,74 @@
++import io
++from pathlib import Path
++import shutil
++import tempfile
++import unittest
++from unittest.mock import patch
++import zipfile
++import zlib
++import recompress_release_ipa as repack
++
++
++class NoSeek(io.BytesIO):
++    def seekable(self): return False
++    def seek(self, *_): raise io.UnsupportedOperation()
++
++
++def make(path, streamed):
++    stream = NoSeek() if streamed else io.BytesIO()
++    with zipfile.ZipFile(stream, "w") as z:
++        z.comment = b"archive comment"
++        for name, data, method, mode in (
++            ("Payload/", b"", zipfile.ZIP_STORED, 0o40755),
++            ("Payload/Test.app/Test", (bytes(range(128)) * 900) * 4, zipfile.ZIP_DEFLATED, 0o100755),
++            ("Payload/Test.app/имя.txt", b"non-ASCII resource", zipfile.ZIP_STORED, 0o100644),
++            ("Payload/Test.app/current", b"Test", zipfile.ZIP_DEFLATED, 0o120777),
++        ):
++            info = zipfile.ZipInfo(name, (2020, 1, 2, 12, 5, 0))
++            info.create_system = 3
++            info.external_attr = mode << 16
++            info.comment = b"member comment"
++            info.extra = b"\xfe\xca\x01\x00x"
++            z.writestr(info, data, compress_type=method, compresslevel=1)
++    path.write_bytes(stream.getvalue())
++
++
++class Tests(unittest.TestCase):
++    def roundtrip(self, streamed, prefer):
++        with tempfile.TemporaryDirectory() as td:
++            a, b = [Path(td)/x for x in ("initial.ipa","result.ipa")]
++            make(a, streamed)
++            shutil.copyfile(a,b)
++            repack.optimize(b, prefer)
++            self.assertLess(b.stat().st_size, a.stat().st_size)
++            repack.verify(a,b)
++            # Running twice is safe and cannot make the IPA larger.
++            first = b.read_bytes()
++            repack.optimize(b, prefer)
++            self.assertEqual(first, b.read_bytes())
++
++    def test_stdlib_regular(self): self.roundtrip(False,False)
++    def test_stdlib_descriptor(self): self.roundtrip(True,False)
++    def test_native_descriptor(self):
++        if repack.native() is None: self.skipTest("native encoder unavailable")
++        self.roundtrip(True,True)
++
++    def test_no_clobber_on_unsupported(self):
++        with tempfile.TemporaryDirectory() as td:
++            p = Path(td)/"special.ipa"; make(p,False)
++            # ZIP permits leading bytes; the release repacker intentionally doesn't.
++            original = b"PREFIX" + p.read_bytes()
++            p.write_bytes(original); repack.optimize(p,False)
++            self.assertEqual(p.read_bytes(),original)
++
++    def test_integrity_failure_retains_original(self):
++        with tempfile.TemporaryDirectory() as td:
++            p = Path(td)/"candidate.ipa"; make(p,False); orig=p.read_bytes()
++            with patch.object(repack, "compress", return_value=b"bad"):
++                with self.assertRaises((RuntimeError,zipfile.BadZipFile,zlib.error,EOFError)):
++                    repack.optimize(p,False)
++            self.assertEqual(p.read_bytes(),orig)
++
++
++if __name__=="__main__":
++    unittest.main()
+diff --git a/scripts/verify_ipa.py b/scripts/verify_ipa.py
+index faaa463edec80d983317190ba645903dfef799d4..2aa8edb0cf993a7239788766248c703ff02722c2 100644
+--- a/scripts/verify_ipa.py
++++ b/scripts/verify_ipa.py
+@@ -5,6 +5,12 @@ import hashlib, json, os, plistlib, struct, sys, zipfile
+ root = Path(__file__).resolve().parents[1]
+ prefix = "Payload/HorizonPE.app/"
+ 
++def same_art(name, packaged, source):
++    if packaged == source: return True
++    if os.environ.get("HPE_COMPACT_PNG") != "1": return False
++    from compact_release_pngs import matches
++    return matches(name,source,packaged,True)
++
+ def png(data):
+     assert data.startswith(b"\x89PNG\r\n\x1a\n")
+     return struct.unpack(">IIBB", data[16:26])
+@@ -43,7 +49,7 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
+     assert ipa.getinfo(prefix+"HorizonPE").file_size > 0
+     assert info["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconFiles"] == ["AppIcon60x60"]
+     icon = read("Icon.png")
+-    assert icon == (root/"Assets.xcassets/AppIcon.appiconset/Icon.png").read_bytes()
++    assert same_art("Icon.png", icon, (root/"Assets.xcassets/AppIcon.appiconset/Icon.png").read_bytes())
+     assert png(icon) == (1024,1024,8,2)
+     for scale in [2,3]:
+         w,h,_,kind = png(read(f"AppIcon60x60@{scale}x.png"))
+@@ -58,7 +64,7 @@ with zipfile.ZipFile(sys.argv[1]) as ipa:
+     digests = set()
+     for name in wallpapers:
+         art = read(name)
+-        assert art == (root/"Artwork"/name).read_bytes(), name
++        assert same_art(name, art, (root/"Artwork"/name).read_bytes()), name
+         w, h, _, _ = png(art)
+         assert w > 0 and h > 0, name
+         digests.add(hashlib.sha256(art).digest())
+diff --git a/scripts/verify_release_notices.py b/scripts/verify_release_notices.py
+index 7a02235afd039acd26ba4bc025a6e12c3b5f87f8..8b533ef6a0490bf70d612ef3087c92d2071ef042 100644
+--- a/scripts/verify_release_notices.py
++++ b/scripts/verify_release_notices.py
+@@ -86,7 +86,18 @@ def verify(args):
+                 reference_bytes(args.orbital_runtime_license), "IPA",
+             )
+             expected_mod_notice = reference_bytes(args.orbital_mod_license)
+-            runtime = archive_member(ipa, ORBITAL + "runtime/orbital.hmod", "IPA", MAX_RUNTIME_BYTES)
++            if ORBITAL + "runtime-recipe-v1.json" in ipa.namelist():
++                from orbital_delta import RECIPE, FRAGMENTS, MAX_RECIPE, MAX_FRAGMENTS, restore
++                import json
++                if ORBITAL + "runtime/orbital.hmod" in ipa.namelist() or not args.orbital_content:
++                    raise VerificationError("Compact release requires reference content and no duplicate runtime")
++                compare_member(ipa, ORBITAL + ORBITAL_NOTICE, expected_mod_notice, "compact IPA")
++                metadata = json.loads(archive_member(ipa, ORBITAL + "package.json", "IPA"))
++                runtime = restore(archive_member(ipa,ORBITAL+RECIPE,"IPA",MAX_RECIPE),
++                                  archive_member(ipa,ORBITAL+FRAGMENTS,"IPA",MAX_FRAGMENTS),
++                                  args.orbital_content.read_bytes(), metadata)
++            else:
++                runtime = archive_member(ipa, ORBITAL + "runtime/orbital.hmod", "IPA", MAX_RUNTIME_BYTES)
+             with zipfile.ZipFile(io.BytesIO(runtime)) as mod:
+                 compare_member(mod, ORBITAL_NOTICE, expected_mod_notice, "bundled runtime .hmod")
+             if args.orbital_content:
+diff --git a/tests/compact-orbital/README.md b/tests/compact-orbital/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf7a2be41e7fcf7eb51bd3212f6cf45d3b375a8b
+--- /dev/null
++++ b/tests/compact-orbital/README.md
+@@ -0,0 +1,41 @@
++# Horizon PE: компактная упаковка Orbital, отдельный кандидат
++
++Лаунчер не опубликован; компиляция GitHub не запускалась. Это исходная правка и тесты для следующей изолированной ветки. Семейство 56 (статистика, уведомления) не редактировалось.
++
++## Что меняется
++
++Сейчас обычная установка Orbital на новом телефоне скачивает 87 374 550 байт контента и берёт runtime 91 550 035 байт из IPA. Оба содержат одни и те же ресурсы. Кандидат кладёт в IPA рецепт на 161 байт и 4 271 912 байт отличающихся фрагментов. При установке Swift потоково записывает из тех же проверенных данных полностью идентичный runtime по прежнему пути. Публичный URL, оба SHA оригинала, версия игры, состояние «установлен/включён», интерфейс и все действия остаются прежними. Никаких новых серверов или загрузок. В IPA сохраняется исходная лицензия Orbital Laser. Проверка упаковки восстанавливает runtime и отдельно сверяет его байты, SHA и все стандартные уведомления об авторстве.
++
++## Размер
++
++| Что измерено | Размер |
++|---|---:|
++| Выпущенный IPA 0.24.32 / 53 | 142 087 111 байт |
++| ZIP-макет с программой 53 и новым составом ресурсов | 54 793 283 байта |
++| Тот же макет с дополнительной упаковкой без потерь | 53 014 743 байта |
++
++Это макет для измерения, **не работающий IPA с новым Swift-кодом**. Выигрыш 87–89 МБ относится к сравнению с 53-й; распакованные файлы бандла уменьшились на 87,28 МБ. Итоговый размер новой версии, установка и поведение iPhone требуют реальной компиляции и телефона. Более сильное ZIP-сжатие — отдельный уже подготовленный патч и не требуется для основной экономии. Символы программы, звук и изображения не вырезались, качество не меняется.
++
++## Офлайн, обновление и ошибки
++
++* Лаунчер, каталог и игра не скачивают Orbital при старте, как и прежде.
++* Чистая первая установка именно мода уже требовала штатный пакет. Если сети и подходящей локальной копии нет, мод не устанавливается. Новый запрос не добавлен.
++* Если штатный контент имеется на устройстве и проверка проходит, даже утраченный runtime восстанавливается без сети. Если предыдущий мод цел, не меняются его файлы или настройка «выключено».
++* Удаление мода из интерфейса по-прежнему убирает его контент; повторная чистая установка потребует интернет.
++* Операция читает кусками по 128 КиБ и сначала пишет во временный файл. Проверяются SHA, размеры и границы всех диапазонов. Только после проверки готовые файлы переходят в рабочие места. Ошибка финализации откатывается. Отмена во время сборки удаляет частичный файл. Чужие файлы не перезаписываются.
++* Большой runtime после установки мода всё ещё существует на диске: экономится бандл приложения, а не меняется установленный игровой мод.
++
++## Проверки
++
++На реальных файлах релиза проверены настоящий Swift-декодер и ветки исходного установщика (Swift 6.0.3/Linux). В тестах подменены только пути sandbox, сеть и недоступный Linux CryptoKit; используется независимый SHA-256, основной установщик не подменяется. Пройдены: чистый офлайн-старт и отказ установки без сети; успешная чистая установка с одним обращением к существующему источнику; обновление поверх старого мода, сохранение «выключено» и офлайн-восстановление; включение, выключение, удаление; отказ при повреждённых фрагментах и чужих целевых файлах; полный откат при ошибке записи настроек; отмена во время восстановления. Дополнительно проверены диапазоны и переполнения, неверные SHA, ZIP CRC, лицензии, включая оригинал автора, и синтаксический разбор для arm64 iOS 17. Физического iPhone ещё не было: проверить холодный старт, обновление поверх сохранений, первую установку/активацию мода, выдачу предмета и эффекты, повторный запуск в авиарежиме, старый отключённый мод и удаление/установку заново.
++
++## Подключение разработчиком
++
++1. Наложить patch после набора 51…56 в новой ветке. Базис проверки: commit 55 a212c5cd2d9b345d2a472ed261b9a96ea4840d8b и локальная правка 56 с SHA-256 cbb4683f204536c59cfb05234d9bf22bb2655d6028c6075b65572ae72fa44cd8. На окончательной версии повторно проверить git apply --check.
++2. На будущей копии workflow выполнить: python3 scripts/enable_orbital_compact_workflow.py PATH_TO_NEW_WORKFLOW --write. Скрипт меняет две известные строки упаковки/проверки и останавливается при неожиданной структуре. Сохранить все SHA исходников, проверки, правильную ветку и номер, pin родителя и concurrency новой сборки. Сам скрипт не запускает GitHub и не обновляет старые сборки.
++3. Новый компоновщик scripts/orbital_delta.py из исходных проверенных пакетов CI создаёт recipe, fragments, package.json с двумя дополнительными SHA и отдельный оригинал лицензии. Пакеты полной версии по-прежнему проверяются; публичный файл контента не меняется.
++4. Офлайн-сценарии можно воспроизвести из имеющегося полного IPA и соответствующего оригинального файла контента:
++   python3 tests/compact-orbital/make_fixture.py OLD.ipa EXACT_CONTENT.hmod /tmp/fresh-fixture
++   python3 tests/compact-orbital/wire.py /tmp/fresh-fixture
++   SWIFTC=/path/to/swiftc python3 tests/compact-orbital/portable.py /tmp/fresh-fixture
++   Пути fixtures должны быть отдельными, каталог для генерации новым. Не включать макет или тестовые данные в IPA.
+diff --git a/tests/compact-orbital/Run.swift b/tests/compact-orbital/Run.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..3de087f92c8d888cdf95a522f9fa8383f9782eed
+--- /dev/null
++++ b/tests/compact-orbital/Run.swift
+@@ -0,0 +1,134 @@
++import Foundation
++
++struct Problem: Error { let message: String; init(_ s:String){message=s} }
++func expect(_ b: @autoclosure () throws -> Bool,_ s:String) throws {
++    guard try b() else { throw Problem(s) }
++}
++enum Fixture {
++    static let fm=FileManager.default
++    static let fs=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
++    static let tmp=URL(fileURLWithPath:CommandLine.arguments[2],isDirectory:true)
++    static let docs=tmp.appendingPathComponent("Documents")
++    static let bundle=tmp.appendingPathComponent("OrbitalPreview")
++    static let serverContent=fs.appendingPathComponent("packages/content/orbital.hmod")
++    static let serverRuntime=fs.appendingPathComponent("packages/runtime/orbital.hmod")
++    static let online=tmp.appendingPathComponent("online")
++    static let log=tmp.appendingPathComponent("downloads")
++    static let runtime=docs.appendingPathComponent(".orbital-pe/orbital.hmod")
++    static let content=docs.appendingPathComponent("horizon-mods/orbital.hmod")
++    static let ready=docs.appendingPathComponent(".orbital-pe/ready-0.5.20")
++    static let prefs=docs.appendingPathComponent("horizon-mods.txt")
++    static func get(_ url:URL,_ count:Int) throws -> URL {
++        // Replace only the HTTPS I/O; keep the real install state machine and verifiers.
++        let old=(try? String(contentsOf:log,encoding:.utf8)) ?? ""
++        try (old+"x").write(to:log,atomically:true,encoding:.utf8)
++        guard fm.fileExists(atPath: online.path) else { throw OrbitalPreview.Failure.download }
++        let f=tmp.appendingPathComponent("mock-download-"+UUID().uuidString)
++        try fm.copyItem(at: serverContent,to:f)
++        return f
++    }
++    static func reset() throws {
++        if fm.fileExists(atPath:tmp.path){try fm.removeItem(at:tmp)}
++        try fm.createDirectory(at:docs,withIntermediateDirectories:true)
++        try fm.copyItem(at:fs.appendingPathComponent("bundle"),to:bundle)
++    }
++    static func downloads() -> Int {
++        ((try? String(contentsOf:log,encoding:.utf8)) ?? "").count
++    }
++    static func assertNoStaging() throws {
++        let en=fm.enumerator(at:tmp,includingPropertiesForKeys:nil)!
++        for case let u as URL in en {
++            try expect(!u.lastPathComponent.hasPrefix(".orbital-") || !u.lastPathComponent.hasSuffix(".tmp"), "uncommitted temp file")
++            try expect(!u.lastPathComponent.hasPrefix("mock-download-"),"transport temp not removed")
++        }
++    }
++    static func payload() throws -> [String:Any] {
++        try JSONSerialization.jsonObject(with:Data(contentsOf:bundle.appendingPathComponent("package.json"))) as! [String:Any]
++    }
++    static func hash(_ url:URL) throws -> String {
++        let p=Process(),o=Pipe();p.executableURL=URL(fileURLWithPath:"/usr/bin/sha256sum")
++        p.arguments=[url.path];p.standardOutput=o;try p.run()
++        let data=o.fileHandleForReading.readDataToEndOfFile();p.waitUntilExit()
++        guard p.terminationStatus==0 else {throw Problem("hash")}
++        return String(decoding:data,as:UTF8.self).split(separator:" ").first.map(String.init) ?? ""
++    }
++}
++
++@main struct Test {
++    static func main() async throws {
++        typealias F=Fixture
++        try F.reset()
++        let initState=try OrbitalPreview.state()
++        try expect(initState == .missing && F.downloads()==0,"offline startup")
++        do { _=try await OrbitalPreview.apply(.install);throw Problem("fresh offline install unexpectedly worked") }
++        catch OrbitalPreview.Failure.download {}
++        try expect(!F.fm.fileExists(atPath:F.ready.path) && !F.fm.fileExists(atPath:F.runtime.path),"offline partial")
++        print("OK: clean offline launcher state; mod install requires existing host, just as before")
++        try Data().write(to:F.online)
++        let fresh=try await OrbitalPreview.apply(.install)
++        try expect(fresh == .enabled && F.downloads()==2,"online first install")
++        let p=try F.payload()
++        try expect(try F.hash(F.runtime)==p["runtime_sha256"] as? String,"real runtime signature")
++        try expect(try F.hash(F.content)==p["content_sha256"] as? String,"real content signature")
++        try F.assertNoStaging()
++        print("OK: single standard content fetch on successful first install; real runtime and content hashes")
++        try F.fm.removeItem(at:F.online)
++        _=try await OrbitalPreview.apply(.disable)
++        // Simulate in-place update: existing files are bit-identical to a previous install.
++        let recipe=F.bundle.appendingPathComponent("runtime-recipe-v1.json")
++        let recipeData=try Data(contentsOf:recipe)
++        try F.fm.removeItem(at:recipe)
++        let unchanged=try await OrbitalPreview.apply(.install)
++        try expect(unchanged == .installed && F.downloads()==2,"update must reuse existing install")
++        try recipeData.write(to:recipe)
++        try F.fm.removeItem(at:F.runtime)
++        let repaired=try await OrbitalPreview.apply(.install)
++        try expect(repaired == .installed && F.downloads()==2,"repair lost preference or fetched online")
++        try expect(try F.hash(F.runtime)==p["runtime_sha256"] as? String,"offline repair bytes")
++        print("OK: prior install and disabled preference survive update; offline repair from original content")
++        _=try await OrbitalPreview.apply(.enable); let removed=try await OrbitalPreview.apply(.remove)
++        try expect(removed == .missing && !F.fm.fileExists(atPath:F.ready.path),"remove")
++        print("OK: enable/disable/remove lifecycle")
++        try F.reset()
++        try F.fm.createDirectory(at:F.content.deletingLastPathComponent(),withIntermediateDirectories:true)
++        try F.fm.copyItem(at:F.serverContent,to:F.content)
++        let frag=F.bundle.appendingPathComponent("runtime-fragments-v1.bin")
++        let original=try Data(contentsOf:frag);var bad=original;bad[0]^=0x80;try bad.write(to:frag)
++        do {_=try await OrbitalPreview.apply(.install);throw Problem("bad fragment accepted")}
++        catch OrbitalPreview.Failure.invalid {}
++        try expect(!F.fm.fileExists(atPath:F.runtime.path) && !F.fm.fileExists(atPath:F.ready.path),"corrupt staged")
++        try F.assertNoStaging()
++        try original.write(to:frag);try Data("invalid guest content".utf8).write(to:F.content)
++        do {_=try await OrbitalPreview.apply(.install);throw Problem("occupied content replaced")}
++        catch OrbitalPreview.Failure.occupied {}
++        try expect(try Data(contentsOf:F.content)==Data("invalid guest content".utf8),"overwritten user file")
++        try F.fm.removeItem(at:F.content); try F.fm.copyItem(at:F.serverContent,to:F.content)
++        try Data("wrong".utf8).write(to:F.runtime)
++        do {_=try await OrbitalPreview.apply(.install);throw Problem("occupied runtime replaced")}
++        catch OrbitalPreview.Failure.occupied {}
++        try expect(try Data(contentsOf:F.runtime)==Data("wrong".utf8),"overwritten foreign runtime")
++        print("OK: mismatched fragment refused before commit; both foreign target files preserved")
++        try F.reset();try Data().write(to:F.online)
++        // Fail after fresh files have been moved, during preference update.
++        try F.fm.createDirectory(at:F.prefs,withIntermediateDirectories:true)
++        do {_=try await OrbitalPreview.apply(.install);throw Problem("commit failure not detected")}
++        catch OrbitalPreview.Failure.invalid {}
++        try expect(!F.fm.fileExists(atPath:F.ready.path) && !F.fm.fileExists(atPath:F.content.path)
++                   && !F.fm.fileExists(atPath:F.runtime.path),"failed install was not rolled back")
++        try F.assertNoStaging()
++        print("OK: rollback after final commit-phase failure removes only files introduced by this attempt")
++        try F.reset()
++        let temp=F.tmp.appendingPathComponent("cancelled-stage")
++        var calls=0
++        do {
++            try OrbitalRuntimeRecipe.stage(bundle:F.bundle,content:F.serverContent,into:temp,
++                contentHash:p["content_sha256"] as! String,runtimeHash:p["runtime_sha256"] as! String,
++                recipeHash:p["runtime_recipe_sha256"] as! String,fragmentHash:p["runtime_fragments_sha256"] as! String,
++                serverContentBytes:p["content_bytes"] as! Int,check:{try F.hash($0)==$1},
++                cancel:{calls+=1;if calls==6 {throw CancellationError()}})
++            throw Problem("rebuild did not cancel")
++        } catch is CancellationError {}
++        try expect(!F.fm.fileExists(atPath:temp.path) && calls==6,"cancellation leaked partial file")
++        print("OK: cancellation during streaming reconstruction removes partial output")
++    }
++}
+diff --git a/tests/compact-orbital/make_fixture.py b/tests/compact-orbital/make_fixture.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d76d8f02ee7c57d91055088d6ee98b40c15723c5
+--- /dev/null
++++ b/tests/compact-orbital/make_fixture.py
+@@ -0,0 +1,21 @@
++"""Extract only known safe inputs from an earlier full-runtime IPA. Offline fixture builder."""
++from pathlib import Path
++import shutil,sys,zipfile
++root=Path(__file__).resolve().parents[2]
++sys.path.insert(0,str(root/"scripts"))
++from orbital_delta import pack, MAX_CONTENT, MAX_RUNTIME
++ipa,content,dest=map(Path,sys.argv[1:])
++if dest.exists():raise SystemExit("use a fresh directory")
++if not 0<content.stat().st_size<=MAX_CONTENT:raise SystemExit("bad content size")
++with zipfile.ZipFile(ipa) as z:
++    prefix="Payload/HorizonPE.app/OrbitalPreview/"
++    raw=z.getinfo(prefix+"runtime/orbital.hmod")
++    if not 0<raw.file_size<=MAX_RUNTIME:raise ValueError("runtime bounds")
++    (dest/"packages/runtime").mkdir(parents=True)
++    (dest/"packages/content").mkdir()
++    with z.open(raw) as inp,(dest/"packages/runtime/orbital.hmod").open("wb") as out:shutil.copyfileobj(inp,out)
++    meta=z.getinfo(prefix+"package.json")
++    if not 0<meta.file_size<=64*1024:raise ValueError("manifest bounds")
++    (dest/"packages/package.json").write_bytes(z.read(meta))
++shutil.copyfile(content,dest/"packages/content/orbital.hmod")
++pack(dest/"packages",dest/"bundle")
+diff --git a/tests/compact-orbital/portable.py b/tests/compact-orbital/portable.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a8b1f1ea18859a9275c8ef55d0ddbfefaa273c49
+--- /dev/null
++++ b/tests/compact-orbital/portable.py
+@@ -0,0 +1,28 @@
++"""Run the actual Swift reader and installer on Linux; replace only user dirs, network,
++and the missing CryptoKit digest provider with the host's SHA-256 via /usr/bin/sha256sum.
++"""
++from pathlib import Path
++import os,subprocess,sys,tempfile
++root=Path(__file__).resolve().parents[2]
++fixtures=Path(sys.argv[1]).resolve()
++swift=os.environ.get("SWIFTC","swiftc")
++s=(root/"ios/OrbitalPreview.swift").read_text()
++def edit(a,b):
++    global s
++    assert s.count(a)==1,(a,s.count(a))
++    s=s.replace(a,b)
++edit("import SwiftUI","import FoundationNetworking")
++edit("import CryptoKit","")
++edit("private static let docs = URL.documentsDirectory","private static let docs = Fixture.docs")
++edit('Bundle.main.resourceURL?.appendingPathComponent("OrbitalPreview", isDirectory: true)','Fixture.bundle')
++i=s.index("        let config = URLSessionConfiguration.ephemeral",s.index("private static func downloadContent"))
++j=s.index("\n    }",i)
++s=s[:i]+"        return try Fixture.get(url,count)"+s[j:]
++i=s.index("        let f = try FileHandle(forReadingFrom: file)",s.index("private static func matches"))
++j=s.index("\n    }",i)
++s=s[:i]+"        return try Fixture.hash(file) == hash"+s[j:]
++with tempfile.TemporaryDirectory() as td:
++    td=Path(td);(td/"OrbitalPreview.swift").write_text(s)
++    cmd=[swift,"-swift-version","5","-parse-as-library",str(td/"OrbitalPreview.swift"),str(root/"ios/OrbitalRuntimeRecipe.swift"),str(Path(__file__).with_name("Run.swift")),"-o",str(td/"test")]
++    subprocess.run(cmd,check=True)
++    subprocess.run([td/"test",fixtures,td/"device"],check=True)
+diff --git a/tests/compact-orbital/wire.py b/tests/compact-orbital/wire.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c4275426baa3b430c2cce5c03798859052c666b5
+--- /dev/null
++++ b/tests/compact-orbital/wire.py
+@@ -0,0 +1,20 @@
++"""Test strict, independently decoded recipe bounds using the real immutable inputs."""
++from pathlib import Path
++import sys,json,copy,hashlib
++sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"scripts"))
++from orbital_delta import restore,RECIPE,FRAGMENTS,NOTICE,digest
++root=Path(sys.argv[1]); compact=root/"bundle"; orig=root/"packages"
++r=(compact/RECIPE).read_bytes(); lit=(compact/FRAGMENTS).read_bytes(); c=(orig/"content/orbital.hmod").read_bytes()
++rt=(orig/"runtime/orbital.hmod").read_bytes(); m=json.loads((compact/"package.json").read_bytes())
++assert restore(r,lit,c,m)==rt
++def refused(rec,literal,content,meta):
++    try:restore(rec,literal,content,meta)
++    except ValueError:return
++    raise AssertionError("invalid recipe/content accepted")
++refused(r,lit[:-1],c,m)
++refused(r,lit,c[:-1],m)
++refused(r,lit,c,m|{"runtime_sha256":"0"*64})
++for bad_parts in [[],[[2,0,1]],[[-1,0,1]],[[0,-1,1]],[[0,len(c),1]],[[1,0,len(lit)+1]],[[0,0,0]],[[0,0,2**60]],[[0,0,1]],[[0,False,2]]]:
++    parsed=json.loads(r);parsed["parts"]=bad_parts
++    raw=json.dumps(parsed).encode();refused(raw,lit,c,m|{"runtime_recipe_sha256":digest(raw)})
++print("OK: reconstruction, fragment/input/output checksums, malformed sources, offsets, overflow and length cases")
+diff --git a/tests/ios/ReleasePolicyFixtures.swift b/tests/ios/ReleasePolicyFixtures.swift
+index 62a80a6f96f276646a02f7c5fbaf56530687e385..7dcab2d68bea9b657a9d412c0d60b9e497de4c9d 100644
+--- a/tests/ios/ReleasePolicyFixtures.swift
++++ b/tests/ios/ReleasePolicyFixtures.swift
+@@ -53,4 +53,12 @@ check(!cache.receive(object(merged(required,["revision":10,"downloadURL":asset+"
+ check(!cache.receive(object(merged(cancel,["revision":11,"minimumBuild":100])),now:now),"contradictory optional instruction rejected")
+ check(InstalledNotes.due(installed:53,lastShown:0) && InstalledNotes.due(installed:53,lastShown:52) &&
+       !InstalledNotes.due(installed:53,lastShown:53) && !InstalledNotes.due(installed:52,lastShown:53),"show once, not on downgrade")
++// The public semantic version 0.24.33 was also used by an internal build 54.
++var release57=ReleaseGateCache()
++let offer57=merged(required,["minimumBuild":57,"latestBuild":57])
++check(release57.receive(object(offer57,version:"0.24.33"),now:now),"validate build 57 fixture only")
++check(gated(release57,now,53,"0.24.32") && gated(release57,now,54,"0.24.33"),"53 and same-version 54 below build 57")
++check(!gated(release57,now,57,"0.24.33") && !gated(release57,now,58,"0.24.33"),"build rule does not target the current or later build")
++check(!gated(release57,now,55,"0.24.34") && !gated(release57,now,56,"0.24.35"),"no semantic downgrade for private 55/56")
++check(InstalledNotes.due(installed:57,lastShown:56) && !InstalledNotes.due(installed:57,lastShown:57),"57 notes first post-update launch only")
+ print("PASS",tests,"production update-policy & once-per-build checks")
+diff --git a/tests/ios/ReleaseStatsConsentFixtures.swift b/tests/ios/ReleaseStatsConsentFixtures.swift
+index 0dcb0f2e02b77aa9560f5cee5a1a85fa202238b7..937cf2c10d49c2754b3b6074f20678a047dcf0b7 100644
+--- a/tests/ios/ReleaseStatsConsentFixtures.swift
++++ b/tests/ios/ReleaseStatsConsentFixtures.swift
+@@ -29,7 +29,17 @@ func testReporter() async throws {
+     let a=ReleaseInstallReporter()
+     await a.recordLaunchAndFlush()
+     precondition(Probe.attempts==0 && !FileManager.default.fileExists(atPath:q.path))
+-    fixtures.set(true,forKey:ReleaseInstallReporter.consentKey)
++    let seed={ ReleaseInstallReporter.prepareOrdinaryChoice(defaults:fixtures,domain:suite,releaseAllowed:true) }
++    ReleaseInstallReporter.prepareOrdinaryChoice(defaults:fixtures,domain:suite,releaseAllowed:false)
++    precondition(fixtures.persistentDomain(forName:suite)?[ReleaseInstallReporter.consentKey] == nil)
++    // Upgrades that never opted in stay off if there is prior installation evidence.
++    fixtures.set(55,forKey:"hpe.changelog.lastShownBuild");seed()
++    precondition(fixtures.persistentDomain(forName:suite)?[ReleaseInstallReporter.consentKey] as? Bool == false)
++    fixtures.removePersistentDomain(forName:suite)
++    // A freshly registered SwiftUI fallback is not an explicit stored choice.
++    fixtures.register(defaults:[ReleaseInstallReporter.consentKey:false]);seed()
++    precondition(fixtures.bool(forKey:ReleaseInstallReporter.consentKey))
++    precondition(fixtures.persistentDomain(forName:suite)?.count == 1)
+     FixtureBundle.enabled=false;await a.recordLaunchAndFlush();precondition(Probe.attempts==0)
+     FixtureBundle.enabled=true;await a.recordLaunchAndFlush()
+     let queuedOffline=try queued()
+@@ -41,6 +51,8 @@ func testReporter() async throws {
+     let b=ReleaseInstallReporter();Probe.success=false;await b.recordLaunchAndFlush()
+     let before=try queued();precondition((before["launches"] as! [String]).count==1)
+     ReleaseInstallReporter.noteWithdrawal();fixtures.set(false,forKey:ReleaseInstallReporter.consentKey)
++    seed()
++    precondition(!fixtures.bool(forKey:ReleaseInstallReporter.consentKey))
+     _=await b.discardWithdrawnQueue()
+     let dropped=try queued();precondition((dropped["launches"] as! [String]).isEmpty)
+     precondition(dropped["installID"] as! String == before["installID"] as! String)
+@@ -50,6 +62,6 @@ func testReporter() async throws {
+     let pending=Probe.requestBody["p_events"] as! [String];ReleaseInstallReporter.noteWithdrawal()
+     let d=ReleaseInstallReporter();Probe.success=true;await d.recordLaunchAndFlush()
+     let last=Probe.requestBody["p_events"] as! [String];precondition(last.count==1 && last != pending)
+-    print("PASS real reporter: default off, packaging off, consent-on → offline queue/dedup/retry, opt-out/deletion of unsent events, retained random ID, no old events after restart, no account fields.")
++    print("PASS real reporter: fresh install default on, upgrade off, stored off stays off, separate choices untouched, packaging off → offline queue/dedup/retry, opt-out/deletion of unsent events, retained random ID, no old events after restart, no account fields.")
+ }
+ try await testReporter()

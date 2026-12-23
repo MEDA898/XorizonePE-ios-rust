@@ -1,0 +1,767 @@
+diff --git a/docs/ACCOUNT_GUEST_STATS_56.md b/docs/ACCOUNT_GUEST_STATS_56.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..6da78a9697dde9a5731e1c0672ebb8251a23f4e8
+--- /dev/null
++++ b/docs/ACCOUNT_GUEST_STATS_56.md
+@@ -0,0 +1,7 @@
++# 56: отдельно аккаунты, гостевые коды и запуски
++Существующая статистика установок и запусков работает без привязки к аккаунту. Без отдельного нового согласия ни гостевой код, ни отметка активности аккаунта не создаются. Старые установки/запуски не пересчитываются. Это не скачивания IPA и не счётчик людей.
++- После входа добровольный учёт аккаунта хранит закрытую строку на ID, полученный из существующей сессии Auth: ни почту, ни ник в таблицу не пишем. Повторная установка с тем же аккаунтом даёт одну строку. Выключение удаляет запись онлайн; без сети отправка останавливается сразу, удаление повторяется после входа в этот аккаунт с интернетом. Удаление самого аккаунта каскадно удаляет строку. Показываются участвующие аккаунты и активные за 72 часа, по времени получения онлайн. Сервер не знает об офлайн-активности. Старый телефон не может восстановить запись фоновым запросом.
++- Отдельный необязательный гостевой код — случайный UUID в несинхронизируемой Связке ключей приложения на этом iPhone, а не ID устройства. Согласие приложения хранится в небэкапируемом каталоге отдельно от кода. Перед новым согласием ничего не читаем из Связки ключей. Сохранение при переустановке с той же подписью возможно, не гарантировано; когда Keychain недоступен, используем запасной локальный случайный код. Выключение очищает локальный код; если система отклонила удаление, перед новым согласием старый код обязательно стирается. Полученные гостевые коды учитываются до 180 дней с последнего сигнала, старые записи удаляются при обслуживании. В таблице только хеш случайного кода и последний день/момент получения. Время 72 часа — от онлайн-наблюдения, отправка при открытии/в активном приложении раз в ~15 минут. Гостевой вызов не передаёт сессию аккаунта; аналитика не хранит IP, номер телефона, рекламный ID, отпечаток устройства или связку аккаунта с установкой. Инфраструктурные журналы провайдера вне этого измерения.
++- Суммарные полученные запуски — отдельный счётчик build55; повторная доставка события не увеличивает его. Офлайн-очередь до 256 событий, за один проход до четырёх пакетов по 32; при отказе очередь стирается. До согласия ничего не записывается, потеря несданной очереди/удаление приложения возможны. Нельзя складывать аккаунты, гостевые коды и установки и называть людьми.
++- Для существующего Supabase после 009 и 020: вручную 00 (base_ready=true и objects_56=0), затем 01 целиком. Когда objects_56=7 и миграция уже применена, повтор не требуется. Иные значения — остановиться и проверить. Ни развёртывания, ни включения всех пользователей SQL не производит. Никаких провайдеров или оплат в дополнение не требуется.
++- На настоящем iPhone проверь новый opt-in, гостя, вход/выход, отсутствие данных без согласия, offline → relaunch, отказ, новую установку с той же подписью. Отдельно от локальных тестов и CI; Linux не имитирует сохранность настоящего iOS Keychain после удаления.
+diff --git a/ios/AccountActivityConsent.swift b/ios/AccountActivityConsent.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..9064b34098955d1442d891c8c26e6ba3b529f35a
+--- /dev/null
++++ b/ios/AccountActivityConsent.swift
+@@ -0,0 +1,37 @@
++import Foundation
++
++// Independent from the anonymous installation identifier/queue. The old 55
++// setting alone must NEVER enroll a signed-in account. Keyed per signed-in
++// account on this device; never encode a local key in a network payload.
++enum AccountActivityChoice: Int { case off=0, on=1, forget=2 }
++struct AccountActivityDefaults {
++    let defaults:UserDefaults
++    init(_ defaults:UserDefaults = .standard) { self.defaults=defaults }
++    private let prefix="hpe.releaseAccountActivity.v1."
++    func choice(_ account:UUID) -> AccountActivityChoice {
++        AccountActivityChoice(rawValue:defaults.integer(forKey:prefix+account.uuidString)) ?? .off
++    }
++    func set(_ choice:AccountActivityChoice,for account:UUID) {
++        let key=prefix+account.uuidString
++        if choice == .off { defaults.removeObject(forKey:key) }
++        else { defaults.set(choice.rawValue,forKey:key) }
++    }
++    // Master switch OFF: no previously enrolled local account silently restarts
++    // after master is enabled. A pending erasure runs only as the matching actor.
++    func withdrawAll() {
++        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
++            guard let id=UUID(uuidString:String(key.dropFirst(prefix.count))) else { continue }
++            set(.forget,for:id)
++        }
++    }
++}
++struct AccountActivityTotals:Decodable {
++    let guest_codes_180d:Int64
++    let active_guest_codes_72h:Int64
++    let participating_accounts:Int64
++    let active_accounts_72h:Int64
++}
++struct AccountActivityJob:Equatable {
++    let actor:UUID
++    let choice:AccountActivityChoice
++}
+diff --git a/ios/App.swift b/ios/App.swift
+index 5fd1042504e6654f0293f49ecfa3f4bd75b04bb2..5d6dc9c158a53bff3012184c8371983c0bd662e9 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -591,6 +591,16 @@ struct Launcher:View {
+                 await ReleaseInstallReporter.shared.recordLaunchAndFlush()
+             }
+         }
++        .task(id:appIsActive && releaseTelemetryAvailable && releaseTelemetryConsent && !chatModel.signedIn && chatModel.guestChosen) {
++            if appIsActive && releaseTelemetryAvailable && releaseTelemetryConsent && !chatModel.signedIn && chatModel.guestChosen {
++                await chatModel.runGuestActivity()
++            }
++        }
++        .task(id:chatModel.accountJob(active:appIsActive && releaseTelemetryAvailable)) {
++            if let job=chatModel.accountJob(active:appIsActive && releaseTelemetryAvailable) {
++                await chatModel.runAccountJob(job)
++            }
++        }
+         .sheet(item: $releaseSheet) { release in
+             ReleaseAnnouncementSheet(release:release)
+                 .onAppear { optionalPopupAppeared() }
+@@ -2313,11 +2323,25 @@ struct Launcher:View {
+             Card {
+                 Toggle("Статистика запусков",isOn:Binding(get:{ releaseTelemetryConsent },set:{ enabled in
+                     if !enabled { ReleaseInstallReporter.noteWithdrawal() }
++                    if !enabled { chatModel.withdrawAccountChoices();chatModel.changeGuestChoice(false) }
+                     releaseTelemetryConsent=enabled
+                     if !enabled { Task { await ReleaseInstallReporter.shared.discardWithdrawnQueue() } }
+                 }))
+-                Text("По желанию: считать запуски этой установки по случайному коду, без почты, ника и переписки. При выключении неотправленные запуски удаляются; уже полученные учитываются в итогах.")
++                Text("По желанию: считать запуски этой установки по случайному коду, без почты, ника и переписки. Без сети до 256 запусков ждут отправки при следующем открытии с интернетом. При выключении очередь удаляется; уже полученные запуски остаются в итогах.")
+                     .font(.footnote).foregroundStyle(PanelLook.dim)
++                if let actor=chatModel.myID {
++                    Divider()
++                    ReleaseAccountConsentControl(model:chatModel,actor:actor,master:releaseTelemetryConsent).id(actor)
++                    if chatModel.guestChosen {
++                        Button("Отключить и сбросить гостевой код") { chatModel.changeGuestChoice(false) }
++                    }
++                } else {
++                    Toggle("Отдельно учитывать гостевой код",isOn:Binding(get:{chatModel.guestChosen},set:{yes in
++                        if !chatModel.changeGuestChoice(yes) {message="Не удалось сохранить выбор. Попробуй ещё раз после разблокировки устройства."}
++                    })).disabled(!releaseTelemetryConsent)
++                    Text("Необязательно. После согласия сохраняется случайный код только для этого приложения на этом iPhone. Он может пережить переустановку; мы используем его вновь только с нового согласия. Если Связка ключей недоступна, код действует в этой установке. При выключении код сбрасывается; старый может учитываться до 180 дней. После входа гостевой сигнал не отправляется.")
++                        .font(.footnote).foregroundStyle(PanelLook.dim)
++                }
+             }
+         }
+         Card {
+diff --git a/ios/GuestActivityConsent.swift b/ios/GuestActivityConsent.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..15ec51d2233a6159ebc37ed263abf5e4422f52b3
+--- /dev/null
++++ b/ios/GuestActivityConsent.swift
+@@ -0,0 +1,85 @@
++import Foundation
++#if canImport(Security)
++import Security
++#endif
++
++protocol GuestActivityVault {
++    func getOrCreate() throws -> UUID
++    func erase() -> Bool
++}
++#if canImport(Security)
++struct DeviceGuestVault:GuestActivityVault {
++    private let service=(Bundle.main.bundleIdentifier ?? "dev.horizonpe.ios.orbitalalpha")+".guest-statistics.v1"
++    private var query:[String:Any] {
++        [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,
++         kSecAttrAccount as String:"consented-guest-code",kSecAttrSynchronizable as String:false]
++    }
++    func getOrCreate() throws -> UUID {
++        var q=query;q[kSecReturnData as String]=true;q[kSecMatchLimit as String]=kSecMatchLimitOne
++        var item:CFTypeRef?
++        let status=SecItemCopyMatching(q as CFDictionary,&item)
++        if status==errSecSuccess,let d=item as? Data,let s=String(data:d,encoding:.utf8),let id=UUID(uuidString:s) {return id}
++        guard status==errSecItemNotFound else {throw CocoaError(.fileReadUnknown)}
++        let id=UUID();var add=query
++        add[kSecValueData as String]=Data(id.uuidString.utf8)
++        add[kSecAttrAccessible as String]=kSecAttrAccessibleWhenUnlockedThisDeviceOnly
++        guard SecItemAdd(add as CFDictionary,nil)==errSecSuccess else {throw CocoaError(.fileWriteUnknown)}
++        return id
++    }
++    func erase() -> Bool {
++        let status=SecItemDelete(query as CFDictionary)
++        return status==errSecSuccess || status==errSecItemNotFound
++    }
++}
++#endif
++
++// Consent is local to this installation, not stored in Keychain or backup. A
++// reinstall (or cache eviction) defaults the guest option to OFF, even if an
++// older optional code survives in Keychain. No automatic identity recovery.
++@MainActor final class GuestActivityConsent {
++    private struct Marker:Codable { var fallback:UUID? }
++    private let marker:URL
++    private let vault:any GuestActivityVault
++    private let defaults:UserDefaults
++    private var markerState:Marker?
++    private let resetKey="hpe.releaseGuestActivity.resetPending"
++    init(marker:URL,vault:any GuestActivityVault,defaults:UserDefaults = .standard) {
++        self.marker=marker;self.vault=vault;self.defaults=defaults
++        if let d=try? Data(contentsOf:marker),d.count<=1024 { markerState=try? JSONDecoder().decode(Marker.self,from:d) }
++    }
++    var enabled:Bool {markerState != nil && !defaults.bool(forKey:resetKey)}
++    @discardableResult func choose(_ yes:Bool) -> Bool {
++        if !yes {
++            // Do not access even the app-specific Keychain entry on a fresh,
++            // non-consenting installation. Delete only after an explicit choice.
++            guard markerState != nil || defaults.bool(forKey:resetKey) else {return true}
++            defaults.set(true,forKey:resetKey)
++            do { if FileManager.default.fileExists(atPath:marker.path) {
++                try FileManager.default.removeItem(at:marker)
++            } } catch {return false}
++            markerState=nil
++            if vault.erase() {defaults.removeObject(forKey:resetKey)}
++            return true
++        }
++        guard !enabled else {return !defaults.bool(forKey:resetKey)}
++        if defaults.bool(forKey:resetKey) {
++            guard vault.erase() else {return false}
++            defaults.removeObject(forKey:resetKey)
++        }
++        do {try save(Marker(fallback:nil));return true} catch{return false}
++    }
++    private func save(_ value:Marker)throws {
++        try FileManager.default.createDirectory(at:marker.deletingLastPathComponent(),withIntermediateDirectories:true)
++        try JSONEncoder().encode(value).write(to:marker,options:.atomic)
++        markerState=value
++    }
++    func code(master:Bool,guest:Bool) -> UUID? {
++        guard master,guest,!defaults.bool(forKey:resetKey),let state=markerState else {return nil}
++        if let id=state.fallback {return id}
++        do {return try vault.getOrCreate()} catch {
++            // Pin fallback for this installation: keychain recovery later does
++            // not silently double-count this same install.
++            let id=UUID();do {try save(Marker(fallback:id));return id} catch{return nil}
++        }
++    }
++}
+diff --git a/ios/LauncherChatService.swift b/ios/LauncherChatService.swift
+index 6830c79bcc105aadbbcd6763be98abab72571fa7..d05d7e1df6d6dd7454ce511cea1d689acc08e4fd 100644
+--- a/ios/LauncherChatService.swift
++++ b/ios/LauncherChatService.swift
+@@ -329,6 +329,37 @@ private enum ChatKeychain {
+     private var session: ChatSession?
+     private var refresh: Task<ChatSession, Error>?
+     private var generation = UUID()
++    @Published private(set) var accountChoiceBusy:UUID?
++    @Published private(set) var accountChoiceRevision=0
++    @Published private(set) var accountActivityIssue:String?
++    private let accountDefaults=AccountActivityDefaults()
++    private let guestConsent=GuestActivityConsent(marker:FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("hpe-guest-statistics/consent-v1.json"),vault:DeviceGuestVault())
++    @Published private(set) var guestChoiceRevision=0
++    private var guestLastTouch:Date?
++    var guestChosen:Bool {guestConsent.enabled}
++    @discardableResult func changeGuestChoice(_ yes:Bool) -> Bool {
++        guard !yes || (accountBuildFlag && accountMasterConsent && !signedIn) else {return false}
++        guestLastTouch=nil;let ok=guestConsent.choose(yes);guestChoiceRevision &+= 1;return ok
++    }
++    func runGuestActivity() async {
++        guard let transport else {return}
++        while !Task.isCancelled,accountBuildFlag,accountMasterConsent,!signedIn,guestConsent.enabled {
++            if Date().timeIntervalSince(guestLastTouch ?? .distantPast)>=840,
++               let id=guestConsent.code(master:accountMasterConsent,guest:!signedIn) {
++                do {
++                    try Task.checkCancellation()
++                    guard accountMasterConsent,!signedIn,guestConsent.enabled else {return}
++                    let data=try await transport.request(["rest","v1","rpc","hpe_guest_stats_touch"],
++                        body:JSONEncoder().encode(["p_code":id])) // no bearer, account ID or install ID
++                    if try transport.decode(Bool.self,from:data) {guestLastTouch=Date()}
++                } catch { /* privacy option never blocks play */ }
++            }
++            do {try await Task.sleep(nanoseconds:900_000_000_000)} catch {return}
++        }
++    }
++    private var consentEpoch=UUID()
++    private var deletingAccount:UUID?
++    private var lastAccountTouch:(UUID,Date)?
+     private let transport: ChatTransport?
+     var configured: Bool { transport != nil }
+     var myID: UUID? { session?.user }
+@@ -549,6 +580,7 @@ private enum ChatKeychain {
+ 
+     func signOut(revoke:Bool = false) {
+         let oldSession=session
++        accountActivityIssue=nil; lastAccountTouch=nil
+         generation=UUID()
+         refresh?.cancel()
+         refresh=nil
+@@ -1195,6 +1227,108 @@ private enum ChatKeychain {
+         }
+     }
+ 
++    private var accountBuildFlag:Bool {
++        Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseTelemetryEnabled") as? Bool == true
++    }
++    private var accountMasterConsent:Bool {
++        UserDefaults.standard.bool(forKey:ReleaseInstallReporter.consentKey)
++    }
++    func localAccountChoice(_ id:UUID) -> AccountActivityChoice { accountDefaults.choice(id) }
++    private func storeChoice(_ value:AccountActivityChoice,_ actor:UUID) {
++        accountDefaults.set(value,for:actor);accountChoiceRevision &+= 1
++    }
++    func withdrawAccountChoices() {
++        consentEpoch=UUID();accountDefaults.withdrawAll();lastAccountTouch=nil;accountChoiceRevision &+= 1
++    }
++
++    // Recheck consent, cancellation and actor AFTER any asynchronous token
++    // refresh, before sending an authenticated request. Do not reuse the
++    // anonymous install reporter, and never include account/installation IDs
++    // or event history in the body. Auth uses the existing account session.
++    private func accountSignal(_ route:String,actor:UUID,body:[String:Bool],allowed:() -> Bool) async throws -> Bool {
++        guard let transport, accountBuildFlag,actor==myID,signedIn,allowed() else { throw CancellationError() }
++        let epoch=generation, token=try await access()
++        try Task.checkCancellation()
++        guard actor==myID,epoch==generation,signedIn,allowed() else { throw CancellationError() }
++        let bytes=try await transport.request(["rest","v1","rpc",route],
++            body:JSONEncoder().encode(body),bearer:token)
++        try Task.checkCancellation()
++        guard epoch==generation, actor==myID else { throw CancellationError() }
++        return try transport.decode(Bool.self,from:bytes)
++    }
++
++    // Only an explicit switch action can call this with true. Never enroll on
++    // login, reinstall, foreground, or receipt of an old offline heartbeat.
++    func changeAccountChoice(_ enable:Bool,actor:UUID) async {
++        guard accountBuildFlag,signedIn,actor==myID,accountChoiceBusy==nil,deletingAccount==nil else { return }
++        guard !enable || (accountMasterConsent && localAccountChoice(actor) == .off) else { return }
++        accountChoiceBusy=actor;accountActivityIssue=nil;lastAccountTouch=nil
++        defer { accountChoiceBusy=nil }
++        // If acknowledgement of an enrollment is lost, err toward removing it,
++        // including after a crash. No queued opt-in; withdrawal is retryable.
++        let enrolledEpoch=consentEpoch
++        storeChoice(.forget,actor)
++        do {
++            let ok=try await accountSignal("hpe_account_stats_choice",actor:actor,body:["p_enable":enable]) {
++                self.localAccountChoice(actor) == .forget && (!enable || self.accountMasterConsent)
++            }
++            guard ok,!enable || (enrolledEpoch==consentEpoch && accountMasterConsent) else { return }
++            storeChoice(enable ? .on : .off,actor)
++        } catch {
++            if actor==myID { accountActivityIssue="Изменение не подтверждено сервером. Учёт остановлен на этом устройстве; для удаления нужна связь." }
++        }
++    }
++
++    func accountJob(active:Bool) -> AccountActivityJob? {
++        guard active,accountBuildFlag,signedIn,let actor=myID,accountChoiceBusy == nil else { return nil }
++        let choice=localAccountChoice(actor)
++        if choice == .forget || (choice == .on && accountMasterConsent) { return .init(actor:actor,choice:choice) }
++        return nil
++    }
++
++    func runAccountJob(_ job:AccountActivityJob) async {
++        guard !Task.isCancelled,accountJob(active:true)==job else { return }
++        if job.choice == .forget {
++            guard deletingAccount==nil else {return};deletingAccount=job.actor
++            defer {deletingAccount=nil}
++            // Do not call changeAccountChoice here: updating its published busy
++            // state would change this view task's own ID and cancel the erasure.
++            do {
++                let confirmed=try await accountSignal("hpe_account_stats_choice",actor:job.actor,body:["p_enable":false]) {
++                    self.localAccountChoice(job.actor) == .forget
++                }
++                if confirmed,localAccountChoice(job.actor) == .forget {
++                    storeChoice(.off,job.actor);accountActivityIssue=nil
++                }
++            } catch { /* retry next foreground, on demand or next sign-in as this account */ }
++            return
++        }
++        while !Task.isCancelled,accountJob(active:true)==job {
++            if lastAccountTouch?.0 != job.actor || Date().timeIntervalSince(lastAccountTouch?.1 ?? .distantPast)>=840 {
++                do {
++                    let accepted=try await accountSignal("hpe_account_stats_touch",actor:job.actor,body:[:]) {
++                        self.accountMasterConsent && self.localAccountChoice(job.actor) == .on
++                    }
++                    guard accountJob(active:true)==job else { return }
++                    // Other device withdrew; a heartbeat must not re-enroll.
++                    if !accepted { storeChoice(.off,job.actor);return }
++                    lastAccountTouch=(job.actor,Date())
++                } catch { /* no offline queue; only retry while the same account is active */ }
++            }
++            do { try await Task.sleep(nanoseconds:900_000_000_000) } catch { return }
++        }
++    }
++
++    func releaseAccountTotals() async throws -> AccountActivityTotals {
++        guard managesPermissions else { throw CancellationError() }
++        let epoch=generation,actor=myID
++        let values=try await rpc("hpe_account_stats_totals",body:[String:String](),as:AccountActivityTotals.self)
++        guard epoch==generation,actor==myID,managesPermissions,values.active_accounts_72h>=0,
++              values.participating_accounts>=values.active_accounts_72h,values.active_guest_codes_72h>=0,
++              values.guest_codes_180d>=values.active_guest_codes_72h else { throw CancellationError() }
++        return values
++    }
++
+     func releaseOwnerAccounts(after:UUID?) async throws -> [ReleaseRegisteredAccount] {
+         guard managesPermissions else { throw ChatFailure.response(403,"") }
+         let result=try await rpc("hpe_release_owner_accounts",body:["p_after":after],as:[ReleaseRegisteredAccount].self)
+diff --git a/ios/ReleaseDashboard.swift b/ios/ReleaseDashboard.swift
+index f589e5bfd822161aeb14e83508d52356f347f093..0a1255a68c6b396c276b079e8a51b1bc2fe932a5 100644
+--- a/ios/ReleaseDashboard.swift
++++ b/ios/ReleaseDashboard.swift
+@@ -2,6 +2,7 @@ import SwiftUI
+ 
+ struct ReleaseLaunchStatsCard: View {
+     @ObservedObject var model: LauncherChatModel
++    @State private var accountRefresh=UUID()
+     @State private var stats: ReleaseLaunchStats?
+     @State private var ticket: UUID?
+     @State private var issue: String?
+@@ -14,7 +15,7 @@ struct ReleaseLaunchStatsCard: View {
+                 LabeledContent("Активные установки · 72 часа",value:stats.active_installations_72h.formatted())
+                 LabeledContent("Полученные запуски",value:stats.received_unique_launches.formatted())
+                 LabeledContent("Скачивания IPA",value:downloadLabel(stats))
+-                Text("Счётчики по полученным запускам. Это не число людей или скачиваний.")
++                Text("Установки считаются по случайному коду, без связи с аккаунтом. Переустановка может считаться заново. Отчёты о запусках без сети приходят позже. Здесь считаются только полученные запуски, не скачивания.")
+                     .font(.footnote).foregroundStyle(PanelLook.dim)
+             } else if let issue {
+                 Text(issue)
+@@ -23,7 +24,8 @@ struct ReleaseLaunchStatsCard: View {
+             } else if ticket != nil {
+                 ProgressView("Получаю статистику…")
+             }
+-            Button("Обновить статистику лаунчера") { Task { await load() } }
++            if model.managesPermissions { ReleaseAccountTotalsPanel(model:model,refresh:accountRefresh).id(model.myID) }
++            Button("Обновить статистику лаунчера") { accountRefresh=UUID();Task { await load() } }
+                 .disabled(ticket != nil)
+         }.accessibilityIdentifier("release-launch-stats")
+             .task(id:model.myID) { await load() }
+@@ -55,6 +57,57 @@ struct ReleaseLaunchStatsCard: View {
+     }
+ }
+ 
++private struct ReleaseAccountTotalsPanel:View {
++    @ObservedObject var model:LauncherChatModel
++    let refresh:UUID
++    @State private var totals:AccountActivityTotals?
++    @State private var problem=false
++    var body:some View {
++        VStack(alignment:.leading,spacing:8) {
++            if let totals {
++                LabeledContent("Гостевые коды · 180 дней",value:totals.guest_codes_180d.formatted())
++                LabeledContent("Гостевые коды · 72 часа",value:totals.active_guest_codes_72h.formatted())
++                LabeledContent("Участвующие аккаунты",value:totals.participating_accounts.formatted())
++                LabeledContent("Активные аккаунты · 72 часа",value:totals.active_accounts_72h.formatted())
++            } else if problem {
++                Text("Показатели аккаунтов недоступны. Проверь связь, доступ владельца и миграцию учёта аккаунтов.")
++            } else { ProgressView("Получаю показатели аккаунтов…") }
++            Text("Один аккаунт учитывается один раз, даже после переустановки и на нескольких устройствах. Гостевые коды не связаны с аккаунтами и могут сбрасываться. 72 часа отсчитываются от сигнала, полученного онлайн, не от игры без сети. Аккаунты, коды и установки нельзя складывать как людей.")
++                .font(.footnote).foregroundStyle(PanelLook.dim)
++        }.task(id:refresh) {
++            totals=nil;problem=false
++            do {
++                let result=try await model.releaseAccountTotals()
++                guard !Task.isCancelled,model.managesPermissions else { return }
++                totals=result
++            } catch {
++                if !Task.isCancelled,model.managesPermissions { problem=true }
++            }
++        }.onDisappear { totals=nil;problem=false }
++    }
++}
++
++struct ReleaseAccountConsentControl:View {
++    @ObservedObject var model:LauncherChatModel
++    let actor:UUID
++    let master:Bool
++    var body:some View {
++        let choice=model.localAccountChoice(actor)
++        Toggle("Отдельно учитывать мой аккаунт",isOn:Binding(
++            get:{ choice == .on },
++            set:{ enable in Task { await model.changeAccountChoice(enable,actor:actor) } }))
++            .disabled(!master || model.accountChoiceBusy != nil || choice == .forget)
++        Text("Необязательно. Сервер использует твой вход и хранит только отметку участия и время последней активности. Владелец видит общие числа, без списка. Установки с аккаунтом не связываются. Выключение удаляет запись аккаунта на сервере при наличии связи.")
++            .font(.footnote).foregroundStyle(PanelLook.dim)
++        if choice == .forget {
++            Text("Отправка активности остановлена. Удаление записи ожидает подтверждения.")
++            Button("Повторить удаление") { Task { await model.changeAccountChoice(false,actor:actor) } }
++                .disabled(model.accountChoiceBusy != nil)
++        }
++        if let issue=model.accountActivityIssue { Text(issue).font(.footnote) }
++    }
++}
++
+ /// Access is checked before requesting a page, after receiving it, and on
+ /// the server. No disk cache, search export or user-to-install association.
+ struct ReleaseOwnerDirectory: View {
+diff --git a/scripts/check_chat_model.py b/scripts/check_chat_model.py
+index 1ac31b73f0ec00dbb2e1f1f3bb96aa8ac704a80e..db3e41670c0e5d2af704be4960c306b616b370f9 100644
+--- a/scripts/check_chat_model.py
++++ b/scripts/check_chat_model.py
+@@ -19,6 +19,7 @@ enum LauncherChatSkinFace { static func selectedBase64() -> String? { nil } }
+ 
+ actor Wire {
+     static let shared = Wire()
++    var accountEnrolled=false
+     var sockets = 0
+     var revoked = false
+     var modern = false
+@@ -71,6 +72,16 @@ actor Wire {
+                 if ban { profile["chat_blocked"]=true }
+             }
+             switch name {
++            case "hpe_account_stats_choice":
++                precondition(Set(body.keys)==["p_enable"])
++                accountEnrolled=body["p_enable"] as? Bool == true
++                value=true
++            case "hpe_account_stats_touch":
++                precondition(body.isEmpty);value=accountEnrolled
++            case "hpe_account_stats_totals":
++                precondition(body.isEmpty)
++                value=["guest_codes_180d":0,"active_guest_codes_72h":0,"participating_accounts":accountEnrolled ? 1 : 0,
++                       "active_accounts_72h":accountEnrolled ? 1 : 0]
+             case "chat_get_profile":
+                 value=profile
+             case "chat_member_page":
+@@ -231,6 +242,21 @@ fixture += r'''
+         await model.refreshVisibleFeed()
+         precondition(model.managesPermissions && model.allows(.block) && !model.legacyModeration)
+         let actorID = model.myID!
++        precondition(model.localAccountChoice(actorID) == .off)
++        UserDefaults.standard.set(true,forKey:ReleaseInstallReporter.consentKey)
++        precondition(model.accountJob(active:true)==nil) // old anonymous consent must not enroll accounts
++        await model.changeAccountChoice(true,actor:actorID)
++        precondition(model.localAccountChoice(actorID) == .on && model.accountJob(active:false)==nil)
++        let counted=try await model.releaseAccountTotals()
++        precondition(counted.participating_accounts==1)
++        model.withdrawAccountChoices()
++        guard let erase=model.accountJob(active:true),erase.choice == .forget else {fatalError("no erase")}
++        await model.runAccountJob(erase)
++        precondition(model.localAccountChoice(actorID) == .off)
++        let erased=try await model.releaseAccountTotals()
++        precondition(erased.participating_accounts==0)
++        UserDefaults.standard.removeObject(forKey:ReleaseInstallReporter.consentKey)
++
+         let mine = AssistantAdminIntent.parse("Выдай мне значок Тестер")!
+         let other = AssistantAdminIntent.parse("Поставь игроку Target префикс Создатель")!
+         let selfCheck = try await AssistantAdminService.check(mine,actor:actorID,model:model)
+@@ -325,6 +351,12 @@ with tempfile.TemporaryDirectory() as tmp:
+     binary = Path(tmp) / "ChatModel"
+     # The model's release dashboard methods also reference these production DTOs.
+     reporter = Path("ios/ReleaseInstallReporter.swift").read_text()
++    fixture=fixture.replace('Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseTelemetryEnabled") as? Bool == true', 'true')
++    fixture+='\nenum ReleaseInstallReporter { static let consentKey="hpe.fixture.releaseTelemetry.consent" }\n'
++    fixture+=Path('ios/AccountActivityConsent.swift').read_text()
++    guest=Path('ios/GuestActivityConsent.swift').read_text()
++    fixture+=guest[:guest.index('#if canImport(Security)\nstruct DeviceGuestVault')]+guest[guest.index('// Consent is local'):]
++    fixture+='\nstruct DeviceGuestVault:GuestActivityVault {func erase()->Bool { true };func getOrCreate()throws->UUID { UUID() }}\n'
+     swift.write_text(fixture + "\n" + reporter[reporter.index("struct ReleaseLaunchStats:"):])
+     subprocess.run(["swiftc", "-swift-version", "5", "-parse-as-library", str(swift), "-o", str(binary)], check=True)
+     subprocess.run([str(binary)], check=True)
+diff --git a/scripts/test-account-activity-db.mjs b/scripts/test-account-activity-db.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..600243aca88982b8013ff68a6d5b540ff5b87f50
+--- /dev/null
++++ b/scripts/test-account-activity-db.mjs
+@@ -0,0 +1,54 @@
++import assert from 'node:assert/strict'
++import{readFileSync}from'node:fs'
++const {PGlite}=await import(process.env.HPE_PGLITE_MODULE||'@electric-sql/pglite')
++const db=new PGlite()
++const sql=readFileSync(process.env.HPE_STATS_SQL || new URL('../supabase/migrations/202612230056_optin_account_activity.sql',import.meta.url),'utf8')
++const base=readFileSync(new URL('../supabase/migrations/202612230055_optional_launch_statistics.sql',import.meta.url),'utf8')
++const A='00000000-0000-4000-8000-000000000001',B=A.slice(0,-1)+'2',G=A.slice(0,-1)+'3'
++const e=s=>db.exec(s),q=async s=>(await db.query(s)).rows[0]?.s
++async function fails(s,re){await assert.rejects(e(s),re)}
++await db.waitReady
++await fails(sql,/prerequisite missing/);await e('rollback')
++await e(`create role anon;create role authenticated;create role service_role;create schema auth;create schema horizon_chat_private;
++create table auth.users(id uuid primary key); insert into auth.users values('${A}'),('${B}');
++create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('test.uid',true),'')::uuid$$;
++create function auth.jwt() returns jsonb language sql stable as $$select jsonb_build_object('is_anonymous',current_setting('test.guest',true)='true')$$;
++create function horizon_chat_private.is_owner(uuid) returns boolean language sql stable as $$select $1='${A}'::uuid$$;
++create function horizon_chat_private.require_capabilities(text[]) returns uuid language sql stable as $$select auth.uid()$$;`)
++await e(base);await e('create table horizon_chat_private.release_guest_codes(id integer)')
++await fails(sql,/partial/);await e('rollback;drop table horizon_chat_private.release_guest_codes')
++await e(sql);await e(sql)
++const role=async(r,id='',an=false)=>e(`reset role;set role ${r};set test.uid='${id}';set test.guest='${an}'`)
++const counts=()=>q('select public.hpe_account_stats_totals() as s')
++const touchGuest=`select public.hpe_guest_stats_touch('${G}') as s`
++await role('anon');await e(touchGuest);await e(touchGuest)
++await fails('select public.hpe_account_stats_touch()',/permission denied/)
++await fails('select public.hpe_account_stats_totals()',/permission denied/)
++await fails('select * from horizon_chat_private.release_guest_codes',/permission denied/)
++await fails('select public.hpe_guest_stats_touch(null)',/invalid_guest_report/)
++await role('authenticated',B,true)
++await fails('select public.hpe_account_stats_choice(true)',/account_sign_in_required/)
++await role('authenticated',B)
++await fails(touchGuest,/permission denied/)
++assert.equal(await q('select public.hpe_account_stats_touch() as s'),false)
++await e('select public.hpe_account_stats_choice(true);select public.hpe_account_stats_choice(true)')
++await e('select public.hpe_account_stats_touch();select public.hpe_account_stats_touch()')
++await fails('select public.hpe_account_stats_totals()',/owner_required/)
++await fails('select * from horizon_chat_private.release_account_participation',/permission denied/)
++await role('authenticated',A)
++assert.deepEqual(await counts(),{participating_accounts:1,active_accounts_72h:1,guest_codes_180d:1,active_guest_codes_72h:1})
++await e('reset role');await e("update horizon_chat_private.release_guest_codes set last_seen=now()-interval '75 hours';update horizon_chat_private.release_account_participation set last_seen=now()-interval '75 hours'");await role('authenticated',A)
++assert.deepEqual(await counts(),{participating_accounts:1,active_accounts_72h:0,guest_codes_180d:1,active_guest_codes_72h:0})
++await role('authenticated',B);await e('select public.hpe_account_stats_choice(false)')
++assert.equal(await q('select public.hpe_account_stats_touch() as s'),false)
++await role('authenticated',A);assert.equal((await counts()).participating_accounts,0)
++await role('authenticated',B);await e('select public.hpe_account_stats_choice(true)')
++await e(`reset role;delete from auth.users where id='${B}';update horizon_chat_private.release_guest_codes set last_seen=now()-interval '181 days'`)
++await role('authenticated',A);assert.deepEqual(await counts(),{participating_accounts:0,active_accounts_72h:0,guest_codes_180d:0,active_guest_codes_72h:0})
++await e("reset role");await e(sql);await role('anon');await e(touchGuest)
++await e("reset role;update horizon_chat_private.release_guest_budgets set new_codes=1500");await role('anon')
++await fails(`select public.hpe_guest_stats_touch('${B}')`,/budget_exhausted/)
++await role('authenticated',A);assert.equal((await counts()).guest_codes_180d,1)
++assert.deepEqual(Object.keys(await counts()).sort(),['active_accounts_72h','active_guest_codes_72h','guest_codes_180d','participating_accounts'].sort())
++console.log('PASS actual PostgreSQL functions: guard, partial rollback, repeat install, guest dedup, spoof/role isolation, account reinstall dedup, active/retention cutoffs, erase/no reenroll, FK cascade, budget, aggregate-only output.')
++await db.close()
+diff --git a/scripts/test-account-guest-client.sh b/scripts/test-account-guest-client.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..54303cae2f5bc524bee8d36a92e2b92286b94f89
+--- /dev/null
++++ b/scripts/test-account-guest-client.sh
+@@ -0,0 +1,7 @@
++#!/usr/bin/env bash
++set -euo pipefail
++cd "$(dirname "$0")/.."
++tmp="$(mktemp -d)"
++trap 'rm -rf -- "$tmp"' EXIT
++swiftc -swift-version 5 -parse-as-library ios/GuestActivityConsent.swift ios/AccountActivityConsent.swift tests/ios/GuestAccount56.swift -o "$tmp/test"
++"$tmp/test" "$tmp"
+diff --git a/supabase/migrations/202612230056_optin_account_activity.sql b/supabase/migrations/202612230056_optin_account_activity.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd55f289404c4878f4fce200bb087dac937ff070
+--- /dev/null
++++ b/supabase/migrations/202612230056_optin_account_activity.sql
+@@ -0,0 +1,142 @@
++-- Separate from anonymous install/launch reporting (55). No backfill, no production
++-- opt-in, no install-to-account mapping. Run only if upgrading to the new client.
++begin;
++select pg_catalog.pg_advisory_xact_lock(737310,56);
++do $pre$
++declare n integer;
++begin
++    if to_regclass('auth.users') is null or to_regprocedure('auth.uid()') is null
++       or to_regprocedure('auth.jwt()') is null or to_regprocedure('horizon_chat_private.is_owner(uuid)') is null
++       or to_regprocedure('public.hpe_release_launch_stats()') is null then
++        raise exception 'HPE: prerequisite missing (Auth, 009 or launch stats). No changes.';
++    end if;
++    select (to_regclass('horizon_chat_private.release_account_participation') is not null)::int
++        + (to_regprocedure('public.hpe_account_stats_choice(boolean)') is not null)::int
++        + (to_regprocedure('public.hpe_account_stats_touch()') is not null)::int
++        + (to_regclass('horizon_chat_private.release_guest_codes') is not null)::int
++        + (to_regclass('horizon_chat_private.release_guest_budgets') is not null)::int
++        + (to_regprocedure('public.hpe_guest_stats_touch(uuid)') is not null)::int
++        + (to_regprocedure('public.hpe_account_stats_totals()') is not null)::int into n;
++    if n not in (0,7) then raise exception 'HPE: partial account statistics schema. No changes.'; end if;
++    if n=7 and pg_catalog.obj_description(to_regclass('horizon_chat_private.release_account_participation'),'pg_class')
++            is distinct from 'Horizon PE: optional account activity v1' then
++        raise exception 'HPE: unknown account statistics schema. No changes.';
++    end if;
++end;
++$pre$;
++create table if not exists horizon_chat_private.release_account_participation (
++    account_id uuid primary key references auth.users(id) on delete cascade,
++    last_seen timestamptz null
++);
++comment on table horizon_chat_private.release_account_participation is 'Horizon PE: optional account activity v1';
++create index if not exists release_account_participation_seen
++ on horizon_chat_private.release_account_participation(last_seen) where last_seen is not null;
++alter table horizon_chat_private.release_account_participation enable row level security;
++revoke all on horizon_chat_private.release_account_participation from public,anon,authenticated,service_role;
++
++-- Guest code is intentionally unrelated to either account or 55 installation.
++create table if not exists horizon_chat_private.release_guest_codes(
++   code_hash bytea primary key check (octet_length(code_hash)=32), last_seen timestamptz not null
++);
++create index if not exists hpe_guest_codes_seen on horizon_chat_private.release_guest_codes(last_seen);
++create table if not exists horizon_chat_private.release_guest_budgets(
++   hour timestamptz primary key, new_codes integer not null check(new_codes between 1 and 1500)
++);
++alter table horizon_chat_private.release_guest_codes enable row level security;
++alter table horizon_chat_private.release_guest_budgets enable row level security;
++revoke all on horizon_chat_private.release_guest_codes,horizon_chat_private.release_guest_budgets from public,anon,authenticated,service_role;
++
++create or replace function public.hpe_guest_stats_touch(p_code uuid)
++returns boolean language plpgsql volatile security definer set search_path='' as $fn$
++declare t timestamptz:=pg_catalog.statement_timestamp(); h bytea; created integer;
++begin
++    if auth.uid() is not null or p_code is null
++       or p_code::text !~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' then
++        raise sqlstate 'PT400' using message='invalid_guest_report';
++    end if;
++    h:=pg_catalog.sha256(pg_catalog.uuid_send(p_code));
++    insert into horizon_chat_private.release_guest_codes(code_hash,last_seen)
++        values(h,t) on conflict(code_hash) do nothing;
++    get diagnostics created=row_count;
++    if created=1 then
++        insert into horizon_chat_private.release_guest_budgets(hour,new_codes)
++        values(pg_catalog.date_bin('1 hour',t,'2000-01-01 00:00:00+00'::timestamptz),1)
++        on conflict(hour) do update set new_codes=release_guest_budgets.new_codes+1
++        where release_guest_budgets.new_codes<1500;
++        if not found then raise sqlstate 'PT429' using message='guest_report_budget_exhausted'; end if;
++    else
++        update horizon_chat_private.release_guest_codes set last_seen=t
++          where code_hash=h and last_seen<t-interval '1 minute';
++    end if;
++    -- Bounded opportunistic deletion; logical windows below remain exact even
++    -- when there is no traffic and old rows have not yet been physically removed.
++    delete from horizon_chat_private.release_guest_codes where code_hash in
++      (select code_hash from horizon_chat_private.release_guest_codes where last_seen<t-interval '180 days' limit 8);
++    delete from horizon_chat_private.release_guest_budgets where hour<t-interval '48 hours';
++    return true;
++end;
++$fn$;
++revoke all on function public.hpe_guest_stats_touch(uuid) from public,anon,authenticated,service_role;
++grant execute on function public.hpe_guest_stats_touch(uuid) to anon;
++
++-- No target-ID parameter. Only the authenticated caller can change their own consent.
++create or replace function public.hpe_account_stats_choice(p_enable boolean)
++returns boolean language plpgsql volatile security definer set search_path='' as $fn$
++declare who uuid:=auth.uid();
++begin
++    if who is null or coalesce(auth.jwt()->>'is_anonymous','false') <> 'false' then
++        raise sqlstate 'PT403' using message='account_sign_in_required';
++    end if;
++    if p_enable is null then raise sqlstate 'PT400' using message='invalid_choice'; end if;
++    if p_enable then
++        insert into horizon_chat_private.release_account_participation(account_id,last_seen)
++            values(who,pg_catalog.statement_timestamp()) on conflict(account_id) do update
++            set last_seen=greatest(release_account_participation.last_seen,excluded.last_seen);
++    else
++        delete from horizon_chat_private.release_account_participation where account_id=who;
++    end if;
++    return true;
++end;
++$fn$;
++
++-- Cannot reenroll an account. After revocation a stale/other device can no longer
++-- create data by sending a heartbeat. Server time only; no backfill/offline queue.
++create or replace function public.hpe_account_stats_touch()
++returns boolean language plpgsql volatile security definer set search_path='' as $fn$
++declare who uuid:=auth.uid();
++begin
++    if who is null or coalesce(auth.jwt()->>'is_anonymous','false') <> 'false' then
++        raise sqlstate 'PT403' using message='account_sign_in_required';
++    end if;
++    update horizon_chat_private.release_account_participation
++        set last_seen=greatest(last_seen,pg_catalog.statement_timestamp()) where account_id=who;
++    return found;
++end;
++$fn$;
++
++create or replace function public.hpe_account_stats_totals()
++returns jsonb language plpgsql volatile security definer set search_path='' as $fn$
++declare cutoff timestamptz:=pg_catalog.statement_timestamp()-interval '72 hours';
++begin
++    if auth.uid() is null or coalesce(auth.jwt()->>'is_anonymous','false') <> 'false'
++       or not coalesce(horizon_chat_private.is_owner(auth.uid()),false) then
++        raise sqlstate 'PT403' using message='account_stats_owner_required';
++    end if;
++    -- Old timestamps are no longer needed. Lazily drop them on stats reads; keep
++    -- only the currently participating account row for reinstall deduplication.
++    update horizon_chat_private.release_account_participation set last_seen=null where last_seen<cutoff;
++    delete from horizon_chat_private.release_guest_codes where last_seen<pg_catalog.statement_timestamp()-interval '180 days';
++    return (select pg_catalog.jsonb_build_object(
++            'guest_codes_180d',(select count(*) from horizon_chat_private.release_guest_codes where last_seen>=pg_catalog.statement_timestamp()-interval '180 days'),
++            'active_guest_codes_72h',(select count(*) from horizon_chat_private.release_guest_codes where last_seen>=cutoff),
++            'participating_accounts',count(*),
++            'active_accounts_72h',count(*) filter (where last_seen>=cutoff))
++            from horizon_chat_private.release_account_participation);
++end;
++$fn$;
++revoke all on function public.hpe_account_stats_choice(boolean),public.hpe_account_stats_touch(),
++    public.hpe_account_stats_totals() from public,anon,authenticated,service_role;
++grant execute on function public.hpe_account_stats_choice(boolean),public.hpe_account_stats_touch(),
++    public.hpe_account_stats_totals() to authenticated;
++select pg_catalog.pg_notify('pgrst','reload schema');
++commit;
+diff --git a/tests/ios/GuestAccount56.swift b/tests/ios/GuestAccount56.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..bceb038881e340bd1e8e02c039539ba0e82b80c4
+--- /dev/null
++++ b/tests/ios/GuestAccount56.swift
+@@ -0,0 +1,33 @@
++import Foundation
++final class Vault:GuestActivityVault {
++ var saved:UUID?,gets=0,erases=0,fail=false,failErase=false
++ func getOrCreate() throws->UUID {gets+=1;if fail{throw CocoaError(.fileReadUnknown)}
++   let v=saved ?? UUID();saved=v;return v}
++ func erase()->Bool {erases+=1;if failErase{return false};saved=nil;return true}
++}
++@main struct GuestAccountTest {
++ @MainActor static func main() throws {
++   let dir=URL(fileURLWithPath:CommandLine.arguments[1])
++   let vault=Vault(),defs=UserDefaults(suiteName:"test.hpe."+UUID().uuidString)!
++   func install(_ name:String)->GuestActivityConsent {GuestActivityConsent(marker:dir.appendingPathComponent(name),vault:vault,defaults:defs)}
++   let a=install("A");precondition(!a.enabled && a.code(master:true,guest:true)==nil && vault.gets==0)
++   precondition(a.choose(false) && vault.erases==0)
++   precondition(a.choose(true))
++   precondition(a.code(master:false,guest:true)==nil && a.code(master:true,guest:false)==nil && vault.gets==0)
++   let first=a.code(master:true,guest:true)!;precondition(a.code(master:true,guest:true)==first)
++   let b=install("B");let n=vault.gets;precondition(!b.enabled && b.code(master:true,guest:true)==nil && vault.gets==n)
++   precondition(b.choose(true) && b.code(master:true,guest:true)==first)
++   precondition(b.choose(false) && vault.saved==nil && b.code(master:true,guest:true)==nil)
++   precondition(b.choose(true) && b.code(master:true,guest:true) != first)
++   vault.fail=true;let c=install("C");precondition(c.choose(true));let fallback=c.code(master:true,guest:true)!
++   vault.fail=false;precondition(fallback != vault.saved && install("C").code(master:true,guest:true)==fallback)
++   vault.failErase=true;precondition(c.choose(false) && c.code(master:true,guest:true)==nil)
++   precondition(!c.choose(true) && c.code(master:true,guest:true)==nil)
++   vault.failErase=false;precondition(c.choose(true) && c.code(master:true,guest:true) != fallback)
++   let ac=AccountActivityDefaults(defs),one=UUID(),two=UUID()
++   precondition(ac.choice(one) == .off && ac.choice(two) == .off)
++   ac.set(.on,for:one);precondition(ac.choice(two) == .off);ac.withdrawAll();precondition(ac.choice(one) == .forget)
++   ac.set(.off,for:one);precondition(ac.choice(one) == .off)
++   print("PASS guest: no lookup without fresh consent, signed-out only, reinstall, locked fallback, reset/failed erase, separate accounts.")
++ }
++}
