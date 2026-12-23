@@ -1,0 +1,520 @@
+diff --git a/ios/App.swift b/ios/App.swift
+index dbb4596..61fba25 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -2352,7 +2352,7 @@ struct Launcher:View {
+                 .publicAssistantSection("settingsSection","about")
+             Link("Horizon PE  •  \(PanelLook.version)",
+                  destination:URL(string:"https://github.com/MEDA898/XorizonePE-ios-rust")!)
+-            Text("Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
++            Text(PanelLook.isRelease ? "Релиз" : "Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
+         }
+     }
+ 
+diff --git a/ios/Catalog.swift b/ios/Catalog.swift
+index 99a2770..2cadcad 100644
+--- a/ios/Catalog.swift
++++ b/ios/Catalog.swift
+@@ -417,7 +417,7 @@ struct Catalog:View {
+     }
+ 
+     private static let orbitalEntry = CatalogEntry(
+-        id:"built-in:orbital",title:"Orbital Laser",
++        id:"built-in:orbital",source:.horizon,title:"Orbital Laser",
+         description:"Оригинальный мод v0.5.20 для одиночной игры.",
+         author:"Поддерживается Horizon PE · не из Modrinth",icon:nil,page:nil)
+ 
+@@ -850,7 +850,9 @@ struct Catalog:View {
+             if item.source == .horizon || item.preview != nil || item.fixtureArtwork {
+                 GeometryReader { geo in
+                     Group {
+-                        if item.source == .horizon {
++                        if orbital, let picture=UIImage(named:"HPEOrbitalCover.jpg") {
++                            Image(uiImage:picture).resizable().scaledToFill()
++                        } else if item.source == .horizon {
+                             HorizonArtworkView(sources:item.horizonArtwork) { catalogPlaceholder }
+                         } else {
+                             #if HORIZON_CATALOG_TEST
+@@ -870,8 +872,19 @@ struct Catalog:View {
+             }
+             VStack(alignment:.leading,spacing:8) {
+                 HStack(alignment:.center,spacing:9) {
+-                    AsyncImage(url:item.icon) { image in image.resizable().scaledToFill() }
+-                        placeholder:{ Image(systemName:tab.icon).foregroundStyle(accent) }
++                    Group {
++                        if orbital, let icon=UIImage(named:"HPEOrbitalIcon.png") {
++                            Image(uiImage:icon).resizable().interpolation(.none).scaledToFit()
++                        } else if item.source == .horizon,
++                                  let icon=item.horizonArtwork.first(where:{ $0.icon }) {
++                            HorizonArtworkView(sources:[icon],compact:true) {
++                                Image(systemName:tab.icon).foregroundStyle(accent)
++                            }
++                        } else {
++                            AsyncImage(url:item.icon) { image in image.resizable().scaledToFill() }
++                                placeholder:{ Image(systemName:tab.icon).foregroundStyle(accent) }
++                        }
++                    }
+                         .frame(width:38,height:38)
+                         .background(PanelLook.canvas,in:RoundedRectangle(cornerRadius:8))
+                         .clipShape(RoundedRectangle(cornerRadius:8))
+@@ -905,7 +918,7 @@ struct Catalog:View {
+                                         Text("Устанавливаю…")
+                                     }
+                                 } else {
+-                                    Label(alreadyInstalled ? "Установлено" : "Установить",
++                                    Label(alreadyInstalled ? "Установлено" : (tab == .mods && !orbital ? "Проверить и установить" : "Установить"),
+                                           systemImage:alreadyInstalled ? "checkmark.circle" : "plus.circle")
+                                 }
+                             }
+diff --git a/ios/HorizonCatalogArtwork.swift b/ios/HorizonCatalogArtwork.swift
+index bdba17e..ff40cb1 100644
+--- a/ios/HorizonCatalogArtwork.swift
++++ b/ios/HorizonCatalogArtwork.swift
+@@ -9,10 +9,18 @@ struct HorizonArtworkSource: Hashable {
+     /// Only asset paths published by the official Horizon Pages workflow,
+     /// scoped to the same project in the signature-verified index.
+     static func verifiedProject(id: String, icon: String?, screenshots: [String]?) -> [Self] {
++        // The official generator now appends a 12-hex content revision.
++        // Match its exact raw query, not arbitrary parameters or encoded paths.
++        func allowedVersion(_ query: String?) -> Bool {
++            guard let query else { return true }
++            return query.utf8.count == 14 && query.hasPrefix("v=") &&
++                query.utf8.dropFirst(2).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
++        }
+         func allowed(_ raw: String, icon: Bool) -> Self? {
+             guard raw.utf8.count <= 350, let c=URLComponents(string:raw),
+                   c.scheme == "https", c.host == "horizon-rust.github.io", c.port == nil,
+-                  c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
++                  c.user == nil, c.password == nil, c.fragment == nil,
++                  allowedVersion(c.percentEncodedQuery),
+                   c.path == c.percentEncodedPath, let url=c.url else { return nil }
+             let prefix="/horizon-mods/"
+             if icon {
+@@ -48,6 +56,7 @@ private final class HorizonArtworkRedirectGuard: NSObject, URLSessionTaskDelegat
+ 
+ struct HorizonArtworkView<Fallback: View>: View {
+     let sources: [HorizonArtworkSource]
++    var compact = false
+     @ViewBuilder var fallback: () -> Fallback
+     @State private var displayed: (HorizonArtworkSource,UIImage)?
+ 
+@@ -56,7 +65,7 @@ struct HorizonArtworkView<Fallback: View>: View {
+             fallback()
+             if let (source,image)=displayed, sources.contains(source) {
+                 if source.icon {
+-                    Image(uiImage:image).resizable().scaledToFit().padding(15)
++                    Image(uiImage:image).resizable().scaledToFit().padding(compact ? 1 : 15)
+                 } else {
+                     Image(uiImage:image).resizable().scaledToFill()
+                 }
+@@ -84,7 +93,23 @@ private enum HorizonArtworkLoader {
+         return URLSession(configuration:config,delegate:HorizonArtworkRedirectGuard(),delegateQueue:nil)
+     }()
+ 
+-    static func load(_ source: HorizonArtworkSource) async throws -> UIImage {
++    @MainActor private static let memory: NSCache<NSURL,UIImage> = {
++        let c=NSCache<NSURL,UIImage>(); c.countLimit=48; c.totalCostLimit=16*1024*1024; return c
++    }()
++    @MainActor private static var pending: [URL:Task<UIImage,Error>] = [:]
++
++    @MainActor static func load(_ source: HorizonArtworkSource) async throws -> UIImage {
++        if let hit=memory.object(forKey:source.url as NSURL) { return hit }
++        if let underway=pending[source.url] { return try await underway.value }
++        let job=Task { try await fetch(source) }
++        pending[source.url]=job
++        defer { pending[source.url]=nil }
++        let image=try await job.value
++        if let cg=image.cgImage { memory.setObject(image,forKey:source.url as NSURL,cost:cg.bytesPerRow*cg.height) }
++        return image
++    }
++
++    private static func fetch(_ source: HorizonArtworkSource) async throws -> UIImage {
+         let cap=source.icon ? 256*1024 : 2*1024*1024
+         let (bytes,response)=try await session.bytes(from:source.url)
+         guard let http=response as? HTTPURLResponse, http.statusCode == 200,
+diff --git a/ios/Info.plist b/ios/Info.plist
+index 2cf6ced..609cb60 100644
+--- a/ios/Info.plist
++++ b/ios/Info.plist
+@@ -29,7 +29,7 @@
+ 	<key>CFBundlePackageType</key>
+ 	<string>APPL</string>
+ 	<key>CFBundleShortVersionString</key>
+-	<string>0.24.17</string>
++	<string>0.24.36</string>
+ 	<key>CFBundleSupportedPlatforms</key>
+ 	<array>
+ 		<string>iPhoneOS</string>
+@@ -46,7 +46,7 @@
+ 		</dict>
+ 	</array>
+ 	<key>CFBundleVersion</key>
+-	<string>34</string>
++	<string>58</string>
+ 	<key>HorizonReleaseChannel</key>
+ 	<string>alpha</string>
+ 	<key>HorizonReleaseNotesApproved</key>
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+index d12faa2..aa76013 100644
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -189,6 +189,19 @@ struct ReleaseNotesCard: View {
+     }
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     private var lines: [(String, String)] {
++        if PanelLook.version == "0.24.36", PanelLook.build == 58, PanelLook.isRelease, PanelLook.approvedReleaseNotes {
++            return [
++                ("shippingbox", "Облегчённая упаковка: IPA примерно на 63% меньше, чем в 0.24.32. Графика и содержимое Orbital Laser сохранены."),
++                ("person.crop.circle", "Аватар в «Панораме» остаётся на месте и не подсвечивается при открытии и закрытии карточки профиля."),
++                ("puzzlepiece", "Список модов загружается без скачивания самих пакетов. В карточках видны обложки и значки."),
++                ("rectangle.2.swap", "В «Панораме» и классическом виде можно выбрать фон; в «Панораме» можно поставить своё фото."),
++                ("bubble.left.and.bubble.right", "Окно общего чата можно двигать, растягивать и разворачивать. Есть личные сообщения, оформление сообщений и аватары в профилях."),
++                ("gamecontroller", "В редакторе HUD можно настроить сенсорное управление. У гироскопа отдельно меняются чувствительность, инверсия и мёртвая зона."),
++                ("cursorarrow.click", "У помощника появились указатель, голосовой ввод и новые облики. На уточнения можно отвечать голосом и без озвучки ответов."),
++                ("keyboard.chevron.compact.down", "Клавиатуру в игре и лаунчере можно скрыть, не отправляя текст и не закрывая форму."),
++                ("arrow.down.circle", "После установки открывается список изменений. Если отложить обычное обновление, лаунчер напомнит при следующем запуске. Для обязательного обновления есть отдельный экран со ссылкой.")
++            ]
++        }
+         if PanelLook.version == "0.24.33", PanelLook.build == 57, PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+             return [
+                 ("shippingbox", "Файл для установки стал меньше. Графика и содержимое Orbital Laser остались прежними."),
+@@ -293,6 +306,7 @@ struct ReleaseNotesCard: View {
+         }
+     }
+     private var summary: String {
++        if PanelLook.version == "0.24.36", PanelLook.build == 58, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 по 0.24.36 (58)" }
+         if PanelLook.version == "0.24.33", PanelLook.build == 57, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.32 (53) по 0.24.33 (57)" }
+         if PanelLook.version == "0.24.32" || PanelLook.version == "0.24.33" || PanelLook.version == "0.24.34", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return PanelLook.version == "0.24.34" ? "Главное с 0.24.11 (28) по 0.24.34 (55)" : PanelLook.version == "0.24.33" ? "Главное с 0.24.11 (28) по 0.24.33 (54)" : "Главное с 0.24.11 (28) по 0.24.32 (53)" }
+         if PanelLook.version == "0.24.31", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Клавиатура, настройки и голосовые уточнения" }
+diff --git a/ios/PanoramaHome.swift b/ios/PanoramaHome.swift
+index 4e3186a..5e06276 100644
+--- a/ios/PanoramaHome.swift
++++ b/ios/PanoramaHome.swift
+@@ -34,6 +34,7 @@ struct PanoramaHome: View {
+     @Environment(\.accessibilityReduceTransparency) private var opaqueGlass
+     @ScaledMetric(relativeTo:.largeTitle) private var titleSize: CGFloat = 43
+     @State private var skin: CGImage?
++    @State private var profileFace: UIImage?
+     @State private var slim = false
+     @State private var skinYaw: Double = 0
+     @GestureState private var skinYawPreview: Double = 0
+@@ -141,7 +142,8 @@ struct PanoramaHome: View {
+ 
+     private func header(wide: Bool) -> some View {
+         HStack(spacing:10) {
+-            profileButton(expanded:false)
++            // Layout/anchor only: do not create a second avatar or button.
++            profileHeaderLabel(expanded:false,measureOnly:true)
+                 .hidden()
+                 .accessibilityHidden(true)
+                 .allowsHitTesting(false)
+@@ -216,13 +218,10 @@ struct PanoramaHome: View {
+                     PanoramaQuickProfile(nick:$nick,validateNick:validateNick,selection:selection,
+                         skinListHeight:skinListHeight,embeddedExpanded:profileExpanded,
+                         toggle:{
+-                            profileButton(expanded:profileExpanded)
+-                                .assistantEndpoint(.profileMenu) { _ in
+-                                    expandProfile(true)
+-                                    return nil
+-                                }
+-                                .frame(width:profileExpanded ? cardWidth-20 : pill.width,alignment:.leading)
+-                                .offset(x:profileExpanded ? 0 : -10)
++                            // Reserve the header row. The real button is a single
++                            // sibling, above both the glass and its changing clip.
++                            Color.clear.frame(height:pill.height)
++                                .allowsHitTesting(false).accessibilityHidden(true)
+                         },
+                         didChangeSkin:{ refreshSkin() },didSaveNick:{ expandProfile(false) },more:{
+                             expandProfile(false)
+@@ -242,35 +241,46 @@ struct PanoramaHome: View {
+                         .clipShape(shape)
+                         .contentShape(shape)
+                 }
++                .overlay(alignment:.topLeading) {
++                    // Same local origin, width and image in both states. Keep the
++                    // header out of the expanding, clipped controls subtree.
++                    Button { expandProfile(!profileExpanded) } label: {
++                        profileHeaderLabel(expanded:profileExpanded,measureOnly:false)
++                            .frame(width:pill.width,alignment:.leading)
++                    }
++                    .buttonStyle(QuickProfileHeaderPress())
++                    .accessibilityHint(profileExpanded ? "Свернуть быстрый профиль" : "Раскрыть быстрый профиль")
++                    .assistantEndpoint(.profileMenu) { _ in
++                        expandProfile(true)
++                        return nil
++                    }
++                }
+                 .offset(x:pill.minX,y:pill.minY)
+                 .accessibilityAction(.escape) { if profileExpanded { expandProfile(false) } }
+         }
+         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+     }
+ 
+-    private func profileButton(expanded: Bool) -> some View {
+-        Button { expandProfile(!expanded) } label: {
+-            HStack(spacing:9) {
+-                Group {
+-                    if let face = skin?.cropping(to:CGRect(x:8,y:8,width:8,height:8)) {
+-                        Image(uiImage:UIImage(cgImage:face)).resizable().interpolation(.none)
+-                    } else {
+-                        Image(systemName:"person.fill").font(.body)
+-                    }
+-                }.frame(width:32,height:32).background(.white.opacity(0.16),in:Circle())
+-                    .clipShape(Circle()).accessibilityHidden(true)
+-                Text(nick.isEmpty ? "Профиль" : nick).font(.subheadline.bold()).lineLimit(1)
+-                if chatModel.signedIn, let profile=chatModel.profile,
+-                   profile.prefix?.isEmpty == false || profile.is_tester == true {
+-                    ChatPrefixLabels(prefix:profile.prefix,tester:profile.is_tester == true,compact:true)
+-                        .layoutPriority(1)
++    private func profileHeaderLabel(expanded: Bool, measureOnly: Bool) -> some View {
++        HStack(spacing:9) {
++            Group {
++                if measureOnly {
++                    Color.clear
++                } else {
++                    QuickProfileFace(image:profileFace).equatable()
+                 }
+-                Image(systemName:"chevron.down").font(.caption.bold())
+-                    .rotationEffect(.degrees(expanded ? 180 : 0))
+-                    .accessibilityHidden(true)
+-            }.padding(.leading,6).padding(.trailing,15).frame(minHeight:44)
+-                .contentShape(Capsule())
+-        }.accessibilityHint(expanded ? "Свернуть быстрый профиль" : "Раскрыть быстрый профиль")
++            }.frame(width:32,height:32).accessibilityHidden(true)
++            Text(nick.isEmpty ? "Профиль" : nick).font(.subheadline.bold()).lineLimit(1)
++            if chatModel.signedIn, let profile=chatModel.profile,
++               profile.prefix?.isEmpty == false || profile.is_tester == true {
++                ChatPrefixLabels(prefix:profile.prefix,tester:profile.is_tester == true,compact:true)
++                    .layoutPriority(1)
++            }
++            Image(systemName:"chevron.down").font(.caption.bold())
++                .rotationEffect(.degrees(expanded ? 180 : 0))
++                .accessibilityHidden(true)
++        }.padding(.leading,6).padding(.trailing,15).frame(minHeight:44)
++            .contentShape(Capsule())
+     }
+ 
+     private func expandProfile(_ expanded: Bool) {
+@@ -285,7 +295,12 @@ struct PanoramaHome: View {
+         selection = SkinSelection.load()
+         let preset = SkinPreset(rawValue:selection.preset) ?? .steve
+         slim = selection.slim
+-        skin = SkinSelection.pixels(preset,slim:slim)
++        let pixels = SkinSelection.pixels(preset,slim:slim)
++        skin = pixels
++        // Crop once when the skin is loaded/replaced, not on press or on
++        // each animated layout pass. A legitimately missing skin uses the icon.
++        profileFace = pixels?.cropping(to:CGRect(x:8,y:8,width:8,height:8))
++            .map { UIImage(cgImage:$0) }
+     }
+ 
+     private func rotatableSkin(_ image: CGImage, width: CGFloat, height: CGFloat) -> some View {
+@@ -485,6 +500,30 @@ struct PanoramaLoading: View {
+     }
+ }
+ 
++// Do not inherit the home-screen FloatPress here: its brightness and
++// scale transformations used to visibly flash a dark avatar on every tap.
++// The animated chevron and morphing card already give the button feedback.
++private struct QuickProfileHeaderPress: ButtonStyle {
++    func makeBody(configuration: Configuration) -> some View { configuration.label }
++}
++
++private struct QuickProfileFace: View, Equatable {
++    let image: UIImage?
++    static func == (lhs: Self, rhs: Self) -> Bool { lhs.image === rhs.image }
++    var body: some View {
++        Group {
++            if let image {
++                Image(uiImage:image).renderingMode(.original).resizable().interpolation(.none)
++            } else {
++                Image(systemName:"person.fill").font(.body)
++            }
++        }
++        .frame(width:32,height:32)
++        .background(.white.opacity(0.16),in:Circle())
++        .clipShape(Circle())
++    }
++}
++
+ private struct QuickProfileSurface: ViewModifier {
+     let opaque: Bool
+     private let shape = RoundedRectangle(cornerRadius:22,style:.continuous)
+diff --git a/scripts/bridge/pe_registry_install.rs b/scripts/bridge/pe_registry_install.rs
+index 8290b4b..377a66a 100644
+--- a/scripts/bridge/pe_registry_install.rs
++++ b/scripts/bridge/pe_registry_install.rs
+@@ -39,8 +39,11 @@ struct Card {
+ }
+ 
+ fn get(url: &str, cap: usize, asset: bool) -> Result<Vec<u8>, String> {
+-    let agent = ureq::AgentBuilder::new().redirects(0)
+-        .timeout(std::time::Duration::from_secs(8)).build();
++    // Reuse connections for the small signed registry files from the same
++    // host. No automatic redirects; each destination is still checked below.
++    static HTTP: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
++    let agent = HTTP.get_or_init(|| ureq::AgentBuilder::new().redirects(0)
++        .timeout(std::time::Duration::from_secs(8)).build());
+     let mut url = Url::parse(url).map_err(|e| e.to_string())?;
+     for _ in 0..3 {
+         let trusted = if asset {
+@@ -189,11 +192,24 @@ pub(super) fn run(documents: &Path, request: &str, install: bool) -> Result<Stri
+         let registry = state.registry()?;
+         let cap = usize::try_from(registry.index.size).map_err(|e| e.to_string())?;
+         if cap > 16 * 1024 * 1024 { return Err("Каталог Horizon слишком большой.".into()); }
+-        let index = registry.bases.iter().find_map(|base| {
+-            let bytes = get(&dist::fill(base, "objects", &registry.index.sha256), cap, false).ok()?;
+-            (bytes.len() == cap && sha256_hex(&bytes) == registry.index.sha256).then_some(bytes)
+-        }).ok_or("Не удалось подтвердить содержимое каталога Horizon.")?;
+-        let index = serde_json::from_slice(&index).map_err(|e| e.to_string())?;
++        type CachedIndex = Option<(String, usize, std::sync::Arc<Value>)>;
++        static INDEX: std::sync::Mutex<CachedIndex> = std::sync::Mutex::new(None);
++        let hit = if install { None } else {
++            INDEX.lock().ok().and_then(|entry| entry.as_ref()
++                .filter(|(digest,size,_)| digest == &registry.index.sha256 && *size == cap)
++                .map(|(_,_,index)| std::sync::Arc::clone(index)))
++        };
++        let index = if let Some(hit) = hit { hit } else {
++            let bytes = registry.bases.iter().find_map(|base| {
++                let bytes = get(&dist::fill(base, "objects", &registry.index.sha256), cap, false).ok()?;
++                (bytes.len() == cap && sha256_hex(&bytes) == registry.index.sha256).then_some(bytes)
++            }).ok_or("Не удалось подтвердить содержимое каталога Horizon.")?;
++            let parsed = std::sync::Arc::new(serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())?);
++            if let Ok(mut entry) = INDEX.lock() {
++                *entry = Some((registry.index.sha256.clone(), cap, std::sync::Arc::clone(&parsed)));
++            }
++            parsed
++        };
+         let candidates = candidates(&index,&request)?;
+         // This JSON has already been checked against the signed registry pin.
+         // Extract optional artwork without widening the package capability.
+@@ -228,6 +244,12 @@ pub(super) fn run(documents: &Path, request: &str, install: bool) -> Result<Stri
+                     super::addon_action(op,destination.to_str().ok_or("Некорректный путь.")?,"")?;
+                     return Ok(true);
+                 }
++                // Browse lists metadata-qualified candidates, NOT installed
++                // packages. Never fetch a mod archive just to paint its card.
++                // A tap enters run(install=true) again with an exact id/version/
++                // hash and a freshly refreshed registry, and checks the archive
++                // and PE compatibility before any activation.
++                if !install && request.tab == 2 { return Ok(false); }
+                 let temp_root = if install { &folder } else { &state.dir };
+                 let staged = pe_registry_tempfile::Builder::new().prefix(".horizon-stage-")
+                     .tempdir_in(temp_root).map_err(|e| e.to_string())?;
+diff --git a/scripts/package.sh b/scripts/package.sh
+index 5df70bf..760f9a2 100644
+--- a/scripts/package.sh
++++ b/scripts/package.sh
+@@ -37,6 +37,18 @@ cp engine/THIRD_PARTY_NOTICES.md "$app/"
+ if [[ -n "${HORIZON_ORBITAL_PACKAGES:-}" ]]; then
+   cp licenses/horizon-orbital-runtime.txt "$app/Horizon-Orbital-Runtime-LICENSE.txt"
+   cp licenses/wasmtime-36.0.25.txt "$app/Wasmtime-LICENSE.txt"
++  # Official Orbital v0.5.20 item + compact author screenshot; both available
++  # even on a first offline launch. The existing Orbital notice stays intact.
++  test "$(git -C orbital-source hash-object docs/85-colossi-slam.jpg)" = 5d754deddb9c5f509f92b599572703fd8658cb45
++  sips -Z 480 -s format jpeg -s formatOptions 72 orbital-source/docs/85-colossi-slam.jpg --out "$app/HPEOrbitalCover.jpg"
++  python3 - "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" "$app/HPEOrbitalIcon.png" <<'PY_ORBITAL_ICON'
++from pathlib import Path
++import hashlib,sys,zipfile
++with zipfile.ZipFile(sys.argv[1]) as z:
++    icon=z.read('assets/orbital/textures/item/laser_designator.png')
++assert hashlib.sha256(icon).hexdigest()=='87303682529f678f24067b3cf5cda71ebcc9aaf62f9883e12602e752c91921dd'
++Path(sys.argv[2]).write_bytes(icon)
++PY_ORBITAL_ICON
+ fi
+ sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+ swift_lib="$(dirname "$(xcrun --find swiftc)")/../lib/swift/iphoneos"
+diff --git a/scripts/test-optional-popup-only.py b/scripts/test-optional-popup-only.py
+index a9b6a04..500310b 100644
+--- a/scripts/test-optional-popup-only.py
++++ b/scripts/test-optional-popup-only.py
+@@ -6,8 +6,12 @@ a=read('ios/App.swift')
+ def part(s,lo,hi): return s[s.index(lo):s.index(hi,s.index(lo))]
+ def sha(s): return hashlib.sha256(s.encode()).hexdigest()
+ # Hash the exact build-53 implementations, independently of presentation.
++# Build 58 deliberately changes only the neighbouring profile/capsule. Pin
++# the whole original update button and every URL anchor instead of its unrelated UI.
++pan=read('ios/PanoramaHome.swift')
++pan_update=part(pan,'            if let updatePostURL {','            chatButton\n')+'\n'+'\n'.join(l for l in pan.splitlines() if 'updatePostURL' in l)
+ baseline={
+-'panorama':('e64984d7fb703aa15237894f4307b8efce50df3eb4a9065fc120c14125e7c674',read('ios/PanoramaHome.swift')),
++'panorama':('8a94b901e385fb8337880a304be5c2d8008aa380bfa1cda842e43a00e1143b97',pan_update),
+ 'classic':('e4aecf8bcb1023e305eb7502b0f74449c31a598a068465cab57284447276d07b',part(a,'            if let release = announcedRelease {','            Button(action:toggleClassicChat)')),
+ 'bindings':('9cfb3e35666e38ecf75eeef8eec524452e67c5402fd64ff06aeea219d8bdf8b7','\n'.join(l for l in a.splitlines() if 'announcedRelease' in l or 'cachedReleaseJSON' in l)),
+ 'gate':('7df158f7520c1f45126e8be03936c5d880907323c3c5bf29ef34b13f9bd02d64',read('ios/ReleaseAnnouncement.swift')),
+diff --git a/scripts/test-release58-avatar-catalog.py b/scripts/test-release58-avatar-catalog.py
+new file mode 100644
+index 0000000..d76c4ba
+--- /dev/null
++++ b/scripts/test-release58-avatar-catalog.py
+@@ -0,0 +1,70 @@
++"""Portable regression gates for actual header wiring, artwork parsing and install separation.
++No simulated pixel/performance claim: the physical iPhone test follows CI."""
++from pathlib import Path
++import json, os, subprocess,tempfile
++r=Path(__file__).resolve().parents[1]
++h=(r/'ios/PanoramaHome.swift').read_text()
++assert h.count('QuickProfileFace(image:profileFace).equatable()') == 1
++assert h.count('profileHeaderLabel(expanded:profileExpanded,measureOnly:false)') == 1
++assert 'profileHeaderLabel(expanded:false,measureOnly:true)' in h and 'if measureOnly {\n                    Color.clear' in h
++assert 'profileButton(' not in h and '.offset(x:profileExpanded ?' not in h
++surface=h.split('private func profileOverlay(',1)[1].split('private func profileHeaderLabel(',1)[0]
++assert surface.index('.clipShape(shape)') < surface.index('Button { expandProfile(!profileExpanded) } label:')
++assert '.buttonStyle(QuickProfileHeaderPress())' in surface and '.assistantEndpoint(.profileMenu)' in surface
++press=h.split('private struct QuickProfileHeaderPress:',1)[1].split('private struct QuickProfileFace:',1)[0]
++assert ' { configuration.label }' in press and 'isPressed' not in press
++assert h.count('.cropping(to:') == 1 and '.cropping(to:' in h.split('private func refreshSkin()',1)[1]
++assert 'didChangeSkin:{ refreshSkin() }' in h and 'rotationEffect(.degrees(expanded ? 180 : 0))' in h
++art=(r/'ios/HorizonCatalogArtwork.swift').read_text()
++model=art[art.index('struct HorizonArtworkSource:'):art.index('private final class HorizonArtworkRedirectGuard:')]
++# Compile and run the actual production URL filter, including a real official content-revision URL.
++swift=r"""import Foundation
++MODEL
++let id="additional_lights", base="https://horizon-rust.github.io/horizon-mods/"
++let icon=base+"icons/"+id+".png", photo=base+"screenshots/"+id+"/1.jpg"
++for input in [icon, icon+"?v=b8d2aa44603f"] {
++    let a=HorizonArtworkSource.verifiedProject(id:id,icon:input,screenshots:[photo])
++    precondition(a.count==2 && !a[0].icon && a[1].icon && a[1].url.absoluteString==input)
++}
++for bad in ["?v=bad","?v=0123456789ab&x=y","?q=0123456789ab","?v=%61bcd12345678","#x"] {
++    precondition(HorizonArtworkSource.verifiedProject(id:id,icon:icon+bad,screenshots:nil).isEmpty)
++}
++for bad in [icon.replacingOccurrences(of:"github.io",with:"github.io.example.org"),
++            icon.replacingOccurrences(of:"/icons/",with:"/icons/../icons/"),
++            icon.replacingOccurrences(of:"/icons/",with:"/screenshots/"),
++            icon.replacingOccurrences(of:"https:",with:"http:"), base+"icons/else.png",
++            base+"icons/%61dditional_lights.png"] {
++    precondition(HorizonArtworkSource.verifiedProject(id:id,icon:bad,screenshots:nil).isEmpty)
++}
++print("PASS: real versioned & legacy official metadata; malformed/wrong host, path, query and fragment rejected.")
++""".replace('MODEL',model)
++with tempfile.TemporaryDirectory() as d:
++    f=Path(d)/'main.swift';f.write_text(swift)
++    subprocess.run([os.environ.get('SWIFT','swift'),'-swift-version','5',str(f)],check=True)
++cat=(r/'ios/Catalog.swift').read_text()
++assert 'HorizonArtworkView(sources:[icon],compact:true)' in cat and 'HorizonArtworkView(sources:item.horizonArtwork)' in cat
++assert 'id:"built-in:orbital",source:.horizon' in cat and 'UIImage(named:"HPEOrbitalCover.jpg")' in cat and 'UIImage(named:"HPEOrbitalIcon.png")' in cat
++assert 'tab == .mods && !orbital ? "Проверить и установить"' in cat
++assert 'request.tab == .mods ? nil' in cat and 'try await AddonStore.installHorizon(asset,tab:category)' in cat
++rs=(r/'scripts/bridge/pe_registry_install.rs').read_text()
++assert 'if !install && request.tab == 2 { return Ok(false); }' in rs
++early=rs.index('if !install && request.tab == 2')
++assert rs.index('let candidates = candidates(&index,&request)?;') < early < rs.index('let archive=get(') < rs.index('let activation=') < rs.index('fs::hard_link(')
++assert rs.index('dist::check_list(') < rs.index('let hit = if install { None }') < rs.index('let candidates =')
++assert 'digest == &registry.index.sha256 && *size == cap' in rs and 'sha256_hex(&archive)!=v.file.sha256' in rs
++assert 'index::check_file(&idx,p,v,&path)?;' in rs and 'super::addon_action(op,path.to_str()' in rs
++assert 'v.api != "0.2" || v.api_level.is_some()' in rs and 'version["game"] != "26.3"' in rs
++assert '(2, PackageKind::Mod) => Some(("horizon-mods", "hmod", 7))' in rs
++assert 'if install && cards.len()!=1' in rs
++print("PASS: single anchored avatar, no press brightness or scale, and skin refresh retained; mod metadata list is separate from fresh verified installation.")
++
++panel=(r/'ios/PanelDesign.swift').read_text()
++notes=panel.split('PanelLook.version == "0.24.36", PanelLook.build == 58',1)[1].split('PanelLook.version == "0.24.33", PanelLook.build == 57',1)[0].lower()
++assert 'Главное с 0.24.11 по 0.24.36 (58)' in panel
++assert all(x in notes for x in ('63%', 'orbital laser','аватар','модов','своё фото','личные сообщения','гироскоп','указатель','клавиатуру','следующем запуске'))
++assert not any(x in notes for x in ('статистик','аналитик','диагностик','админ','приглашен'))
++print('PASS: full cumulative player notes since 0.24.11, with new fixes and unchanged automatic and manual destinations.')
++
++app=(r/'ios/App.swift').read_text()
++assert 'Text(PanelLook.isRelease ? "Релиз" : "Альфа-релиз").font(.caption)' in app and 'Text("Альфа-релиз")' not in app
++print('PASS: About reflects actual release/alpha channel.')
