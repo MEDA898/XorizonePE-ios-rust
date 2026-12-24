@@ -6,7 +6,29 @@ edition="2024"
 horizon-client = { path="../old/engine/crates/horizon-client", default-features=false, features=["hpe-world-probe","system-allocator"] }
 sdk_stack = { package="horizon-guest-stack", path="../upstream/sdk/crates/horizon-guest-stack" }
 
-# Source-only performance lab: native AOT optimize the Pulley interpreter
-# itself, never a guest JIT. All original guest API/limits/fixtures remain.
+# Source-only performance lab: production-like AOT optimization of the
+# interpreter AND native typed-wire/host/adapter stack. Keep the old giant
+# game at the existing dev profile to bound this experiment's CI costs.
+# No guest JIT, epoch, guest bytes, ABI or capability changes.
 [profile.dev.package.pulley-interpreter]
 opt-level = 3
+[profile.dev.package.wasmtime]
+opt-level = 3
+[profile.dev.package.horizon-mod-wasm]
+opt-level = 2
+[profile.dev.package.horizon-mod-api]
+opt-level = 2
+[profile.dev.package.horizon-mod-vocab]
+opt-level = 2
+[profile.dev.package.horizon-mod-runtime]
+opt-level = 2
+[profile.dev.package."horizon-core@0.1.0"]
+opt-level = 2
+[profile.dev.package.horizon-guest-stack]
+opt-level = 2
+[profile.dev.package.hpe-recipe-projection-lab]
+opt-level = 2
+[profile.dev.package.hpe-compat-host-probe]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 2

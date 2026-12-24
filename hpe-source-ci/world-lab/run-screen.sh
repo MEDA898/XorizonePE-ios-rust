@@ -47,7 +47,7 @@ set -e
 # Keep first occurrences of exact milestone/log categories even if later
 # frames or shutdown crowded them out of the last hundred private lines.
 # report.py independently allowlists all public output.
-for marker in 'Actual old game stock inventory opened via normal E input' 'HPE_SCREEN_LIVE_SNAPSHOT' 'HPE_SCREEN_ASSET_SNAPSHOT' 'HPE_SCREEN_FOREGROUND_OK' 'Actual native HUD batch gained' 'Actual native screen_closing dispatched' 'actual SDK screen stage stopped:' 'epoch deadline' 'Horizon PE host service unavailable:' 'HPE_SCREEN_CAPTURE_REQUESTED' 'HPE_SCREEN_POST_OK' 'HPE_SCREEN_CLOSE_REQUESTED' 'HPE_SCREEN_CLOSE_KEY_RETURN' 'HPE_SCREEN_CLOSING_OBSERVED' 'HPE_SCREEN_CLOSING_DISPATCHED' 'HPE_SCREEN_ABORT' 'HPE_REAL_OLD_GAME_SCREEN_PROBE_LIFECYCLE_PASS'; do
+for marker in 'Actual old game stock inventory opened via normal E input' 'HPE_SCREEN_LIVE_SNAPSHOT' 'HPE_SCREEN_ASSET_SNAPSHOT' 'HPE_BOUND_ACCESS_GATE_VERIFIED' 'HPE_ITEM_INDEX_VERIFIED' 'HPE_SCREEN_FOREGROUND_OK' 'Actual native HUD batch gained' 'Actual native screen_closing dispatched' 'actual SDK screen stage stopped:' 'epoch deadline' 'Horizon PE host service unavailable:' 'HPE_SCREEN_CAPTURE_REQUESTED' 'HPE_SCREEN_POST_OK' 'HPE_SCREEN_CLOSE_REQUESTED' 'HPE_SCREEN_CLOSE_KEY_RETURN' 'HPE_SCREEN_CLOSING_OBSERVED' 'HPE_SCREEN_CLOSING_DISPATCHED' 'HPE_SCREEN_ABORT' 'HPE_REAL_OLD_GAME_SCREEN_PROBE_LIFECYCLE_PASS'; do
  grep -m 1 -F "$marker" "$W/actual-screen-run.log" || true
 done
 for phase in foreground post closing; do

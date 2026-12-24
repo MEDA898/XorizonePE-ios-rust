@@ -1,6 +1,15 @@
 --- a/crates/horizon-mod-wasm/src/runtime.rs
 +++ b/crates/horizon-mod-wasm/src/runtime.rs
-@@ -115,8 +115,43 @@
+@@ -25,7 +25,7 @@
+     cell::Cell,
+     sync::{
+         Arc, Mutex, Weak,
+-        atomic::{AtomicBool, AtomicUsize, Ordering},
++        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+     },
+     time::{Duration, Instant},
+ };
+@@ -115,8 +115,62 @@
      }
  }
  
@@ -11,7 +20,27 @@
 +#[derive(Clone, Debug)]
 +pub struct HpeHostAccess {
 +    allowed: Option<Arc<std::collections::BTreeSet<String>>>,
-+    observed: Arc<Mutex<std::collections::BTreeMap<String,u64>>>,
++    observed: Arc<Mutex<std::collections::BTreeMap<String, Arc<AtomicU64>>>>,
++}
++/// The linker binds each generated name exactly once for this immutable
++/// adapter policy. Every invocation, including a denied one, is audited;
++/// the hot path allocates no String, takes no map lock and still enters
++/// the original SDK host only after the policy check.
++#[derive(Clone, Debug)]
++struct HpeBoundImport {
++    name: Arc<str>,
++    allowed: bool,
++    calls: Arc<AtomicU64>,
++}
++impl HpeBoundImport {
++    fn check(&self) -> wasmtime::Result<()> {
++        let _ = self.calls.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
++            |n| Some(n.saturating_add(1)));
++        if !self.allowed {
++            return Err(wasmtime::Error::msg(format!("Horizon PE host service unavailable: {}", self.name)));
++        }
++        Ok(())
++    }
 +}
 +impl HpeHostAccess {
 +    /// For an adapter: deny every name not explicitly implemented.
@@ -24,17 +53,16 @@
 +        Self { allowed:None, observed:Arc::new(Mutex::new(Default::default())) }
 +    }
 +    pub fn observed(&self) -> std::collections::BTreeMap<String,u64> {
-+        self.observed.lock().expect("probe access audit lock").clone()
++        self.observed.lock().expect("probe access audit lock").iter().filter_map(|(key,count)| {
++            let count=count.load(Ordering::Relaxed);
++            (count!=0).then(|| (key.clone(),count))
++        }).collect()
 +    }
-+    fn check(&self,key:&str) -> wasmtime::Result<()> {
-+        let mut counts=self.observed.lock().map_err(|_|wasmtime::Error::msg("host access audit poisoned"))?;
-+        let n=counts.entry(key.to_string()).or_default();
-+        *n=n.saturating_add(1);
-+        drop(counts);
-+        if self.allowed.as_ref().is_some_and(|a|!a.contains(key)){
-+            return Err(wasmtime::Error::msg(format!("Horizon PE host service unavailable: {key}")));
-+        }
-+        Ok(())
++    fn bind(&self,key:&str) -> wasmtime::Result<HpeBoundImport> {
++        let calls=self.observed.lock().map_err(|_|wasmtime::Error::msg("host access audit poisoned"))?
++            .entry(key.to_owned()).or_insert_with(||Arc::new(AtomicU64::new(0))).clone();
++        let allowed=self.allowed.as_ref().is_none_or(|names|names.contains(key));
++        Ok(HpeBoundImport{name:Arc::from(key),allowed,calls})
 +    }
 +}
 +
@@ -44,7 +72,7 @@
      cx: Box<Cx>,
      memory: Option<Memory>,
      replies: Vec<Writer>,
-@@ -139,6 +174,7 @@
+@@ -139,6 +193,7 @@
      pub(crate) fn new(limits: Limits) -> Self {
          Self {
              limits,
@@ -52,7 +80,7 @@
              cx: Box::default(),
              memory: None,
              replies: Vec::new(),
-@@ -179,6 +215,14 @@
+@@ -179,6 +234,14 @@
  /// The settings of the engine mods run on, without its epoch ticker.
  pub(crate) fn engine_config() -> wasmtime::Config {
      let mut config = wasmtime::Config::new();
@@ -62,21 +90,21 @@
 +        .memory_guard_size(0)
 +        .memory_reservation(0)
 +        .memory_reservation_for_growth(0)
-+        .cranelift_opt_level(wasmtime::OptLevel::None);
++        .cranelift_opt_level(wasmtime::OptLevel::Speed);
 +
      without_threads(&mut config);
      config.epoch_interruption(ENGINE_CONFIG.1);
      config.max_wasm_stack(horizon_guest_stack::GUEST_STACK_BYTES);
-@@ -796,6 +840,42 @@
+@@ -796,6 +859,49 @@
          .and_then(|end| data.get(ptr..end))
          .ok_or_else(|| wasmtime::Error::msg("reply outside memory"))?;
      Ok(Reader::decode(bytes)?)
 +}
 +
 +fn hpe_named_host(
-+    caller: Caller<'_, State>, key:&str, id:u32, ptr:u32, len:u32, out:u32, cap:u32
++    caller: Caller<'_, State>, gate:Option<&HpeBoundImport>, id:u32, ptr:u32, len:u32, out:u32, cap:u32
 +) -> wasmtime::Result<u32> {
-+    if let Some(policy)=&caller.data().hpe_access { policy.check(key)?; }
++    if let Some(gate)=gate { gate.check()?; }
 +    host(caller,id,ptr,len,out,cap)
 +}
 +
@@ -94,23 +122,30 @@
 +        let limits=Limits::new("probe".into(),16);
 +        let mut state=State::new(limits);
 +        let policy=HpeHostAccess::only(allow.then_some(key.to_string()));
++        let _unused=policy.bind("Host::item_keys").map_err(|e|e.to_string())?;
++        let gate=policy.bind(key).map_err(|e|e.to_string())?;
++        let sibling=policy.bind(key).map_err(|e|e.to_string())?;
++        if !policy.observed().is_empty(){return Err("uninvoked import was counted".into());}
 +        state.hpe_access=Some(policy.clone());
 +        let mut store=Store::new(&engine,state);
 +        store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
 +        let func=Func::wrap(&mut store,move |caller:Caller<'_,State>, ptr:u32,len:u32,out:u32,cap:u32|
-+            hpe_named_host(caller,key,id,ptr,len,out,cap));
++            hpe_named_host(caller,Some(&gate),id,ptr,len,out,cap));
 +        let typed=func.typed::<(u32,u32,u32,u32),u32>(&store).map_err(|e|e.to_string())?;
 +        let err=typed.call(&mut store,(0,0,0,0)).expect_err("no live host frame");
 +        if !format!("{err:#}").contains(expected) {
 +            return Err(format!("expected {expected}, got {err:#}"));
 +        }
 +        if policy.observed().get(key)!=Some(&1) {return Err("gate attempt was not audited".into());}
++        if sibling.check().is_ok()!=allow || policy.observed().get(key)!=Some(&2) || policy.observed().len()!=1 {
++            return Err("bound imports failed shared attempt/deny audit".into());
++        }
 +    }
 +    Ok(())
  }
  
  fn host(
-@@ -976,6 +1056,15 @@
+@@ -976,6 +1082,15 @@
          members: &[Member<'_>],
          cache: Option<&crate::module_cache::ModuleCache>,
      ) -> Result<Vec<Self>, Refusal> {
@@ -126,7 +161,7 @@
          horizon_guest_stack::check_current().map_err(|error| Refusal::Runtime(error.into()))?;
          std::sync::LazyLock::force(&EXPORT_NAMES);
          std::sync::LazyLock::force(&OUTSIDE_GUEST);
-@@ -988,7 +1077,9 @@
+@@ -988,7 +1103,9 @@
              })
              .collect();
          let limits = Limits::new(group.join("+").into(), memory_mib);
@@ -137,20 +172,29 @@
          store.limiter(|state| &mut state.limits);
          store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
          let mut armed = false;
-@@ -1025,10 +1116,11 @@
+@@ -1025,10 +1142,20 @@
                      match crate::boundary::import_by_name(name) {
                          Ok(id) => {
                              imported.insert(key.to_owned());
-+                            let mobile_key=key.to_owned();
++                            let gate=match store.data().hpe_access.as_ref() {
++                                Some(policy)=>match policy.bind(key) {
++                                    Ok(gate)=>Some(gate),
++                                    Err(_)=>{
++                                        unlinked.get_or_insert(Refusal::Runtime("mobile host policy refused import binding".into()));
++                                        return None;
++                                    }
++                                },
++                                None=>None,
++                            };
                              Some(Extern::Func(Func::wrap(
                                  store,
                                  move |caller: Caller<'_, State>, ptr, len, out, cap| {
 -                                    host(caller, id, ptr, len, out, cap)
-+                                    hpe_named_host(caller,&mobile_key,id,ptr,len,out,cap)
++                                    hpe_named_host(caller,gate.as_ref(),id,ptr,len,out,cap)
                                  },
                              )))
                          }
-@@ -1522,3 +1614,18 @@
+@@ -1522,3 +1649,24 @@
          Ok(())
      }
  }
@@ -162,10 +206,16 @@
 +    #[test]
 +    fn denies_unimplemented_game_services_and_counts_attempts() {
 +        let policy=HpeHostAccess::only(["Host::block_item".to_owned()]);
-+        assert!(policy.check("Host::block_item").is_ok());
-+        assert!(policy.check("ClientHost::screen_hovered_item").is_err());
-+        let again=policy.clone();
-+        assert!(again.check("ClientHost::screen_hovered_item").is_err());
++        let good=policy.bind("Host::block_item").unwrap();
++        let denied=policy.bind("ClientHost::screen_hovered_item").unwrap();
++        let _unused=policy.bind("Host::item_keys").unwrap();
++        assert!(policy.observed().is_empty());
++        assert!(good.check().is_ok());
++        assert!(denied.check().is_err());
++        let again=policy.clone().bind("ClientHost::screen_hovered_item").unwrap();
++        assert!(again.check().is_err());
++        assert_eq!(policy.observed().get("Host::block_item"),Some(&1));
 +        assert_eq!(policy.observed().get("ClientHost::screen_hovered_item"),Some(&2));
++        assert_eq!(policy.observed().len(),2);
 +    }
 +}

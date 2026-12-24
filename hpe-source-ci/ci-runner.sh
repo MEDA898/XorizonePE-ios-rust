@@ -124,6 +124,8 @@ stage pulley-profile python3 "$root/tools/check-pulley-profile.py" "$root/logs/w
 # Confirm actual no-JIT implementation selected. This is a source/provenance
 # check in addition to the later runtime test, not a substitute for it.
 grep -Fq 'config.target("pulley64")' "$root/upstream/sdk/crates/horizon-mod-wasm/src/runtime.rs"
+grep -Fq '.cranelift_opt_level(wasmtime::OptLevel::Speed)' "$root/upstream/sdk/crates/horizon-mod-wasm/src/runtime.rs"
+grep -Fq '0 => 100,' "$root/upstream/sdk/crates/horizon-mod-wasm/src/runtime.rs"
 python3 -c 'import sys,tomllib; p=tomllib.load(open(sys.argv[1],"rb"))["package"]; assert {entry["version"] for entry in p if entry["name"]=="wasmtime"}=={"50.0.4"}' "$root/world-lab/Cargo.lock"
 exe="$root/target/debug/hpe-world-probe"; res="$root/tools/private-resources"; std="$root/upstream/horizon-wasm-std.wasm"
 test -x "$exe"

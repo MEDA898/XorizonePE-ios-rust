@@ -93,6 +93,8 @@ if name in ("screen-independent-fixture","published-jei-screen-diagnostic"):
         r"^HPE_SCREEN_(?:FOREGROUND|POST)_OK vertices=[0-9]{1,9}$",
         r"^HPE_SCREEN_LIVE_SNAPSHOT registries=[0-9]{1,7} enchantments=[0-9]{1,7} recipes=[0-9]{1,7} names=[0-9]{1,7}$",
         r"^HPE_SCREEN_ASSET_SNAPSHOT files=[0-9]{1,7} bytes=[0-9]{1,9}$",
+        r"^HPE_BOUND_ACCESS_GATE_VERIFIED$",
+        r"^HPE_ITEM_INDEX_VERIFIED keys=[0-9]{1,8} names=[0-9]{1,8} registries=[0-9]{1,7}$",
         r"^HPE_SDK_HOOK_STATS hook=(?:foreground|post|closing) result=(?:completed|stopped) elapsed_us=[0-9]{1,12} calls=[0-9]{1,9} unsupported=(?:none|[A-Z][A-Za-z0-9_]{0,80}::[a-z][A-Za-z0-9_]{0,80})$",
         r"^HPE_SDK_HOOK_CALL hook=(?:foreground|post|closing) service=[A-Z][A-Za-z0-9_]{0,80}::[a-z][A-Za-z0-9_]{0,80} count=[1-9][0-9]{0,8}$",
         r"^HPE_SCREEN_CLOSE_REQUESTED bytes=[1-9][0-9]{0,9}$",
@@ -106,7 +108,15 @@ if name in ("screen-independent-fixture","published-jei-screen-diagnostic"):
     for pattern in patterns:
         for match in sorted(set(re.findall(pattern,t,re.M))): print(" ",match)
 if name=="pulley-profile":
-    for match in re.findall(r"^PULLEY_AOT_PROFILE_(?:VERIFIED opt_level=3|REFUSED)$",t,re.M): print(" ",match)
+    patterns=(
+        r"^PULLEY_AOT_PROFILE_(?:VERIFIED opt_level=3|REFUSED)$",
+        r"^HPE_AOT_PROFILE_VERIFIED package=(?:pulley-interpreter|wasmtime) opt_level=3$",
+        r"^HPE_AOT_PROFILE_VERIFIED package=(?:horizon-mod-wasm|horizon-mod-api|horizon-mod-vocab|horizon-mod-runtime|horizon-core@0\.1\.0|horizon-guest-stack|hpe-recipe-projection-lab|hpe-compat-host-probe|serde_json) opt_level=2$",
+        r"^HPE_AOT_PROFILE_COMPLETE packages=11$",
+        r"^HPE_AOT_PROFILE_REFUSED matched=[0-9]{1,2}$",
+    )
+    for pattern in patterns:
+        for match in re.findall(pattern,t,re.M):print(" ",match)
 
 # Stable Cargo/Rust failure classes only; never raw stderr, commands or paths.
 if int(code)!=0 and (name in ("sdk-tool","world-build","world-locked-dependencies","sdk-std") or name.startswith("fixture-")):

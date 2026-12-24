@@ -3,7 +3,10 @@
 import pathlib,runpy,subprocess,sys,tempfile,tomllib,unittest
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 TOOLS=ROOT/"tools"
-profile=runpy.run_path(str(TOOLS/"check-pulley-profile.py"))["has_pulley_opt3"]
+profile_verify=runpy.run_path(str(TOOLS/"check-pulley-profile.py"))
+profile=profile_verify["has_pulley_opt3"]
+all_profiles=profile_verify["verify_aot_profile"]
+EXPECTED=profile_verify["EXPECTED"]
 class LabSourceTests(unittest.TestCase):
     def test_exact_native_observer_guard_and_callbacks(self):
         patch=(ROOT/"world-lab"/"patches"/"actual-native-screen-hooks.patch").read_text()
@@ -44,7 +47,11 @@ class LabSourceTests(unittest.TestCase):
         self.assertIn("Content::read(installed,pkg)?",wire)
         self.assertIn("canon.starts_with(&self.base)",wire)
         self.assertIn("old_draw_stack(self.live.items,stack)",wire)
-        self.assertIn("plain_names.get(id)",wire)
+        self.assertIn("item_index.by_key.get(&stack.item())",wire)
+        self.assertIn("item_index.by_key.get(&k)",wire)
+        self.assertIn("item_index.by_id.get(id)",wire)
+        self.assertIn("actual SDK item registry order differs",wire)
+        self.assertIn("sdk_wasm::hpe_named_gate_probe()?",wire)
         self.assertIn("actual old item hover-name snapshot incomplete",wire)
         self.assertIn("pe_world::nbt::write_network",wire)
         self.assertIn("sdk_core::nbt::read_network",wire)
@@ -56,14 +63,20 @@ class LabSourceTests(unittest.TestCase):
         for forbidden in ('"ClientHost::give"','"Host::commands"','"ClientHost::send_chat"','"ClientHost::set_setting"','"Host::data_files"','"DrawContext::sprite"'):
             self.assertNotIn(forbidden,allow)
         self.assertNotIn("with_load_budget",wire)
-    def test_performance_profile_only_interpreter_aot(self):
+    def test_performance_profile_selective_aot_no_guest_limit_change(self):
         cargo=tomllib.loads((ROOT/"world-lab"/"Cargo.toml").read_text())
-        self.assertEqual(cargo["profile"],{"dev":{"package":{"pulley-interpreter":{"opt-level":3}}}})
+        wanted={name:{"opt-level":level} for name,_,level,_ in EXPECTED}
+        self.assertEqual(cargo["profile"],{"dev":{"package":wanted}})
         lock=tomllib.loads((ROOT/"world-lab"/"Cargo.lock").read_text())
         self.assertEqual([x["version"] for x in lock["package"] if x["name"]=="pulley-interpreter"],["50.0.4"])
+        self.assertEqual([x["version"] for x in lock["package"] if x["name"]=="wasmtime"],["50.0.4"])
+        self.assertEqual([x["version"] for x in lock["package"] if x["name"]=="serde_json"],["1.0.157"])
         runtime=(ROOT/"bridge-lab"/"patches"/"runtime.rs.patch").read_text()
         self.assertIn('config.target("pulley64")',runtime)
-        self.assertIn('.cranelift_opt_level(wasmtime::OptLevel::None)',runtime)
+        self.assertIn('.cranelift_opt_level(wasmtime::OptLevel::Speed)',runtime)
+        self.assertIn('config.epoch_interruption(ENGINE_CONFIG.1);',runtime)
+        changed=[l for l in runtime.splitlines() if l.startswith(("+","-")) and not l.startswith(("+++","---"))]
+        self.assertFalse(any("CALL_BUDGET.load" in l or "0 => 100," in l or "epoch_interruption(" in l for l in changed))
         wire=(ROOT/"recipe-lab"/"src"/"world_wire.rs").read_text()
         self.assertIn('if diagnostic{30_000}else{100}',wire)
         self.assertIn('if small&&diagnostic{return Err',wire)
@@ -78,12 +91,44 @@ class LabSourceTests(unittest.TestCase):
         for line in (good.replace("opt-level=3","opt-level=0"),good.replace("-C opt-level=3 ",""),good.replace("pulley_interpreter","other_pulley_interpreter"),good.replace("Running","Compiling"),good.replace("-C strip=debuginfo","-C opt-level=0")):
             with self.subTest(line=line):self.assertFalse(profile([line]))
         self.assertFalse(profile([good,good.replace("opt-level=3","opt-level=2")]))
+    def test_full_aot_flags_and_exact_host_origins(self):
+        lines=[f"     Running `/private/rustc --crate-name {crate} --edition=2024 /private{origin}src/lib.rs -C opt-level={level} -C strip=debuginfo`\n" for _,crate,level,origin in EXPECTED]
+        self.assertEqual(all_profiles(lines),(True,{x[0] for x in EXPECTED}))
+        self.assertFalse(all_profiles(lines[:-1])[0])
+        for i in range(len(lines)):
+            bad=lines.copy();bad[i]=bad[i].replace(f"opt-level={EXPECTED[i][2]}","opt-level=0")
+            self.assertFalse(all_profiles(bad)[0])
+            wrong_origin=lines.copy();wrong_origin[i]=wrong_origin[i].replace(EXPECTED[i][3],"/untrusted/else/")
+            self.assertFalse(all_profiles(wrong_origin)[0])
+        old_core="     Running `/private/rustc --crate-name horizon_core /private/old/engine/crates/horizon-core/src/lib.rs -C opt-level=0`\n"
+        self.assertTrue(all_profiles(lines+[old_core])[0])
+        self.assertFalse(all_profiles(lines+[lines[0].replace("opt-level=3","opt-level=2")])[0])
+    def test_prebound_gate_counts_only_attempts_never_bypasses_sdk(self):
+        runtime=(ROOT/"bridge-lab"/"patches"/"runtime.rs.patch").read_text()
+        self.assertIn("struct HpeBoundImport",runtime)
+        self.assertIn("calls: Arc<AtomicU64>",runtime)
+        self.assertIn("fetch_update(Ordering::Relaxed, Ordering::Relaxed",runtime)
+        self.assertIn("(count!=0).then",runtime)
+        self.assertIn("policy.bind(key)",runtime)
+        self.assertIn("hpe_named_host(caller,gate.as_ref(),id,ptr,len,out,cap)",runtime)
+        self.assertIn("if let Some(gate)=gate { gate.check()?; }",runtime)
+        self.assertIn("host(caller,id,ptr,len,out,cap)",runtime)
+        self.assertIn("if !self.allowed",runtime)
+        self.assertIn("mobile host policy refused import binding",runtime)
+        self.assertIn("uninvoked import was counted",runtime)
+        self.assertIn("bound imports failed shared attempt/deny audit",runtime)
+        hot=runtime.split("impl HpeBoundImport {",1)[1].split("impl HpeHostAccess {",1)[0]
+        self.assertNotIn(".lock()",hot)
+        self.assertNotIn(".to_owned()",hot)
+        self.assertNotIn(".to_string()",hot)
     def test_screen_log_fixed_milestones_no_private_paths_or_body(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/"process.log"
-            p.write_text("https://example.test/PRIVATE_TOKEN\nHPE_SDK_HOOK_STATS hook=foreground result=stopped elapsed_us=10000 calls=12 unsupported=Host::data_files\nHPE_SDK_HOOK_CALL hook=foreground service=DrawContext::size count=1\nHPE_SDK_HOOK_STATS hook=foreground result=stopped elapsed_us=10000 calls=12 unsupported=PRIVATE/TOKEN\nHPE_SCREEN_CLOSE_REQUESTED bytes=12345\nHPE_SCREEN_CLOSE_KEY_RETURN playing=true\nHPE_SCREEN_CLOSING_OBSERVED\nHPE_SCREEN_CLOSING_DISPATCHED\nHPE_SCREEN_PROCESS_RESULT mode=fixture code=0 screenshot=true lifecycle=true\nActual screenshot markers: size=800x600, magenta=1536, green=256, cyan=768\nHPE_SCREEN_ABORT code=PRIVATE_TOKEN\nHPE_SCREEN_PROCESS_RESULT mode=PRIVATE_TOKEN code=0 screenshot=true lifecycle=true\n")
+            p.write_text("https://example.test/PRIVATE_TOKEN\nHPE_SDK_HOOK_STATS hook=foreground result=stopped elapsed_us=10000 calls=12 unsupported=Host::data_files\nHPE_SDK_HOOK_CALL hook=foreground service=DrawContext::size count=1\nHPE_SDK_HOOK_STATS hook=foreground result=stopped elapsed_us=10000 calls=12 unsupported=PRIVATE/TOKEN\nHPE_BOUND_ACCESS_GATE_VERIFIED\nHPE_ITEM_INDEX_VERIFIED keys=1658 names=1657 registries=127\nHPE_SCREEN_CLOSE_REQUESTED bytes=12345\nHPE_SCREEN_CLOSE_KEY_RETURN playing=true\nHPE_SCREEN_CLOSING_OBSERVED\nHPE_SCREEN_CLOSING_DISPATCHED\nHPE_SCREEN_PROCESS_RESULT mode=fixture code=0 screenshot=true lifecycle=true\nActual screenshot markers: size=800x600, magenta=1536, green=256, cyan=768\nHPE_SCREEN_ABORT code=PRIVATE_TOKEN\nHPE_SCREEN_PROCESS_RESULT mode=PRIVATE_TOKEN code=0 screenshot=true lifecycle=true\n")
             s=subprocess.check_output([sys.executable,str(TOOLS/"report.py"),"screen-independent-fixture",str(p),"0"],text=True)
             self.assertIn("HPE_SCREEN_CLOSE_REQUESTED bytes=12345",s)
+            self.assertIn("HPE_BOUND_ACCESS_GATE_VERIFIED",s)
+            self.assertIn("HPE_ITEM_INDEX_VERIFIED keys=1658 names=1657 registries=127",s)
             self.assertIn("unsupported=Host::data_files",s)
             self.assertIn("service=DrawContext::size count=1",s)
             self.assertNotIn("PRIVATE/TOKEN",s)
@@ -100,8 +145,12 @@ class LabSourceTests(unittest.TestCase):
             self.assertIn("code=124 screenshot=true lifecycle=false",s)
             self.assertIn("code=CLOSING_TIMEOUT",s)
             self.assertNotIn("evidence screen_lifecycle",s)
-            p.write_text("PULLEY_AOT_PROFILE_REFUSED\nPULLEY_AOT_PROFILE_VERIFIED opt_level=PRIVATE_TOKEN\n")
+            p.write_text("PULLEY_AOT_PROFILE_REFUSED\nHPE_AOT_PROFILE_REFUSED matched=2\nHPE_AOT_PROFILE_VERIFIED package=wasmtime opt_level=3\nHPE_AOT_PROFILE_VERIFIED package=horizon-mod-wasm opt_level=2\nHPE_AOT_PROFILE_VERIFIED package=PRIVATE_TOKEN opt_level=3\nHPE_AOT_PROFILE_VERIFIED package=wasmtime opt_level=0\nPULLEY_AOT_PROFILE_VERIFIED opt_level=PRIVATE_TOKEN\n")
             s=subprocess.check_output([sys.executable,str(TOOLS/"report.py"),"pulley-profile",str(p),"1"],text=True)
             self.assertIn("PULLEY_AOT_PROFILE_REFUSED",s)
+            self.assertIn("HPE_AOT_PROFILE_REFUSED matched=2",s)
+            self.assertIn("package=wasmtime opt_level=3",s)
+            self.assertIn("package=horizon-mod-wasm opt_level=2",s)
+            self.assertNotIn("package=wasmtime opt_level=0",s)
             self.assertNotIn("PRIVATE_TOKEN",s)
 if __name__=="__main__":unittest.main(verbosity=2)
