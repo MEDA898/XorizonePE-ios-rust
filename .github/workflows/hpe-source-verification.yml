@@ -1,4 +1,4 @@
-# r3: exact pinned SDK HUD imports and unavailable client-effect backend; no release.
+# r4: use exact SDK qualified draw types and actual old Game Resources accessors; no release.
 name: Horizon PE original Jade source-only verification
 on:
   push:
