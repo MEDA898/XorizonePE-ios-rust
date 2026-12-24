@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Before any expensive build, require reviewed actual source and lock evidence.
+The current PENDING draft deliberately supplies neither production manifest.
+"""
+from pathlib import Path
+import argparse,hashlib,json
+from stage_engine import REQUIRED,require,PINS
+from stage_sdk import verify_source_bundle
+HERE=Path(__file__).resolve().parent
+def read(name):
+ p=HERE/name;require(p.is_file() and not p.is_symlink(),'missing '+name);return p
+def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+def verify_ready(mode):
+ verify_source_bundle()
+ manifest=read('production-source.json');m=json.loads(manifest.read_text());patch=read('production-engine.patch')
+ require(m['schema']==1 and m['engine_commit']==PINS['engine_commit'] and m['sdk_commit']==PINS['sdk_commit'] and sha(patch)==m['patch_sha256'],'actual host source manifest differs')
+ require(REQUIRED<=set(m['files']),'production typed host/lifecycle/shared registry evidence absent')
+ if mode=='source-only':return
+ lock_meta=read('production-lock.json');l=json.loads(lock_meta.read_text());lock=read('engine.Cargo.lock');offer=read('source-offer.txt')
+ require(l['schema']==1 and l['source_manifest_sha256']==sha(manifest) and l['engine_lock_sha256']==sha(lock) and l['stage_pins_sha256']==sha(HERE/'pins.json') and l['source_offer_sha256']==sha(offer),'reviewed source/lock/offer identity differs')
+ if l.get('registry_delta_sha256') is not None:require(sha(read('registry-deltas.json'))==l['registry_delta_sha256'],'reviewed dependency delta differs')
+ else:require(not (HERE/'registry-deltas.json').exists(),'unreviewed registry delta')
+ require(isinstance(l.get('sdk_staged_sha256'),str) and len(l['sdk_staged_sha256'])==64,'reviewed SDK stage identity absent')
+ require(l.get('purpose')=='integrated-source-lock-internal-test' and l.get('selected_policy') in ('PASS','REGISTRY_DELTA_REVIEWED') and l.get('actual_selected_policy') in ('PASS','REGISTRY_DELTA') and l.get('metadata_policy') in ('PASS','TARGET_NATIVE_COMPILER') and l.get('target_native_compiler') is False and l.get('iphone_gameplay_verified') is False,'reviewed selected target graph receipt absent')
+ require((l.get('selected_policy')=='PASS' and l.get('actual_selected_policy')=='PASS' and l.get('reviewed_registry_delta_count')==0 and l.get('registry_delta_sha256') is None) or (l.get('selected_policy')=='REGISTRY_DELTA_REVIEWED' and l.get('actual_selected_policy')=='REGISTRY_DELTA' and isinstance(l.get('reviewed_registry_delta_count'),int) and 0<l['reviewed_registry_delta_count']<=100 and l.get('registry_delta_sha256') is not None),'reviewed registry delta policy missing')
+ import re
+ require(re.fullmatch('[0-9]+',l.get('actual_graph_run_id','')) is not None and all(re.fullmatch('[a-f0-9]{64}',l.get(k,'')) for k in ('actual_graph_metadata_sha256','actual_selected_tree_sha256')),'actual selected graph receipt digest absent')
+ require(offer.stat().st_size>0,'empty source/relink offer')
+if __name__=='__main__':
+ p=argparse.ArgumentParser();p.add_argument('--mode',choices=['source-only','release'],required=True);a=p.parse_args();verify_ready(a.mode);print('HPE_REVIEWED_SOURCE_READY '+a.mode)

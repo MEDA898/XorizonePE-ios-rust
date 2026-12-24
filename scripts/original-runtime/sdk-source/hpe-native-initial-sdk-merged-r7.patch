@@ -1,0 +1,581 @@
+--- a/crates/horizon-mod-api-gen/src/wire/host.rs
++++ b/crates/horizon-mod-api-gen/src/wire/host.rs
+@@ -366,6 +366,7 @@
+     static CURRENT_CX:std::cell::Cell<*mut Cx> = const {{std::cell::Cell::new(std::ptr::null_mut())}};
+     static HOST_CODEC:std::rc::Rc<dyn mod_api::wire::ResourceCodec> = std::rc::Rc::new(HostCodec);
+ }}
++pub(crate) fn hpe_current_cx_empty()->bool {{ CURRENT_CX.with(|current|current.get().is_null()) }}
+ fn current_cx()->Result<*mut Cx,WireError> {{
+     let cx=CURRENT_CX.with(|current|current.get());
+     if cx.is_null() {{Err(WireError::Invalid("no resource context"))}} else {{Ok(cx)}}
+--- a/crates/horizon-mod-vocab/src/lib.rs
++++ b/crates/horizon-mod-vocab/src/lib.rs
+@@ -39,3 +39,45 @@
+     }
+     Box::new(Empty)
+ }
++
++/// Native-only visitation of the real enabled ClientTickPost listeners in
++/// SDK subscriber priority/dependency order. It hands no guest hook proxy to
++/// the caller; the explicit mobile preparation runtime owns the exact export.
++/// Native subscribers are not safe to transplant to a private worker.
++#[cfg(not(target_arch="wasm32"))]
++#[doc(hidden)]
++pub fn hpe_visit_initial_client_tick_post(mut visit:impl FnMut(&str)->Result<(),String>)->Result<(),String>{
++    for entry in runtime::entered_subscribers(generated::HookId::ClientTickPost,"client_tick_post") {
++        if !entry.wasm{return Err("native ClientTickPost subscriber cannot enter private Wasm preparation".into());}
++        visit(entry.id)?;
++    }
++    Ok(())
++}
++
++/// Native-only owner-attributed GUI layer registration for the older PE host.
++/// Each actual subscribed mod receives its own empty batch; a later listener
++/// cannot remove/change another owner's layer. The official guest hook/event
++/// ABI and registration order are unchanged. Only the host calls this helper.
++#[cfg(not(target_arch = "wasm32"))]
++#[doc(hidden)]
++pub fn hpe_collect_owned_gui_layers(
++    context: &RegistrationContext,
++) -> Result<Vec<(String, GuiLayer)>, String> {
++    let mut output = Vec::new();
++    for (owner, hooks) in runtime::entered_with_id(
++        generated::HookId::RegisterGuiLayers,
++        "register_gui_layers",
++    ) {
++        let mut local = Vec::new();
++        let refused = contain_listener_refusal(|| {
++            let mut event = generated::RegisterGuiLayersEvent { layers: &mut local };
++            hooks.register_gui_layers(context,&mut event);
++            false
++        });
++        if refused || local.len() > 64 || output.len().saturating_add(local.len()) > 256 {
++            return Err("original GUI layer declaration refused or exceeded bound".into());
++        }
++        output.extend(local.into_iter().map(|layer| (owner.to_owned(), layer)));
++    }
++    Ok(output)
++}
+--- a/crates/horizon-mod-vocab/src/wire/wire_slots.rs
++++ b/crates/horizon-mod-vocab/src/wire/wire_slots.rs
+@@ -48,6 +48,12 @@
+ }
+ 
+ impl<T> Slots<T> {
++    /// Native pre-live ownership fence; no live owner-thread resource may
++    /// cross from the preparation worker to the game dispatcher.
++    #[cfg(not(target_arch="wasm32"))]
++    #[doc(hidden)]
++    pub fn hpe_has_live_values(&self)->bool { self.slots.iter().any(|slot|slot.value.is_some()) }
++
+     fn put(&mut self, value: T, framed: bool) -> Id {
+         let index = match self.free.pop() {
+             Some(index) => index,
+--- a/crates/horizon-mod-wasm/src/lib.rs
++++ b/crates/horizon-mod-wasm/src/lib.rs
+@@ -41,6 +41,18 @@
+     include!(concat!(env!("OUT_DIR"), "/wire_host_generated.rs"));
+ }
+ pub use runtime::{CallClass, WasmHandler, WasmMod};
++
++// HPE mobile runtime overlay only: explicit trusted native pre-live entrypoint.
++#[cfg(feature="mobile-wasmi")]
++#[doc(hidden)]
++pub use runtime::{HpeInitialTickPermit,HpeInitialTickMetrics};
++#[cfg(feature="mobile-wasmi")]
++#[doc(hidden)]
++pub fn hpe_prepare_initial_client_tick_post(
++    host:&mut dyn mod_api::ClientHost, permit:&mut HpeInitialTickPermit
++)->Result<HpeInitialTickMetrics,String>{
++    runtime::hpe_prepare_initial_client_tick_post(host,permit)
++}
+ 
+ #[cfg(any(test, feature = "test-copy-probe"))]
+ pub mod test_log;
+@@ -511,7 +523,7 @@
+ /// pins already authenticated independently (the real app needs a signed registry
+ /// receipt). No developer-path overrides, native-code loading or serialized module
+ /// deserialization is allowed by this entry point.
+-pub use runtime::{HpeHostAccess,hpe_named_gate_probe};
++pub use runtime::{HpeHostAccess,HpeResourceScopeKind,hpe_named_gate_probe};
+ #[derive(Clone, Debug)]
+ pub struct HpeRegistryPin {
+     pub version: String,
+--- a/crates/horizon-mod-wasm/src/mobile_budget.rs
++++ b/crates/horizon-mod-wasm/src/mobile_budget.rs
+@@ -1,6 +1,6 @@
+ //! Wasmi's resumable fuel quantum plus monotonic wall-time guard.
+ //! Host errors are terminal, never "resumed" with forged results.
+-use std::time::{Duration, Instant};
++use std::{sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Duration, Instant}};
+ use wasmi::{AsContextMut, Error, Func, ResumableCall, StoreContextMut, TypedFunc,
+             TypedResumableCall, Val, WasmParams, WasmResults};
+ 
+@@ -19,14 +19,56 @@
+     remaining: u64,
+     issued: Option<u64>,
+     stopped: bool,
++    initial: Option<InitialGuard>,
+ }
++// Separate native pre-live worker contract; never created by Budget::new.
++struct InitialGuard {
++    cancelled: Arc<AtomicBool>,
++    valid: fn()->bool,
++    slice: Option<Instant>,
++}
++const INITIAL_QUANTUM_WALL: Duration=Duration::from_millis(5);
+ impl Budget {
+     pub fn new(time: Duration, fuel: u64) -> Self {
+-        Self { deadline: Instant::now()+time, remaining:fuel, issued:None, stopped:false }
++        Self { deadline: Instant::now()+time, remaining:fuel, issued:None, stopped:false, initial:None }
++    }
++    pub(crate) fn initial(deadline:Instant,fuel:u64,cancelled:Arc<AtomicBool>,valid:fn()->bool)->Self {
++        Self{deadline,remaining:fuel,issued:None,stopped:false,initial:Some(InitialGuard{cancelled,valid,slice:None})}
++    }
++    pub(crate) fn initial_left(&self,live:u64)->Result<u64,Error>{
++        self.check()?;
++        if self.initial.is_none(){return Err(Error::new("not an initial budget"));}
++        match self.issued {
++            None=>Ok(self.remaining),
++            Some(issued) if live<=issued=>self.remaining.checked_add(live).ok_or_else(||Error::new("initial fuel ledger overflow")),
++            _=>Err(Error::new("initial fuel ledger invalid")),
++        }
++    }
++    fn next_initial_quantum(&mut self)->Result<(),Error>{
++        if self.initial.is_some(){
++            // The previous quantum was measured before replacing the grant.
++            self.check()?;
++            std::thread::yield_now();
++            let initial=self.initial.as_mut().expect("initial guard");
++            // Waiting is covered by the absolute transaction deadline; it is
++            // not included in the next active interpreter quantum.
++            initial.slice=Some(Instant::now()+INITIAL_QUANTUM_WALL);
++            self.check()?;
++        }
++        Ok(())
+     }
+     pub fn check(&self) -> Result<(),Error> {
+         if self.stopped { return Err(Error::new("WASM group stopped")); }
+-        if Instant::now() >= self.deadline { return Err(Error::new("WASM monotonic deadline")); }
++        let now=Instant::now();
++        if now >= self.deadline { return Err(Error::new("WASM monotonic deadline")); }
++        if let Some(initial)=&self.initial{
++            if initial.cancelled.load(Ordering::Acquire)||!(initial.valid)(){
++                return Err(Error::new("initial preparation cancelled or revoked"));
++            }
++            if initial.slice.is_some_and(|end|now>=end){
++                return Err(Error::new("initial interpreter quantum wall exceeded"));
++            }
++        }
+         Ok(())
+     }
+     pub fn stop(&mut self) {self.stopped=true;}
+@@ -59,6 +101,7 @@
+     let budget=store.data_mut().budget();
+     budget.remaining=remaining;
+     budget.issued=Some(n);
++    budget.next_initial_quantum()?;
+     Ok(())
+ }
+ pub fn typed<T:Clocked,P:WasmParams,R:WasmResults>(
+--- a/crates/horizon-mod-wasm/src/mobile_runtime.rs
++++ b/crates/horizon-mod-wasm/src/mobile_runtime.rs
+@@ -127,6 +127,17 @@
+     allowed: Option<Arc<std::collections::BTreeSet<String>>>,
+     observed: Arc<Mutex<std::collections::BTreeMap<String, Arc<AtomicU64>>>>,
+ }
++/// Trusted native owner scope, never a guest-selected call classification.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum HpeResourceScopeKind { BeforeWorldTick, BeforePlayerTick, ClientResources, LevelTransition }
++#[derive(Clone,Copy)]
++struct HpeResourceScope { kind:HpeResourceScopeKind, names:&'static [&'static str] }
++thread_local! { static HPE_RESOURCE_SCOPE: Cell<Option<HpeResourceScope>>=const{Cell::new(None)}; }
++/// Used by preparation admission only: a real title/no-level native tick,
++/// not a guest argument, a default thread state, or an arbitrary world hook.
++pub(crate) fn hpe_before_world_tick_scope()->bool {HPE_RESOURCE_SCOPE.with(|slot|slot.get().is_some_and(|s|matches!(s.kind,HpeResourceScopeKind::BeforeWorldTick|HpeResourceScopeKind::BeforePlayerTick)))}
++struct HpeResourceGuard { previous:Option<HpeResourceScope>, _thread:std::marker::PhantomData<std::rc::Rc<()>> }
++impl Drop for HpeResourceGuard {fn drop(&mut self){HPE_RESOURCE_SCOPE.with(|slot|slot.set(self.previous));}}
+ /// The linker binds each generated name exactly once for this immutable
+ /// adapter policy. Every invocation, including a denied one, is audited;
+ /// the hot path allocates no String, takes no map lock and still enters
+@@ -141,13 +152,25 @@
+     fn check(&self) -> anyhow::Result<()> {
+         let _ = self.calls.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+             |n| Some(n.saturating_add(1)));
+-        if !self.allowed {
++        if !self.allowed || !HPE_RESOURCE_SCOPE.with(|slot|slot.get().is_none_or(|s|s.names.contains(&self.name.as_ref()))) {
+             return Err(anyhow::Error::msg(format!("Horizon PE host service unavailable: {}", self.name)));
+         }
+         Ok(())
+     }
+ }
+ impl HpeHostAccess {
++    /// Intersect the existing bound-name policy for a real native synchronous
++    /// resource or lifecycle callback. This never grants a new import and does
++    /// not change SDK phase checks, call class, budgets, or wire validation.
++    /// Returned guard is thread-affine; nested scopes may only narrow the same
++    /// kind, not relabel a running callback as pre-world or widen its access.
++    pub fn scope_only(kind:HpeResourceScopeKind,names:&'static [&'static str])->Result<impl Drop,&'static str> {
++        HPE_RESOURCE_SCOPE.with(|slot|{
++            let previous=slot.get();
++            if previous.is_some_and(|p|p.kind!=kind||names.iter().any(|name|!p.names.contains(name))) {return Err("nested resource scope widening or relabel");}
++            slot.set(Some(HpeResourceScope{kind,names}));Ok(HpeResourceGuard{previous,_thread:std::marker::PhantomData})
++        })
++    }
+     /// For an adapter: deny every name not explicitly implemented.
+     pub fn only(implemented: impl IntoIterator<Item=String>) -> Self {
+         Self { allowed:Some(Arc::new(implemented.into_iter().collect())),
+@@ -174,6 +197,8 @@
+ pub(crate) struct State {
+     limits: Limits,
+     hpe_access: Option<HpeHostAccess>,
++    initial_active: bool,
++    initial_reply: Option<(usize,usize)>,
+     cx: Box<Cx>,
+     memory: Option<Memory>,
+     replies: Vec<Writer>,
+@@ -198,6 +223,8 @@
+         Self {
+             limits,
+             hpe_access:None,
++            initial_active:false,
++            initial_reply:None,
+             cx: Box::default(),
+             memory: None,
+             replies: Vec::new(),
+@@ -876,6 +903,11 @@
+     cap: u32,
+ ) -> anyhow::Result<u32> {
+     caller.data().budget.check()?;
++    if caller.data().initial_active {
++        if caller.data().initial_reply.is_some() || !hpe_initial_import_allowed(id) {
++            return Err(anyhow::Error::msg("private initial preparation denied host service or outstanding reply"));
++        }
++    }
+     if len as usize > 8<<20 { return Err(anyhow::Error::msg("host request exceeds mobile wire bound")); }
+     let memory = caller
+         .data()
+@@ -970,6 +1002,10 @@
+         crate::copy_probe::record(true, reply.bytes().len());
+     }
+     caller.data_mut().replies[depth] = reply;
++    if caller.data().initial_active {
++        caller.data_mut().initial_reply=(size>cap && size!=0).then_some((depth,size as usize));
++        caller.data().budget.check()?;
++    }
+     Ok(size)
+ }
+ fn host_reply(mut caller: Caller<'_, State>, ptr: u32) -> anyhow::Result<()> {
+@@ -982,12 +1018,19 @@
+     if depth == 0 {
+         return Err(anyhow::Error::msg("host reply outside a call"));
+     }
++    if state.initial_active {
++        if state.initial_reply!=Some((depth,state.replies[depth].bytes().len())){
++            return Err(anyhow::Error::msg("private initial preparation has no matching outstanding reply"));
++        }
++        caller.data_mut().initial_reply=None;
++    }
+     let reply = std::mem::take(&mut caller.data_mut().replies[depth]);
+     let result = memory.write(&mut caller, ptr as usize, reply.bytes());
+     caller.data_mut().replies[depth] = reply;
+     result?;
+     #[cfg(feature = "test-copy-probe")]
+     crate::copy_probe::record(true, caller.data().replies[depth].bytes().len());
++    if caller.data().initial_active{caller.data().budget.check()?;}
+     Ok(())
+ }
+ 
+@@ -1278,6 +1321,15 @@
+             CallMode::Ordinary(class) => (class, false),
+             CallMode::Payload => (CallClass::Callback, true),
+         };
++        // The separate, explicit private native transaction never turns an
++        // ordinary dispatch into staged work. Any overlapping ordinary call
++        // revokes it; the caller must handle the reported refusal.
++        let mut hpe_post_observation=HpeOrdinaryPostObservation::begin(id);
++        if hpe_initial_excludes_ordinary(id){
++            let why="ordinary dispatch during private initial preparation or poisoned transaction".to_owned();
++            note(why.clone());
++            return Ok(CallOutcome::Failed(why));
++        }
+         // Dispatch-owned native receivers can unwind before our outer call
+         // guards. Their destructors must not reenter the still-lent guest.
+         if std::thread::panicking() {
+@@ -1379,6 +1431,11 @@
+                 store.as_context_mut()
+             }
+         };
++        if hpe_initial_excludes_ordinary(id){
++            let why="ordinary dispatch raced private initial preparation".to_owned();
++            note(why.clone());
++            return Ok(CallOutcome::Failed(why));
++        }
+         if self.running.poisoned.load(Ordering::Relaxed) {
+             if store.data().depth == 0 {
+                 drop(std::mem::take(&mut store.data_mut().cx.held));
+@@ -1525,7 +1582,7 @@
+         drop(resources);
+         drop(scope);
+         match result {
+-            Ok(value) => Ok(CallOutcome::Answered(value)),
++            Ok(value) => {if let Some(observation)=&mut hpe_post_observation{observation.completed=true;} Ok(CallOutcome::Answered(value))},
+             Err(CallError::Refused(e)) => {
+                 let why = format!("refused: {e:#}");
+                 note(why.clone());
+@@ -1628,3 +1685,244 @@
+         assert_eq!(policy.observed().len(),2);
+     }
+ }
++
++// Native-only, explicitly entered once by a trusted owning Game barrier. Global
++// SDK MODULES is already internally installed, but must not be used by another
++// event until Game atomically validates and consumes the successful receipt.
++use std::sync::atomic::AtomicU8;
++const HPE_INITIAL_IDLE:u8=0;
++const HPE_INITIAL_PRIVATE:u8=1;
++const HPE_INITIAL_WORKER_DONE:u8=2;
++const HPE_INITIAL_ADMITTED:u8=3;
++const HPE_INITIAL_FAILED:u8=4;
++static HPE_INITIAL_PHASE:AtomicU8=AtomicU8::new(HPE_INITIAL_IDLE);
++// Only genuine successful pre-world Posts under the authoritative native
++// BeforeWorldTick guard are exempt. Existing ordinary hooks still execute
++// synchronously, with their original 100ms/135M guard and real event order.
++static HPE_PRIOR_WORLD_OR_FAILED_POST:AtomicBool=AtomicBool::new(false);
++static HPE_PREWORLD_ACTIVE:AtomicUsize=AtomicUsize::new(0);
++static HPE_PREWORLD_SUCCEEDED:AtomicUsize=AtomicUsize::new(0);
++struct HpeOrdinaryPostObservation{completed:bool}
++impl HpeOrdinaryPostObservation{
++    fn begin(id:u32)->Option<Self>{
++        if Some(id)!=*HPE_INITIAL_POST_ID||HPE_INITIAL_PHASE.load(Ordering::Acquire)==HPE_INITIAL_ADMITTED{return None;}
++        // This accessor comes from the independently integrated native
++        // HpeResourceScopeKind::BeforeWorldTick lifecycle guard; no scope,
++        // World/Setup/Reload or nested import can claim this exemption.
++        if !hpe_before_world_tick_scope()||!LENT.get().is_null(){
++            HPE_PRIOR_WORLD_OR_FAILED_POST.store(true,Ordering::Release);
++            return None;
++        }
++        if HPE_PREWORLD_ACTIVE.fetch_add(1,Ordering::AcqRel)!=0{
++            HPE_PRIOR_WORLD_OR_FAILED_POST.store(true,Ordering::Release);
++        }
++        Some(Self{completed:false})
++    }
++}
++impl Drop for HpeOrdinaryPostObservation{
++    fn drop(&mut self){
++        if self.completed && !std::thread::panicking(){
++            HPE_PREWORLD_SUCCEEDED.fetch_add(1,Ordering::AcqRel);
++        }else{
++            HPE_PRIOR_WORLD_OR_FAILED_POST.store(true,Ordering::Release);
++        }
++        HPE_PREWORLD_ACTIVE.fetch_sub(1,Ordering::AcqRel);
++    }
++}
++const HPE_INITIAL_TOTAL_FUEL:u64=300_000_000;
++const HPE_INITIAL_TOTAL_WALL:Duration=Duration::from_secs(1);
++static HPE_INITIAL_POST_ID:std::sync::LazyLock<Option<u32>>=std::sync::LazyLock::new(||crate::boundary::export_id("Hooks","client_tick_post"));
++
++fn hpe_initial_valid()->bool {HPE_INITIAL_PHASE.load(Ordering::Acquire)==HPE_INITIAL_PRIVATE}
++fn hpe_initial_poison(){
++    loop {
++        let phase=HPE_INITIAL_PHASE.load(Ordering::Acquire);
++        match phase{
++            HPE_INITIAL_PRIVATE|HPE_INITIAL_WORKER_DONE=>{
++                if HPE_INITIAL_PHASE.compare_exchange(phase,HPE_INITIAL_FAILED,Ordering::AcqRel,Ordering::Acquire).is_ok(){break;}
++            }
++            HPE_INITIAL_FAILED=>break,
++            _=>return,
++        }
++    }
++    // Set flags only. Never destroy native OwnerThread resources on the wrong
++    // thread. Worker failure tears down its own frames/resources before return.
++    if let Some(modules)=crate::MODULES.get(){
++        for (_,module) in modules{module.running.poisoned.store(true,Ordering::Release);}
++    }
++}
++fn hpe_initial_excludes_ordinary(_id:u32)->bool{
++    match HPE_INITIAL_PHASE.load(Ordering::Acquire){
++        HPE_INITIAL_IDLE|HPE_INITIAL_ADMITTED=>false,
++        _=>{hpe_initial_poison();true}
++    }
++}
++// Exact generated IDs, fail closed if any name is unsupported/missing. The
++// usual immutable engine ACL and the standard generated serve checks remain.
++static HPE_INITIAL_IMPORTS:std::sync::LazyLock<Option<Vec<u32>>>=std::sync::LazyLock::new(||{
++    [("ClientHost","local_player"),("ClientHost","millis"),("Host","recipes_of_type"),("Host","recipe_types")]
++        .into_iter().map(|(owner,name)|{
++            crate::boundary::import_name(owner,name).and_then(|n|crate::boundary::import_by_name(n).ok())
++        }).collect()
++});
++fn hpe_initial_import_allowed(id:u32)->bool{
++    id!=mod_api::wire::HOST_RELEASE && id!=mod_api::wire::HOST_LOG
++        && HPE_INITIAL_IMPORTS.as_ref().is_some_and(|ids|ids.len()==4&&ids.contains(&id))
++}
++#[derive(Clone,Copy,Debug,Default)]
++pub struct HpeInitialTickMetrics{pub owners:usize,pub actual_fuel:u64,pub elapsed_micros:u128,pub earlier_preworld_owner_posts:usize}
++/// Linear native permit. Game must separately own the authoritative ordered
++/// event/generation/player lease, a real detached immutable host, and must
++/// not call commit until validating the returned generation under its gate.
++/// No guest API and no caller-selected export, fuel, or service list.
++pub struct HpeInitialTickPermit{
++    cancelled:Arc<AtomicBool>,
++    start:Instant,
++    deadline:Instant,
++    remaining:u64,
++    owners:usize,
++    committed:bool,
++}
++impl HpeInitialTickPermit{
++    pub fn begin(cancelled:Arc<AtomicBool>,deadline:Instant)->Result<Self,String>{
++        let now=Instant::now();
++        if deadline<=now||deadline.duration_since(now)>HPE_INITIAL_TOTAL_WALL||cancelled.load(Ordering::Acquire){
++            return Err("invalid or cancelled private initial preparation deadline".into());
++        }
++        if HPE_PRIOR_WORLD_OR_FAILED_POST.load(Ordering::Acquire)||HPE_PREWORLD_ACTIVE.load(Ordering::Acquire)!=0{return Err("prior world, unknown, failed or running ordinary ClientTickPost".into());}
++        HPE_INITIAL_PHASE.compare_exchange(HPE_INITIAL_IDLE,HPE_INITIAL_PRIVATE,Ordering::AcqRel,Ordering::Acquire)
++            .map_err(|_|"initial preparation is one-shot".to_owned())?;
++        let permit=Self{cancelled,start:now,deadline,remaining:HPE_INITIAL_TOTAL_FUEL,owners:0,committed:false};
++        if HPE_PRIOR_WORLD_OR_FAILED_POST.load(Ordering::Acquire)||HPE_PREWORLD_ACTIVE.load(Ordering::Acquire)!=0{return Err("ordinary ClientTickPost raced initial preparation".into());}
++        Ok(permit)
++    }
++    fn check(&self,expected:u8)->Result<(),String>{
++        if HPE_INITIAL_PHASE.load(Ordering::Acquire)!=expected||self.cancelled.load(Ordering::Acquire)||Instant::now()>=self.deadline{
++            return Err("private initial preparation revoked, cancelled or expired".into());
++        }
++        Ok(())
++    }
++    pub fn commit(mut self)->Result<(),String>{
++        self.check(HPE_INITIAL_WORKER_DONE)?;
++        HPE_INITIAL_PHASE.compare_exchange(HPE_INITIAL_WORKER_DONE,HPE_INITIAL_ADMITTED,Ordering::AcqRel,Ordering::Acquire)
++            .map_err(|_|"initial receipt was revoked".to_owned())?;
++        self.committed=true; Ok(())
++    }
++}
++impl Drop for HpeInitialTickPermit{
++    fn drop(&mut self){if !self.committed{hpe_initial_poison();}}
++}
++fn hpe_initial_state_empty(state:&State)->bool{
++    state.depth==0 && state.path.is_empty() && state.cx.frames.is_empty() && state.cx.module.is_null()
++        && state.hpe_access.as_ref().is_some_and(|policy|policy.allowed.is_some())
++        && !state.cx.held.hpe_has_live_values() && !state.initial_active && state.initial_reply.is_none()
++        && state.lending.load(Ordering::Acquire)==0
++}
++impl WasmMod {
++    fn hpe_initial_preflight(&self)->Result<(),String>{
++        if self.running.poisoned.load(Ordering::Acquire)||!LENT.get().is_null()
++            ||!crate::boundary::hpe_current_cx_empty()
++            ||self.released.pending.load(Ordering::Acquire)||self.prepared_releases.pending.load(Ordering::Acquire){
++            return Err(format!("{} has stopped, a loan or pending release",self.id));
++        }
++        if self.prepared.try_lock().map_err(|_|"prepared table busy")?.hpe_has_live_values(){
++            return Err(format!("{} holds a prepared guest token",self.id));
++        }
++        let group=self.running.group.try_lock().map_err(|_|"group busy or poisoned")?;
++        if !hpe_initial_state_empty(group.store.data()){return Err(format!("{} group not empty before/after worker handoff",self.id));}
++        Ok(())
++    }
++    fn hpe_initial_tick(&self,host:&mut dyn mod_api::ClientHost,permit:&mut HpeInitialTickPermit,id:u32)->Result<(),String>{
++        permit.check(HPE_INITIAL_PRIVATE)?;
++        if Some(id)!=*HPE_INITIAL_POST_ID||self.missing.binary_search(&id).is_ok()
++            ||!self.subscribed.iter().flatten().any(|hook|*hook as usize==HookId::ClientTickPost as usize){
++            return Err(format!("{} is not an actual matching ClientTickPost owner/export",self.id));
++        }
++        self.hpe_initial_preflight()?;
++        let mut group=self.running.group.try_lock().map_err(|_|"group busy at InitialPost")?;
++        if !hpe_initial_state_empty(group.store.data()){return Err("dirty group".into());}
++        let mut store=group.store.as_context_mut();
++        let data=store.data_mut();
++        data.budget=crate::mobile_budget::Budget::initial(permit.deadline,permit.remaining,permit.cancelled.clone(),hpe_initial_valid);
++        data.initial_active=true;
++        data.depth=1;
++        if data.replies.len()<=1{
++            data.replies.resize_with(2,Writer::new);
++            data.inputs.resize_with(2,Writer::new);
++            data.outputs.resize_with(2,Vec::new);
++            data.imports.resize_with(2,Vec::new);
++        }
++        // The only borrowed native pointer is to the worker-owned detached
++        // provider. Its frame/codec/loan all end on THIS stack/thread before
++        // group unlock. No resumable object is exported or saved across thread.
++        let mut frame=Frame::default();
++        frame.set_client_host_mut(host);
++        data.cx.frames.push(frame);
++        data.path.push((self.id.clone(),id));
++        let previous_module=std::mem::replace(&mut data.cx.module,self as *const Self);
++        let scope=FrameScope{state:data,previous_module,running:self.running.clone()};
++        let resources=unsafe{crate::boundary::resource_scope(&mut *store.data_mut().cx,true)};
++        let panic_stop=PoisonOnPanic(&self.running.poisoned);
++        let mut out=Vec::new();
++        let result=(||->Result<(),String>{
++            // Official generated Hooks::client_tick_post transfers no wire
++            // arguments or return value: ClientHost is lent by Frame.
++            self.invoke(&mut store,id,&Writer::new(),&mut out).map_err(|error|error.to_string())?;
++            if !out.is_empty()||store.data().initial_reply.is_some()||store.data().cx.held.hpe_has_live_values(){
++                return Err("initial Post returned trailing wire data, pending reply or held native resource".into());
++            }
++            let live=store.get_fuel().map_err(|e|e.to_string())?;
++            permit.remaining=store.data().budget.initial_left(live).map_err(|e|e.to_string())?;
++            permit.check(HPE_INITIAL_PRIVATE)?;
++            Ok(())
++        })();
++        if result.is_err(){self.running.poisoned.store(true,Ordering::Release);hpe_initial_poison();}
++        drop(panic_stop);drop(resources);drop(scope);
++        store.data_mut().initial_active=false;
++        store.data_mut().initial_reply=None;
++        // Never allow ordinary dispatch to inherit this separate budget.
++        store.data_mut().budget=mobile_budget(100);
++        result?;
++        if !hpe_initial_state_empty(store.data())||!LENT.get().is_null()||!crate::boundary::hpe_current_cx_empty(){return Err("worker-left context/resource/loan not empty".into());}
++        permit.check(HPE_INITIAL_PRIVATE)?;
++        permit.owners=permit.owners.checked_add(1).ok_or("owner count overflow")?;
++        Ok(())
++    }
++}
++pub(crate) fn hpe_prepare_initial_client_tick_post(
++    host:&mut dyn mod_api::ClientHost,permit:&mut HpeInitialTickPermit
++)->Result<HpeInitialTickMetrics,String>{
++    let result=(||->Result<HpeInitialTickMetrics,String>{
++        permit.check(HPE_INITIAL_PRIVATE)?;
++        if !LENT.get().is_null()||HPE_INITIAL_IMPORTS.is_none(){return Err("worker contains loan or generated imports absent".into());}
++        let id=(*HPE_INITIAL_POST_ID).ok_or("generated ClientTickPost export absent")?;
++        let modules=crate::MODULES.get().ok_or("installed SDK module groups absent")?;
++        for (_,module) in modules{module.hpe_initial_preflight()?;}
++        let mut seen=std::collections::BTreeSet::new();
++        mod_api::hpe_visit_initial_client_tick_post(|owner|{
++            // Official subscriber visitation supplies owner scope and order.
++            // No package-name exception or guessed export is allowed.
++            if !seen.insert(owner.to_owned()){return Err("duplicate actual tick subscriber".into());}
++            let mut matching=modules.iter().filter(|(manifest,module)|manifest.id==owner&&module.mod_id()==owner);
++            let (_,module)=matching.next().ok_or("actual subscriber not in exact installed Wasm group")?;
++            if matching.next().is_some(){return Err("ambiguous actual subscriber".into());}
++            module.hpe_initial_tick(host,permit,id)
++        })?;
++        // Enabled listeners are official source of order; verify no extra
++        // installed Post subscriber was silently omitted from the transaction.
++        for (_,module) in modules{
++            if module.subscribed.iter().flatten().any(|hook|*hook as usize==HookId::ClientTickPost as usize)
++                &&!seen.contains(module.mod_id()){
++                return Err("subscribed Post owner not visited (possibly disabled); refuse rather than guess".into());
++            }
++            module.hpe_initial_preflight()?;
++        }
++        if !LENT.get().is_null(){return Err("worker left a loan".into());}
++        permit.check(HPE_INITIAL_PRIVATE)?;
++        HPE_INITIAL_PHASE.compare_exchange(HPE_INITIAL_PRIVATE,HPE_INITIAL_WORKER_DONE,Ordering::AcqRel,Ordering::Acquire)
++            .map_err(|_|"private transaction revoked".to_owned())?;
++        Ok(HpeInitialTickMetrics{owners:permit.owners,actual_fuel:HPE_INITIAL_TOTAL_FUEL-permit.remaining,elapsed_micros:permit.start.elapsed().as_micros(),earlier_preworld_owner_posts:HPE_PREWORLD_SUCCEEDED.load(Ordering::Acquire)})
++    })();
++    if result.is_err(){hpe_initial_poison();}
++    result
++}
+--- a/crates/horizon-mod-wasm/src/prepared.rs
++++ b/crates/horizon-mod-wasm/src/prepared.rs
+@@ -21,6 +21,8 @@
+ }
+ 
+ impl Slots {
++    pub(crate) fn hpe_has_live_values(&self)->bool {self.0.iter().any(Option::is_some)}
++
+     pub(crate) fn prepare(&mut self) -> Option<(u32, u32)> {
+         let index = self
+             .0

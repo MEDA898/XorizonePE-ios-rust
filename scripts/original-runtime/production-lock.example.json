@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "source_manifest_sha256": "EXACT_REVIEWED_SHA256",
+  "engine_lock_sha256": "EXACT_REVIEWED_SHA256",
+  "stage_pins_sha256": "EXACT_SHA256",
+  "registry_delta_sha256": null,
+  "source_offer_sha256": "EXACT_REVIEWED_SHA256",
+  "sdk_staged_sha256": "EXACT_REVIEWED_SDK_STAGE_RECEIPT_SHA256"
+}

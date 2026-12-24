@@ -1,0 +1,34 @@
+{
+  "engine_commit": "69462f01ee04c2d1040eb553fdbfc70217f71ff3",
+  "files": {
+    "hpe-native-initial-sdk-merged-r7.patch": "0816515a0de0f09b85833ca407ea02a88f4066a222861b7c87270f1fd2eb9d5d",
+    "modules/mobile_budget.rs": "e70039cd234dc99fbc8d34c5b790a9911dd770b3d4158a356f72cafd646f8fbb",
+    "modules/mobile_compile_child.rs": "73d1766f3f71c8a045cc558a32b08fe7169fa0bdfc003c528cc4401594a1e3da",
+    "modules/mobile_link.rs": "32725caf36ae17760affd4da4c79c5c4d5118c74a2867816c498d1d8b9a63b22",
+    "modules/mobile_module_cache.rs": "33f9cf9db24436fe225c48d0537164d55cc4e77edaf5f7b7e33b2070ed4e698a",
+    "modules/mobile_runtime.rs": "4da4b3dabe7f2a059505286761b8e57c474ef8680d1a6e2a788c4c2fcdbdf9da",
+    "sdk-exact-merged.txt": "a7827868f44ac260272c9ebad37cf0a1de93562d1234899dfef3454feb0e52b3",
+    "sdk-exact-preimages.txt": "43f63db38d606a5fa496e22eccceba2d639249696c3c9e395f09d2cdcee8fdb3",
+    "sdk-tracked.patch": "14f858ed1a237bc280b06752a36b2985524c6a2d680e9a2e8cdef69f399283e7"
+  },
+  "old_path_manifest_sha256": {
+    "horizon-core": "e87ac28a37062f16ca532f2bce335c90a84129bdaa69d6c2d1b691809e596fb4",
+    "horizon-mod-api-gen": "bd3f384a57426cfc3cffac55fd66c884ecc56d979cb75c98a27d27cfdedccee4",
+    "horizon-shader-api": "28160f0aab9a1c0a8fe64cc89d1da563c630aad68ec41aebb785a9ed3ed2eae1"
+  },
+  "orbital_commit": "89b6c6720bf7cfa7eea402fa401ebb297a299f5e",
+  "r6_lock_sha256": "36a0a2de5e335fcf9742a85cca5be0e9db03a6ead025afa34f1d446ce450b7cb",
+  "rust": "1.99.1",
+  "rust_commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
+  "schema": 1,
+  "sdk_commit": "7ec3f5b46c2cd06bff377e8080bffef3e7edff19",
+  "sdk_std_sha256": "3c647d91c7c943ffb65a31ec406392de328daa7a6d2779e44e71c3561068b7dc",
+  "sdk_std_size": 652958,
+  "signed_registry_commit": "aa3b2806e9b0b857774d1360fae760c90649a315",
+  "successful_native_source_check": {
+    "commit": "87e958e9ffb90c911a58e80719e7fda1aa379eff",
+    "linux_candidate_lock_sha256": "a4e093bd88acc7f5be8e531253927eae50b7cfaa80bb1720a69f539b499c8336",
+    "run": 51654105330,
+    "scope": "actual Rust1.99.1 Linux game library+bin typecheck, no Orbital, no gameplay or iOS lock"
+  }
+}

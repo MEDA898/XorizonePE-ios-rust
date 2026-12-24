@@ -1,0 +1,1129 @@
+diff --git a/ios/AmbientDesign.swift b/ios/AmbientDesign.swift
+index 04507cb..babd8fe 100644
+--- a/ios/AmbientDesign.swift
++++ b/ios/AmbientDesign.swift
+@@ -26,17 +26,26 @@ enum AmbientStyle: String, CaseIterable {
+     }
+ }
+ 
++@MainActor final class PanoramaMotionPresentation: ObservableObject {
++    @Published fileprivate(set) var displacement: CGSize = .zero
++    fileprivate(set) var interpolationDuration = LauncherPanoramaTiming.sensorInterval
++}
++
+ @MainActor final class PanoramaMotion: ObservableObject {
+-    @Published private(set) var displacement: CGSize = .zero
++    // Root owns sensor, only visible wallpaper observes displacement.
++    let presentation = PanoramaMotionPresentation()
++    private var displacement: CGSize { presentation.displacement }
+     private let manager = CMMotionManager()
+     private var reference: CGSize?
+     private var orientation: UIInterfaceOrientation?
++    private var timing = LauncherPanoramaTiming()
+ 
+     func setActive(_ enabled: Bool) {
+         if enabled && manager.isDeviceMotionAvailable {
+             guard !manager.isDeviceMotionActive else { return }
+             reference = nil
+-            manager.deviceMotionUpdateInterval = 1.0 / 30.0
++            timing.reset()
++            manager.deviceMotionUpdateInterval = LauncherPanoramaTiming.sensorInterval
+             manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+                 guard let self, self.manager.isDeviceMotionActive, let gravity = motion?.gravity else { return }
+                 let facing = UIApplication.shared.connectedScenes
+@@ -52,94 +61,179 @@ enum AmbientStyle: String, CaseIterable {
+                 if self.reference == nil || self.orientation != facing {
+                     self.reference = axes
+                     self.orientation = facing
++                    self.timing.reset()
+                 }
+                 guard let reference = self.reference else { return }
++                let interval = self.timing.interval(at: motion?.timestamp ?? 0)
++                let weight = CGFloat(LauncherPanoramaTiming.smoothingWeight(interval: interval))
+                 func filtered(_ current: CGFloat, _ value: CGFloat, _ limit: CGFloat) -> CGFloat {
+                     let target = min(limit, max(-limit, value * 40))
+-                    return current + (target - current) * 0.18
++                    return current + (target - current) * weight
+                 }
+                 let x = filtered(self.displacement.width, axes.width - reference.width, 10)
+                 let y = filtered(self.displacement.height, axes.height - reference.height, 7)
+                 if abs(x - self.displacement.width) + abs(y - self.displacement.height) > 0.035 {
+-                    self.displacement = CGSize(width: x, height: y)
++                    self.presentation.interpolationDuration = interval
++                    self.presentation.displacement = CGSize(width: x, height: y)
+                 }
+             }
+         } else {
+             if manager.isDeviceMotionActive { manager.stopDeviceMotionUpdates() }
+             reference = nil
+             orientation = nil
+-            if displacement != .zero { displacement = .zero }
++            timing.reset()
++            presentation.interpolationDuration = LauncherPanoramaTiming.sensorInterval
++            if displacement != .zero { presentation.displacement = .zero }
+         }
+     }
+-
+     deinit { manager.stopDeviceMotionUpdates() }
+ }
+ 
+ struct MovingPanorama: View {
+     let artwork: UIImage
+     var strength: CGFloat = 1
+-    @EnvironmentObject private var motion: PanoramaMotion
+     @Environment(\.accessibilityReduceMotion) private var reduced
++    @Environment(\.launcherEffectsActive) private var active
+ 
++    var body: some View {
++        Group {
++            if active && !reduced {
++                LiveMovingPanorama(artwork: artwork, strength: strength)
++            } else {
++                GeometryReader { geo in
++                    let overscan: CGFloat = reduced ? 0 : 24 * strength
++                    Image(uiImage: artwork).resizable().interpolation(.none).scaledToFill()
++                        .frame(width: geo.size.width + overscan, height: geo.size.height + overscan)
++                        .clipped()
++                        .frame(width: geo.size.width, height: geo.size.height).clipped()
++                }
++            }
++        }
++        .allowsHitTesting(false)
++        .accessibilityHidden(true)
++    }
++}
++
++private struct LiveMovingPanorama: View {
++    let artwork: UIImage
++    let strength: CGFloat
++    @EnvironmentObject private var motion: PanoramaMotion
++    var body: some View {
++        PanoramaMotionImage(artwork: artwork, strength: strength, presentation: motion.presentation)
++    }
++}
++
++private struct PanoramaMotionImage: View {
++    let artwork: UIImage
++    let strength: CGFloat
++    @ObservedObject var presentation: PanoramaMotionPresentation
+     var body: some View {
+         GeometryReader { geo in
+-            let overscan: CGFloat = reduced ? 0 : 24 * strength
++            let overscan = 24 * strength
+             Image(uiImage: artwork)
+                 .resizable().interpolation(.none).scaledToFill()
+                 .frame(width: geo.size.width + overscan, height: geo.size.height + overscan)
+                 .clipped()
+-                .offset(x: reduced ? 0 : motion.displacement.width * strength,
+-                        y: reduced ? 0 : motion.displacement.height * strength)
++                .offset(x: presentation.displacement.width * strength,
++                        y: presentation.displacement.height * strength)
++                .animation(.linear(duration: presentation.interpolationDuration), value: presentation.displacement)
+                 .frame(width: geo.size.width, height: geo.size.height)
+                 .clipped()
+         }
+-        .allowsHitTesting(false)
+-        .accessibilityHidden(true)
+     }
+ }
+ 
+-// Keep the Canvas clock on the actual display cadence, not a 24 Hz timer.
+-// A weak target prevents the display link from retaining a detached view.
++@MainActor enum LauncherDisplayRefresh {
++    static func rateRange(for window: UIWindow) -> CAFrameRateRange {
++        let screen = window.windowScene?.screen ?? window.screen
++        let hint = LauncherDisplayRateHint(screenMaximum: screen.maximumFramesPerSecond)
++        return CAFrameRateRange(minimum: hint.minimum, maximum: hint.maximum, preferred: hint.preferred)
++    }
++    static func preferDisplayRate(_ animation: CAAnimation, in window: UIWindow) {
++        guard !UIAccessibility.isReduceMotionEnabled else { return }
++        animation.preferredFrameRateRange = rateRange(for: window)
++    }
++}
++
+ @MainActor final class AmbientDisplayLinkView: UIView {
+     @MainActor private final class Target: NSObject {
+         weak var owner: AmbientDisplayLinkView?
+         @objc func tick(_ link: CADisplayLink) {
+             guard let owner else { link.invalidate(); return }
+-            owner.onFrame?(link.targetTimestamp)
++            owner.deliver(link)
+         }
+     }
+-
+     private let target = Target()
+     private var link: CADisplayLink?
+     private var enabled = false
+     private var requestedMaximum = 0
++    private var observing = false
+     var onFrame: ((TimeInterval) -> Void)?
+-
+     override func didMoveToWindow() {
+         super.didMoveToWindow()
++        if window != nil { observeLifecycle() }
++        else { stop(); endObserving() }
+         refreshLink()
+     }
+-
+     func setEnabled(_ value: Bool) {
+         enabled = value
+         refreshLink()
+     }
+-
++    private func eligibleWindow() -> UIWindow? {
++        guard enabled, onFrame != nil, let window, !window.isHidden,
++              UIApplication.shared.applicationState == .active else { return nil }
++        if let scene = window.windowScene, scene.activationState != .foregroundActive { return nil }
++        return window
++    }
+     private func refreshLink() {
+-        guard enabled, let screen = window?.screen else { stop(); return }
++        guard let window = eligibleWindow() else { stop(); return }
++        let screen = window.windowScene?.screen ?? window.screen
+         let maximum = max(1, screen.maximumFramesPerSecond)
+-        if link != nil && requestedMaximum == maximum { return }
+-        stop()
++        if let link {
++            if requestedMaximum != maximum {
++                requestedMaximum = maximum
++                link.preferredFrameRateRange = LauncherDisplayRefresh.rateRange(for: window)
++            }
++            return
++        }
+         requestedMaximum = maximum
+         target.owner = self
+         let next = CADisplayLink(target: target, selector: #selector(Target.tick(_:)))
+-        let fps = Float(maximum)
+-        // Request the screen's full rate; iOS still adapts to power/thermal limits.
+-        next.preferredFrameRateRange = CAFrameRateRange(minimum: min(30, fps), maximum: fps, preferred: fps)
++        next.preferredFrameRateRange = LauncherDisplayRefresh.rateRange(for: window)
++        // Keep ticking in native scroll/drag tracking run-loop mode.
+         next.add(to: .main, forMode: .common)
+         link = next
+     }
+-
++    private func deliver(_ link: CADisplayLink) {
++        guard eligibleWindow() != nil else { stop(); return }
++        refreshLink()
++        onFrame?(link.targetTimestamp)
++    }
++    private func observeLifecycle() {
++        guard !observing else { return }
++        observing = true
++        let center = NotificationCenter.default
++        for name in [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification,
++                     UIWindow.didBecomeHiddenNotification] {
++            center.addObserver(self, selector: #selector(pause(_:)), name: name, object: nil)
++        }
++        for name in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification,
++                     UIWindow.didBecomeVisibleNotification] {
++            center.addObserver(self, selector: #selector(resume(_:)), name: name, object: nil)
++        }
++    }
++    private func relevant(_ note: Notification) -> Bool {
++        if let other = note.object as? UIWindow { return other === window }
++        if let other = note.object as? UIScene { return other === window?.windowScene }
++        return true
++    }
++    @objc private func pause(_ note: Notification) { if relevant(note) { stop() } }
++    @objc private func resume(_ note: Notification) { if relevant(note) { refreshLink() } }
++    private func endObserving() {
++        guard observing else { return }
++        NotificationCenter.default.removeObserver(self)
++        observing = false
++    }
+     func stop() {
+         link?.invalidate()
+         link = nil
+@@ -164,6 +258,7 @@ struct AmbientFrameDriver: UIViewRepresentable {
+     }
+ 
+     static func dismantleUIView(_ uiView: AmbientDisplayLinkView, coordinator: ()) {
++        uiView.setEnabled(false)
+         uiView.stop()
+         uiView.onFrame = nil
+     }
+@@ -176,68 +271,61 @@ struct AmbientParticles: View {
+     var preview = false
+     var vivid = false
+     @Environment(\.accessibilityReduceMotion) private var reduced
+-    @State private var displayTime: TimeInterval = CACurrentMediaTime()
+ 
+     @ViewBuilder var body: some View {
+         let moving = animate && !reduced
+         if style != .off && (style != .sakura || moving || preview) {
+-            let t = moving ? displayTime : 0
+-            Canvas { context, size in
+-                guard size.width > 0, size.height > 0 else { return }
+-                if style == .sakura {
+-                    drawSakura(in: context, size: size, time: t)
+-                    return
+-                }
+-                let count = vivid ? (soft ? 30 : 36) : (soft ? 16 : 30)
+-                for i in 0..<count {
+-                    let seed = Double(i)
+-                    let x0 = unit(seed * 0.6180339887 + 0.043)
+-                    let y0 = unit(seed * 0.4142135624 + 0.21)
+-                    let variant = unit(seed * 0.7548776662 + 0.37)
+-                    let phase = unit(t / 18 + variant) * 2 * Double.pi
+-                    var x = x0 * Double(size.width)
+-                    var y = y0 * Double(size.height)
+-                    var radius: Double
+-                    var opacity: Double
+-                    var color: Color
+-                    switch style {
+-                    case .fireflies:
+-                        x += sin(phase + seed) * (4 + 9 * variant)
+-                        y += cos(phase + seed * 1.7) * (4 + 8 * variant)
+-                        radius = 0.65 + 1.25 * variant
+-                        opacity = (0.25 + 0.32 * variant) * (0.69 + 0.31 * sin(phase * 2 + seed))
+-                        color = variant > 0.64 ? Color(red:1,green:0.72,blue:0.36)
+-                                               : Color(red:1,green:0.88,blue:0.59)
+-                    case .snow:
+-                        x += sin(phase + seed) * (4 + 5 * variant)
+-                        y = unit(y0 + t * (0.018 + 0.015 * variant)) * Double(size.height)
+-                        radius = 0.75 + 1.3 * variant
+-                        opacity = 0.25 + 0.31 * variant
+-                        color = Color(red:0.83,green:0.92,blue:1)
+-                    case .stardust:
+-                        x = unit(x0 + t * (0.007 + 0.009 * variant)) * Double(size.width)
+-                        y += sin(phase + seed) * 5
+-                        radius = 0.55 + 1.2 * variant
+-                        opacity = (0.22 + 0.35 * variant) * (0.74 + 0.26 * cos(phase + seed))
+-                        color = variant > 0.6 ? Color(red:0.57,green:0.73,blue:1)
+-                                              : Color(red:0.79,green:0.64,blue:1)
+-                    case .sakura, .off: continue
++            LauncherVisualTimeline(enabled: moving, tracksScrollVisibility: preview) { t in
++                Canvas { context, size in
++                    guard size.width > 0, size.height > 0 else { return }
++                    if style == .sakura {
++                        drawSakura(in: context, size: size, time: t)
++                        return
++                    }
++                    let count = vivid ? (soft ? 30 : 36) : (soft ? 16 : 30)
++                    for i in 0..<count {
++                        let seed = Double(i)
++                        let x0 = unit(seed * 0.6180339887 + 0.043)
++                        let y0 = unit(seed * 0.4142135624 + 0.21)
++                        let variant = unit(seed * 0.7548776662 + 0.37)
++                        let phase = unit(t / 18 + variant) * 2 * Double.pi
++                        var x = x0 * Double(size.width)
++                        var y = y0 * Double(size.height)
++                        var radius: Double
++                        var opacity: Double
++                        var color: Color
++                        switch style {
++                        case .fireflies:
++                            x += sin(phase + seed) * (4 + 9 * variant)
++                            y += cos(phase + seed * 1.7) * (4 + 8 * variant)
++                            radius = 0.65 + 1.25 * variant
++                            opacity = (0.25 + 0.32 * variant) * (0.69 + 0.31 * sin(phase * 2 + seed))
++                            color = variant > 0.64 ? Color(red:1,green:0.72,blue:0.36)
++                                                   : Color(red:1,green:0.88,blue:0.59)
++                        case .snow:
++                            x += sin(phase + seed) * (4 + 5 * variant)
++                            y = unit(y0 + t * (0.018 + 0.015 * variant)) * Double(size.height)
++                            radius = 0.75 + 1.3 * variant
++                            opacity = 0.25 + 0.31 * variant
++                            color = Color(red:0.83,green:0.92,blue:1)
++                        case .stardust:
++                            x = unit(x0 + t * (0.007 + 0.009 * variant)) * Double(size.width)
++                            y += sin(phase + seed) * 5
++                            radius = 0.55 + 1.2 * variant
++                            opacity = (0.22 + 0.35 * variant) * (0.74 + 0.26 * cos(phase + seed))
++                            color = variant > 0.6 ? Color(red:0.57,green:0.73,blue:1)
++                                                  : Color(red:0.79,green:0.64,blue:1)
++                        case .sakura, .off: continue
++                        }
++                        if vivid {
++                            radius *= 1.65
++                            opacity = min(0.94, opacity * 1.85)
++                        } else if soft { opacity *= 0.68 }
++                        let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
++                        context.fill(dot(point, radius: CGFloat(radius * 2.4)), with: .color(color.opacity(opacity * (vivid ? 0.26 : 0.12))))
++                        context.fill(dot(point, radius: CGFloat(radius)), with: .color(color.opacity(opacity)))
+                     }
+-                    if vivid {
+-                        radius *= 1.65
+-                        opacity = min(0.94, opacity * 1.85)
+-                    } else if soft { opacity *= 0.68 }
+-                    let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
+-                    context.fill(dot(point, radius: CGFloat(radius * 2.4)), with: .color(color.opacity(opacity * (vivid ? 0.26 : 0.12))))
+-                    context.fill(dot(point, radius: CGFloat(radius)), with: .color(color.opacity(opacity)))
+-                }
+-            }
+-            .background {
+-                AmbientFrameDriver(enabled: moving) { timestamp in
+-                    displayTime = timestamp
+                 }
+-                .allowsHitTesting(false)
+-                .accessibilityHidden(true)
+             }
+             .allowsHitTesting(false)
+             .accessibilityHidden(true)
+diff --git a/ios/App.swift b/ios/App.swift
+index 72d5f45..1d42816 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -44,11 +44,16 @@ struct Launcher:View {
+         AmbientStyle(rawValue:ambientStylePreference) ?? (look == .panorama ? .sakura : .fireflies)
+     }
+     @AppStorage("panoramaMotion") var panoramaEnabled = true
++    // Lifetime owners do not publish display or sensor ticks to the root.
+     @StateObject private var panorama = PanoramaMotion()
++    @StateObject private var visualClockOwner = LauncherVisualClockOwner()
++    private var visualClock: LauncherVisualClock { visualClockOwner.clock }
+     @StateObject private var chatModel = LauncherChatModel()
+     @State private var appIsActive = false
+     private var canAnimate: Bool { appIsActive && !reduce && !launchBusy }
+-    private var canTilt: Bool { canAnimate && panoramaEnabled }
++    private var homeEffectsActive: Bool { canAnimate && page == nil && !showingChatAdmin && releaseSheet == nil }
++    private var canTilt: Bool { canAnimate && panoramaEnabled && !showingChatAdmin && releaseSheet == nil
++        && !(chatFull && classicChatOpen && page == nil) }
+     @AppStorage("nick") var nick = "Player67023"
+     @AppStorage(AssistantLauncherSwitch.fps.storageKey) var fast = AssistantLauncherSwitch.fps.defaultValue
+     @AppStorage("gameRenderScale") private var renderScale: GameRenderScale = .standard
+@@ -377,6 +382,12 @@ struct Launcher:View {
+         .assistantRouteLock(guiding)
+         .overlay(alignment:homeNoticeAlignment) { if page == nil { assistantCancel } }
+         .modifier(LauncherAssistantLayer(visible:assistantHomeVisible, perform:routeAssistant))
++        .background {
++            LauncherVisualClockHost(clock: visualClock, enabled: appIsActive && !reduce && (!launchBusy || launchOverlay))
++                .allowsHitTesting(false).accessibilityHidden(true)
++        }
++        .environment(\.launcherVisualClock, visualClock)
++        .environment(\.launcherEffectsActive, canAnimate)
+         .onPreferenceChange(AssistantDepartureBlock.self) { assistantDepartureBlocked = $0 }
+         .environment(\.assistantPointer,pointer)
+         .environment(\.assistantAccount,chatModel.myID)
+@@ -447,7 +458,7 @@ struct Launcher:View {
+             Group {
+                 if look == .panorama {
+                     PanoramaHome(nick:$nick,chatModel:chatModel,validateNick:{ rust($0) },currentPage:page,ready:readyForPlay,starting:launchBusy,
+-                                 loading:launchOverlay,particles:ambientStyle,animate:canAnimate && page == nil,
++                                 loading:launchOverlay,particles:ambientStyle,animate:homeEffectsActive,
+                                  chatForeground:appIsActive && !launchBusy,
+                                  updatePostURL:announcedRelease?.postURL,openChatAdmin:chatModel.canModerate ? { showingChatAdmin=true } : nil,
+                                  open:{ page = $0 },play:launch,legacySelected:legacySelected,
+@@ -475,8 +486,10 @@ struct Launcher:View {
+             .animation(reduce ? nil : .easeOut(duration: 0.16), value: launchOverlay)
+         }
+         .font(.system(.body,design:.rounded,weight:.semibold)).tint(green)
++        .environment(\.launcherEffectsActive, homeEffectsActive)
+         .onAppear {
+             appIsActive = UIApplication.shared.applicationState == .active
++            panorama.setActive(canTilt)
+             refresh()
+         }
+         .onChange(of:canTilt) { _, enabled in panorama.setActive(enabled) }
+@@ -555,6 +568,7 @@ struct Launcher:View {
+                 }
+                 .modifier(LauncherAssistantLayer(visible:!launchBusy && !editingLayout && !guiding,
+                                                  perform:routeAssistant,performBack:{ routeAssistantBack(item) }))
++                .environment(\.launcherEffectsActive, canAnimate)
+                 .environment(\.assistantPointer,pointer)
+             }
+         }
+@@ -578,6 +592,7 @@ struct Launcher:View {
+                 LauncherChatAdminWindow(model:chatModel,close:{ showingChatAdmin=false; assistantRightsTab=false },active:appIsActive,
+                                         openRights:assistantRightsTab,assistantTab:assistantAdminTabRequest,
+                                         assistantTabFinished:assistantAdminTabFinished)
++                    .environment(\.launcherEffectsActive, canAnimate)
+             }
+         }
+         .onChange(of:chatModel.canModerate) { _,allowed in
+@@ -1651,17 +1666,19 @@ struct Launcher:View {
+                        value:chatFull && classicChatOpen)
+             .allowsHitTesting(!chatFull)
+             .accessibilityHidden(chatFull)
++            .environment(\.launcherEffectsActive, homeEffectsActive && !(chatFull && classicChatOpen))
+             .overlay {
+                 if page == nil && !launchOverlay {
+                     LauncherChatWindow(look:.classic,presented:classicChatOpen,close:toggleClassicChat,model:chatModel,
+                                        size:geometry.size,safeInsets:geometry.safeAreaInsets,top:60,bottom:geometry.size.height-20,full:$chatFull)
++                        .environment(\.launcherEffectsActive, homeEffectsActive)
+                 }
+             }
+         }
+         .background {
+             ZStack {
+                 Self.canvas
+-                AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,soft:true,vivid:true)
++                AmbientParticles(style:ambientStyle,animate:homeEffectsActive && !(chatFull && classicChatOpen),soft:true,vivid:true)
+             }.ignoresSafeArea()
+         }
+         .task(id:classicFeedKey) {
+@@ -1793,7 +1810,7 @@ struct Launcher:View {
+                     .init(color: .black.opacity(0.18), location: 0.36),
+                     .init(color: Self.canvas.opacity(0.96), location: 1)],
+                     startPoint: .top, endPoint: .bottom)
+-                AmbientParticles(style:ambientStyle,animate:canAnimate && page == nil,vivid:true)
++                AmbientParticles(style:ambientStyle,animate:homeEffectsActive && !(chatFull && classicChatOpen),vivid:true)
+                 VStack(alignment: .leading, spacing: 8) {
+                     Text("JAVA EDITION   /   26.3")
+                         .font(.system(.caption2, design: .monospaced).weight(.semibold))
+diff --git a/ios/LauncherAssistantAppearance.swift b/ios/LauncherAssistantAppearance.swift
+index 323ac93..45c6258 100644
+--- a/ios/LauncherAssistantAppearance.swift
++++ b/ios/LauncherAssistantAppearance.swift
+@@ -131,16 +131,16 @@ struct AssistantIcon: View {
+     let style: AssistantStyle
+     let mood: AssistantMood
+     let size: CGFloat
+-    // Settings show several animated samples at once; they do not need a
+-    // full-rate display link each. Only the live assistant is display-synced.
++    // Both live artwork and visible previews share the demand-driven display
++    // clock. The preview grid never creates a separate link for each tile.
+     var stylePreview = false
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     @Environment(\.accessibilityReduceTransparency) private var opaque
+     @Environment(\.scenePhase) private var scenePhase
+-    @State private var displayTime: TimeInterval = CACurrentMediaTime()
++    @Environment(\.launcherEffectsActive) private var effectsActive
+     @State private var appeared = false
+ 
+-    private var moving: Bool { appeared && !reduced && scenePhase == .active }
++    private var moving: Bool { appeared && !reduced && scenePhase == .active && (!stylePreview || effectsActive) }
+ 
+     private var rim: Color {
+         switch mood {
+@@ -154,24 +154,8 @@ struct AssistantIcon: View {
+     }
+ 
+     var body: some View {
+-        Group {
+-            if stylePreview {
+-                // Preserve the lightweight preview grid's previous cadence.
+-                TimelineView(.animation(minimumInterval: mood == .idle ? 1.0/15 : 1.0/24, paused: !moving)) { timeline in
+-                    artwork(at: reduced ? 0 : timeline.date.timeIntervalSinceReferenceDate)
+-                }
+-            } else {
+-                // Use the display's adaptive cadence just like launcher particles.
+-                // targetTimestamp is monotonic, so animation speed does not depend on FPS.
+-                artwork(at: reduced ? 0 : displayTime)
+-                    .background {
+-                        AmbientFrameDriver(enabled: moving) { timestamp in
+-                            displayTime = timestamp
+-                        }
+-                        .allowsHitTesting(false)
+-                        .accessibilityHidden(true)
+-                    }
+-            }
++        LauncherVisualTimeline(enabled: moving, tracksScrollVisibility: stylePreview) { timestamp in
++            artwork(at: timestamp)
+         }
+         .frame(width: size, height: size)
+         .shadow(color: rim.opacity(mood == .idle ? 0.25 : 0.55), radius: size * 0.11)
+diff --git a/ios/LauncherAssistantPointer.swift b/ios/LauncherAssistantPointer.swift
+index 1e65d61..5c973d0 100644
+--- a/ios/LauncherAssistantPointer.swift
++++ b/ios/LauncherAssistantPointer.swift
+@@ -195,6 +195,7 @@ final class AssistantPointer: ObservableObject {
+         animation.timingFunctions = [CAMediaTimingFunction(name:.easeInEaseOut),CAMediaTimingFunction(name:.easeOut)]
+         animation.duration = travel.duration
+         view.layer.position = point
++        LauncherDisplayRefresh.preferDisplayRate(animation, in: window)
+         view.layer.add(animation,forKey:"travel")
+     }
+ 
+@@ -226,11 +227,14 @@ final class AssistantPointer: ObservableObject {
+         fade.fromValue = 1
+         fade.toValue = 0
+         fade.duration = 0.23
++        LauncherDisplayRefresh.preferDisplayRate(expand, in: window)
+         ring.add(expand,forKey:"expand")
++        LauncherDisplayRefresh.preferDisplayRate(fade, in: window)
+         ring.add(fade,forKey:"fade")
+         let press = CAKeyframeAnimation(keyPath:"transform.scale")
+         press.values = [1, 0.78, 1]
+         press.duration = 0.20
++        LauncherDisplayRefresh.preferDisplayRate(press, in: window)
+         arrow.layer.add(press,forKey:"press")
+         DispatchQueue.main.asyncAfter(deadline:.now()+0.23) { ring.removeFromSuperlayer() }
+     }
+@@ -248,6 +252,7 @@ final class AssistantPointer: ObservableObject {
+         animation.duration=duration
+         animation.timingFunction=CAMediaTimingFunction(name:.easeInEaseOut)
+         arrow.layer.position=end
++        LauncherDisplayRefresh.preferDisplayRate(animation, in: window)
+         arrow.layer.add(animation,forKey:"drag")
+         dragEnd=CACurrentMediaTime()+duration
+         return true
+diff --git a/ios/LauncherChatAppearance.swift b/ios/LauncherChatAppearance.swift
+index 5c47d32..e586f41 100644
+--- a/ios/LauncherChatAppearance.swift
++++ b/ios/LauncherChatAppearance.swift
+@@ -357,8 +357,8 @@ struct ChatBubbleSurface: View {
+                 if reduced || !active {
+                     contour.fill(Self.color(rgb).opacity(0.09))
+                 } else {
+-                    TimelineView(.animation(minimumInterval:1.0/18.0)) { frame in
+-                        let phase=frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:5)/5
++                    LauncherVisualTimeline(enabled: true, tracksScrollVisibility: true) { timestamp in
++                        let phase=LauncherVisualPhase.cycle(timestamp, duration: 5)
+                         let x=CGFloat(phase * 2 - 0.5)
+                         contour.fill(LinearGradient(colors:[.clear,Self.color(rgb).opacity(0.14),.clear],
+                             startPoint:UnitPoint(x:x-0.42,y:0.15),endPoint:UnitPoint(x:x+0.42,y:0.85)))
+diff --git a/ios/LauncherChatIdentity.swift b/ios/LauncherChatIdentity.swift
+index 29e44e0..89b89fa 100644
+--- a/ios/LauncherChatIdentity.swift
++++ b/ios/LauncherChatIdentity.swift
+@@ -110,8 +110,8 @@ private struct ChatAccent: ViewModifier {
+ 
+     func body(content: Content) -> some View {
+         if active && !reduced && animate {
+-            TimelineView(.animation(minimumInterval:1.0/20.0)) { frame in
+-                let t=frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:4.5)/4.5
++            LauncherVisualTimeline(enabled: true, tracksScrollVisibility: true) { timestamp in
++                let t=LauncherVisualPhase.cycle(timestamp, duration: 4.5)
+                 let x=CGFloat(t*2.2-0.6)
+                 content.foregroundStyle(LinearGradient(colors:[tint,.white,tint],
+                     startPoint:UnitPoint(x:x-0.48,y:0.2),endPoint:UnitPoint(x:x+0.48,y:0.2)))
+diff --git a/ios/LauncherVisualClock.swift b/ios/LauncherVisualClock.swift
+new file mode 100644
+index 0000000..d0cb92e
+--- /dev/null
++++ b/ios/LauncherVisualClock.swift
+@@ -0,0 +1,169 @@
++import SwiftUI
++import UIKit
++import QuartzCore
++
++private struct LauncherVisualClockKey: EnvironmentKey {
++    static let defaultValue: LauncherVisualClock? = nil
++}
++extension EnvironmentValues {
++    var launcherVisualClock: LauncherVisualClock? {
++        get { self[LauncherVisualClockKey.self] }
++        set { self[LauncherVisualClockKey.self] = newValue }
++    }
++}
++
++@MainActor final class LauncherVisualSample: ObservableObject {
++    @Published private(set) var timestamp: TimeInterval
++    private var time: LauncherFrameTimestamp
++    init() {
++        let now = CACurrentMediaTime()
++        timestamp = now
++        time = LauncherFrameTimestamp(initial: now)
++    }
++    func publish(_ targetTimestamp: TimeInterval) {
++        guard time.accept(targetTimestamp) else { return }
++        timestamp = time.value
++    }
++}
++
++/// Root lifetime owner never publishes frame changes.
++@MainActor final class LauncherVisualClockOwner: ObservableObject {
++    let clock = LauncherVisualClock()
++}
++
++@MainActor final class LauncherVisualClock {
++    let sample = LauncherVisualSample()
++    private var demand = LauncherFrameDemand()
++    private weak var driver: AmbientDisplayLinkView?
++
++    func attach(_ view: AmbientDisplayLinkView, visible: Bool) {
++        if driver !== view {
++            driver?.setEnabled(false)
++            driver?.onFrame = nil
++            driver = view
++            view.onFrame = { [weak self] timestamp in
++                guard let self, self.demand.shouldRun else { return }
++                self.sample.publish(timestamp)
++            }
++        }
++        demand.setVisible(visible)
++        updateDriver()
++    }
++    func detach(_ view: AmbientDisplayLinkView) {
++        guard driver === view else { return }
++        view.setEnabled(false)
++        view.onFrame = nil
++        driver = nil
++        demand.setVisible(false)
++    }
++    func subscribe(_ token: UUID) {
++        demand.subscribe(token)
++        updateDriver()
++    }
++    func unsubscribe(_ token: UUID) {
++        demand.unsubscribe(token)
++        updateDriver()
++    }
++    private func updateDriver() { driver?.setEnabled(demand.shouldRun) }
++}
++
++@MainActor struct LauncherVisualClockHost: UIViewRepresentable {
++    let clock: LauncherVisualClock
++    let enabled: Bool
++    final class Coordinator { weak var clock: LauncherVisualClock? }
++    func makeCoordinator() -> Coordinator { Coordinator() }
++    func makeUIView(context: Context) -> AmbientDisplayLinkView {
++        let view = AmbientDisplayLinkView()
++        view.isUserInteractionEnabled = false
++        view.isAccessibilityElement = false
++        return view
++    }
++    func updateUIView(_ uiView: AmbientDisplayLinkView, context: Context) {
++        if context.coordinator.clock !== clock {
++            context.coordinator.clock?.detach(uiView)
++            context.coordinator.clock = clock
++        }
++        clock.attach(uiView, visible: enabled)
++    }
++    static func dismantleUIView(_ uiView: AmbientDisplayLinkView, coordinator: Coordinator) {
++        coordinator.clock?.detach(uiView)
++        uiView.setEnabled(false)
++        uiView.onFrame = nil
++    }
++}
++
++/// Active branch mounted only when visible/animated. Only its leaf observes
++/// timestamps, not the launcher, chat model, or whole settings panel.
++@MainActor struct LauncherVisualTimeline<Content: View>: View {
++    let enabled: Bool
++    let staticTime: TimeInterval
++    let tracksScrollVisibility: Bool
++    let content: (TimeInterval) -> Content
++    @Environment(\.launcherVisualClock) private var clock
++    @Environment(\.accessibilityReduceMotion) private var reduced
++    @State private var scrollVisible = true
++    init(enabled: Bool, staticTime: TimeInterval = 0, tracksScrollVisibility: Bool = false,
++         @ViewBuilder content: @escaping (TimeInterval) -> Content) {
++        self.enabled = enabled
++        self.staticTime = staticTime
++        self.tracksScrollVisibility = tracksScrollVisibility
++        self.content = content
++    }
++    @ViewBuilder var body: some View {
++        if #available(iOS 18.0, *), tracksScrollVisibility {
++            artwork.onScrollVisibilityChange(threshold: 0.01) { visible in
++                scrollVisible = visible
++            }
++        } else {
++            artwork
++        }
++    }
++    @ViewBuilder private var artwork: some View {
++        if enabled && !reduced && scrollVisible {
++            if let clock {
++                LauncherSharedVisualSample(clock: clock, content: content)
++                    .id(ObjectIdentifier(clock))
++            } else {
++                LauncherLocalVisualSample(content: content)
++            }
++        } else {
++            content(staticTime)
++        }
++    }
++}
++
++@MainActor private struct LauncherSharedVisualSample<Content: View>: View {
++    let clock: LauncherVisualClock
++    let content: (TimeInterval) -> Content
++    @ObservedObject private var sample: LauncherVisualSample
++    @State private var token = UUID()
++    init(clock: LauncherVisualClock, content: @escaping (TimeInterval) -> Content) {
++        self.clock = clock
++        self.content = content
++        _sample = ObservedObject(wrappedValue: clock.sample)
++    }
++    var body: some View {
++        content(sample.timestamp)
++            .onAppear { clock.subscribe(token) }
++            .onDisappear { clock.unsubscribe(token) }
++    }
++}
++
++/// Outside real launcher only: a standalone lifecycle-aware preview driver.
++@MainActor private struct LauncherLocalVisualSample<Content: View>: View {
++    let content: (TimeInterval) -> Content
++    @State private var timestamp = CACurrentMediaTime()
++    @State private var appeared = false
++    var body: some View {
++        content(timestamp)
++            .background {
++                AmbientFrameDriver(enabled: appeared) { next in
++                    if next.isFinite && next > timestamp { timestamp = next }
++                }
++                .allowsHitTesting(false)
++                .accessibilityHidden(true)
++            }
++            .onAppear { appeared = true }
++            .onDisappear { appeared = false }
++    }
++}
+diff --git a/ios/LauncherVisualTiming.swift b/ios/LauncherVisualTiming.swift
+new file mode 100644
+index 0000000..c0e8a90
+--- /dev/null
++++ b/ios/LauncherVisualTiming.swift
+@@ -0,0 +1,72 @@
++import Foundation
++
++/// A display preference, not a software limit or polling interval.
++struct LauncherDisplayRateHint: Equatable {
++    let minimum: Float
++    let maximum: Float
++    let preferred: Float
++    init(screenMaximum: Int) {
++        let supported = max(1, screenMaximum)
++        minimum = Float(min(10, supported))
++        maximum = Float(supported)
++        preferred = Float(supported)
++    }
++}
++
++/// One shared link only when visible effects need it.
++struct LauncherFrameDemand: Equatable {
++    private var subscribers: Set<UUID> = []
++    private(set) var visible = false
++    var shouldRun: Bool { visible && !subscribers.isEmpty }
++    var subscriberCount: Int { subscribers.count }
++    mutating func setVisible(_ value: Bool) { visible = value }
++    mutating func subscribe(_ id: UUID) { subscribers.insert(id) }
++    mutating func unsubscribe(_ id: UUID) { subscribers.remove(id) }
++}
++
++struct LauncherFrameTimestamp {
++    private(set) var value: TimeInterval
++    init(initial: TimeInterval) { value = initial.isFinite ? initial : 0 }
++    mutating func accept(_ next: TimeInterval) -> Bool {
++        guard next.isFinite, next > value else { return false }
++        value = next
++        return true
++    }
++}
++
++/// Preserve historic sensor sampling and smoothing, interpolate presentation
++/// independently on the native display.
++struct LauncherPanoramaTiming {
++    static let sensorInterval: TimeInterval = 1.0 / 30.0
++    private var previous: TimeInterval?
++    mutating func reset() { previous = nil }
++    mutating func interval(at timestamp: TimeInterval) -> TimeInterval {
++        guard timestamp.isFinite else { reset(); return Self.sensorInterval }
++        defer { previous = timestamp }
++        guard let previous, timestamp > previous else { return Self.sensorInterval }
++        return min(0.10, max(0.001, timestamp - previous))
++    }
++    static func smoothingWeight(interval: TimeInterval) -> Double {
++        guard interval.isFinite, interval > 0 else { return 0 }
++        return 1 - pow(0.82, interval / sensorInterval)
++    }
++}
++
++enum LauncherVisualPhase {
++    static func cycle(_ time: TimeInterval, duration: TimeInterval) -> Double {
++        guard time.isFinite, duration.isFinite, duration > 0 else { return 0 }
++        let remainder = time.truncatingRemainder(dividingBy: duration)
++        return (remainder < 0 ? remainder + duration : remainder) / duration
++    }
++    /// Preserve old six-pixel 0.84-second cycle, interpolate brightness.
++    static func loadingOpacity(index: Int, time: TimeInterval, moving: Bool) -> Double {
++        let phase = moving ? cycle(time, duration: 0.14 * 6) * 6 : 0
++        let head = Int(floor(phase)) % 6
++        let part = phase - floor(phase)
++        func opacity(_ h: Int) -> Double {
++            let distance = ((index + 6 - h) % 6 + 6) % 6
++            return 1 - Double(distance) * 0.16
++        }
++        return opacity(head) * (1 - part) + opacity((head + 1) % 6) * part
++    }
++}
+diff --git a/ios/PanoramaHome.swift b/ios/PanoramaHome.swift
+index 5e06276..fa5b322 100644
+--- a/ios/PanoramaHome.swift
++++ b/ios/PanoramaHome.swift
+@@ -73,6 +73,7 @@ struct PanoramaHome: View {
+                        value:chatFull && chatExpanded)
+             .allowsHitTesting(!chatFull && !profileExpanded)
+             .accessibilityHidden(chatFull || profileExpanded)
++            .environment(\.launcherEffectsActive, animate && !(chatFull && chatExpanded))
+             .overlayPreferenceValue(PanoramaChatBounds.self) { bounds in
+                 GeometryReader { geo in
+                     ZStack(alignment:.topLeading) {
+@@ -81,6 +82,7 @@ struct PanoramaHome: View {
+                         LauncherChatWindow(look:.panorama,presented:chatExpanded,close:toggleChat,model:chatModel,
+                                            size:geo.size,safeInsets:proxy.safeAreaInsets,top:geo[header].maxY+6,
+                                            bottom:geo[actions].minY-6,full:$chatFull)
++                            .environment(\.launcherEffectsActive, animate)
+                             .zIndex(2)
+                     }
+                     if !loading, !chatFull, let pill=bounds[.profile] {
+@@ -98,6 +100,7 @@ struct PanoramaHome: View {
+             // Keep the same surface under the loading overlay, including custom images.
+             ZStack {
+                 ScenicImage(moving:true)
++                    .environment(\.launcherEffectsActive, animate && !(chatFull && chatExpanded))
+                 LinearGradient(stops:[
+                     .init(color:.black.opacity(0.18),location:0),
+                     .init(color:.clear,location:0.30),
+@@ -106,7 +109,7 @@ struct PanoramaHome: View {
+                 ],startPoint:.top,endPoint:.bottom)
+                 LinearGradient(colors:[.black.opacity(0.55),.clear],
+                                startPoint:.bottomLeading,endPoint:UnitPoint(x:0.55,y:0.45))
+-                AmbientParticles(style:particles,animate:animate,soft:true,vivid:true)
++                AmbientParticles(style:particles,animate:animate && !(chatFull && chatExpanded),soft:true,vivid:true)
+             }.ignoresSafeArea().allowsHitTesting(false)
+         }
+         .buttonStyle(FloatPress())
+diff --git a/ios/PixelDesign.swift b/ios/PixelDesign.swift
+index 36dcf05..6b541cf 100644
+--- a/ios/PixelDesign.swift
++++ b/ios/PixelDesign.swift
+@@ -54,11 +54,11 @@ struct PixelTrack: View {
+     @Environment(\.accessibilityReduceMotion) private var reduced
+ 
+     var body: some View {
+-        TimelineView(.periodic(from: .now, by: loading && !reduced ? 0.14 : 3600)) { tick in
+-            let head = loading && !reduced ? Int(tick.date.timeIntervalSinceReferenceDate / 0.14) % 6 : 0
++        LauncherVisualTimeline(enabled: loading && !reduced, tracksScrollVisibility: true) { timestamp in
+             HStack(spacing: 3) {
+                 ForEach(0..<6, id: \.self) { i in
+-                    Rectangle().fill(green.opacity(1 - Double((i + 6 - head) % 6) * 0.16))
++                    Rectangle().fill(green.opacity(LauncherVisualPhase.loadingOpacity(
++                        index: i, time: timestamp, moving: loading && !reduced)))
+                         .frame(width: 6, height: 6)
+                 }
+             }
+diff --git a/scripts/test-assistant-display-refresh.py b/scripts/test-assistant-display-refresh.py
+index 790ab3c..caa24ac 100644
+--- a/scripts/test-assistant-display-refresh.py
++++ b/scripts/test-assistant-display-refresh.py
+@@ -1,7 +1,6 @@
+-"""Static source integration gate for the live assistant display-clock change."""
++"""Static source integration gate for live and preview assistant display refresh."""
+ from pathlib import Path
+ import plistlib
+-
+ root = Path(__file__).resolve().parents[1]
+ read = lambda name: (root / name).read_text()
+ appearance = read("ios/LauncherAssistantAppearance.swift")
+@@ -9,25 +8,23 @@ icon = appearance.split("struct AssistantIcon: View {", 1)[1]
+ body = icon.split("var body: some View {", 1)[1].split("private func artwork", 1)[0]
+ assert "var stylePreview = false" in icon
+ assert "appeared && !reduced && scenePhase == .active" in icon
+-assert "@Environment(\\.scenePhase)" in icon
+-assert "CACurrentMediaTime()" in icon
++assert "@Environment(\\.scenePhase)" in icon and "(!stylePreview || effectsActive)" in icon
+ assert ".onAppear { appeared = true }" in body
+ assert ".onDisappear { appeared = false }" in body
+-preview, live = body.split("} else {", 1)
+-assert "if stylePreview" in preview and "TimelineView" in preview and "paused: !moving" in preview
+-assert "AmbientFrameDriver(enabled: moving)" in live and "displayTime = timestamp" in live
+-assert "artwork(at: reduced ? 0 : displayTime)" in live
+-assert "TimelineView" not in live and "minimumInterval" not in live
++assert "LauncherVisualTimeline(enabled: moving, tracksScrollVisibility: stylePreview)" in body
++assert "artwork(at: timestamp)" in body
++assert "TimelineView" not in body and "minimumInterval" not in body
+ assert "size: 58, stylePreview: true" in read("ios/LauncherAssistantSettings.swift")
+ assert "size: 56)" in appearance.split("struct AssistantIcon: View {", 1)[0]
+ assert "AssistantIcon(style: style, mood: mood, size: 44)" in read("ios/LauncherAssistantUI.swift")
+-clock = read("ios/AmbientDesign.swift")
+-assert "struct AmbientFrameDriver: UIViewRepresentable" in clock
+-assert "private struct AmbientFrameDriver" not in clock
+-assert "window?.screen" in clock and "screen.maximumFramesPerSecond" in clock
+-assert "preferredFrameRateRange" in clock and "link.targetTimestamp" in clock
+-assert "forMode: .common" in clock and "link?.invalidate()" in clock
+-assert "guard enabled, let screen = window?.screen else { stop(); return }" in clock
+-assert "uiView.stop()" in clock and "uiView.onFrame = nil" in clock
++clock = read("ios/LauncherVisualClock.swift")
++assert "LauncherSharedVisualSample" in clock and "clock.sample" in clock
++assert "demand.shouldRun" in clock and "onScrollVisibilityChange" in clock
++ambient = read("ios/AmbientDesign.swift")
++assert "struct AmbientFrameDriver: UIViewRepresentable" in ambient
++assert "screen.maximumFramesPerSecond" in ambient
++assert "preferredFrameRateRange" in ambient and "link.targetTimestamp" in ambient
++assert "forMode: .common" in ambient and "link?.invalidate()" in ambient
++assert "uiView.setEnabled(false)" in ambient and "uiView.onFrame = nil" in ambient
+ assert plistlib.loads((root / "ios/Info.plist").read_bytes())["CADisableMinimumFrameDurationOnPhone"] is True
+-print("PASS: live/full-chat assistant display clock, preview cadence, visibility, Reduce Motion, driver teardown and ProMotion opt-in.")
++print("PASS: live/full-chat assistant and visible previews share adaptive display time, visibility, Reduce Motion and ProMotion opt-in.")
+diff --git a/scripts/test-launcher-display-refresh.py b/scripts/test-launcher-display-refresh.py
+new file mode 100644
+index 0000000..61ba1d3
+--- /dev/null
++++ b/scripts/test-launcher-display-refresh.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++"""Offline review of actual launcher entry points and portable timing policy."""
++from pathlib import Path
++import plistlib,re,subprocess,sys,tempfile
++root=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(__file__).resolve().parents[1]
++swift=sys.argv[2] if len(sys.argv)>2 else "swiftc"
++def read(name): return (root/name).read_text()
++app=read("ios/App.swift")
++ambient=read("ios/AmbientDesign.swift")
++clock=read("ios/LauncherVisualClock.swift")
++panorama=read("ios/PanoramaHome.swift")
++chat=read("ios/LauncherChatWindow.swift")
++identity=read("ios/LauncherChatIdentity.swift")
++bubble=read("ios/LauncherChatAppearance.swift")
++assistant=read("ios/LauncherAssistantAppearance.swift")
++pointer=read("ios/LauncherAssistantPointer.swift")
++pixel=read("ios/PixelDesign.swift")
++assert "private var normalLauncher: some View" in app
++assert "LauncherVisualClockHost(clock: visualClock" in app
++assert ".environment(\\.launcherVisualClock, visualClock)" in app
++assert "@StateObject private var visualClockOwner = LauncherVisualClockOwner()" in app
++assert "homeEffectsActive && !(chatFull && classicChatOpen)" in app
++assert "LauncherChatWindow(look:.classic" in app
++assert "LauncherChatWindow(look:.panorama" in panorama
++assert ".environment(\\.launcherEffectsActive, animate)" in panorama
++assert "animate:animate && !(chatFull && chatExpanded)" in panorama
++assert "LazyVStack" in read("ios/LauncherChatPanel.swift")
++assert "withAnimation(animation,completionCriteria:.removed)" in chat
++assert "LauncherChatMotion.particleField" in chat
++assert "@GestureState private var cornerDrag" in chat
++assert "ChatBackdrop(particleField:field)" in chat
++assert "LauncherVisualTimeline(enabled: true, tracksScrollVisibility: true)" in identity
++assert "LauncherVisualTimeline(enabled: true, tracksScrollVisibility: true)" in bubble
++assert "duration: 4.5" in identity and "duration: 5" in bubble
++assert "LauncherVisualTimeline(enabled: moving, tracksScrollVisibility: stylePreview)" in assistant
++assert "LauncherVisualTimeline(enabled: moving, tracksScrollVisibility: preview)" in ambient
++assert "LauncherVisualTimeline(enabled: loading && !reduced, tracksScrollVisibility: true)" in pixel
++assert pointer.count("LauncherDisplayRefresh.preferDisplayRate(")==5
++assert ".animation(.linear(duration: presentation.interpolationDuration)" in ambient
++assert "manager.deviceMotionUpdateInterval = LauncherPanoramaTiming.sensorInterval" in ambient
++assert "PanoramaMotionImage(" in ambient and "@ObservedObject var presentation: PanoramaMotionPresentation" in ambient
++owner=clock.split("class LauncherVisualClockOwner:",1)[1].split("@MainActor final class LauncherVisualClock",1)[0]
++assert "@Published" not in owner
++assert "@ObservedObject private var sample" in clock
++assert "demand.shouldRun" in clock and "driver?.setEnabled(demand.shouldRun)" in clock
++assert "onScrollVisibilityChange(threshold: 0.01)" in clock
++assert ".onAppear { clock.subscribe(token) }" in clock
++assert ".onDisappear { clock.unsubscribe(token) }" in clock
++assert "enabled && !reduced && scrollVisible" in clock
++assert "driver?.setEnabled(false)" in clock and "uiView.onFrame = nil" in clock
++assert "UIApplication.shared.applicationState == .active" in ambient
++assert "scene.activationState != .foregroundActive" in ambient
++assert "!window.isHidden" in ambient
++assert "UIWindow.didBecomeHiddenNotification" in ambient
++assert "UIApplication.willResignActiveNotification" in ambient and "UIScene.willDeactivateNotification" in ambient
++assert "UIApplication.didBecomeActiveNotification" in ambient and "UIScene.didActivateNotification" in ambient
++assert "weak var owner: AmbientDisplayLinkView?" in ambient
++assert "link.targetTimestamp" in ambient
++assert "window.windowScene?.screen ?? window.screen" in ambient
++assert "screen.maximumFramesPerSecond" in ambient
++assert "preferredFrameRateRange = LauncherDisplayRefresh.rateRange" in ambient
++assert "forMode: .common" in ambient and "link?.invalidate()" in ambient
++assert "UIAccessibility.isReduceMotionEnabled" in ambient
++for path in sorted((root/"ios").glob("*.swift")):
++    if path.name=="Host.swift": continue # actual game FPS settings unchanged
++    text=path.read_text()
++    assert not re.search(r"TimelineView\s*\(|minimumInterval\s*:|preferredFramesPerSecond\s*=|\.frameInterval\s*=", text), path
++    if path.name!="AmbientDesign.swift": assert "CADisplayLink(target:" not in text,path
++assert plistlib.loads((root/"ios/Info.plist").read_bytes())["CADisableMinimumFrameDurationOnPhone"] is True
++with tempfile.TemporaryDirectory() as work:
++    exe=Path(work)/"timing"
++    subprocess.run([swift,"-swift-version","5","-parse-as-library",str(root/"ios/LauncherVisualTiming.swift"),
++                    str(root/"tests/ios/LauncherVisualTimingTests.swift"),"-o",str(exe)],check=True)
++    subprocess.run([str(exe)],check=True)
++    subprocess.run([swift,"-frontend","-parse","-swift-version","5",*map(str,sorted((root/"ios").glob("*.swift")))],check=True)
++print("PASS: classic/panorama roots, chat scroll/resize/transition paths, all live ornaments, shared driver lifecycle and full Swift source audit; iOS hardware rendering not tested.")
+diff --git a/scripts/test-public-id-client.py b/scripts/test-public-id-client.py
+index 07e9182..7cc8a44 100644
+--- a/scripts/test-public-id-client.py
++++ b/scripts/test-public-id-client.py
+@@ -65,7 +65,7 @@ identity=src['LauncherChatIdentity.swift']
+ assert 'var showPublicID = false' in identity
+ assert 'guard showPublicID, let number=appearance.publicID' in identity
+ assert 'Text(verbatim:identityText)' in identity and '.modifier(ChatAccent(tint:badge.tint' in identity
+-assert 'ID \\(number)' in identity and 'TimelineView(.animation' in identity
++assert 'ID \\(number)' in identity and 'LauncherVisualTimeline' in identity
+ assert 'showPublicID:true' in src['LauncherChatPlayerCard.swift']
+ assert 'launcher-chat-own-identity' in src['LauncherChatPanel.swift']
+ assert 'ChatIdentity(appearance:appearance).contentShape(Rectangle())' in src['LauncherChatPanel.swift']
+diff --git a/tests/ios/LauncherVisualTimingTests.swift b/tests/ios/LauncherVisualTimingTests.swift
+new file mode 100644
+index 0000000..5940971
+--- /dev/null
++++ b/tests/ios/LauncherVisualTimingTests.swift
+@@ -0,0 +1,85 @@
++import Foundation
++@main struct LauncherVisualTimingTests {
++    static func main() {
++        var checks = 0
++        func check(_ condition: @autoclosure () -> Bool, _ why: String) {
++            precondition(condition(), why)
++            checks += 1
++        }
++        func near(_ a: Double, _ b: Double, _ tolerance: Double = 1e-8) -> Bool { abs(a-b) < tolerance }
++        for maximum in [30,60,90,120,144,240] {
++            let h = LauncherDisplayRateHint(screenMaximum: maximum)
++            check(h.maximum == Float(maximum) && h.preferred == Float(maximum) && h.minimum == 10, "native maximum and adaptive lower range")
++        }
++        check(LauncherDisplayRateHint(screenMaximum: 0) == LauncherDisplayRateHint(screenMaximum: 1), "safe empty screen fallback")
++        check(LauncherDisplayRateHint(screenMaximum: 5).minimum == 5, "safe lower-than-10 range")
++        var demand=LauncherFrameDemand()
++        let tokens=(0..<1000).map { _ in UUID() }
++        check(!demand.shouldRun, "launch hidden")
++        demand.setVisible(true)
++        check(!demand.shouldRun,"visible static launcher must not tick")
++        for token in tokens { demand.subscribe(token); demand.subscribe(token) }
++        check(demand.shouldRun && demand.subscriberCount == tokens.count, "shared link and idempotent subscriptions")
++        demand.setVisible(false)
++        check(!demand.shouldRun && demand.subscriberCount == tokens.count, "background/game/Reduce Motion stops driver")
++        demand.setVisible(true)
++        check(demand.shouldRun,"foreground restoration")
++        for token in tokens.dropLast() { demand.unsubscribe(token); demand.unsubscribe(token) }
++        check(demand.shouldRun && demand.subscriberCount == 1, "scroll/close removes all but one live leaf")
++        demand.unsubscribe(tokens.last!)
++        check(!demand.shouldRun && demand.subscriberCount == 0, "last effect closed, invalidate link")
++        demand.unsubscribe(UUID())
++        check(!demand.shouldRun, "late dismantle safe")
++        var stamp=LauncherFrameTimestamp(initial:91)
++        for invalid in [91.0,90.0,.nan,.infinity,-.infinity] {
++            check(!stamp.accept(invalid) && stamp.value == 91, "stale/invalid time rejected")
++        }
++        check(stamp.accept(91+1.0/120), "120 Hz timestamp accepted")
++        check(stamp.accept(91+1.0/60), "60 Hz timestamp accepted")
++        check(stamp.accept(93), "resume monotonic phase")
++        check(LauncherFrameTimestamp(initial:.nan).value == 0, "invalid initial time")
++        for duration in [4.5,5.0,0.84] {
++            check(near(LauncherVisualPhase.cycle(duration,duration:duration),0),"periodicity")
++            check(near(LauncherVisualPhase.cycle(-duration/4,duration:duration),0.75),"negative time")
++            check(LauncherVisualPhase.cycle(.nan,duration:duration)==0,"invalid time")
++            for hz in [30,60,90,120,144] {
++                var t=LauncherFrameTimestamp(initial:0)
++                for frame in 1...hz*2 { _=t.accept(Double(frame)/Double(hz)) }
++                check(near(t.value,2),"same target timestamp")
++                check(near(LauncherVisualPhase.cycle(t.value,duration:duration),LauncherVisualPhase.cycle(2,duration:duration)),"same speed")
++            }
++        }
++        check(LauncherVisualPhase.cycle(1,duration:0)==0,"invalid duration")
++        for i in 0..<6 {
++            for step in 0..<6 {
++                let old=1-Double((i+6-step)%6)*0.16
++                let t=Double(step)*0.14
++                check(near(LauncherVisualPhase.loadingOpacity(index:i,time:t,moving:true),old),"same old keyframe palette")
++            }
++            check(near(LauncherVisualPhase.loadingOpacity(index:i,time:567,moving:false),1-Double(i)*0.16),"static appearance")
++            for frame in 0..<180 {
++                let t=Double(frame)/120
++                let v=LauncherVisualPhase.loadingOpacity(index:i,time:t,moving:true)
++                check((0.2-1e-9...1.0+1e-9).contains(v),"bounded interpolation")
++                check(abs(v-LauncherVisualPhase.loadingOpacity(index:i,time:t+1/120,moving:true)) < 0.05,"smooth keyframe/wrap interpolation")
++            }
++        }
++        let reference=1-pow(0.82,30.0)
++        for hz in [30,60,90,120,144] {
++            var displacement=0.0
++            let w=LauncherPanoramaTiming.smoothingWeight(interval:1/Double(hz))
++            for _ in 0..<hz { displacement+=(1-displacement)*w }
++            check(near(displacement,reference),"same one-second motion smoothing")
++        }
++        check(near(LauncherPanoramaTiming.smoothingWeight(interval:1/30),0.18),"historical smoothing")
++        check(LauncherPanoramaTiming.smoothingWeight(interval:.nan)==0,"invalid interval")
++        var timing=LauncherPanoramaTiming()
++        check(near(timing.interval(at:200),1/30),"first sensor sample")
++        check(near(timing.interval(at:200+1/60),1/60),"measured interval")
++        check(near(timing.interval(at:201),0.1),"large delay bounded")
++        check(near(timing.interval(at:201.00001),0.001),"tiny delay bounded")
++        timing.reset()
++        check(near(timing.interval(at:900),1/30),"resume avoids stale elapsed time")
++        print("PASS: \(checks) native-rate, demand/lifecycle, monotonic phase, six-pixel parity and sensor timing checks")
++    }
++}

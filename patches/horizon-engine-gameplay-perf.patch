@@ -1,0 +1,382 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -16203,14 +16203,12 @@
+         let weights = {
+             let chunks = &self.world.chunks;
+             let plains = biomes.id("minecraft:plains");
+-            horizon_client::biome::gaussian_weights(camera.to_array(), |qx, qy, qz| {
+-                chunks
+-                    .get(&(qx >> 2, qz >> 2))
+-                    .map_or(plains, |c| c.biome(qx * 4, qy * 4, qz * 4))
++            horizon_client::biome::frame::sample(camera.to_array(), plains, |cx, cz| {
++                chunks.get(&(cx, cz)).map(AsRef::as_ref)
+             })
+         };
+         let blend = |pick: fn(&horizon_client::biome::BiomeInfo) -> Option<u32>, base: [f32; 3]| {
+-            horizon_client::biome::blend_rgb(&weights, |b| {
++            weights.blend(|b| {
+                 pick(biomes.get(b)).map_or(base, horizon_client::biome::rgb)
+             })
+         };
+diff --git a/crates/horizon-client-render/src/biome.rs b/crates/horizon-client-render/src/biome.rs
+--- a/crates/horizon-client-render/src/biome.rs
++++ b/crates/horizon-client-render/src/biome.rs
+@@ -455,6 +455,9 @@
+     }
+ }
+ 
++#[path = "frame_biome.rs"]
++pub mod frame;
++
+ /// A 24-bit colour as sRGB components in 0..1.
+ pub fn rgb(c: u32) -> [f32; 3] {
+     [16, 8, 0].map(|shift| (c >> shift & 255) as f32 / 255.0)
+diff --git a/crates/horizon-client-render/src/frame_biome.rs b/crates/horizon-client-render/src/frame_biome.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client-render/src/frame_biome.rs
+@@ -0,0 +1,119 @@
++//! Frame-local biome sampling for the world renderer (no persistent world state).
++use crate::{
++    biome::{blend_rgb, gaussian_weights},
++    chunk::Chunk,
++};
++
++pub enum FrameBiomes {
++    Uniform(u16),
++    Mixed(Vec<(u16, f64)>),
++}
++impl FrameBiomes {
++    pub fn blend(&self, mut value: impl FnMut(u16) -> [f32; 3]) -> [f32; 3] {
++        match self {
++            // blend_rgb returns its first value unchanged for any single-entry list.
++            Self::Uniform(id) => value(*id),
++            Self::Mixed(weights) => blend_rgb(weights, value),
++        }
++    }
++}
++
++pub fn sample<'a>(
++    position: [f64; 3],
++    plains: u16,
++    mut column: impl FnMut(i32, i32) -> Option<&'a Chunk>,
++) -> FrameBiomes {
++    // Keep the original sampler for non-finite/out-of-world mod cameras,
++    // where conversion of block coordinates may saturate or overflow.
++    if !position.iter().all(|v| v.abs() <= 30_000_016.0) {
++        return FrameBiomes::Mixed(gaussian_weights(position, |x, y, z| {
++            column(x >> 2, z >> 2).map_or(plains, |c| c.biome(x * 4, y * 4, z * 4))
++        }));
++    }
++    // The existing 6x6x6 probe spans at most three chunk columns per horizontal axis.
++    let [qx, qy, qz] = position.map(|c| (c * 0.25 - 0.5).floor() as i32 - 2);
++    let (x0, z0) = (qx >> 2, qz >> 2);
++    let mut columns = [[None; 3]; 3];
++    let mut first = None;
++    let mut uniform = true;
++    for z in z0..=((qz + 5) >> 2) {
++        for x in x0..=((qx + 5) >> 2) {
++            let c = column(x, z);
++            columns[(z - z0) as usize][(x - x0) as usize] = c;
++            if !uniform {
++                continue;
++            }
++            if let Some(c) = c {
++                // Same clamping as Chunk::biome. A zero-bit palette proves the whole
++                // section is uniform; don't scan nonminimal/mixed palettes to prove it.
++                let section = |q: i32| {
++                    (((q * 4 - c.min_y()) >> 2).clamp(0, c.sections.len() as i32 * 4 - 1) >> 2) as usize
++                };
++                for s in &c.sections[section(qy)..=section(qy + 5)] {
++                    let p = &s.biomes;
++                    if p.bits() != 0 {
++                        uniform = false;
++                        break;
++                    }
++                    let id = p.get(0) as u16;
++                    if *first.get_or_insert(id) != id {
++                        uniform = false;
++                        break;
++                    }
++                }
++            } else if *first.get_or_insert(plains) != plains {
++                uniform = false;
++            }
++        }
++    }
++    if uniform {
++        return FrameBiomes::Uniform(first.unwrap_or(plains));
++    }
++    // Mixed sections retain the exact original loop order, weights and fallback.
++    FrameBiomes::Mixed(gaussian_weights(position, |x, y, z| {
++        columns[((z >> 2) - z0) as usize][((x >> 2) - x0) as usize]
++            .map_or(plains, |c| c.biome(x * 4, y * 4, z * 4))
++    }))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::chunk::ColumnLayout;
++    use std::{collections::HashMap, sync::Arc};
++
++    #[test]
++    fn actual_chunks_match_through_moves_edits_and_unloads() {
++        let mut world = HashMap::new();
++        for x in -2..=2 {
++            for z in -2..=2 {
++                let mut c = Chunk::with_layout(x, z, ColumnLayout::new(-64, 128).unwrap());
++                for y in 0..32 {
++                    c.set_biome_cell((x + 8) & 3, y, (z + 8) & 3, ((x + z + y + 9) % 13) as u16);
++                }
++                world.insert((x, z), Arc::new(c));
++            }
++        }
++        let color = |id: u16| [(id % 3) as f32 * 0.31, (id % 7) as f32 * 0.14, 0.5];
++        for step in 0..3 {
++            for x in -26..=25 {
++                for z in -21..=25 {
++                    let p = [f64::from(x)+0.875, f64::from(x-z)-55.5, f64::from(z)-0.25];
++                    let baseline = gaussian_weights(p, |x, y, z| {
++                        world.get(&(x >> 2, z >> 2)).map_or(17, |c| c.biome(x*4,y*4,z*4))
++                    });
++                    let mut reads = 0;
++                    let actual = sample(p, 17, |x, z| {
++                        reads += 1;
++                        world.get(&(x,z)).map(AsRef::as_ref)
++                    });
++                    assert!(reads <= 9);
++                    assert_eq!(actual.blend(color).map(f32::to_bits),
++                               blend_rgb(&baseline, color).map(f32::to_bits));
++                }
++            }
++            if step == 0 { world.remove(&(0,0)); }
++            if step == 1 { world.insert((0,0),Arc::new(Chunk::empty(0,0))); }
++        }
++    }
++}
+diff --git a/crates/horizon-client-render/src/mesher.rs b/crates/horizon-client-render/src/mesher.rs
+--- a/crates/horizon-client-render/src/mesher.rs
++++ b/crates/horizon-client-render/src/mesher.rs
+@@ -421,80 +421,78 @@
+     }
+     up | down
+ }
+-/// `visibility` on bit rows, one region at a time: a region grows a row at
+-/// a time (each row filled along its open runs at once) by sweeps over the
+-/// rows it can reach, until a sweep adds nothing.
++/// Connect boundary faces through open cells. Interior-only components
++/// cannot contribute a face pair, so flood only from unvisited boundary bits.
+ fn visibility_rows(open: &[u16; 256]) -> u64 {
+-    let open_count: u32 = open.iter().map(|r| r.count_ones()).sum();
+-    if open_count == 4096 {
++    if open.iter().all(|&row| row == u16::MAX) {
+         return ALL_VISIBLE;
+     }
+-    if open_count == 0 {
++    if open.iter().all(|&row| row == 0) {
+         return 0;
+     }
+     let mut unvisited = *open;
+-    let mut region = [0u16; 256];
++    let mut pending = [0u16; 256];
++    let mut stack = [0u8; 256];
+     let mut result = 0u64;
+     for start in 0..256 {
+-        while unvisited[start] != 0 {
+-            let seed = unvisited[start] & unvisited[start].wrapping_neg();
+-            region[start] = fill_row(seed, unvisited[start]);
+-            let (mut lo, mut hi) = (start, start);
+-            loop {
+-                let mut grown = false;
+-                let (first, last) = (lo.saturating_sub(16), (hi + 16).min(255));
+-                for r in (first..=last).chain((first..=last).rev()) {
+-                    let mut near = region[r];
+-                    if r >= 16 {
+-                        near |= region[r - 16];
+-                    }
+-                    if r + 16 < 256 {
+-                        near |= region[r + 16];
+-                    }
+-                    if r & 15 != 0 {
+-                        near |= region[r - 1];
+-                    }
+-                    if r & 15 != 15 {
+-                        near |= region[r + 1];
+-                    }
+-                    let reached = near & unvisited[r];
+-                    if reached & !region[r] != 0 {
+-                        region[r] = fill_row(reached, unvisited[r]);
+-                        (lo, hi) = (lo.min(r), hi.max(r));
+-                        grown = true;
+-                    }
+-                }
+-                if !grown {
+-                    break;
+-                }
+-            }
++        let boundary = if start < 16 || start >= 240 || start % 16 == 0 || start % 16 == 15 {
++            u16::MAX
++        } else {
++            0x8001
++        };
++        while unvisited[start] & boundary != 0 {
++            let exterior = unvisited[start] & boundary;
++            let seed = exterior & exterior.wrapping_neg();
++            let span = fill_row(seed, unvisited[start]);
++            unvisited[start] &= !span;
++            pending[start] = span;
++            stack[0] = start as u8;
++            let mut len = 1;
+             let mut faces = 0u8;
+-            for r in lo..=hi {
+-                let row = std::mem::take(&mut region[r]);
+-                if row == 0 {
+-                    continue;
+-                }
+-                unvisited[r] &= !row;
++            while len != 0 {
++                len -= 1;
++                let r = stack[len] as usize;
++                let span = std::mem::take(&mut pending[r]);
+                 let (y, z) = (r >> 4, r & 15);
+                 faces |= u8::from(y == 0)
+                     | u8::from(y == 15) << 1
+                     | u8::from(z == 0) << 2
+                     | u8::from(z == 15) << 3
+-                    | u8::from(row & 1 != 0) << 4
+-                    | u8::from(row & 0x8000 != 0) << 5;
+-            }
+-            // A single connected region touching all six faces sets every
+-            // pair (including the diagonal); unvisited cavities cannot add more.
+-            if faces == 0b11_1111 {
+-                return ALL_VISIBLE;
+-            }
+-            for a in 0..6 {
+-                if faces & (1 << a) != 0 {
+-                    for b in 0..6 {
+-                        if faces & (1 << b) != 0 {
+-                            result |= 1 << (a * 6 + b);
++                    | u8::from(span & 1 != 0) << 4
++                    | u8::from(span & 0x8000 != 0) << 5;
++                if faces == 0x3f {
++                    return ALL_VISIBLE;
++                }
++                let mut visit = |n: usize| {
++                    let through = span & unvisited[n];
++                    if through != 0 {
++                        let found = fill_row(through, unvisited[n]);
++                        unvisited[n] &= !found;
++                        // A row appears on the stack at most once at a time.
++                        if pending[n] == 0 {
++                            stack[len] = n as u8;
++                            len += 1;
+                         }
++                        pending[n] |= found;
+                     }
++                };
++                if y > 0 {
++                    visit(r - 16);
++                }
++                if y < 15 {
++                    visit(r + 16);
++                }
++                if z > 0 {
++                    visit(r - 1);
++                }
++                if z < 15 {
++                    visit(r + 1);
++                }
++            }
++            // Replicate the region's 6-bit face mask only into reached rows.
++            for face in 0..6 {
++                if faces & (1 << face) != 0 {
++                    result |= u64::from(faces) << (face * 6);
+                 }
+             }
+             if result == ALL_VISIBLE {
+diff --git a/crates/horizon-client-render/src/mesher/packed.rs b/crates/horizon-client-render/src/mesher/packed.rs
+--- a/crates/horizon-client-render/src/mesher/packed.rs
++++ b/crates/horizon-client-render/src/mesher/packed.rs
+@@ -155,6 +155,11 @@
+ 
+ /// A grey level that `tint` turns into `color`'s red, green and blue.
+ fn gray_of(color: u32, tint: u32) -> Option<u32> {
++    // Untinted faces use equal RGB channels; no integer divisions or search.
++    if tint == WHITE {
++        let gray = color & 255;
++        return (gray * 0x010101 == color & WHITE).then_some(gray);
++    }
+     let want = [color & 255, color >> 8 & 255, color >> 16 & 255];
+     let t = channels(tint);
+     let gives = |g: u32| (0..3).all(|k| g * t[k] / 255 == want[k]);
+@@ -203,40 +208,39 @@
+ /// nothing when it would be no smaller than their vertices.
+ pub fn layout(solid: &[TerrainVertex], tints: &[u32]) -> Vec<[u32; 6]> {
+     let quads = solid.as_chunks::<4>().0;
+-    let records: Vec<Option<[u32; 6]>> = quads
+-        .iter()
+-        .zip(tints)
+-        .map(|(q, &t)| pack_quad(q, t))
+-        .collect();
+     let n = quads.len();
+-    let packed = records.iter().filter(|r| r.is_some()).count();
+-    let full = n - packed;
+-    let pad = if full > 0 {
+-        n.next_multiple_of(4) - n
+-    } else {
+-        0
+-    };
+-    if n + pad + 4 * full >= 4 * n {
++    let count = n.min(tints.len());
++    let mut full = n - count;
++    let mut out = Vec::with_capacity(n);
++    for (q, &t) in quads.iter().zip(tints) {
++        if let Some(record) = pack_quad(q, t) {
++            out.push(record);
++        } else {
++            full += 1;
++            // Each raw fallback costs four slots; later quads cannot undo
++            // this lower bound, even if all of them pack.
++            if n.next_multiple_of(4) + 4 * full >= 4 * n {
++                return Vec::new();
++            }
++            out.push([0, 0, 0, 0, 0, FULL]);
++        }
++    }
++    let headers = if full > 0 { n.next_multiple_of(4) } else { n };
++    let total = headers + 4 * full;
++    if total >= 4 * n {
+         return Vec::new();
+     }
+-    let mut out = Vec::with_capacity(n + pad + 4 * full);
+-    let mut next = n + pad;
+-    for (i, record) in records.iter().enumerate() {
+-        out.push(record.unwrap_or_else(|| {
+-            let at = next;
+-            next += 4;
+-            [(at - i) as u32, 0, 0, 0, 0, FULL]
+-        }));
+-    }
+-    out.resize(n + pad, [0; 6]);
+-    for (q, record) in quads.iter().zip(&records) {
+-        if record.is_none() {
+-            out.extend(
+-                q.iter()
+-                    .map(|v| bytemuck::cast::<TerrainVertex, [u32; 6]>(*v)),
+-            );
++    if full != 0 {
++        out.reserve_exact(total - out.len());
++        out.resize(headers, [0; 6]);
++        for (i, q) in quads.iter().take(count).enumerate() {
++            if out[i][5] & FULL != 0 {
++                out[i][0] = (out.len() - i) as u32;
++                out.extend(q.iter().map(|v| bytemuck::cast::<TerrainVertex, [u32; 6]>(*v)));
++            }
+         }
+     }
++
+     out
+ }
+ 

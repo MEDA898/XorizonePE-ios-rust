@@ -1,0 +1,21 @@
+{
+  "actual_graph_metadata_sha256": "ca62097df508ddc91cef6afd429400d8341120bd35f46da4378e97fad6df6784",
+  "actual_graph_run_id": "51668583979",
+  "actual_selected_policy": "REGISTRY_DELTA",
+  "actual_selected_tree_sha256": "1fa982d33e6de1384ffa7d552b22e808107ed5b8d0823a5064c22dac8a392457",
+  "engine_lock_sha256": "7b309ee4f9cb8486b8f6fdc5dc481a1aea9d71126ed264f7dcca60d319d2b36c",
+  "iphone_gameplay_verified": false,
+  "legacy_orbital_pulley_wasmtime": "36.0.25",
+  "metadata_policy": "TARGET_NATIVE_COMPILER",
+  "purpose": "integrated-source-lock-internal-test",
+  "registry_delta_sha256": "1a0105fb71a310e9552cf5990198e577a215275ca5b0713433eb658dbde8313b",
+  "reviewed_registry_delta_count": 30,
+  "schema": 1,
+  "sdk_staged_sha256": "a1d7a2264577002a55420c8dd94f7606cbccf140e4f61d4e95fa646d5186eab9",
+  "selected_policy": "REGISTRY_DELTA_REVIEWED",
+  "source_manifest_sha256": "4ac61edfaedfb06e308bac78ce93e84e1d55348ae5157cb314b70dba5e075584",
+  "source_offer_sha256": "bd8b57e51200f26de83df2cb5c4c004a79466b833324d303f8be8b69b27a792c",
+  "stage_pins_sha256": "01eb564a5bb64bf5ad057650f849bc35452ee17242a84b78aeda12d2666cacdb",
+  "target_native_compiler": false,
+  "wasmi": "2.0.6"
+}

@@ -1,0 +1,14 @@
+{
+  "schema":1,
+  "engine_commit":"69462f01ee04c2d1040eb553fdbfc70217f71ff3",
+  "sdk_commit":"7ec3f5b46c2cd06bff377e8080bffef3e7edff19",
+  "patch_sha256":"REPLACE_WITH_EXACT_REVIEWED_ENGINE_PATCH_SHA256",
+  "files":{
+    "crates/horizon-client/src/lib.rs":"EXACT_SHA256",
+    "crates/horizon-client/src/ios_ffi.rs":"EXACT_SHA256",
+    "crates/horizon-client/src/pe_registry_install.rs":"EXACT_SHA256",
+    "crates/horizon-client/src/pe_original_runtime/mod.rs":"EXACT_SHA256",
+    "crates/horizon-client/src/game/pe_original_ui.rs":"EXACT_SHA256",
+    "crates/horizon-client/src/game/pe_original_lifecycle.rs":"EXACT_SHA256"
+  }
+}

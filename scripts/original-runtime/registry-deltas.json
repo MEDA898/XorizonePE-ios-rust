@@ -1,0 +1,214 @@
+{
+  "deltas": [
+    {
+      "checksum": "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56",
+      "name": "arrayvec",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.7.8"
+    },
+    {
+      "checksum": "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649",
+      "name": "bumpalo",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "3.20.3"
+    },
+    {
+      "checksum": "01a7799fd6b852db0e61728dde9a204c423b44d689dbd432522543614b490e78",
+      "name": "crc32fast",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.5.2"
+    },
+    {
+      "checksum": "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f",
+      "name": "equivalent",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.2"
+    },
+    {
+      "checksum": "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb",
+      "name": "errno",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.3.14"
+    },
+    {
+      "checksum": "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb",
+      "name": "flate2",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.1.10"
+    },
+    {
+      "checksum": "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099",
+      "name": "getrandom",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.4.3"
+    },
+    {
+      "checksum": "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a",
+      "name": "hashbrown",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.17.1"
+    },
+    {
+      "checksum": "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855",
+      "name": "indexmap",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "2.14.2"
+    },
+    {
+      "checksum": "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682",
+      "name": "itoa",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.18"
+    },
+    {
+      "checksum": "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6",
+      "name": "log",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.4.34"
+    },
+    {
+      "checksum": "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98",
+      "name": "memchr",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "2.8.3"
+    },
+    {
+      "checksum": "871285dc19d8d0ebe0eef3d0e99a205f2a71363b122632cbbfa4a6c370a960ce",
+      "name": "minisign-verify",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.3.0"
+    },
+    {
+      "checksum": "590afbf58a6f4f62873cd5cff4468061844bafa1cdf399cc954537c22d768d49",
+      "name": "naga-types",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "30.0.1"
+    },
+    {
+      "checksum": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
+      "name": "serde",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.229"
+    },
+    {
+      "checksum": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48",
+      "name": "serde_core",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.229"
+    },
+    {
+      "checksum": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
+      "name": "serde_json",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.151"
+    },
+    {
+      "checksum": "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c",
+      "name": "serde_spanned",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.1.2"
+    },
+    {
+      "checksum": "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5",
+      "name": "siphasher",
+      "reason": "Exact official crates.io-index blob 59f790849e4dedc30e6df250688898041fa27311, siphasher1.0.6 checksum verified and non-yanked; sole selected lock user phf_shared0.11.3 exact checksum and regular ^1.0 dependency independently confirmed in index blob 6cdf0712aece957963489eecec0462587788436e. R6 previous 1.0.5; this precisely reviewed patch identity only. Mandatory Apple graph/compile checks remain.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.6"
+    },
+    {
+      "checksum": "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e",
+      "name": "thiserror",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "2.0.21"
+    },
+    {
+      "checksum": "920602543f0911ab71da12c50d59701da54c196d1a2bf5cb4b75667f137a406a",
+      "name": "toml",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.1.6+spec-1.1.0"
+    },
+    {
+      "checksum": "3165f65f62e28e0115a00b2ebdd37eb6f3b641855f9d636d3cd4103767159ad7",
+      "name": "toml_datetime",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.1.1+spec-1.1.0"
+    },
+    {
+      "checksum": "1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56",
+      "name": "toml_parser",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.1.3+spec-1.1.0"
+    },
+    {
+      "checksum": "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770",
+      "name": "toml_writer",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.1.3+spec-1.1.0"
+    },
+    {
+      "checksum": "d245f478577f809a851594d02313b640fb437e0bb33866753cff937863096954",
+      "name": "unicode-ident",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.26"
+    },
+    {
+      "checksum": "b4ac048d71ede7ee76d585517add45da530660ef4390e49b098733c6e897f254",
+      "name": "unicode-width",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.2.2"
+    },
+    {
+      "checksum": "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81",
+      "name": "winnow",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.4"
+    },
+    {
+      "checksum": "6400fc4bb7426f6faac3fb07566122bb18622e3022bd2c36426a92ed489b1dbe",
+      "name": "zerocopy",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.8.60"
+    },
+    {
+      "checksum": "1156b39d142a34b999c2310a50455e0cb3760bf7efad0122f796d813bee26ccb",
+      "name": "zip",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "9.1.3"
+    },
+    {
+      "checksum": "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112",
+      "name": "zlib-rs",
+      "reason": "Exact registry identity/checksum retained from pinned public old-engine commit 69462f01ee04c2d1040eb553fdbfc70217f71ff3 Cargo.lock; actual selected locked iOS graph reported this identity delta. Repeat all selected graph and Apple native compile checks before packaging.",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.6.8"
+    }
+  ]
+}

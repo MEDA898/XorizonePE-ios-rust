@@ -1,0 +1,283 @@
+--- a/ios/LauncherChatService.swift
++++ b/ios/LauncherChatService.swift
+@@ -25,6 +25,7 @@
+ 
+ struct LauncherChatProfile: Decodable, Equatable, Sendable {
+     let user_id: UUID
++    let public_id: Int64?
+     let nickname: String
+     let skin_face: String?
+     let custom_avatar: String?
+@@ -49,6 +50,7 @@
+ 
+ struct LauncherChatPlayerCardData: Decodable, Sendable {
+     let nickname: String
++    let public_id: Int64?
+     let prefix: String?
+     let skin_face: String?
+     let custom_avatar: String?
+@@ -669,9 +671,31 @@
+         try await rpc("chat_review_dm_report",body:["p_report_id":id],as:Bool.self)
+     }
+ 
++    func findChatPlayers(_ query: String) async throws -> [ChatSocialPeer] {
++        do {
++            return try await rpc("chat_find_players",body:["p_query":query],as:[ChatSocialPeer].self)
++        } catch ChatFailure.response(403,_) {
++            throw ChatSocialFailure.unavailable
++        } catch ChatFailure.response(404,"PGRST202") {
++            // Older server: retain nickname discovery, never pretend ID search worked.
++            let q=query.trimmingCharacters(in:.whitespacesAndNewlines)
++            if q.hasPrefix("#") || q.lowercased().hasPrefix("id ") || (!q.isEmpty && q.allSatisfy(\.isNumber)) {
++                throw ChatSocialFailure.publicIDUnavailable
++            }
++            return try await social("find",text:query)
++        }
++    }
++
+     func refreshSocial() async throws {
+         guard signedIn else { return }
+-        let next:ChatSocialSnapshot=try await social("snapshot")
++        let next:ChatSocialSnapshot
++        do {
++            next=try await rpc("chat_social_snapshot_ids",body:[String:String](),as:ChatSocialSnapshot.self)
++        } catch ChatFailure.response(404,"PGRST202") {
++            next=try await social("snapshot")
++        } catch ChatFailure.response(403,_) {
++            throw ChatSocialFailure.unavailable
++        }
+         try Task.checkCancellation()
+         socialSnapshot=next
+     }
+--- a/ios/LauncherChatPlayerCard.swift
++++ b/ios/LauncherChatPlayerCard.swift
+@@ -2,9 +2,10 @@
+ import SwiftUI
+ import CoreGraphics
+ 
+-/// The only appearance data exposed in the public card; no account or player ID.
++/// Public card data only: decorative number, never an auth UUID or credential.
+ struct LauncherChatPlayerAppearance {
+     let nickname: String
++    let publicID: Int64?
+     let prefix: String?
+     let skinFace: [UInt8]?
+     let bio: String?
+@@ -13,7 +14,8 @@
+     let tester: Bool
+ 
+     init(nickname: String, prefix: String? = nil, skinFace: String? = nil, bio: String? = nil,
+-         custom: String? = nil, admin: Bool = false, tester: Bool = false) {
++         custom: String? = nil, admin: Bool = false, tester: Bool = false, publicID: Int64? = nil) {
++        self.publicID = publicID.flatMap { $0 > 0 ? $0 : nil }
+         self.customImage = custom.flatMap(ChatPhotoAvatar.image)
+         self.admin = admin
+         self.tester = tester
+@@ -154,7 +156,7 @@
+                 VStack(alignment: .leading, spacing: 8) {
+                     arrangement {
+                         LauncherChatPlayerAvatar(appearance: appearance, side: 64)
+-                        ChatIdentity(appearance:appearance,large:true)
++                        ChatIdentity(appearance:appearance,large:true,showPublicID:true)
+                             .fixedSize(horizontal:false,vertical:true)
+                             .frame(maxWidth: .infinity, alignment: .leading)
+                     }
+--- a/ios/LauncherChatIdentity.swift
++++ b/ios/LauncherChatIdentity.swift
+@@ -125,6 +125,7 @@
+ struct ChatIdentity: View {
+     let appearance: LauncherChatPlayerAppearance
+     var large = false
++    var showPublicID = false
+     @Environment(\.dynamicTypeSize) private var type
+     private var badge: ChatBadge { ChatBadge(appearance.prefix) }
+ 
+@@ -142,12 +143,18 @@
+         .accessibilityElement(children:.combine)
+     }
+ 
++    private var identityText: String {
++        guard showPublicID, let number=appearance.publicID else { return appearance.nickname }
++        return "\(appearance.nickname)  ·  ID \(number)"
++    }
++
+     @ViewBuilder private var labels: some View {
+         ChatPrefixLabels(prefix:appearance.prefix,tester:appearance.tester)
+         if appearance.admin {
+             Label("Админ",systemImage:"shield.fill").font(.caption.bold()).foregroundStyle(Lagoon.ice)
+         }
+-        Text(verbatim:appearance.nickname)
++        // Name and number use one text/gradient/timeline; no independent shimmer.
++        Text(verbatim:identityText)
+             .font(large ? .title3.bold() : .subheadline.bold())
+             .modifier(ChatAccent(tint:badge.tint,animate:badge == .creator || badge == .cofounder))
+             .fixedSize(horizontal:false,vertical:true)
+--- a/ios/LauncherChatPanel.swift
++++ b/ios/LauncherChatPanel.swift
+@@ -104,7 +104,7 @@
+                 }
+                 if let info {
+                     player = LauncherChatPlayerAppearance(nickname:info.nickname,prefix:info.prefix,
+-                        skinFace:info.skin_face,bio:info.bio,custom:info.custom_avatar_hd ?? info.custom_avatar,admin:info.is_admin == true,tester:info.is_tester == true)
++                        skinFace:info.skin_face,bio:info.bio,custom:info.custom_avatar_hd ?? info.custom_avatar,admin:info.is_admin == true,tester:info.is_tester == true,publicID:info.public_id)
+                 } else { unavailable = true }
+             } catch is CancellationError {} catch {
+                 if !Task.isCancelled && route == .player(id) { unavailable = true }
+@@ -274,6 +274,10 @@
+                 }
+             }
+             if let profile=model.profile {
++                ChatIdentity(appearance:.init(nickname:profile.nickname,prefix:profile.prefix,
++                    admin:profile.is_admin == true,tester:profile.is_tester == true,publicID:profile.public_id),
++                    large:true,showPublicID:true)
++                    .accessibilityIdentifier("launcher-chat-own-identity")
+                 action("Скрыто мной","eye.slash") { route = .hidden }
+                 action("Мои блокировки","hand.raised") { route = .blocked }
+                 action("Изменить ник","person.text.rectangle") {
+@@ -552,7 +556,9 @@
+               let message=model.messages.first(where:{ $0.id==id }),
+               message.user_id != model.myID, message.chat_blocked != true else { return nil }
+         let peer=ChatSocialPeer(id:message.user_id,nickname:message.nickname,
+-                               friends:nil,outgoing:nil,thread:nil)
++                               friends:nil,outgoing:nil,thread:nil,
++                               public_id:player?.publicID,prefix:player?.prefix ?? message.prefix,
++                               is_admin:player?.admin ?? message.is_admin,is_tester:player?.tester ?? message.is_tester)
+         return AnyView(ChatPlayerSocialActions(model:model,peer:peer,openChat:{ openPrivateChat(peer) })
+             .id(peer.id))
+     }
+--- a/ios/LauncherChatSocial.swift
++++ b/ios/LauncherChatSocial.swift
+@@ -1,11 +1,12 @@
+ import SwiftUI
+ 
+ enum ChatSocialFailure: LocalizedError {
+-    case unavailable, notConfigured
++    case unavailable, notConfigured, publicIDUnavailable
+     var errorDescription: String? {
+         switch self {
+         case .unavailable: "Действие недоступно для этого аккаунта или игрока."
+         case .notConfigured: "Личные сообщения ещё не подключены."
++        case .publicIDUnavailable: "Поиск по ID ещё не подключён. Попробуй ник игрока."
+         }
+     }
+ }
+@@ -43,6 +44,20 @@
+     let friends: Bool?
+     let outgoing: Bool?
+     let thread: Bool?
++    let public_id: Int64?
++    let prefix: String?
++    let is_admin: Bool?
++    let is_tester: Bool?
++
++    init(id:UUID,nickname:String,friends:Bool?,outgoing:Bool?,thread:Bool?,
++         public_id:Int64?=nil,prefix:String?=nil,is_admin:Bool?=nil,is_tester:Bool?=nil) {
++        self.id=id; self.nickname=nickname; self.friends=friends; self.outgoing=outgoing; self.thread=thread
++        self.public_id=public_id; self.prefix=prefix; self.is_admin=is_admin; self.is_tester=is_tester
++    }
++
++    var publicAppearance: LauncherChatPlayerAppearance {
++        .init(nickname:nickname,prefix:prefix,admin:is_admin == true,tester:is_tester == true,publicID:public_id)
++    }
+ }
+ 
+ struct ChatSocialPost: Decodable, Identifiable, Sendable {
+@@ -80,6 +95,7 @@
+ 
+ struct ChatSocialAuthorStyle: Decodable, Sendable {
+     let nickname:String
++    let public_id:Int64?
+     let prefix:String?
+     let is_admin:Bool?
+     let is_tester:Bool?
+@@ -209,7 +225,7 @@
+             }.accessibilityLabel("К списку переписок")
+             let author=directAppearance(peer,mine:false)
+             LauncherChatPlayerAvatar(appearance:author,side:30)
+-            ChatIdentity(appearance:author)
++            ChatIdentity(appearance:author,showPublicID:true)
+                 .lineLimit(1).accessibilityAddTraits(.isHeader)
+             Spacer(minLength:4)
+             Button {
+@@ -340,7 +356,7 @@
+                 HStack(spacing:8) {
+                     Image(systemName:"magnifyingglass").foregroundStyle(Lagoon.ice)
+                         .accessibilityHidden(true)
+-                    TextField("Ник игрока",text:$query)
++                    TextField("Имя или ID игрока",text:$query)
+                         .textInputAutocapitalization(.never).autocorrectionDisabled()
+                         .focused($searchingPlayer).submitLabel(.search)
+                         .onSubmit { Task { await findPlayer() } }
+@@ -351,7 +367,7 @@
+                 .background(Lagoon.night,in:RoundedRectangle(cornerRadius:9))
+                 if completedSearch {
+                     peerSection("Результаты поиска",people:results)
+-                    if results.isEmpty { Text("Игроки не найдены. Проверь ник.").font(.footnote) }
++                    if results.isEmpty { Text("Игроки не найдены. Проверь ник или ID.").font(.footnote) }
+                 }
+                 }
+                 if let snapshot=model.socialSnapshot {
+@@ -359,7 +375,7 @@
+                     if threads.isEmpty {
+                         VStack(alignment:.leading,spacing:4) {
+                             Text("Переписок пока нет").font(.subheadline.weight(.semibold))
+-                            Text("Найди игрока по нику, чтобы написать лично.").font(.footnote)
++                            Text("Найди игрока по нику или ID, чтобы написать лично.").font(.footnote)
+                                 .foregroundStyle(.white.opacity(0.82))
+                         }
+                         .frame(maxWidth:.infinity,alignment:.leading).padding(10)
+@@ -369,7 +385,7 @@
+                     let friends=snapshot.people.filter { $0.friends == true }
+                     if friends.isEmpty {
+                         Text("Друзья").font(.headline).accessibilityAddTraits(.isHeader)
+-                        socialHint("Пока нет друзей. Найди игрока по нику и отправь запрос.")
++                        socialHint("Пока нет друзей. Найди игрока по нику или ID и отправь запрос.")
+                     } else { peerSection("Друзья",people:friends) }
+                     requests(snapshot.people.filter { $0.friends == false })
+                     Picker("Кто может написать",selection:Binding(
+@@ -400,7 +416,7 @@
+                     openPeer(person)
+                 } label: {
+                     HStack {
+-                        Text(verbatim:person.nickname)
++                        ChatIdentity(appearance:person.publicAppearance,showPublicID:true)
+                         Spacer()
+                         if person.friends == false {
+                             Text(person.outgoing == true ? "Отправлен" : "Входящий").font(.caption)
+@@ -446,7 +462,10 @@
+             Button {
+                 openPeer(person)
+             } label: {
+-                Label(person.nickname,systemImage:outgoing ? "arrow.up.right" : "arrow.down.left")
++                HStack(spacing:6) {
++                    Image(systemName:outgoing ? "arrow.up.right" : "arrow.down.left")
++                    ChatIdentity(appearance:person.publicAppearance,showPublicID:true)
++                }
+                     .font(.subheadline.weight(.semibold))
+                     .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                     .contentShape(Rectangle())
+@@ -536,11 +555,13 @@
+         let style=stylesForPeer==peer.id ? (mine ? mineStyle : peerStyle) : nil
+         let owned=mine ? model.profile : nil
+         return .init(nickname:style?.nickname ?? owned?.nickname ?? (mine ? "Вы" : peer.nickname),
+-                     prefix:style?.prefix,
++                     prefix:style?.prefix ?? owned?.prefix ?? (!mine ? peer.prefix : nil),
+                      skinFace:style?.skin_face ?? (owned?.avatar_mode=="skin" ? owned?.skin_face : nil),
+                      custom:style?.custom_avatar_hd ?? style?.custom_avatar
+                         ?? (owned?.avatar_mode=="custom" ? (owned?.custom_avatar_hd ?? owned?.custom_avatar) : nil),
+-                     admin:style?.is_admin == true,tester:style?.is_tester == true)
++                     admin:(style?.is_admin ?? owned?.is_admin ?? (!mine ? peer.is_admin : nil)) == true,
++                     tester:(style?.is_tester ?? owned?.is_tester ?? (!mine ? peer.is_tester : nil)) == true,
++                     publicID:style?.public_id ?? owned?.public_id ?? (!mine ? peer.public_id : nil))
+     }
+ 
+     private func openPeer(_ next:ChatSocialPeer?) {
+@@ -592,7 +613,7 @@
+         guard addingPlayer,!keyword.isEmpty else { return }
+         let epoch=historyEpoch
+         await work {
+-            let found:[ChatSocialPeer]=try await model.social("find",text:keyword)
++            let found=try await model.findChatPlayers(keyword)
+             guard historyEpoch==epoch,addingPlayer,
+                   query.trimmingCharacters(in:.whitespacesAndNewlines)==keyword else { return }
+             results=found;completedSearch=true;searchingPlayer=false

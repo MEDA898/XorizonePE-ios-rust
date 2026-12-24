@@ -1,0 +1,142 @@
+diff --git a/ios/LauncherAssistantAppearance.swift b/ios/LauncherAssistantAppearance.swift
+--- a/ios/LauncherAssistantAppearance.swift
++++ b/ios/LauncherAssistantAppearance.swift
+@@ -1,4 +1,5 @@
+ import SwiftUI
++import QuartzCore
+ 
+ enum AssistantMood { case idle, pressed, listening, processing, message, stopped }
+ 
+@@ -130,8 +131,16 @@
+     let style: AssistantStyle
+     let mood: AssistantMood
+     let size: CGFloat
++    // Settings show several animated samples at once; they do not need a
++    // full-rate display link each. Only the live assistant is display-synced.
++    var stylePreview = false
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     @Environment(\.accessibilityReduceTransparency) private var opaque
++    @Environment(\.scenePhase) private var scenePhase
++    @State private var displayTime: TimeInterval = CACurrentMediaTime()
++    @State private var appeared = false
++
++    private var moving: Bool { appeared && !reduced && scenePhase == .active }
+ 
+     private var rim: Color {
+         switch mood {
+@@ -145,17 +154,38 @@
+     }
+ 
+     var body: some View {
+-        TimelineView(.animation(minimumInterval: mood == .idle ? 1.0/15 : 1.0/24, paused: reduced)) { timeline in
+-            let time = reduced ? 0 : timeline.date.timeIntervalSinceReferenceDate
+-            Canvas { context, bounds in
+-                context.scaleBy(x: bounds.width / 100, y: bounds.height / 100)
+-                context.translateBy(x: 50, y: 50)
+-                render(&context, time)
++        Group {
++            if stylePreview {
++                // Preserve the lightweight preview grid's previous cadence.
++                TimelineView(.animation(minimumInterval: mood == .idle ? 1.0/15 : 1.0/24, paused: !moving)) { timeline in
++                    artwork(at: reduced ? 0 : timeline.date.timeIntervalSinceReferenceDate)
++                }
++            } else {
++                // Use the display's adaptive cadence just like launcher particles.
++                // targetTimestamp is monotonic, so animation speed does not depend on FPS.
++                artwork(at: reduced ? 0 : displayTime)
++                    .background {
++                        AmbientFrameDriver(enabled: moving) { timestamp in
++                            displayTime = timestamp
++                        }
++                        .allowsHitTesting(false)
++                        .accessibilityHidden(true)
++                    }
+             }
+         }
+         .frame(width: size, height: size)
+         .shadow(color: rim.opacity(mood == .idle ? 0.25 : 0.55), radius: size * 0.11)
+         .allowsHitTesting(false)
++        .onAppear { appeared = true }
++        .onDisappear { appeared = false }
++    }
++
++    private func artwork(at time: TimeInterval) -> some View {
++        Canvas { context, bounds in
++            context.scaleBy(x: bounds.width / 100, y: bounds.height / 100)
++            context.translateBy(x: 50, y: 50)
++            render(&context, time)
++        }
+     }
+ 
+     private func render(_ c: inout GraphicsContext, _ t: Double) {
+diff --git a/ios/LauncherAssistantSettings.swift b/ios/LauncherAssistantSettings.swift
+--- a/ios/LauncherAssistantSettings.swift
++++ b/ios/LauncherAssistantSettings.swift
+@@ -139,7 +139,7 @@
+         let selected = item == style
+         return Button { chooseStyle(item) } label: {
+             VStack(spacing: 10) {
+-                AssistantIcon(style: item, mood: preview == item ? .message : .idle, size: 58)
++                AssistantIcon(style: item, mood: preview == item ? .message : .idle, size: 58, stylePreview: true)
+                 Text(item.title).font(.subheadline.bold()).multilineTextAlignment(.center)
+                     .fixedSize(horizontal: false, vertical: true).frame(minHeight: 40)
+             }
+diff --git a/ios/AmbientDesign.swift b/ios/AmbientDesign.swift
+--- a/ios/AmbientDesign.swift
++++ b/ios/AmbientDesign.swift
+@@ -100,7 +100,7 @@
+ 
+ // Keep the Canvas clock on the actual display cadence, not a 24 Hz timer.
+ // A weak target prevents the display link from retaining a detached view.
+-@MainActor private final class AmbientDisplayLinkView: UIView {
++@MainActor final class AmbientDisplayLinkView: UIView {
+     @MainActor private final class Target: NSObject {
+         weak var owner: AmbientDisplayLinkView?
+         @objc func tick(_ link: CADisplayLink) {
+@@ -147,7 +147,7 @@
+     }
+ }
+ 
+-private struct AmbientFrameDriver: UIViewRepresentable {
++struct AmbientFrameDriver: UIViewRepresentable {
+     let enabled: Bool
+     let onFrame: (TimeInterval) -> Void
+ 
+diff --git a/scripts/test-assistant-display-refresh.py b/scripts/test-assistant-display-refresh.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/test-assistant-display-refresh.py
+@@ -0,0 +1,33 @@
++"""Static source integration gate for the live assistant display-clock change."""
++from pathlib import Path
++import plistlib
++
++root = Path(__file__).resolve().parents[1]
++read = lambda name: (root / name).read_text()
++appearance = read("ios/LauncherAssistantAppearance.swift")
++icon = appearance.split("struct AssistantIcon: View {", 1)[1]
++body = icon.split("var body: some View {", 1)[1].split("private func artwork", 1)[0]
++assert "var stylePreview = false" in icon
++assert "appeared && !reduced && scenePhase == .active" in icon
++assert "@Environment(\\.scenePhase)" in icon
++assert "CACurrentMediaTime()" in icon
++assert ".onAppear { appeared = true }" in body
++assert ".onDisappear { appeared = false }" in body
++preview, live = body.split("} else {", 1)
++assert "if stylePreview" in preview and "TimelineView" in preview and "paused: !moving" in preview
++assert "AmbientFrameDriver(enabled: moving)" in live and "displayTime = timestamp" in live
++assert "artwork(at: reduced ? 0 : displayTime)" in live
++assert "TimelineView" not in live and "minimumInterval" not in live
++assert "size: 58, stylePreview: true" in read("ios/LauncherAssistantSettings.swift")
++assert "size: 56)" in appearance.split("struct AssistantIcon: View {", 1)[0]
++assert "AssistantIcon(style: style, mood: mood, size: 44)" in read("ios/LauncherAssistantUI.swift")
++clock = read("ios/AmbientDesign.swift")
++assert "struct AmbientFrameDriver: UIViewRepresentable" in clock
++assert "private struct AmbientFrameDriver" not in clock
++assert "window?.screen" in clock and "screen.maximumFramesPerSecond" in clock
++assert "preferredFrameRateRange" in clock and "link.targetTimestamp" in clock
++assert "forMode: .common" in clock and "link?.invalidate()" in clock
++assert "guard enabled, let screen = window?.screen else { stop(); return }" in clock
++assert "uiView.stop()" in clock and "uiView.onFrame = nil" in clock
++assert plistlib.loads((root / "ios/Info.plist").read_bytes())["CADisableMinimumFrameDurationOnPhone"] is True
++print("PASS: live/full-chat assistant display clock, preview cadence, visibility, Reduce Motion, driver teardown and ProMotion opt-in.")

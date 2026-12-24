@@ -1,0 +1,36 @@
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -194,8 +194,12 @@
+                 ("server.rack", "В настройках появился раздел «Bedrock-серверы». Можно указать адрес и узнать, отвечает ли сервер. Вход через Microsoft/Xbox и игра в мире пока недоступны."),
+                 ("hand.tap", "В окне серверного набора ресурсов кнопкам «Да» и «Нет» отдан приоритет перед игровым управлением. Esc отклоняет запрос; для обязательного набора это выход с сервера."),
+                 ("sparkles", "Фоновые частицы теперь обновляются в ритме экрана, а не с фиксированной частотой 24 кадра в секунду."),
+-                ("bubble.left", "В гостевом чате стало больше места для сообщений."),
+-                ("puzzlepiece", "Каталог распознаёт дополнительные сведения о лицензиях и сайтах контентных модов. Моды с кодом пока не поддерживаются.")
++                ("bubble.left", "В гостевом чате стало больше места для сообщений. У профилей теперь есть постоянные ID: по имени или ID можно искать игрока."),
++                ("person.crop.circle.badge.checkmark", "Игровой ник ограничен 16 символами: превышение показывает плавно исчезающую подсказку прямо в меню."),
++                ("puzzlepiece", "Каталог распознаёт дополнительные сведения о лицензиях и сайтах контентных модов. Есть кнопка «Показать ещё» и количество результатов. Моды с кодом пока не поддерживаются."),
++                ("gauge.with.dots.needle.67percent", "Обновлены расчёт видимости и упаковка геометрии чанков, цвета неба и тумана. Настройки и качество графики остались прежними."),
++                ("circle.hexagongrid.fill", "Анимация помощника следует частоте обновления экрана."),
++                ("square.and.arrow.down", "Добавлена защита сохранений одиночного мира при неожиданном завершении приложения.")
+             ]
+         }
+         if (PanelLook.version == "0.24.36" && PanelLook.build == 58 || PanelLook.version == "0.24.37" && PanelLook.build == 59), PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+--- a/scripts/check_chat_model.py
++++ b/scripts/check_chat_model.py
+@@ -182,6 +182,16 @@
+ appearance = Path("ios/LauncherChatAppearance.swift").read_text()
+ fixture += appearance[appearance.index("enum ChatBubbleShape:"):appearance.index("struct ChatBubbleSurface:")]
+ fixture += appearance[appearance.index("enum ChatPhotoAvatar {"):appearance.index("    static func prepare(")] + "}\n"
++fixture += """
++// Portable stand-in for the SwiftUI view's appearance value; wire fields stay real.
++struct LauncherChatPlayerAppearance {
++    let nickname:String
++    let prefix:String?
++    let admin:Bool
++    let tester:Bool
++    let publicID:Int64?
++}
++"""
+ social = Path("ios/LauncherChatSocial.swift").read_text()
+ fixture += social[social.index("enum ChatSocialFailure:"):social.index("struct ChatSocialPane:")]
+ fixture += section("struct LauncherChatConfiguration", "private final class ChatNoRedirect")

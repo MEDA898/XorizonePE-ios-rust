@@ -1,4 +1,4 @@
-name: Horizon PE 0.24.38 Compact Release
+name: Horizon PE 0.24.38 Compact Internal iPhone Test
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
@@ -23,6 +23,9 @@ jobs:
       HPE_PUBLIC_RELEASE: '1'
       HPE_RELEASE_VERSION: '0.24.38'
       HPE_RELEASE_BUILD: '60'
+      # Deliberate stop until reviewed source+lock+source/relink offer.
+      # Internal-test authorization is NOT verified original JEI gameplay.
+      HPE_RC60_JEI_GATE: 'integrated-source-lock-internal-test'
       HPE_COMPACT_PNG: '1'
       HPE_EXTRA_DEFLATE: '2'
       HPE_ASSISTANT_ENDPOINT: 'https://horizon-assistant.akulicevt.workers.dev/v1/assistant'
@@ -35,14 +38,17 @@ jobs:
         run: |
           test "$GITHUB_REPOSITORY" = MEDA898/XorizonePE-ios-rust
           test "$GITHUB_REF" = refs/heads/horizon-pe-02437-build59-account-default
+      - name: Require authorized integrated source and reviewed lock for a private internal test
+        run: |
+          test "$HPE_RC60_JEI_GATE" = integrated-source-lock-internal-test || { echo "Integrated source, reviewed lock or private internal-test approval pending."; exit 1; }
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 3
-      - name: Apply 11 verified compact Build 59 layers and Build 60 integration
+      - name: Apply 19 verified existing host layers plus original-runtime build staging layer
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 68abd8c24135a4c63412ef396e2aaaf521572b17
+          test "$(git rev-parse HEAD^)" = f323d53dc855dab020ca5958169bba28a7afb246
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
@@ -91,6 +97,38 @@ jobs:
           printf '%s  %s\n' "d13a9d36c27e6c00df07e9ca7bb9db8fba7d7c0d80158f77257262d75ee0ad1e" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
           git apply "$patch"
+          patch="patches/hpe-build60-content-compatibility.patch"
+          printf '%s  %s\n' "66deee16cd67af1f7a9b7c3caa550decb6e97426afb221da7340ee31b6ac88dd" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          patch="patches/hpe-build60-assistant-display-refresh.patch"
+          printf '%s  %s\n' "bdd28fcf573509cadd4dba905d2c8d2e9247b733035362e7f571d1b1348f8c08" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          patch="patches/hpe-build60-local-world-eof.patch"
+          printf '%s  %s\n' "4b9d1d286ad9f68dc81b8be2997850ebdfacd5a640f545578030e88a43828c57" "$patch" | shasum -a 256 -c -
+          git apply --check --whitespace=nowarn "$patch"
+          git apply --whitespace=nowarn "$patch"
+          patch="patches/hpe-build60-chat-public-id.patch"
+          printf '%s  %s\n' "303e0f8430ca98d2a77fd4dd610d8f554aa2954dfad467d26b8cc7f64c7b1b8e" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          patch="patches/hpe-build60-world-checkpoint.patch"
+          printf '%s  %s\n' "87df417be31ff6f1e47cb0cd63f4b984c46be999fb5f4b2028ad231f65414894" "$patch" | shasum -a 256 -c -
+          git apply --check --whitespace=nowarn "$patch"
+          git apply --whitespace=nowarn "$patch"
+          patch="patches/hpe-build60-non-jei-notes.patch"
+          printf '%s  %s\n' "0e8d602e0bafcf74f98a346536396a267625504e77ecd5a477fd2e9dae05a74b" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          patch="patches/hpe-build60-launcher-promotion.patch"
+          printf '%s  %s\n' "c64140f53bd0f60cf27782ab40c16875439781debafaa5de7d95b82839c57eb1" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          patch="patches/hpe-build60-original-runtime-build-stage.patch"
+          printf '%s  %s\n' "6153780695b2745d533a275e7669e925019455b9a86f66a2c8ae5c61c0a1896b" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
       # Exercise the portable harness with the runner's CoreGraphics module on macOS.
       # Regression includes the canonical local render-scale phrase in mixed plans.
       # Keep the action verb attached to the Play button during dictation.
@@ -100,6 +138,10 @@ jobs:
           python3 scripts/test-candidate-assistant-config.py
           python3 scripts/test-settings-entry.py
           python3 scripts/test-build60-candidate.py
+          python3 scripts/test-pe-catalog-page.py
+          python3 scripts/test-assistant-display-refresh.py
+          python3 scripts/test-launcher-display-refresh.py "$PWD" swiftc
+          python3 scripts/test-public-id-client.py "$PWD" swiftc
           node tests/bedrock-cancel.cjs
           swiftc -swift-version 6 -parse-as-library ios/HPEBedrockMenuState.swift tests/ios/BedrockMenuTests.swift -o "$RUNNER_TEMP/bedrock-menu-tests"
           "$RUNNER_TEMP/bedrock-menu-tests"
@@ -134,10 +176,15 @@ jobs:
           xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI -target arm64-apple-ios17.0 -swift-version 5 -D HORIZON_SIGNED_REGISTRY -D HORIZON_GEMMA_CONTEXT_CANDIDATE -typecheck ios/*.swift
       - name: Require chat configuration
         run: python3 scripts/configure_chat.py --require-chat
-      - name: Pin Rust for the signed catalogue verifier
+      - name: Require reviewed actual original runtime source, locks and source offer
+        run: python3 scripts/original-runtime/check_ready.py --mode release
+      - name: Pin the actual official SDK guest toolchain for the original-code runtime
         run: |
+          # Retain the existing separate Orbital desktop producer toolchain.
           rustup toolchain install 1.95.0 --profile minimal
-          echo "RUSTUP_TOOLCHAIN=1.95.0" >> "$GITHUB_ENV"
+          rustup toolchain install 1.99.1 --profile minimal --component rust-src --target wasm32-unknown-unknown --target aarch64-apple-ios
+          rustup run 1.99.1 rustc -Vv | grep -Fx 'commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67'
+          echo "RUSTUP_TOOLCHAIN=1.99.1" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           path: orbital-engine
@@ -162,6 +209,26 @@ jobs:
           repository: Stink-O/orbital-laser
           ref: v0.5.20
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: hpe-sdk
+          repository: horizon-rust/horizon
+          ref: 7ec3f5b46c2cd06bff377e8080bffef3e7edff19
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+      - name: Verify the exact original SDK source and build only its pinned standard member
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/original-runtime/test_graph.py
+          python3 scripts/original-runtime/stage_sdk.py --bundle-only
+          mkdir "$RUNNER_TEMP/hpe-original-std"
+          bash scripts/original-runtime/build_sdk_std.sh "$PWD/hpe-sdk" "$RUNNER_TEMP/hpe-original-std/horizon-wasm-std.wasm"
+          python3 scripts/original-runtime/stage_sdk.py "$PWD/hpe-sdk" "$RUNNER_TEMP/hpe-original-sdk-stage.json"
+          echo "HPE_SDK_STAGE_RECEIPT=$RUNNER_TEMP/hpe-original-sdk-stage.json" >> "$GITHUB_ENV"
+          echo "HPE_ORIGINAL_SDK_STD=$RUNNER_TEMP/hpe-original-std/horizon-wasm-std.wasm" >> "$GITHUB_ENV"
       - name: Compile and package the arm64 iPhone candidate
         shell: bash
         env:
@@ -216,7 +283,7 @@ jobs:
           assert s.count(old) == 1
           p.write_text(s.replace(old, old.replace("36.0.18", os.environ["ORBITAL_WASMTIME"])))
           PY
-          cargo run --manifest-path "$runtime_root/Cargo.toml" --features compiler --bin precompile -- \
+          RUSTUP_TOOLCHAIN=1.95.0 cargo run --manifest-path "$runtime_root/Cargo.toml" --features compiler --bin precompile -- \
               "$RUNNER_TEMP/synthetic.cwasm" "$moddir/mod.wasm" "$RUNNER_TEMP/orbital.cwasm"
           export HORIZON_ORBITAL_PRECOMPILED="$RUNNER_TEMP/orbital.cwasm"
           export HORIZON_ORBITAL_SHA256="$(shasum -a 256 "$moddir/mod.wasm" | cut -d' ' -f1)"
@@ -1597,13 +1664,28 @@ jobs:
           read -r HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256 < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["runtime_sha256"],p["content_sha256"])' "$HORIZON_ORBITAL_PACKAGES/package.json")
           export HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256
           python3 scripts/integrate.py engine
+          python3 scripts/test-local-world.py "$PWD" "$PWD/engine"
+          python3 scripts/test-world-checkpoint.py "$PWD" "$PWD/engine"
           python3 scripts/test-server-pack-modal.py engine
+          python3 scripts/stage-pe-registry-tests.py engine
+          cat scripts/test-pe-license-fixture.rs >> engine/crates/horizon-mods/tests/pe_candidates.rs
           python3 scripts/test-soft-keyboard.py --integrated-engine engine
           for patch in horizon-11944-ios-provenance.patch horizon-12043-ios-provenance.patch; do
             git -C engine apply --check "$GITHUB_WORKSPACE/patches/$patch"
             git -C engine apply "$GITHUB_WORKSPACE/patches/$patch"
           done
           python3 scripts/patch-pe-benchmark.py engine
+          # Snapshot only the exact old source files needed by the small
+          # no-GPU differential test; do not duplicate the whole engine.
+          fps_old="$RUNNER_TEMP/pe-fps-old"
+          mkdir -p "$fps_old/crates/horizon-client-render/src" "$fps_old/crates/horizon-core/src"
+          cp engine/crates/horizon-client-render/src/{biome,mesher,chunk}.rs "$fps_old/crates/horizon-client-render/src/"
+          cp engine/crates/horizon-core/src/{storage,paletted,fast_hash}.rs "$fps_old/crates/horizon-core/src/"
+          patch="patches/horizon-engine-gameplay-perf.patch"
+          printf '%s  %s\n' "a6288ff93f4f6461aead395a3f3af245f83c7e2630daa30904a9b429b56dd0ef" "$patch" | shasum -a 256 -c -
+          git -C engine apply --check --whitespace=error-all "$GITHUB_WORKSPACE/$patch"
+          git -C engine apply "$GITHUB_WORKSPACE/$patch"
+          python3 scripts/bench-frame-perf.py "$fps_old" engine --correctness-only
           python3 - engine <<'PE_TOUCH_HUD'
           from pathlib import Path
           import sys
@@ -1777,19 +1859,43 @@ jobs:
           mkdir -p "$app/OrbitalPreview"
           python3 scripts/orbital_delta.py "$HORIZON_ORBITAL_PACKAGES" "$app/OrbitalPreview"
           ''')
-          edit("scripts/package.sh",'-p horizon-client --bin horizon-client --','--features pe-orbital-preview -p horizon-client --bin horizon-client --')
+          edit("scripts/package.sh",'-p horizon-client --bin horizon-client --','--features pe-orbital-preview,pe-original-code-runtime -p horizon-client --bin horizon-client --')
           PY
+          # Exact original runtime production adapter + reviewed lock only.
+          # All legacy engine transformations above are complete at this point.
+          python3 scripts/original-runtime/stage_engine.py "$PWD/engine" --mode release
+          cargo test --locked --manifest-path engine/Cargo.toml -p horizon-mods --features index --test pe_content_install --test pe_candidates
+          export HPE_ORIGINAL_RUNTIME_BUILD=1
+          export HPE_ORIGINAL_METADATA="$RUNNER_TEMP/hpe-original-active-ios-metadata.json"
+          bash scripts/original-runtime/verify_release_graph.sh "$PWD/engine" "$HPE_ORIGINAL_METADATA"
+          # Actual combined Apple-target typecheck, including signed installer,
+          # full old Game+Orbital+native SDK, BEFORE linking/package. Independent
+          # actual rustc guard denies native Wasm compiler crates on the target;
+          # the earlier separately pinned desktop Orbital producer is unaffected.
+          chmod 0755 scripts/original-runtime/ios_rustc_guard.py
+          export RUSTC_WRAPPER="$PWD/scripts/original-runtime/ios_rustc_guard.py"
+          export HPE_IOS_TARGET_RUSTC_LOG="$RUNNER_TEMP/hpe-original-ios-rustc-guard.log"
+          test ! -e "$HPE_IOS_TARGET_RUSTC_LOG"
+          export HPE_IOS_TARGET_RUSTC_PHASE=check
+          cargo check --locked --manifest-path engine/Cargo.toml --target aarch64-apple-ios -p horizon-client --features pe-orbital-preview,pe-original-code-runtime --lib --bin horizon-client
+          python3 scripts/original-runtime/verify_ios_rustc_guard.py "$HPE_IOS_TARGET_RUSTC_LOG" check
+          echo HPE_INTERNAL_IOS_FULL_TARGET_TYPECHECK_PASSED
+          export HPE_IOS_TARGET_RUSTC_PHASE=package
           HPE_INTERNAL_LEGACY=0 bash scripts/package.sh
-          # Check both actual consumers: the component producer and the iOS app.
-          # orbital-engine supplies a path dependency; its standalone workspace lockfile is unused.
-          python3 - "$runtime_root/Cargo.lock" engine/Cargo.lock <<'PY'
+          python3 scripts/original-runtime/verify_ios_rustc_guard.py "$HPE_IOS_TARGET_RUSTC_LOG" package
+          # Preserve the old Orbital producer's exact serialization pin.
+          # For the app use the *active target normal graph*, not the dormant
+          # optional packages in Cargo.lock: new SDK Wasmi only, old Orbital
+          # Pulley36.0.25 only, no target native compiler/test probe.
+          python3 - "$runtime_root/Cargo.lock" <<'PY'
           import os, sys, tomllib
-          for path in sys.argv[1:]:
-              with open(path, "rb") as f:
-                  versions = [p["version"] for p in tomllib.load(f)["package"] if p["name"] == "wasmtime"]
-              print(path, "Wasmtime", versions)
-              assert versions == [os.environ["ORBITAL_WASMTIME"]]
+          with open(sys.argv[1], "rb") as f:
+              versions = [p["version"] for p in tomllib.load(f)["package"] if p["name"] == "wasmtime"]
+          print(sys.argv[1], "Wasmtime", versions)
+          assert versions == [os.environ["ORBITAL_WASMTIME"]]
           PY
+          bash scripts/original-runtime/verify_release_graph.sh "$PWD/engine" "$HPE_ORIGINAL_METADATA"
+          python3 scripts/original-runtime/verify_link_and_ipa.py engine/target/aarch64-apple-ios/fast/horizon-client dist/Horizon-PE.ipa
           python3 - "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" <<'PY'
           import hashlib,json,os,plistlib,sys,zipfile
           from pathlib import Path
@@ -1797,6 +1903,7 @@ jobs:
           with zipfile.ZipFile("dist/Horizon-PE.ipa") as z:
               app="Payload/HorizonPE.app/"
               info=plistlib.loads(z.read(app+"Info.plist"))
+              assert info["CADisableMinimumFrameDurationOnPhone"] is True, "Packaged IPA lost ProMotion opt-in"
               assert info["CFBundleIdentifier"]=="dev.horizonpe.ios.orbitalalpha"
               assert info["CFBundleDisplayName"]=="Horizon PE" and info["CFBundleExecutable"]=="HorizonPE"
               assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="60"
@@ -1838,12 +1945,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-Release.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-build60.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.38-build60-iPhone
-          path: dist/Horizon-PE-0.24.38-Release.ipa
+          name: Horizon-PE-0.24.38-build60-internal-test-iPhone
+          path: dist/Horizon-PE-0.24.38-build60.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

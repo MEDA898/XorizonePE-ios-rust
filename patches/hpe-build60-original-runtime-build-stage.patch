@@ -1,0 +1,27 @@
+diff --git a/scripts/package.sh b/scripts/package.sh
+--- a/scripts/package.sh
++++ b/scripts/package.sh
+@@ -32,6 +32,10 @@
+ fi
+ plutil -lint "$app/Info.plist"
+ cp ios/HPEBedrockDiagnostic.html "$app/HPEBedrockDiagnostic.html"
++if [[ "${HPE_ORIGINAL_RUNTIME_BUILD:-0}" == 1 ]]; then
++  test "${HPE_PUBLIC_RELEASE:-0}" == 1
++  python3 scripts/original-runtime/bundle_sdk.py "$app" "$PWD/hpe-sdk" "${HPE_ORIGINAL_SDK_STD:?}" "${HPE_ORIGINAL_METADATA:?}"
++fi
+ cp engine/LICENSE "$app/Horizon-LICENSE.txt"
+ cp engine/THIRD_PARTY_NOTICES.md "$app/"
+ # This configuration links the optional Orbital runtime and its pinned Wasmtime.
+@@ -71,7 +75,11 @@
+ fi
+ if [[ "${HORIZON_SIGNED_REGISTRY:-1}" == 1 ]]; then
+   registry_flags+=(-D HORIZON_SIGNED_REGISTRY)
+-  (cd engine && cargo metadata --format-version 1 >/dev/null)
++  if [[ "${HPE_ORIGINAL_RUNTIME_BUILD:-0}" == 1 ]]; then
++    (cd engine && cargo metadata --locked --format-version 1 --filter-platform aarch64-apple-ios --features horizon-client/pe-orbital-preview,horizon-client/pe-original-code-runtime >/dev/null)
++  else
++    (cd engine && cargo metadata --format-version 1 >/dev/null)
++  fi
+ fi
+ xcrun --sdk iphoneos swiftc "${registry_flags[@]}" -module-name HorizonPEUI \
+   -target arm64-apple-ios17.0 -swift-version 5 -O -whole-module-optimization \

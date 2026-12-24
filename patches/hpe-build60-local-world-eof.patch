@@ -1,0 +1,616 @@
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -315,7 +315,7 @@
+         guard updateGate.permitsLaunch else { return }
+         refresh()
+         guard available else {message=report;return}
+-        guard rust(nick) != nil else {message="Проверь ник в разделе «Профиль»";return}
++        guard rust(nick) != nil else { page = .profile; return }
+         do {
+             if !benchmark {
+                 try flushHorizonSliders()
+@@ -1050,7 +1050,7 @@
+             }
+             if action == .launch && legacySelected { return legacyReady ? nil : "Сначала подготовь ресурсы выбранной версии." }
+             guard PersonalResources.isInstalled else { return "Сначала загрузи ресурсы Java 26.3." }
+-            guard rust(nick) != nil else { return "Проверь имя игрока в профиле." }
++            guard rust(nick) != nil else { return "Игровой ник должен содержать 3–16 латинских букв, цифр или _. Измени его в «Профиль». Ник чата менять не нужно." }
+         case .fps(120):
+             guard UIScreen.main.maximumFramesPerSecond >= 120 else { return "На этом экране недоступны 120 Гц." }
+         case .alex:
+@@ -1060,7 +1060,7 @@
+             }
+         case .quickProfile(let name):
+             guard look == .panorama else { return "Быстрое меню игрока доступно в оформлении «Панорама». Открой полный профиль." }
+-            if let name, rust(name) == nil { return "Проверь игровой ник. Допустимы 3–24 латинские буквы, цифры и _." }
++            if let name, rust(name) == nil { return "Проверь игровой ник. Нужно 3–16 символов: латинские буквы, цифры или _." }
+         case .renameChat, .publicChat:
+             guard chatModel.signedIn, chatModel.profile != nil, !chatModel.working else { return "Войди в профиль чата и дождись загрузки." }
+             if case .publicChat = action {
+@@ -2435,9 +2435,9 @@
+     private var profileIdentityCard: some View {
+         Card {
+             PanelHeading(title:"Офлайн-профиль",icon:"person.text.rectangle")
+-            TextField("Player67023",text:$nick).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
++            HPEGameNickField(placeholder:"Player67023",text:$nick,style:.classic).frame(minHeight:36)
+                 .foregroundStyle(look == .panorama ? Lagoon.ice : green)
+-            Text(rust(nick) ?? "3–24 символа • A–Z, a–z, 0–9 и _").font(.caption.monospaced()).textSelection(.enabled)
++            Text(rust(nick) ?? "3–16 символов • A–Z, a–z, 0–9 и _").font(.caption.monospaced()).textSelection(.enabled)
+             Text("Ник передаётся в Horizon при запуске. Офлайн-UUID зависит от имени.").font(.footnote).foregroundStyle(.secondary)
+         }
+     }
+--- a/ios/LauncherAssistantBatch.swift
++++ b/ios/LauncherAssistantBatch.swift
+@@ -106,14 +106,14 @@
+     static func invalidGameName(_ part:String) -> Bool {
+         guard let start = part.range(of:#"^(?:смени|измени|поменяй) (?:игровой ник|игровое имя|ник игрока|ник в игре) на "#,options:[.regularExpression,.caseInsensitive]) else { return false }
+         let name = part[start.upperBound...].trimmingCharacters(in:CharacterSet(charactersIn:" .!"))
+-        return name.range(of:#"^[A-Za-z0-9_]{3,24}$"#,options:.regularExpression) == nil
++        return name.range(of:#"^[A-Za-z0-9_]{3,16}$"#,options:.regularExpression) == nil
+     }
+ 
+     // Accept an explicit replacement only. Never silently erase spaces in a nickname.
+     static func clarify(_ original:String, with reply:String) -> String? {
+         var clauses = parts(original)
+         if let index = clauses.firstIndex(where:invalidGameName),
+-           reply.range(of:#"^(?:игров(?:ой|ое)(?: ник| имя)? )?[A-Za-z0-9_]{3,24}$"#,options:[.regularExpression,.caseInsensitive]) != nil,
++           reply.range(of:#"^(?:игров(?:ой|ое)(?: ник| имя)? )?[A-Za-z0-9_]{3,16}$"#,options:[.regularExpression,.caseInsensitive]) != nil,
+            let corrected = reply.split(separator:" ").last {
+             clauses[index] = "Поменяй ник игрока на " + corrected
+             return clauses.joined(separator:", ")
+@@ -125,7 +125,7 @@
+             clauses[index] = "Поменяй ник игрока на " + name
+         } else if ["в чате","чат","чата","ник чата"].contains(title) {
+             clauses[index] = "Поменяй ник чата на " + name
+-        } else if reply.range(of:#"^игров(?:ой|ое)(?: ник| имя)? [A-Za-z0-9_]{3,24}$"#,options:[.regularExpression,.caseInsensitive]) != nil,
++        } else if reply.range(of:#"^игров(?:ой|ое)(?: ник| имя)? [A-Za-z0-9_]{3,16}$"#,options:[.regularExpression,.caseInsensitive]) != nil,
+                   let exact = reply.split(separator:" ").last {
+             clauses[index] = "Поменяй ник игрока на " + exact
+         } else { return nil }
+--- a/ios/LauncherAssistantInteraction.swift
++++ b/ios/LauncherAssistantInteraction.swift
+@@ -368,7 +368,7 @@
+         }
+         let clauses = AssistantBatch.parts(input)
+         if clauses.contains(where:AssistantBatch.invalidGameName) {
+-            show(.clarify("Какой точный игровой ник сохранить? Допустимы 3–24 латинские буквы, цифры и _ без пробелов.",[]))
++            show(.clarify("Какой точный игровой ник сохранить? Допустимы 3–16 латинские буквы, цифры и _ без пробелов.",[]))
+             clarificationInput = input
+             return .display
+         }
+--- a/ios/LauncherAssistantPlan.swift
++++ b/ios/LauncherAssistantPlan.swift
+@@ -204,8 +204,8 @@
+         let prefix = #"^(?:смени|поменяй|измени|поставь) (?:мой )?(?:(?:игровой )?ник(?: игрока| в игре)?|игровое имя) (?:на )?"#
+         guard parts.count == 2, parts[1].matches(prefix) else { return choice }
+         let name = parts[1].removing(prefix)
+-        guard name.matches(#"^[A-Za-z0-9_]{3,24}$"#), name.canBeConverted(to:.ascii) else {
+-            return .clarify("Назови игровой ник из 3–24 латинских букв, цифр и знаков подчёркивания.",[])
++        guard name.matches(#"^[A-Za-z0-9_]{3,16}$"#), name.canBeConverted(to:.ascii) else {
++            return .clarify("Назови игровой ник из 3–16 латинских букв, цифр и знаков подчёркивания.",[])
+         }
+         return quickProfile(name:name).reply
+     }
+--- a/ios/LauncherAssistantWire.swift
++++ b/ios/LauncherAssistantWire.swift
+@@ -78,7 +78,9 @@
+         } else if lower.range(of:#"(^| )(?:ник|имя)(?: |$)"#,options:.regularExpression) != nil {
+             guard !question, let suffix = text.range(of:#"(?<= на )[A-Za-z0-9_]{3,24}[.!]?$"#,options:.regularExpression),
+                   !lower.contains("чат") || lower.contains("ник чата") || lower.contains("ник в чате") else { return nil }
+-            localName = String(text[suffix]).trimmingCharacters(in:CharacterSet(charactersIn:".!"))
++            let actualName = String(text[suffix]).trimmingCharacters(in:CharacterSet(charactersIn:".!"))
++            guard lower.contains("чат") || actualName.utf8.count <= 16 else { return nil }
++            localName = actualName
+             text.replaceSubrange(suffix,with:"name_slot")
+         } else if !question, case .propose(let item)? = AssistantPlan.parse(text),
+                   case .search(let search) = item.action, search.install {
+--- a/ios/PlayerSkins.swift
++++ b/ios/PlayerSkins.swift
+@@ -2,6 +2,146 @@
+ import UIKit
+ import ImageIO
+ import UniformTypeIdentifiers
++
++// Game-name editor only. Chat names have a separate contract and are unchanged.
++enum HPEGameNameLimit {
++    static let maximum = 16 // Java Login/ServerHello: StrN<16> (UTF-16 units).
++    static func canChange(from old: String, to next: String) -> Bool {
++        if next.utf16.count <= maximum { return true }
++        // A pre-update value is displayed unchanged. While still over the limit,
++        // allow deletion, but never insertion/replacement with another long alias.
++        guard next.utf16.count < old.utf16.count else { return false }
++        var before = old.utf16.makeIterator()
++        for unit in next.utf16 {
++            var found = false
++            while let prior = before.next() { if prior == unit { found = true; break } }
++            if !found { return false }
++        }
++        return true
++    }
++}
++
++// A new edit attempt starts a new three-second window; cancellation is not a timeout.
++enum HPEGameHintTiming {
++    static func elapsed(_ duration: Duration = .seconds(3)) async -> Bool {
++        do { try await Task.sleep(for:duration); return !Task.isCancelled }
++        catch { return false }
++    }
++}
++
++struct HPEGameNickField: View {
++    enum Style: Equatable { case quick, panorama, classic }
++    let placeholder: String
++    @Binding var text: String
++    let style: Style
++    var focus: Binding<Bool>? = nil
++    var onSave: (() -> Void)? = nil
++    @State private var hintID: UUID? = nil
++    @Environment(\.accessibilityReduceMotion) private var reduceMotion
++    @ScaledMetric(relativeTo:.body) private var controlHeight: CGFloat = 36
++
++    init(placeholder:String, text:Binding<String>, style:Style, focus:Binding<Bool>? = nil,
++         onSave:(() -> Void)? = nil) {
++        self.placeholder=placeholder; self._text=text; self.style=style
++        self.focus=focus; self.onSave=onSave
++    }
++    var body: some View {
++        VStack(alignment:.leading,spacing:4) {
++            HPEGameNickEntry(placeholder:placeholder,text:$text,style:style,focus:focus,onSave:onSave) {
++                let first = hintID == nil
++                withAnimation(reduceMotion ? nil : .easeInOut(duration:0.18)) { hintID = UUID() }
++                if first && UIAccessibility.isVoiceOverRunning {
++                    UIAccessibility.post(notification:.announcement,argument:"Максимум 16 символов")
++                }
++            }
++            .frame(height:controlHeight)
++            if hintID != nil {
++                Text("Максимум 16 символов")
++                    .font(.footnote.weight(.semibold)).foregroundStyle(Color.red)
++                    .fixedSize(horizontal:false,vertical:true)
++                    .accessibilityIdentifier("game-nick-limit")
++                    .transition(.opacity)
++            }
++        }
++        .task(id:hintID) {
++            guard let id = hintID, await HPEGameHintTiming.elapsed(),
++                  !Task.isCancelled, hintID == id else { return }
++            withAnimation(reduceMotion ? nil : .easeInOut(duration:0.18)) { hintID = nil }
++        }
++        .onDisappear { hintID = nil }
++    }
++}
++
++private struct HPEGameNickEntry: UIViewRepresentable {
++    let placeholder: String
++    @Binding var text: String
++    let style: HPEGameNickField.Style
++    var focus: Binding<Bool>?
++    var onSave: (() -> Void)?
++    let overLimit: () -> Void
++    func makeCoordinator() -> Coordinator { Coordinator(self) }
++    func makeUIView(context: Context) -> UITextField {
++        let field = UITextField()
++        field.placeholder = placeholder
++        field.autocapitalizationType = .none; field.autocorrectionType = .no
++        field.spellCheckingType = .no; field.returnKeyType = .done
++        field.borderStyle = style == .classic ? .roundedRect : .none
++        field.font = style == .panorama ? UIFont.monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle:.body).pointSize, weight:.semibold) : UIFont.preferredFont(forTextStyle:.body)
++        field.adjustsFontForContentSizeCategory = true
++        field.accessibilityLabel = "Ник игрока"; field.accessibilityHint = "До 16 символов. Ник чата не меняется."
++        field.setContentHuggingPriority(.defaultLow, for:.horizontal)
++        field.setContentCompressionResistancePriority(.defaultLow, for:.horizontal)
++        let counter = UILabel(); counter.font = .monospacedDigitSystemFont(ofSize:12, weight:.medium)
++        counter.textAlignment = .right; counter.isAccessibilityElement = false
++        field.rightView = counter; field.rightViewMode = .always
++        field.delegate = context.coordinator
++        field.addTarget(context.coordinator, action:#selector(Coordinator.changed(_:)), for:.editingChanged)
++        return field
++    }
++    func updateUIView(_ field: UITextField, context: Context) {
++        context.coordinator.parent = self
++        if field.text != text { field.text = text }
++        context.coordinator.count(field)
++        if let focus, field.window != nil {
++            if focus.wrappedValue && !field.isFirstResponder { field.becomeFirstResponder() }
++            else if !focus.wrappedValue && field.isFirstResponder { field.resignFirstResponder() }
++        }
++    }
++    @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
++        var parent: HPEGameNickEntry
++        init(_ value: HPEGameNickEntry) { parent = value }
++        func count(_ field: UITextField) {
++            guard let label = field.rightView as? UILabel else { return }
++            let n = (field.text ?? "").utf16.count
++            label.text = "  \(n)/16  "; label.textColor = n >= HPEGameNameLimit.maximum ? .systemOrange : .secondaryLabel
++            label.sizeToFit()
++        }
++        func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString replacement: String) -> Bool {
++            let old = field.text ?? ""
++            guard let r = Range(range, in: old) else { return false }
++            let next = old.replacingCharacters(in:r,with:replacement)
++            guard HPEGameNameLimit.canChange(from:old,to:next) else {
++                if next.utf16.count > HPEGameNameLimit.maximum { parent.overLimit() }
++                return false
++            }
++            return true
++        }
++        @objc func changed(_ field: UITextField) {
++            let next = field.text ?? ""
++            if HPEGameNameLimit.canChange(from:parent.text, to:next) { parent.text = next }
++            else {
++                field.text = parent.text // also covers changes by text services
++                if next.utf16.count > HPEGameNameLimit.maximum { parent.overLimit() }
++            }
++            count(field)
++        }
++        func textFieldDidBeginEditing(_ field: UITextField) { parent.focus?.wrappedValue = true }
++        func textFieldDidEndEditing(_ field: UITextField) { parent.focus?.wrappedValue = false }
++        func textFieldShouldReturn(_ field: UITextField) -> Bool {
++            parent.onSave?(); field.resignFirstResponder(); return false
++        }
++    }
++}
+ 
+ enum SkinPreset: String, CaseIterable, Identifiable {
+     case steve, alex, ari, efe, kai, makena, noor, sunny, zuri, custom
+@@ -353,7 +493,7 @@
+     @State private var draft = ""
+     @State private var choosingSkin = false
+     @State private var issue: String?
+-    @FocusState private var editing: Bool
++    @State private var editing = false
+     @Environment(\.accessibilityReduceTransparency) private var opaque
+     private var active: SkinPreset { SkinPreset(rawValue:selection.preset) ?? .steve }
+ 
+@@ -378,9 +518,7 @@
+ 
+     @ViewBuilder private var profileControls: some View {
+         HStack(spacing:6) {
+-            TextField("Ник игрока",text:$draft)
+-                .textInputAutocapitalization(.never).autocorrectionDisabled()
+-                .submitLabel(.done).focused($editing).onSubmit(saveNick)
++            HPEGameNickField(placeholder:"Ник игрока",text:$draft,style:.quick,focus:$editing,onSave:saveNick)
+                 .padding(.horizontal,10).frame(minHeight:44)
+                 .background(.black.opacity(0.23),in:RoundedRectangle(cornerRadius:12))
+                 .accessibilityLabel("Ник игрока")
+@@ -456,6 +594,9 @@
+             .background(.black.opacity(0.20),in:RoundedRectangle(cornerRadius:12))
+             .accessibilityIdentifier("quick-profile-skins-list")
+         }
++        if draft.utf16.count > HPEGameNameLimit.maximum {
++            Text("Сократи игровой ник до 16 символов. Ник чата не изменится.").font(.caption).foregroundStyle(.orange)
++        }
+         if let issue {
+             Text(issue).font(.caption).foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+         }
+@@ -463,7 +604,7 @@
+ 
+     private func saveNick() {
+         guard validateNick(draft) != nil else {
+-            issue = "3–24 символа: латинские буквы, цифры и _"
++            issue = "3–16 символов: латинские буквы, цифры и _"
+             return
+         }
+         nick = draft
+@@ -524,8 +665,7 @@
+                     Text("ОФЛАЙН-ПРОФИЛЬ").font(.caption2.weight(.bold)).tracking(1.3).foregroundStyle(Lagoon.ice)
+                 }
+             }
+-            TextField("Ник игрока",text:$nick).textInputAutocapitalization(.never)
+-                .autocorrectionDisabled().font(.body.monospaced().weight(.semibold))
++            HPEGameNickField(placeholder:"Ник игрока",text:$nick,style:.panorama)
+                 .padding(.horizontal,13).frame(minHeight:48)
+                 .background(.black.opacity(0.22),in:RoundedRectangle(cornerRadius:12))
+                 .overlay {
+@@ -533,7 +673,7 @@
+                         .allowsHitTesting(false)
+                 }
+                 .accessibilityLabel("Ник игрока")
+-            Text(valid ? "Это имя используется при запуске игры. Офлайн-UUID зависит от ника." : "3–24 символа: латинские буквы, цифры и _")
++            Text(valid ? "Это имя используется при запуске игры. Офлайн-UUID зависит от ника." : "3–16 символов: латинские буквы, цифры и _")
+                 .font(.footnote).foregroundStyle(valid ? PanelLook.dim : Color.orange)
+                 .fixedSize(horizontal:false,vertical:true)
+         }.frame(maxWidth:.infinity,alignment:.leading).padding(16)
+--- /dev/null
++++ b/patches/hpe-engine-local-world-eof.patch
+@@ -0,0 +1,248 @@
++--- a/crates/horizon-client/src/game/remote.rs
+++++ b/crates/horizon-client/src/game/remote.rs
++@@ -1189,7 +1189,7 @@
++     }
++ 
++     /// Disconnect and return to the multiplayer screen (DisconnectedScreen).
++-    pub(super) fn leave_server(&mut self, reason: Option<String>) -> Result<()> {
+++    pub(super) fn leave_server(&mut self, mut reason: Option<String>) -> Result<()> {
++         if reason.is_none() && self.integrated.as_ref().is_some_and(|s| !s.stopped()) {
++             return self.begin_closing_save(false);
++         }
++@@ -1244,7 +1244,12 @@
++         // Single player's server thread saves the world before the title shows.
++         let single_player = match self.integrated.take() {
++             Some(server) => {
++-                server.stop()?;
+++                if let Err(failure) = server.stop() {
+++                    if let Some(text) = &mut reason {
+++                        // Retain the actual save/server error instead of swallowing it behind EOF.
+++                        text.push_str(&format!("\n{failure}"));
+++                    } else { return Err(failure); }
+++                }
++                 true
++             }
++             None => false,
++@@ -1283,7 +1288,12 @@
++             .with_user(|| self.options.player_name());
++         title.last_server = self.settings.file.string("lastServer");
++         title.skip_multiplayer_warning = self.settings.file.bool("skipMultiplayerWarning");
++-        if single_player && reason.is_none() {
+++        if single_player {
+++            if let Some(problem) = reason {
+++                // This was an in-memory world. Preserve its error; Back opens the world picker.
+++                title.enter_singleplayer();
+++                title.failed(problem);
+++            }
++             self.title = Some(title);
++             self.capture(false);
++             return Ok(());
++@@ -2072,7 +2082,10 @@
++                         self.connect_server_with_cookies(&address, &name, Some(cookies))?;
++                         return Ok(());
++                     }
++-                    let retry = self.reconnect_after(&reason, key.as_deref(), from_server);
+++                    let retry = if self.integrated.is_some() {
+++                        self.extras_left();
+++                        None
+++                    } else { self.reconnect_after(&reason, key.as_deref(), from_server) };
++                     self.leave_server(Some(reason))?;
++                     self.offer_reconnect(retry);
++                     return Ok(());
++--- a/crates/horizon-client/src/lan/conn.rs
+++++ b/crates/horizon-client/src/lan/conn.rs
++@@ -1264,8 +1264,10 @@
++         }
++     };
++     let latency = Arc::new(AtomicI32::new(0));
+++    let local = c.is_memory();
++     let watch = Arc::new(KeepAliveWatch {
++-        start: Instant::now(),
+++        local,
+++        start: horizon_protocol::connection::local_clock::stamp(local, Instant::now()),
++         alive: Arc::new(AtomicI64::new(-1)),
++     });
++     let sender = PlayerSender {
++@@ -1353,7 +1355,8 @@
++                 if let Some((sent, at)) = self.sent_at
++                     && k.id == sent
++                 {
++-                    let ms = i32::try_from(at.elapsed().as_millis()).unwrap_or(i32::MAX);
+++                    let elapsed = horizon_protocol::connection::local_clock::stamp(self.watch.local, now).saturating_duration_since(at);
+++                    let ms = i32::try_from(elapsed.as_millis()).unwrap_or(i32::MAX);
++                     let old = self.latency.load(Ordering::Relaxed);
++                     self.latency.store((old * 3 + ms) / 4, Ordering::Relaxed);
++                     self.sent_at = None;
++@@ -1380,10 +1383,11 @@
++     /// after the last was answered. The game thread times a client out
++     /// ([`PlayerSender::timed_out`]).
++     fn tick(&mut self, now: Instant) -> Option<Vec<u8>> {
+++        let now = horizon_protocol::connection::local_clock::stamp(self.watch.local, now);
++         if self.sent_at.is_some() || now < self.next_keep_alive {
++             return None;
++         }
++-        let id = i64::try_from(self.watch.start.elapsed().as_millis()).unwrap_or(0);
+++        let id = i64::try_from(now.saturating_duration_since(self.watch.start).as_millis()).unwrap_or(0);
++         self.sent_at = Some((id, now));
++         self.next_keep_alive = now + KEEP_ALIVE_EVERY;
++         Some(play::Clientbound::KeepAlive(cfg::KeepAlive { id }).encode())
++@@ -1596,6 +1600,7 @@
++ /// The keep-alive clock of a play connection, shared by its network thread
++ /// (which sends the keep-alives) and the game thread (which watches them).
++ struct KeepAliveWatch {
+++    local: bool,
++     /// What keep-alive ids count from: an id is its sending time in ms.
++     start: Instant,
++     /// The id of the last keep-alive the client answered (-1: none yet).
++@@ -1607,7 +1612,7 @@
++     /// what was sent in the last 30 s.
++     fn timed_out(&self) -> bool {
++         let answered = u64::try_from(self.alive.load(Ordering::Relaxed)).unwrap_or(0);
++-        self.start.elapsed() > Duration::from_millis(answered) + 2 * KEEP_ALIVE_EVERY
+++        horizon_protocol::connection::local_clock::stamp(self.local, Instant::now()).saturating_duration_since(self.start) > Duration::from_millis(answered) + 2 * KEEP_ALIVE_EVERY
++     }
++ }
++ 
++@@ -1923,6 +1928,7 @@
++     fn a_silent_client_times_out() {
++         let ago = |s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
++         let watch = |start, answered| KeepAliveWatch {
+++            local: false,
++             start,
++             alive: Arc::new(AtomicI64::new(answered)),
++         };
++--- a/crates/horizon-client/src/lan/io_pool.rs
+++++ b/crates/horizon-client/src/lan/io_pool.rs
++@@ -438,6 +438,7 @@
++                 Io::Memory(pipe)
++             }
++         };
+++        let last_read = horizon_protocol::connection::local_clock::stamp(matches!(io, Io::Memory(_)), now);
++         Ok(Self {
++             io,
++             reader: a.reader,
++@@ -447,7 +448,7 @@
++             outbox: a.outbox,
++             session: a.session,
++             timeout: a.timeout,
++-            last_read: now,
+++            last_read,
++             stalled: None,
++             left: false,
++             draining: false,
++@@ -491,7 +492,7 @@
++             }
++             match self.reader.read_from(&mut self.io) {
++                 Ok(0) => return self.end(now, "Disconnected"),
++-                Ok(_) => self.last_read = now,
+++                Ok(_) => self.last_read = horizon_protocol::connection::local_clock::stamp(matches!(self.io, Io::Memory(_)), now),
++                 Err(e) if e.kind() == ErrorKind::WouldBlock => return,
++                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
++                 Err(e) => return self.end(now, read_error(e)),
++@@ -576,7 +577,7 @@
++                     self.stalled = None;
++                 }
++                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
++-                    self.stalled.get_or_insert(now);
+++                    self.stalled.get_or_insert_with(|| horizon_protocol::connection::local_clock::stamp(matches!(self.io, Io::Memory(_)), now));
++                     return true;
++                 }
++                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
++@@ -601,13 +602,14 @@
++         if self.close_at.is_some() {
++             return;
++         }
+++        let peer_now = horizon_protocol::connection::local_clock::stamp(matches!(self.io, Io::Memory(_)), now);
++         if self
++             .stalled
++-            .is_some_and(|t| now.duration_since(t) > self.timeout)
+++            .is_some_and(|t| peer_now.saturating_duration_since(t) > self.timeout)
++         {
++             return self.end(now, "Disconnected");
++         }
++-        if !self.left && now.duration_since(self.last_read) > self.timeout {
+++        if !self.left && peer_now.saturating_duration_since(self.last_read) > self.timeout {
++             return self.end(now, horizon_protocol::Error::timed_out().to_string());
++         }
++         if !self.draining
++--- a/crates/horizon-protocol/src/connection.rs
+++++ b/crates/horizon-protocol/src/connection.rs
++@@ -16,6 +16,8 @@
++     time::{Duration, Instant},
++ };
++ 
+++pub mod local_clock;
+++
++ /// Called when a [`Pipe`] end has bytes to read or was closed ([`Pipe::on_ready`]).
++ type Notify = Arc<dyn Fn() + Send + Sync>;
++ 
++@@ -105,7 +107,7 @@
++ }
++ impl Read for Pipe {
++     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
++-        let deadline = self.timeout.lock().unwrap().map(|t| Instant::now() + t);
+++        let deadline = self.timeout.lock().unwrap().map(|t| local_clock::stamp(true, Instant::now()) + t);
++         let mut state = self.end.incoming.state.lock().unwrap();
++         if self.nonblocking && state.0.is_empty() && !state.1 {
++             return Err(std::io::ErrorKind::WouldBlock.into());
++@@ -114,7 +116,7 @@
++             state = match deadline {
++                 None => self.end.incoming.ready.wait(state).unwrap(),
++                 Some(deadline) => {
++-                    let left = deadline.saturating_duration_since(Instant::now());
+++                    let left = deadline.saturating_duration_since(local_clock::stamp(true, Instant::now()));
++                     if left.is_zero() {
++                         return Err(std::io::ErrorKind::TimedOut.into());
++                     }
++--- /dev/null
+++++ b/crates/horizon-protocol/src/connection/local_clock.rs
++@@ -0,0 +1,49 @@
+++//! Active time for the integrated world's in-process connection. Real network
+++//! sockets always keep their ordinary timeouts, including while iOS is asleep.
+++use std::{sync::Mutex, time::{Duration, Instant}};
+++
+++#[derive(Default)]
+++struct Clock { asleep: Option<Instant>, slept: Duration }
+++impl Clock {
+++    fn set(&mut self, active: bool, at: Instant) {
+++        if active {
+++            if let Some(start) = self.asleep.take() {
+++                self.slept = self.slept.saturating_add(at.saturating_duration_since(start));
+++            }
+++        } else if self.asleep.is_none() {
+++            self.asleep = Some(at);
+++        }
+++    }
+++    fn stamp(&self, wall: Instant) -> Instant {
+++        let active = self.asleep.unwrap_or(wall);
+++        active.checked_sub(self.slept).unwrap_or(active)
+++    }
+++}
+++static LOCAL: Mutex<Clock> = Mutex::new(Clock { asleep: None, slept: Duration::ZERO });
+++
+++pub fn set_active(active: bool) {
+++    if cfg!(any(target_os = "ios", test)) {
+++        let mut clock = LOCAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+++        clock.set(active, Instant::now());
+++    }
+++}
+++
+++pub fn stamp(memory: bool, wall: Instant) -> Instant {
+++    if !memory || !cfg!(any(target_os = "ios", test)) { return wall; }
+++    let clock = LOCAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+++    clock.stamp(Instant::now())
+++}
+++
+++#[cfg(test)]
+++mod local_clock_tests {
+++    use super::*;
+++    #[test] fn duplicate_events_suspend_intervals_and_fresh_process() {
+++        let t=Instant::now(); let s=Duration::from_secs;
+++        let mut c=Clock::default(); c.set(true,t); c.set(false,t+s(3)); c.set(false,t+s(40));
+++        assert_eq!(c.stamp(t+s(200)),t+s(3)); c.set(true,t+s(300)); c.set(true,t+s(301));
+++        assert_eq!(c.stamp(t+s(303)),t+s(6)); c.set(false,t+s(304)); c.set(true,t+s(314));
+++        assert_eq!(c.stamp(t+s(320)),t+s(13));
+++        assert_eq!(Clock::default().stamp(t+s(320)),t+s(320));
+++        assert_eq!(stamp(false,t),t);
+++    }
+++}
+--- a/scripts/bridge/ios_ffi.rs
++++ b/scripts/bridge/ios_ffi.rs
+@@ -39,7 +39,7 @@
+     let Ok(s) = (unsafe { CStr::from_ptr(name) }).to_str() else {
+         return 0;
+     };
+-    if !(3..=24).contains(&s.len()) || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
++    if !(3..=16).contains(&s.len()) || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+         return 0;
+     }
+     i32::from(voxel::play(s.to_owned(), mode, delay))
+--- a/scripts/bridge/voxel.rs
++++ b/scripts/bridge/voxel.rs
+@@ -628,6 +628,7 @@
+ 
+ impl ApplicationHandler for Host {
+     fn resumed(&mut self, el: &ActiveEventLoop) {
++        horizon_protocol::connection::local_clock::set_active(true);
+         if let Some(app) = &mut self.game {
+             app.resumed(el);
+         } else if !self.shown {
+@@ -708,6 +709,7 @@
+         }
+     }
+     fn suspended(&mut self, _el: &ActiveEventLoop) {
++        horizon_protocol::connection::local_clock::set_active(false);
+         if benchmark_running() { BENCH_INTERRUPTED.with(|flag| flag.set(true)); }
+         self.persist_graphics();
+     }
+--- a/scripts/integrate.py
++++ b/scripts/integrate.py
+@@ -28,6 +28,9 @@
+ # Keep the resource-pack UI fix on the exact pinned engine sources. No
+ # network/download code, server configuration or distribution changes here.
+ import subprocess
++solo_patch = base / 'patches/hpe-engine-local-world-eof.patch'
++for flags in (['--check'], []):
++    subprocess.run(['git', 'apply', *flags, str(solo_patch)], cwd=crates.parent.resolve(), check=True)
+ pack_modal_patch = base / 'patches/hpe-engine-server-pack-modal.patch'
+ for options in (['--check'], []):
+     subprocess.run(['git', 'apply', *options, str(pack_modal_patch)],
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ //! Offline profile identity and non-destructive Horizon settings edits.
+ use std::ffi::{c_char, CStr, CString};
+ fn profile(n: &str) -> Option<String> {
+-    if !(3..=24).contains(&n.len()) || !n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
++    if !(3..=16).contains(&n.len()) || !n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+         return None;
+     }
+     let mut b = md5::compute(format!("OfflinePlayer:{n}")).0;

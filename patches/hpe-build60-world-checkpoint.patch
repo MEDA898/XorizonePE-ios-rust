@@ -1,0 +1,731 @@
+--- a/ios/Host.swift
++++ b/ios/Host.swift
+@@ -17,6 +17,44 @@
+ 
+ @_silgen_name("horizon_game_preferences")
+ private func gamePreferences(_ renderPercent: Int32, _ screenScale: Double, _ cacheMiB: Int32, _ atlasMiB: Int32)
++
++@_silgen_name("hpe_request_world_checkpoint")
++private func requestWorldCheckpoint() -> Int32
++@_silgen_name("hpe_world_checkpoint_pending")
++private func worldCheckpointPending() -> Int32
++
++/// Ask iOS for time to finish a real integrated-world checkpoint; no blocking
++/// UIApplication lifecycle callback, no claim of completion on expiration.
++@MainActor private final class WorldBackgroundSave {
++    static let shared = WorldBackgroundSave()
++    private var observer: NSObjectProtocol?
++    private var task: UIBackgroundTaskIdentifier = .invalid
++    private var waiter: Task<Void,Never>?
++
++    func install() {
++        guard observer == nil else { return }
++        observer = NotificationCenter.default.addObserver(
++            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
++        ) { _ in MainActor.assumeIsolated { Self.shared.checkpoint() } }
++    }
++    private func checkpoint() {
++        guard requestWorldCheckpoint() != 0, task == .invalid else { return }
++        task = UIApplication.shared.beginBackgroundTask(withName:"Horizon world checkpoint") {
++            DispatchQueue.main.async { Self.shared.end() }
++        }
++        guard task != .invalid else { return }
++        waiter = Task { @MainActor in
++            while !Task.isCancelled && worldCheckpointPending() != 0 {
++                do { try await Task.sleep(for:.milliseconds(100)) } catch { return }
++            }
++            if !Task.isCancelled { self.end() }
++        }
++    }
++    private func end() {
++        waiter?.cancel(); waiter = nil
++        if task != .invalid { UIApplication.shared.endBackgroundTask(task); task = .invalid }
++    }
++}
+ 
+ /// Budget for the largest mip level of the block texture atlas.
+ enum GameAtlasBudget: Int, CaseIterable {
+@@ -369,6 +407,7 @@
+ }
+ 
+ @MainActor private func showLauncher(_ error: String = "") {
++    WorldBackgroundSave.shared.install()
+     ReleaseInstallReporter.prepareOrdinaryChoice(defaults:.standard,domain:Bundle.main.bundleIdentifier,
+         releaseAllowed: PanelLook.isRelease && Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseTelemetryEnabled") as? Bool == true)
+     GameFriends.shared.stop()
+--- /dev/null
++++ b/patches/hpe-engine-save-checkpoint.patch
+@@ -0,0 +1,633 @@
++--- a/crates/horizon-client/src/game.rs
+++++ b/crates/horizon-client/src/game.rs
++@@ -15868,6 +15868,16 @@
++         }
++         // `DedicatedServer.saveAllChunks` tells the management protocol's clients when a save starts and when
++         // it ends without failing, for every save: the command, the autosave, the pause.
+++        let protected = horizon_client::save::checkpoint::enabled(&self.world_root);
+++        let wait = wait || protected;
+++        // A pending bed/world-spawn trip has not yet finished choosing the
+++        // respawn position. Do not commit the intermediate player state on iOS.
+++        if protected && !self.server_trips.is_empty() {
+++            if self.serving.is_none() {
+++                return Err("respawn/level travel not finished; keeping the last complete world checkpoint".into());
+++            }
+++            return Ok(());
+++        }
++         let dedicated = self.options.dedicated.is_some();
++         if dedicated {
++             dedicated::events::record_server("saving", serde_json::json!({}));
++@@ -15875,7 +15885,10 @@
++         self.save_level(wait)?;
++         self.save_parked_levels(wait)?;
++         self.save_game_metadata()?;
++-        let _ = self.finish_player_autosaves(wait);
+++        if protected {
+++            self.finish_player_autosaves(true)?;
+++            horizon_client::save::checkpoint::commit(&self.world_root)?;
+++        } else { let _ = self.finish_player_autosaves(wait); }
++         self.native_world_saved(wait);
++         if dedicated {
++             dedicated::events::record_server("saved", serde_json::json!({}));
++@@ -15944,6 +15957,17 @@
++         self.save.save_attachments(&self.world.attachments)?;
++         self.save.save_forced_chunks(&self.streaming.forced)?;
++         self.streaming.save(&mut self.world, wait);
+++        if wait && horizon_client::save::checkpoint::enabled(&self.world_root) {
+++            // Streaming::save(true) logs and returns after its own timeout.
+++            // Verify that no older generation write is pending before commit.
+++            let deadline = Instant::now() + Duration::from_secs(2);
+++            while !self.streaming.poll_save(&mut self.world) {
+++                if Instant::now() >= deadline {
+++                    return Err("world generation was not ready for a complete checkpoint".into());
+++                }
+++                std::thread::sleep(Duration::from_millis(2));
+++            }
+++        }
++         let keys: Vec<_> = self.world.modified.drain().collect();
++         let chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
++         self.save
++--- a/crates/horizon-client/src/game/integrated.rs
+++++ b/crates/horizon-client/src/game/integrated.rs
++@@ -52,6 +52,9 @@
++     /// `Minecraft.pause`: a single-player pause screen is open.
++     paused: AtomicBool,
++     stop: AtomicBool,
+++    checkpoint_requested: std::sync::atomic::AtomicU64,
+++    checkpoint_done: std::sync::atomic::AtomicU64,
+++    finished: AtomicBool,
++     failure: Mutex<Option<String>>,
++     /// `IntegratedServer.getPort`: the port it is open to the LAN on, 0
++     /// while it is not.
++@@ -84,6 +87,29 @@
++     /// dimension and feet), and the lines of the last tick there.
++     debug_at: Mutex<Option<(Dim, [i32; 3])>>,
++     debug: Mutex<super::debug_lines::ServerDebug>,
+++}
+++
+++
+++#[cfg(target_os = "ios")]
+++static IOS_SAVE_FLAGS: std::sync::Mutex<std::sync::Weak<Flags>> =
+++    std::sync::Mutex::new(std::sync::Weak::new());
+++
+++pub(super) fn ios_checkpoint_request() -> bool {
+++    #[cfg(target_os = "ios")]
+++    if let Some(flags) = IOS_SAVE_FLAGS.lock().ok().and_then(|f| f.upgrade()) {
+++        if flags.finished.load(Ordering::Acquire) { return false; }
+++        flags.checkpoint_requested.fetch_add(1, Ordering::AcqRel);
+++        return true;
+++    }
+++    false
+++}
+++pub(super) fn ios_checkpoint_pending() -> bool {
+++    #[cfg(target_os = "ios")]
+++    if let Some(flags) = IOS_SAVE_FLAGS.lock().ok().and_then(|f| f.upgrade()) {
+++        return !flags.finished.load(Ordering::Acquire)
+++            && flags.checkpoint_requested.load(Ordering::Acquire) != flags.checkpoint_done.load(Ordering::Acquire);
+++    }
+++    false
++ }
++ 
++ /// Work the window hands its server thread (`MinecraftServer.execute`).
++@@ -448,6 +474,8 @@
++         self.world_biomes_base = self.world_biomes.clone();
++         let (res, pack, settings) = (self.res.clone(), self.pack.clone(), self.settings.clone());
++         let flags = Arc::new(Flags::default());
+++        #[cfg(target_os = "ios")]
+++        if let Ok(mut active) = IOS_SAVE_FLAGS.lock() { *active = Arc::downgrade(&flags); }
++         flags
++             .render_distance
++             .store(settings.render_distance, Ordering::Relaxed);
++@@ -475,6 +503,7 @@
++                     server_tasks,
++                     &ready_tx,
++                 );
+++                server_flags.finished.store(true, Ordering::Release);
++                 if let Err(e) = result {
++                     log::error!("Horizon: integrated server: {e}");
++                     *server_flags.failure.lock().unwrap() = Some(e.to_string());
++@@ -693,13 +722,14 @@
++                 continue;
++             }
++             let paused = flags.paused.load(Ordering::Relaxed);
++-            if paused && !was_paused {
+++            if paused && !was_paused && !cfg!(target_os = "ios") {
++                 // IntegratedServer.tickServer: the tick the game pauses saves
++                 // everything (saveEverything, without flushing), as an
++                 // autosave does.
++                 log::info!("Saving and pausing game...");
++                 self.save_game_with(false)?;
++             }
+++            let entering_pause = paused && !was_paused;
++             was_paused = paused;
++             if paused {
++                 // Only the connections run.
++@@ -719,6 +749,21 @@
++                     (self.end.locator(), flags.terrain.lock())
++                 {
++                     terrains.insert(self.dim.id(), terrain);
+++                }
+++            }
+++            if cfg!(target_os = "ios") {
+++                if entering_pause {
+++                    flags.checkpoint_requested.fetch_add(1, Ordering::AcqRel);
+++                }
+++                let requested = flags.checkpoint_requested.load(Ordering::Acquire);
+++                if requested != flags.checkpoint_done.load(Ordering::Acquire) && self.server_trips.is_empty() {
+++                    // The owner, loot, chunks and every dimension have finished
+++                    // this tick. Complete the checkpoint even on the pause loop.
+++                    flags.saving.store(true, Ordering::Relaxed);
+++                    let saved = self.save_game();
+++                    flags.saving.store(false, Ordering::Relaxed);
+++                    saved?;
+++                    flags.checkpoint_done.store(requested, Ordering::Release);
++                 }
++             }
++             self.apply_publish();
++@@ -902,6 +947,7 @@
++         self.save_game()?;
++         self.lan_close(false);
++         self.save.flush()?;
+++        horizon_client::save::checkpoint::commit(&self.world_root)?;
++         // `WorldCloseFinal` follows a successful final save.
++         self.native_lifecycle_world_closed();
++         self.session_lock = None;
++@@ -1013,6 +1059,12 @@
++     }
++ 
++     /// The window's requests, between two ticks.
+++    pub(super) fn request_death_checkpoint(&self) {
+++        if cfg!(target_os = "ios") && let Some(s) = &self.serving {
+++            s.flags.checkpoint_requested.fetch_add(1, Ordering::AcqRel);
+++        }
+++    }
+++
++     fn run_tasks(&mut self) {
++         let tasks: Vec<Task> = match &self.serving {
++             Some(s) => s.tasks.try_iter().collect(),
++--- a/crates/horizon-client/src/game/lan.rs
+++++ b/crates/horizon-client/src/game/lan.rs
++@@ -2768,6 +2768,12 @@
++             streaming: Some(&self.streaming),
++         };
++         host.hub.place_new_player(conn, &mut ctx);
+++        if let Some(g) = host.hub.guest(conn).filter(|g| g.dead) {
+++            let id = g.entity_id;
+++            host.hub.send_to(conn, &play::Clientbound::PlayerCombatKill(play::PlayerCombatKill {
+++                id, message: horizon_protocol::text::literal(""),
+++            }));
+++        }
++         if elsewhere && let Err(e) = self.enter_level(Some(host), back) {
++             log::error!("could not reopen {}: {e}", back.id());
++         }
++--- a/crates/horizon-client/src/game/lan_actions.rs
+++++ b/crates/horizon-client/src/game/lan_actions.rs
++@@ -3869,6 +3869,7 @@
++         if away && let Err(e) = self.enter_level(Some(host), back) {
++             log::error!("could not reopen {}: {e}", back.id());
++         }
+++        self.request_death_checkpoint();
++     }
++ 
++     /// Per tick, for every guest: dig, use items, pick up drops, die.
++@@ -4177,6 +4178,12 @@
++             if !consumed {
++                 self.spawn_orbs(at, reward);
++             }
+++            if cfg!(target_os = "ios") && self.serving.is_some() {
+++                // A cursor stack is otherwise dropped 20 ticks later and isn't
+++                // part of normal playerdata. Include it in this death checkpoint.
+++                self.guest_drop_carried(host, gi);
+++                self.request_death_checkpoint();
+++            }
++         }
++     }
++ 
++--- a/crates/horizon-client/src/game/world_loading.rs
+++++ b/crates/horizon-client/src/game/world_loading.rs
++@@ -100,6 +100,15 @@
++         } = self;
++         let name = name.as_deref();
++         let create = create.as_ref();
+++        // Recover a killed iOS session before reading/validating its level or
+++        // opening region handles. Existing worlds have no journal to recover.
+++        let protected = cfg!(target_os = "ios")
+++            && options.execution_role == super::execution_role::ExecutionRole::IntegratedServer;
+++        let checkpoint_lock = if protected {
+++            let lock = horizon_client::save::SessionLock::acquire(&save_root)?;
+++            horizon_client::save::checkpoint::recover(&save_root)?;
+++            Some(lock)
+++        } else { None };
++         // openWorldLoadLevelData: level data that does not read is RecoverWorldDataScreen's to
++         // handle (the title screen shows it); a world opened another way must not become a
++         // new one with a random seed under the same name.
++@@ -139,7 +148,10 @@
++         }
++         horizon_client::save::upgrade_older_world_with(&save_root, upgrade)?;
++         horizon_client::save::migrate_legacy(&save_root)?;
++-        let session_lock = horizon_client::save::SessionLock::acquire(&save_root)?;
+++        let mut session_lock = match checkpoint_lock {
+++            Some(lock) => lock,
+++            None => horizon_client::save::SessionLock::acquire(&save_root)?,
+++        };
++         // RandomSequences: the world's data/minecraft/random_sequences.dat.
++         let rand_sequences =
++             horizon_client::save::read_dat(&save_root.join("data/minecraft/random_sequences.dat"))
++@@ -264,6 +276,7 @@
++         if !save_root.join("level.dat").exists() {
++             level.write(&save_root)?;
++         }
+++        if protected { session_lock.enable_checkpoint(&save_root)?; }
++         Ok(PreparedWorld {
++             save_root,
++             shapes,
++--- a/crates/horizon-client/src/lan/playerdata.rs
+++++ b/crates/horizon-client/src/lan/playerdata.rs
++@@ -131,6 +131,8 @@
++     guest.head_yaw = guest.yaw;
++     guest.on_ground = level.on_ground;
++     guest.health = level.health;
+++    guest.dead = level.health <= 0.0 && level.player_extra.as_ref()
+++        .is_some_and(|tag| matches!(tag.get("HorizonDeathProcessed"), Some(Tag::Byte(1))));
++     guest.saved_absorption = Some(level.absorption);
++     guest.food = level.food;
++     guest.saturation = level.saturation;
++@@ -421,6 +423,20 @@
++     level.post_effects.clone_from(&guest.post_effects);
++     level.last_death = guest.last_death.clone();
++     level.player_extra = guest.saved.clone();
+++    let marked = level.player_extra.as_ref()
+++        .is_some_and(|tag| matches!(tag.get("HorizonDeathProcessed"), Some(Tag::Byte(1))));
+++    // Preserve this explicit marker if an iOS save is subsequently opened on
+++    // another platform; remove it from any living/resurrected player.
+++    if cfg!(target_os = "ios") || marked {
+++        let extra = level.player_extra.get_or_insert_with(|| Tag::Compound(Default::default()));
+++        if let Tag::Compound(map) = extra {
+++            if guest.dead && guest.health <= 0.0 {
+++                map.insert("HorizonDeathProcessed".into(), Tag::Byte(1));
+++            } else {
+++                map.remove(&"HorizonDeathProcessed".into());
+++            }
+++        }
+++    }
++     let extra = level
++         .player_extra
++         .get_or_insert_with(|| Tag::Compound(Default::default()));
++--- a/crates/horizon-client/src/save.rs
+++++ b/crates/horizon-client/src/save.rs
++@@ -135,12 +135,15 @@
++ }
++ /// `DirectoryLock`: `session.lock` holds "\u{2603}" (UTF-16BE) under an exclusive
++ /// file lock for as long as the world is open, so two instances cannot share it.
++-pub struct SessionLock(fs::File);
+++pub struct SessionLock(fs::File, Option<checkpoint::Session>);
+++pub mod checkpoint;
++ impl Drop for SessionLock {
++     /// `DirectoryLock.close`: release the lock, then close the file. Closing
++     /// alone keeps the lock while any copy of the descriptor lives on, such as
++     /// the one a process spawned on another thread holds until its `exec`.
++     fn drop(&mut self) {
+++        // Reject late writers before releasing the vanilla world lock.
+++        self.1.take();
++         let _ = self.0.unlock();
++     }
++ }
++@@ -158,7 +161,11 @@
++         file.set_len(0)?;
++         file.write_all(&[0x26, 0x03])?;
++         file.flush()?;
++-        Ok(Self(file))
+++        Ok(Self(file, None))
+++    }
+++    pub fn enable_checkpoint(&mut self, world: &Path) -> Result<()> {
+++        self.1 = Some(checkpoint::begin(world)?);
+++        Ok(())
++     }
++     /// `DirectoryLock.isLocked`: another copy holds the world's `session.lock`.
++     /// A world without the file is not locked; one whose file may not be opened
++@@ -2101,6 +2108,19 @@
++         let path = region_path(root, folder, rx, rz);
++         // Clearing chunks of a region that doesn't exist changes nothing.
++         let create = list.iter().any(|(_, r)| r.is_some());
+++        // Backup the region and externally stored chunk payloads before
+++        // opening a writable file (even creating it changes disk state).
+++        if create || path.exists() {
+++            checkpoint::before_write(&path)?;
+++            for (pos, record) in &list {
+++                let external = path.with_file_name(format!("c.{}.{}.mcc", pos.x, pos.z));
+++                if external.exists() || record.as_ref().is_some_and(|r| (r.compressed.len()+5).div_ceil(4096)>=256) {
+++                    checkpoint::before_write(&external)?;
+++                    let staging = path.with_file_name(format!(".c.{}.{}.mcc.tmp", pos.x, pos.z));
+++                    checkpoint::before_write(&staging)?;
+++                }
+++            }
+++        }
++         let Some(region) = cached_region(cache, (rx, rz), &path, create)? else {
++             continue;
++         };
++@@ -3125,6 +3145,12 @@
++ }
++ /// Write a gzip NBT file the way vanilla does (`<name>_new`, keep `_old`).
++ pub fn write_dat(path: &Path, tag: Tag) -> Result<()> {
+++    let result = write_dat_inner(path, tag);
+++    if let Err(e) = &result { checkpoint::write_failed(path, &e.to_string()); }
+++    result
+++}
+++fn write_dat_inner(path: &Path, tag: Tag) -> Result<()> {
+++    let protected = checkpoint::before_write(path)?;
++     if let Some(dir) = path.parent() {
++         fs::create_dir_all(dir)?;
++     }
++@@ -3142,16 +3168,33 @@
++         .and_then(|n| n.to_str())
++         .unwrap_or("data.dat");
++     let temporary = path.with_file_name(format!("{file}_new"));
++-    fs::write(&temporary, compressed)?;
+++    if protected {
+++        use std::io::Write;
+++        checkpoint::before_write(&temporary)?;
+++        let mut file = fs::File::create(&temporary)?;
+++        file.write_all(&compressed)?;
+++        file.sync_all()?;
+++    } else { fs::write(&temporary, compressed)?; }
++     if path.exists() {
++         let old = match file.strip_suffix(".dat") {
++             Some(stem) => path.with_file_name(format!("{stem}.dat_old")),
++             None => path.with_file_name(format!("{file}_old")),
++         };
++         // Util.safeReplaceFile: no backup, no replacement.
++-        fs::rename(path, old).map_err(|e| format!("{}: {e}", path.display()))?;
+++        checkpoint::before_write(&old)?;
+++        if protected {
+++            // Leave the live primary readable until one atomic replacement.
+++            let stage = old.with_extension("checkpoint-old-stage");
+++            checkpoint::before_write(&stage)?;
+++            fs::copy(path, &stage)?;
+++            fs::File::open(&stage)?.sync_all()?;
+++            fs::rename(stage, old)?;
+++        } else {
+++            fs::rename(path, old).map_err(|e| format!("{}: {e}", path.display()))?;
+++        }
++     }
++     fs::rename(temporary, path)?;
+++    if protected && let Some(parent) = path.parent() { fs::File::open(parent)?.sync_all()?; }
++     Ok(())
++ }
++ /// `SavedDataStorage`: `{data: ..., DataVersion}` under `data/minecraft/`.
++--- /dev/null
+++++ b/crates/horizon-client/src/save/checkpoint.rs
++@@ -0,0 +1,254 @@
+++//! iOS integrated-world write-ahead undo journal. Player NBT and region
+++//! files are independently written by vanilla storage; a checkpoint only
+++//! commits once all level writers and the player writer have finished.
+++//! First write to a file in an interval preserves its old bytes (or absence).
+++//! This protects abnormal process termination, not a remote server or mod's
+++//! arbitrary direct file I/O. Old worlds without a journal load normally.
+++use std::{
+++    collections::HashSet,
+++    fs::{self, File},
+++    io::{self, ErrorKind},
+++    path::{Component, Path, PathBuf},
+++    sync::Mutex,
+++};
+++
+++const DIR: &str = ".horizon-checkpoint-v1";
+++struct Journal {
+++    root: PathBuf,
+++    lexical: PathBuf,
+++    remembered: HashSet<PathBuf>,
+++    error: Option<String>,
+++    closed: bool,
+++}
+++static WORLD: Mutex<Vec<Journal>> = Mutex::new(Vec::new());
+++
+++fn other(reason: impl Into<String>) -> io::Error { io::Error::other(reason.into()) }
+++fn sync_dir(dir: &Path) -> io::Result<()> { File::open(dir)?.sync_all() }
+++fn exists(path: &Path) -> io::Result<bool> {
+++    match fs::symlink_metadata(path) {
+++        Ok(meta) if meta.file_type().is_symlink() => Err(other("checkpoint does not follow symlinks")),
+++        Ok(_) => Ok(true),
+++        Err(e) if e.kind()==ErrorKind::NotFound => Ok(false),
+++        Err(e) => Err(e),
+++    }
+++}
+++/// Reject path escapes, even in a restored/imported world.
+++fn rooted(root: &Path, rel: &Path) -> io::Result<PathBuf> {
+++    if rel.as_os_str().is_empty() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+++        return Err(other("invalid checkpoint path"));
+++    }
+++    let mut at = root.to_path_buf();
+++    for c in rel.components() {
+++        at.push(c.as_os_str());
+++        // Absent descendants are fine; existing symlinks are not.
+++        exists(&at)?;
+++    }
+++    Ok(at)
+++}
+++fn mkdir(path: &Path) -> io::Result<()> {
+++    if exists(path)? { return Ok(()); }
+++    let parent = path.parent().ok_or_else(|| other("missing parent"))?;
+++    mkdir(parent)?;
+++    fs::create_dir(path)?;
+++    sync_dir(parent)
+++}
+++fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
+++    if !fs::symlink_metadata(from)?.is_file() { return Err(other("checkpoint requires a regular file")); }
+++    fs::copy(from,to)?;
+++    File::open(to)?.sync_all()
+++}
+++fn walk(base: &Path, rel: &Path, out:&mut Vec<PathBuf>) -> io::Result<()> {
+++    let path=base.join(rel);
+++    if !exists(&path)? { return Ok(()); }
+++    for entry in fs::read_dir(path)? {
+++        let entry=entry?;
+++        let rel=rel.join(entry.file_name());
+++        let kind=entry.file_type()?;
+++        if kind.is_symlink() { return Err(other("invalid checkpoint entry")); }
+++        if kind.is_dir() { walk(base,&rel,out)?; }
+++        else if kind.is_file() { out.push(rel); }
+++        else { return Err(other("invalid checkpoint entry")); }
+++    }
+++    Ok(())
+++}
+++impl Journal {
+++    fn new(root:&Path)->io::Result<Self>{
+++        Ok(Self{root:root.canonicalize()?,lexical:root.to_path_buf(),remembered:HashSet::new(),error:None,closed:false})
+++    }
+++    fn base(&self)->PathBuf { self.root.join(DIR) }
+++    fn active(&self)->PathBuf { self.base().join("active") }
+++    fn before(&mut self, rel:&Path)->io::Result<()> {
+++        if self.closed { return Err(other("world checkpoint session is closed")); }
+++        if let Some(e)=&self.error { return Err(other(e)); }
+++        if self.remembered.contains(rel) { return Ok(()); }
+++        let result=(|| {
+++            let from=rooted(&self.root,rel)?;
+++            if rel.starts_with(DIR) { return Err(other("checkpoint cannot track itself")); }
+++            let old=exists(&from)?;
+++            let active=self.active();
+++            rooted(&self.root,Path::new(DIR).join("active").as_path())?;
+++            let saved=active.join(if old {"present"} else {"missing"}).join(rel);
+++            rooted(&self.root,saved.strip_prefix(&self.root).map_err(|_|other("invalid journal entry"))?)?;
+++            let dir=saved.parent().ok_or_else(||other("missing checkpoint parent"))?;
+++            mkdir(dir)?;
+++            // Publish one complete entry before permitting the first mutation.
+++            // A torn staging file is never considered a rollback entry.
+++            let stage=active.join("stage");
+++            exists(&stage)?;
+++            if old { copy_synced(&from,&stage)?; }
+++            else { File::create(&stage)?.sync_all()?; }
+++            fs::rename(&stage,&saved)?;
+++            sync_dir(dir)?;
+++            sync_dir(&active)?;
+++            Ok(())
+++        })();
+++        if let Err(e)=&result { self.error=Some(format!("world checkpoint preparation: {e}")); }
+++        if result.is_ok() { self.remembered.insert(rel.to_path_buf()); }
+++        result
+++    }
+++    fn commit(&mut self)->io::Result<()> {
+++        if let Some(e)=&self.error { return Err(other(e)); }
+++        let active=self.active();
+++        if !exists(&active)? { return Ok(()); }
+++        // Every caller has already finished both the region and player writer.
+++        // Sync every changed file and the directory that holds each rename.
+++        let result=(||{
+++            for rel in &self.remembered {
+++                let p=rooted(&self.root,rel)?;
+++                if exists(&p)? { File::open(&p)?.sync_all()?; }
+++                if let Some(parent)=p.parent() { if exists(parent)? { sync_dir(parent)?; } }
+++            }
+++            let committed=self.base().join("committed");
+++            if exists(&committed)? { fs::remove_dir_all(&committed)?; sync_dir(&self.base())?; }
+++            fs::rename(&active,&committed)?;
+++            sync_dir(&self.base())?;
+++            // committed is no longer recovery data; cleanup can be interrupted.
+++            let _=fs::remove_dir_all(&committed);
+++            Ok(())
+++        })();
+++        if let Err(e)=&result { self.error=Some(format!("world checkpoint commit: {e}")); }
+++        if result.is_ok() { self.remembered.clear(); }
+++        result
+++    }
+++    /// Idempotent rollback after a killed process. Retain the interrupted
+++    /// variants for manual recovery, rather than silently deleting them.
+++    /// The active record remains until every original has been restored.
+++    fn recover(&self)->io::Result<()> {
+++        let active=self.active();
+++        let base=self.base();
+++        if !exists(&base)? || !exists(&active)? { return Ok(()); }
+++        let salvage=active.join("interrupted");
+++        for (dir,was_present) in [("present",true),("missing",false)] {
+++            let mut entries=Vec::new();
+++            walk(&active.join(dir),Path::new(""),&mut entries)?;
+++            for rel in entries {
+++                let to=rooted(&self.root,&rel)?;
+++                if rel.starts_with(DIR) { return Err(other("invalid self-reference")); }
+++                let recent=salvage.join(&rel);
+++                rooted(&self.root,recent.strip_prefix(&self.root).map_err(|_|other("invalid salvage path"))?)?;
+++                if exists(&to)? && !exists(&recent)? {
+++                    let parent=recent.parent().ok_or_else(||other("missing recovery parent"))?;
+++                    mkdir(parent)?;
+++                    // Keep the interrupted bytes. Atomic move also records
+++                    // that the live slot has already been saved for rollback.
+++                    fs::rename(&to,&recent)?;
+++                    sync_dir(parent)?;
+++                    sync_dir(to.parent().unwrap())?;
+++                }
+++                if was_present {
+++                    mkdir(to.parent().unwrap())?;
+++                    let stage=active.join("restore-stage");
+++                    exists(&stage)?;
+++                    copy_synced(&active.join(dir).join(&rel),&stage)?;
+++                    fs::rename(&stage,&to)?;
+++                    sync_dir(to.parent().unwrap())?;
+++                } else if exists(&to)? {
+++                    // A previous recovery can leave an interrupted new file
+++                    // only if an outside writer interfered. Fail closed.
+++                    return Err(other("new file unexpectedly reappeared during recovery"));
+++                }
+++            }
+++        }
+++        let mut i=0u64;
+++        let final_dir=loop {
+++            let p=base.join(format!("recovered-{i}"));
+++            if !exists(&p)? { break p; }
+++            i=i.checked_add(1).ok_or_else(||other("checkpoint archive limit"))?;
+++        };
+++        fs::rename(&active,&final_dir)?;
+++        sync_dir(&base)?;
+++        Ok(())
+++    }
+++}
+++/// The SessionLock owns this token. Keep a failed/closed journal registered
+++/// to reject late writer operations, never permit them to escape protection.
+++pub struct Session { root: PathBuf }
+++impl Drop for Session {
+++    fn drop(&mut self) {
+++        if let Ok(mut slot)=WORLD.lock() {
+++            if let Some(i)=slot.iter().position(|j|j.root==self.root) {
+++                let j=&mut slot[i];
+++                if j.error.is_none() && j.remembered.is_empty() && matches!(exists(&j.active()),Ok(false)) {
+++                    slot.remove(i);
+++                } else { j.closed=true; }
+++            }
+++        }
+++    }
+++}
+++pub fn recover(root:&Path)->io::Result<()> {
+++    let candidate=Journal::new(root)?;
+++    let mut slot=WORLD.lock().map_err(|_|other("checkpoint lock poisoned"))?;
+++    if slot.iter().any(|j|j.root==candidate.root && !j.closed) {
+++        return Err(other("checkpoint world still has an active writer"));
+++    }
+++    candidate.recover()?;
+++    slot.retain(|j|j.root!=candidate.root || !j.closed);
+++    Ok(())
+++}
+++pub fn begin(root:&Path)->io::Result<Session> {
+++    let journal=Journal::new(root)?;
+++    if exists(&journal.active())? { return Err(other("unrecovered world checkpoint")); }
+++    let session=Session{root:journal.root.clone()};
+++    let mut slot=WORLD.lock().map_err(|_|other("checkpoint lock poisoned"))?;
+++    if slot.iter().any(|j|!j.closed || j.root==journal.root) { return Err(other("another checkpoint world is open or unrecovered")); }
+++    slot.push(journal);
+++    Ok(session)
+++}
+++fn relative(j:&Journal,p:&Path)->Option<PathBuf> {
+++    // All game writes use absolute paths; canonicalize the nearest existing
+++    // directory only to handle iOS /var -> /private/var aliases. Validate
+++    // components before backing up. No external path is ever mutated here.
+++    if p.starts_with(&j.lexical) { return p.strip_prefix(&j.lexical).ok().map(Path::to_path_buf); }
+++    if p.starts_with(&j.root) { return p.strip_prefix(&j.root).ok().map(Path::to_path_buf); }
+++    let mut at=p; let mut tail=Vec::new();
+++    loop {
+++        if let Ok(real)=at.canonicalize() {
+++            let mut candidate=real;
+++            for part in tail.iter().rev(){ candidate.push(part); }
+++            return candidate.strip_prefix(&j.root).ok().map(Path::to_path_buf);
+++        }
+++        tail.push(at.file_name()?.to_owned());
+++        at=at.parent()?;
+++    }
+++}
+++pub fn before_write(path:&Path)->io::Result<bool>{
+++    let mut slot=WORLD.lock().map_err(|_|other("checkpoint lock poisoned"))?;
+++    let Some((j,rel))=slot.iter_mut().find_map(|j|relative(j,path).map(|rel|(j,rel))) else { return Ok(false); };
+++    j.before(&rel)?;
+++    Ok(true)
+++}
+++pub fn write_failed(path:&Path, why:&str){
+++    if let Ok(mut slot)=WORLD.lock() {
+++        if let Some(j)=slot.iter_mut().find(|j|relative(j,path).is_some()){
+++            if j.error.is_none(){j.error=Some(why.to_owned());}
+++        }
+++    }
+++}
+++pub fn enabled(root:&Path)->bool{
+++    WORLD.lock().ok().is_some_and(|slot|slot.iter().any(|j|!j.closed && root.canonicalize().ok().as_ref()==Some(&j.root)))
+++}
+++pub fn commit(root:&Path)->io::Result<()> {
+++    let mut slot=WORLD.lock().map_err(|_|other("checkpoint lock poisoned"))?;
+++    if let Some(j)=slot.iter_mut().find(|j|!j.closed && root.canonicalize().ok().as_ref()==Some(&j.root)) {j.commit()?;}
+++    Ok(())
+++}
+--- a/scripts/bridge/ios_ffi.rs
++++ b/scripts/bridge/ios_ffi.rs
+@@ -47,6 +47,11 @@
+ 
+ #[path = "resource_zip.rs"]
+ mod resource_zip;
++
++#[unsafe(no_mangle)]
++pub extern "C" fn hpe_request_world_checkpoint() -> i32 { i32::from(voxel::request_world_checkpoint()) }
++#[unsafe(no_mangle)]
++pub extern "C" fn hpe_world_checkpoint_pending() -> i32 { i32::from(voxel::world_checkpoint_pending()) }
+ 
+ /// Swift retains both C strings until this synchronous worker call returns.
+ #[unsafe(no_mangle)]
+--- a/scripts/bridge/voxel.rs
++++ b/scripts/bridge/voxel.rs
+@@ -29,6 +29,8 @@
+     );
+ }
+ pub(super) fn store_live_sensitivity(percent: f64) { if let Some(ui) = UI_HOOKS.get() { (ui.live_sensitivity)(percent); } }
++pub fn request_world_checkpoint() -> bool { super::integrated::ios_checkpoint_request() }
++pub fn world_checkpoint_pending() -> bool { super::integrated::ios_checkpoint_pending() }
+ fn ui() -> &'static UI {
+     UI_HOOKS
+         .get()
+--- a/scripts/integrate.py
++++ b/scripts/integrate.py
+@@ -31,6 +31,12 @@
+ pack_modal_patch = base / 'patches/hpe-engine-server-pack-modal.patch'
+ for options in (['--check'], []):
+     subprocess.run(['git', 'apply', *options, str(pack_modal_patch)],
++                   cwd=crates.parent.resolve(), check=True)
++
++# Integrated iOS world checkpoint: apply the exact pinned-source diff.
++checkpoint_patch = base / 'patches/hpe-engine-save-checkpoint.patch'
++for options in (['--check'], []):
++    subprocess.run(['git', 'apply', *options, str(checkpoint_patch)],
+                    cwd=crates.parent.resolve(), check=True)
+ 
+ # Only inert publisher metadata; no downgrade of package, signature or runtime checks.
