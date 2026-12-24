@@ -1,4 +1,4 @@
-name: Horizon PE source-only compatibility verification
+name: Horizon PE original Jade source-only verification
 on:
   push:
     branches: [hpe-source-verification-02438]
@@ -10,11 +10,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   source-lab:
-    if: github.repository == 'MEDA898/XorizonePE-ios-rust' && github.ref == 'refs/heads/hpe-source-verification-02438'
+    if: github.repository == 'MEDA898/XorizonePE-ios-rust' && github.ref == 'refs/heads/hpe-source-verification-02438' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - name: Fetch only the isolated test sources
+      - name: Fetch only isolated original HUD test sources
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -23,21 +23,11 @@ jobs:
           submodules: false
           sparse-checkout: |
             /.github/workflows/hpe-source-verification.yml
-            /hpe-source-ci/
+            /hpe-jade-ci/
           sparse-checkout-cone-mode: false
-      - name: Verify the source bundle
-        run: sha256sum --quiet -c hpe-source-ci/SHA256SUMS
-      - name: Verify resource range parser offline (synthetic data only)
-        run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_resource_ranges.py
-      - name: Verify one-record manifest preflight offline (synthetic data only)
-        run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_manifest_preflight.py
-      - name: Verify published identity and source-bearing fixture receipt gates offline (synthetic data only)
-        run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_fixture_receipts.py
-      - name: Verify bounded registry transport offline (synthetic data only)
-        run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_registry_transport.py
-      - name: Verify foreground route, prebound access and optimized native SDK profile offline
-        run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_screen_diagnostics.py
-      - name: Run bounded source and local compatibility tests
+      - name: Verify the exact source-only bundle
         shell: bash
-        run: bash hpe-source-ci/ci-runner.sh
-
+        run: python3 hpe-jade-ci/verify-source-bundle.py hpe-jade-ci/source-bundle.zip "$RUNNER_TEMP/hpe-jade-bundle"
+      - name: Test actual original Jade HUD on local Linux Game (no IPA)
+        shell: bash
+        run: bash "$RUNNER_TEMP/hpe-jade-bundle/run-jade-source.sh"
