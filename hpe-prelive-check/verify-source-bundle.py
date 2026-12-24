@@ -2,10 +2,10 @@
 """Verify exact public source-only bundle before running one native check."""
 import hashlib,pathlib,sys,zipfile,stat,re
 p=pathlib.Path(sys.argv[1]);out=pathlib.Path(sys.argv[2])
-assert p.stat().st_size==424917 and hashlib.sha256(p.read_bytes()).hexdigest()=="33a37228a77c2c7379a5628bd478d8e21ecfe8b112bf39000e200370e58343d2","SOURCE_BUNDLE_PIN"
+assert p.stat().st_size==435756 and hashlib.sha256(p.read_bytes()).hexdigest()=="5c9df33c786c1c9d132c726a7c548de55cc7c0f47f76c7e67bd7d6134c9118fa","SOURCE_BUNDLE_PIN"
 assert not out.exists();out.mkdir()
 with zipfile.ZipFile(p) as z:
- entries=z.infolist();assert len(entries)==103 and len({i.filename for i in entries})==103 and z.testzip() is None,"SOURCE_BUNDLE_ENTRIES"
+ entries=z.infolist();assert len(entries)==110 and len({i.filename for i in entries})==110 and z.testzip() is None,"SOURCE_BUNDLE_ENTRIES"
  assert sum(i.file_size for i in entries)<=8<<20
  for i in entries:
   name=pathlib.PurePosixPath(i.filename)
@@ -19,4 +19,4 @@ with zipfile.ZipFile(p) as z:
   data=z.read(i);data.decode("utf-8")
   if i.filename!="SOURCE-SHA256SUMS.txt":assert hashlib.sha256(data).hexdigest()==manifest[i.filename]
   target=out.joinpath(*pathlib.PurePosixPath(i.filename).parts);target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
-print("HPE_NATIVE_TYPECHECK_SOURCE_BUNDLE_VERIFIED entries=103 sha256=33a37228a77c2c7379a5628bd478d8e21ecfe8b112bf39000e200370e58343d2")
+print("HPE_NATIVE_TYPECHECK_SOURCE_BUNDLE_VERIFIED entries=110 sha256=5c9df33c786c1c9d132c726a7c548de55cc7c0f47f76c7e67bd7d6134c9118fa")
