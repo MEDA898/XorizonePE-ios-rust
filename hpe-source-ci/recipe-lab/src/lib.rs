@@ -110,3 +110,11 @@ pub fn from_actual_sources(root:&Path,items:&Items,host:&dyn Host,overlay:&PackO
 pub mod world_wire;
 #[cfg(feature="world-wire")]
 pub mod screen_wire;
+// Own test fixtures only. The CI lab generates this file exclusively from
+// inspected official-builder artifacts, before compiling the optional world
+// probe. No fallback to runtime-provided digests or published package pins.
+#[cfg(feature="world-wire")]
+pub(crate) mod local_fixture_pins {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/local_fixture_pins.generated.rs"));
+}
+

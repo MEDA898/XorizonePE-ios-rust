@@ -6,10 +6,11 @@ mode="$1"; exe="$(realpath "$2")"; resource="$(realpath "$3")"; sdkstd="$(realpa
 [[ -x "$exe" && -d "$resource" && -f "$resource/registries.json" && -f "$sdkstd" ]] || { echo 'Missing genuine test inputs'; exit 2; }
 check(){ local got; got="$(sha256sum "$1" | cut -d' ' -f1)"; [[ "$got" == "$2" ]] || { echo "Hash mismatch $1: $got"; exit 2; }; }
 check "$sdkstd" 3c647d91c7c943ffb65a31ec406392de328daa7a6d2779e44e71c3561068b7dc
+check_local(){ (cd "$here" && sha256sum --quiet -c verified-local-fixtures.sha256) || { echo 'Local fixture receipt mismatch'; exit 2; }; }
 unset HPE_ACTUAL_SCREEN_PROBE HPE_PROBE_SMALL HPE_PROBE_DIAGNOSTIC_LOAD_BUDGET HPE_PROBE_JEI_REGISTRY
 case "$mode" in
- small) fixture="$here/small-fixture.hmod"; check "$fixture" daf90d68cdeb68aec03c43eb3a19e147167260bd6e509b86e2e7b732925c4813; export HPE_PROBE_SMALL=1;;
- measure|baseline) fixture="$here/fixture.hmod"; check "$fixture" e6f2fc717cf933e617e41ca4e4f20afa0be7621490227e15c5ceba2d15ecca30; if [[ "$mode" == measure ]]; then export HPE_PROBE_DIAGNOSTIC_LOAD_BUDGET=1; fi;;
+ small) fixture="$here/small-fixture.hmod"; check_local; export HPE_PROBE_SMALL=1;;
+ measure|baseline) fixture="$here/fixture.hmod"; check_local; if [[ "$mode" == measure ]]; then export HPE_PROBE_DIAGNOSTIC_LOAD_BUDGET=1; fi;;
  *) echo "Unknown mode $mode"; exit 2;;
 esac
 # Always write to a fresh, private laboratory world; not a player's existing save.

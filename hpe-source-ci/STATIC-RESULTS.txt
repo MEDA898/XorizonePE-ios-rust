@@ -74,3 +74,46 @@ size/digest tampering, invalid schema/exporter/behaviour rejection and safe
 logging. 19+8=27 offline checks passed. Full bounded source-only workflow
 restored, metadata-preflight script remains reusable but not invoked by full
 job (no duplicate request). No actual full runner or JEI success claimed yet.
+
+Full verified-resource Actions run51539831497/job159285812066:
+resource-selected-ranges exit0, exact RESOURCE_MANIFEST_PIN_VERIFIED and
+23,061 files / 159,129,287 raw bytes. sdk-tool exit0, sdk-std exit0 with
+fixed std content digest. published-jei-pin exit1; fixture-large exit4 after
+official build and group lock check, before Game build. No actual JEI UI,
+Game or iPhone proof.
+
+Actual JEI registry distribution independently proven 2026-12-24:
+horizon-rust/horizon-mods@8ab8c3414ed6c02a747b6f68743511057d723a95
+mods/jei_horizon.toml blob b896931cb3a5824ad5b29e7698c94885647b7e5a
+version0.4.9/game26.3/SDK7ec3f5b; official publish workflow places reviewed
+asset in registry release, not author repo. Release tag jei_horizon-0.4.9
+asset jei_horizon-0.4.9.hmod, 3866586 B, uploaded, public metadata digest
+sha256:30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f,
+exact URL https://github.com/horizon-rust/horizon-mods/releases/download/jei_horizon-0.4.9/jei_horizon-0.4.9.hmod.
+SDK index.rs FILE_HOST agrees; published trusted hash/inner wasm SHA unchanged,
+live registry version/game/API/owner, exact URL/size/hash, revocation and
+official SDK index::check_file checks retained. No author fallback.
+Next lab requires successful published preflight and official CLI package
+check before Game, or stops with safe precise phase/code. No silently skipped
+JEI or fake package accepted.
+
+Earlier Actual Old World source archive SHA321242665c9f83c417a97082211ebe951fea3e5b51127d20fe0da562bff61233
+contains byte-identical actual large recipe fixture source: 1700 B,
+fb0e5ca0887586ee9a33a16365d3e4e3684b70d132b7311d25fc001f4680161e.
+Old compiled package bytes were not retained, so previous archive-level
+difference cannot be assigned to a specific binary byte/timestamp. Official
+SDK packer selects deterministic member order but its actual wasm includes
+horizon.build identity with compiler/flags/rlib hash. New own-fixture gate
+checks exact source/template/root+group locks, actual pinned SDK/build tool
+and std, official CLI check, expected own ID/version/API/side/capabilities,
+only manifest and mod.wasm, inner sha512 matches generated manifest and
+actual just-built mod.wasm, exactly one appended horizon.build section
+matching compiled artifact, compiler/target/flags/profile and actual rlib
+sha512. Cold build then warm official repack with same pinned inputs checks
+same member/build identity; only outer ZIP byte differences allowed after
+both packages verified. Fresh own package sha256 compiled as feature-gated
+Rust constants and checksum file, no runtime trust from arbitrary input.
+Published JEI remains fixed; historical local binary pins reported as
+historical matches, not required to be reproduced across different machines.
+13 new offline fixture/provenance/security tests + existing 27 = 40/40
+local tests passed. No actual new fixture build, JEI or Game execution yet.

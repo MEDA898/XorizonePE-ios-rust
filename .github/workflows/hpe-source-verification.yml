@@ -31,6 +31,8 @@ jobs:
         run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_resource_ranges.py
       - name: Verify one-record manifest preflight offline (synthetic data only)
         run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_manifest_preflight.py
+      - name: Verify published identity and local fixture receipt gates offline (synthetic data only)
+        run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_fixture_receipts.py
       - name: Run bounded source and local compatibility tests
         shell: bash
         run: bash hpe-source-ci/ci-runner.sh

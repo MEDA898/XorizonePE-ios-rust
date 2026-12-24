@@ -10,8 +10,6 @@ use sdk_api::prelude::*;
 use sdk_package::{manifest::Package,mod_list::{self,ModList},selection::{LaunchArguments,ModSelectionContext}};
 use sdk_wasm::{HpeHostAccess,HpeRegistryPin};
 use sha2::{Digest,Sha256};
-const FIXTURE_SHA:&str="e6f2fc717cf933e617e41ca4e4f20afa0be7621490227e15c5ceba2d15ecca30";
-const SMALL_FIXTURE_SHA:&str="daf90d68cdeb68aec03c43eb3a19e147167260bd6e509b86e2e7b732925c4813";
 const STD_SHA:&str="3c647d91c7c943ffb65a31ec406392de328daa7a6d2779e44e71c3561068b7dc";
 /// Actual rows read from old Game's live table: no constructors for a world,
 /// no invented data. Game owns lifecycle and excludes packs/sync in this test.
@@ -47,7 +45,7 @@ fn verify_actual_tables(p:&Projection,e:&LiveEvidence)->Result<(),String>{
 /// Only used by the feature-gated real Game hook after actual world entry.
 /// The test wrapper starts the entire headless Game on the SDK guest stack.
 pub fn run_in_actual_game(root:&Path,items:&Items,e:LiveEvidence,fixture:&Path,std_path:&Path)->Result<(),String>{
- let small=std::env::var_os("HPE_PROBE_SMALL").as_deref()==Some(std::ffi::OsStr::new("1"));let pin_sha=if small{SMALL_FIXTURE_SHA}else{FIXTURE_SHA};let fail=|e:std::io::Error|e.to_string();let bytes=std::fs::read(fixture).map_err(fail)?;if format!("{:x}",Sha256::digest(&bytes))!=pin_sha{return Err("world fixture hash mismatch".into());}let std=std::fs::read(std_path).map_err(fail)?;
+ let small=std::env::var_os("HPE_PROBE_SMALL").as_deref()==Some(std::ffi::OsStr::new("1"));let pin_sha=if small{crate::local_fixture_pins::WORLD_SMALL_SHA}else{crate::local_fixture_pins::WORLD_LARGE_SHA};let fail=|e:std::io::Error|e.to_string();let bytes=std::fs::read(fixture).map_err(fail)?;if format!("{:x}",Sha256::digest(&bytes))!=pin_sha{return Err("world fixture hash mismatch".into());}let std=std::fs::read(std_path).map_err(fail)?;
  let pkg=Package::read(fixture).map_err(|e|format!("{e}"))?.manifest;if pkg.id!="hpe_registry_probe"||pkg.version!="0.1.0"{return Err("wrong local fixture".into());}
  sdk_api::__private::initialize().map_err(str::to_owned)?;
  let temp=tempfile::tempdir().map_err(fail)?;let private=temp.path();let dir=private.join(mod_list::DIR);std::fs::create_dir(&dir).map_err(fail)?;std::fs::copy(fixture,dir.join("horizon-hpe_registry_probe.hmod")).map_err(fail)?;

@@ -11,7 +11,6 @@ use sdk_package::{index::{self,Index},manifest::Package,mod_list::{self,ModList}
 use sdk_wasm::{HpeHostAccess,HpeRegistryPin};
 use sha2::{Digest,Sha256};
 use std::sync::OnceLock;
-const LOCAL_FIXTURE_SHA:&str="e24f54db1d1cc909af523df9db39c92770a37e70a9792b74f218589e5e7c0a3c";
 const JEI_SHA:&str="30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f";
 const STD_SHA:&str="3c647d91c7c943ffb65a31ec406392de328daa7a6d2779e44e71c3561068b7dc";
 struct Session{access:HpeHostAccess,id:String,jei:bool}
@@ -23,7 +22,7 @@ impl Host for ScreenReadOnlyHost{}impl ClientHost for ScreenReadOnlyHost{}
 pub fn initialized()->bool{SESSION.get().is_some()}
 pub fn prepare_real_screen(root:&Path,items:&Items,fixture:&Path,std_path:&Path,jei_registry:Option<&Path>)->Result<(),String>{
  if initialized(){return Err("screen lab already initialized".into());}
- let is_jei=jei_registry.is_some();let sha=if is_jei{JEI_SHA}else{LOCAL_FIXTURE_SHA};
+ let is_jei=jei_registry.is_some();let sha=if is_jei{JEI_SHA}else{crate::local_fixture_pins::SCREEN_SHA};
  let fail=|e:std::io::Error|e.to_string();let bytes=std::fs::read(fixture).map_err(fail)?;if format!("{:x}",Sha256::digest(&bytes))!=sha{return Err("screen fixture hash mismatch".into());}let std=std::fs::read(std_path).map_err(fail)?;
  let pkg=Package::read(fixture).map_err(|e|format!("{e}"))?.manifest;
  if is_jei {
@@ -31,7 +30,7 @@ pub fn prepare_real_screen(root:&Path,items:&Items,fixture:&Path,std_path:&Path,
   let registry:Value=serde_json::from_slice(&std::fs::read(jei_registry.unwrap()).map_err(fail)?).map_err(|e|e.to_string())?;
   let mut project=registry["projects"].as_array().and_then(|a|a.iter().find(|p|p["id"]=="jei_horizon")).ok_or("JEI registry entry missing")?.clone();
   project["versions"]=serde_json::json!([project["versions"].as_array().and_then(|a|a.iter().find(|v|v["version"]=="0.4.9"&&v["file"]["sha256"]==JEI_SHA)).ok_or("exact official JEI pin missing")?]);
-  let idx=Index::parse(&serde_json::json!({"schema":1,"generated":registry["generated"],"revoked":registry["revoked"],"projects":[project]}).to_string()).map_err(|e|format!("{e}"))?;index::check_file(&idx,&idx.projects[0],&idx.projects[0].versions[0],fixture).map_err(|e|format!("{e}"))?;
+  let idx=Index::parse(&serde_json::json!({"schema":1,"generated":registry["generated"],"revoked":registry["revoked"],"projects":[project]}).to_string()).map_err(|e|format!("{e}"))?;let verified_project=idx.projects.first().ok_or("official SDK rejected pinned JEI project")?;let verified_version=verified_project.versions.first().ok_or("official SDK rejected pinned JEI version")?;if verified_project.id!="jei_horizon"||verified_version.version!="0.4.9"||verified_version.file.sha256!=JEI_SHA{return Err("official SDK registry identity mismatch".into());}index::check_file(&idx,verified_project,verified_version,fixture).map_err(|e|format!("{e}"))?;
  }else if pkg.id!="hpe_registry_probe"||pkg.version!="0.1.0"{return Err("wrong local screen fixture".into());}
  sdk_api::__private::initialize().map_err(str::to_owned)?;
  let temp=tempfile::tempdir().map_err(fail)?;let private=temp.path();let dir=private.join(mod_list::DIR);std::fs::create_dir(&dir).map_err(fail)?;std::fs::copy(fixture,dir.join(format!("horizon-{}.hmod",pkg.id))).map_err(fail)?;

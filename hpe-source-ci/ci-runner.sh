@@ -64,12 +64,11 @@ stage old-engine-lab-patches bash "$root/tools/apply-lab-patches.sh" "$root" "$r
 sdk_patches(){ for patch in lib.rs.patch runtime.rs.patch; do git -C "$root/upstream/sdk" apply --check "$root/bridge-lab/patches/$patch" || return; git -C "$root/upstream/sdk" apply "$root/bridge-lab/patches/$patch" || return; done; }
 stage sdk-lab-patches sdk_patches
 stage exact-release-verifier python3 "$root/tools/fetch_release_sign.py"
+# Require the exact reviewed published JEI before any costly SDK/Game build.
+# No fallback author URL, replacement module, or silent skip.
+stage published-jei-pin python3 "$root/tools/fetch_jei.py"
 stage resource-directory python3 "$root/tools/inspect_remote_zip.py"
 stage resource-selected-ranges python3 "$root/tools/fetch_non_audio.py"
-# Only exact published JEI is accepted. If official registry changed it, no test
-# substitution. The separate local fixtures are independent.
-jei_ready=0
-if logrun published-jei-pin python3 "$root/tools/fetch_jei.py"; then jei_ready=1; fi
 # Use official no-JIT SDK build tool and standard member. No iOS target.
 sdk_tool(){ cd "$root/upstream/sdk" || return; cargo build --locked -p cargo-horizon-mod; }
 stage sdk-tool sdk_tool
@@ -77,24 +76,41 @@ sdk_std(){ cd "$root/upstream/sdk" || return; "$root/target/debug/cargo-horizon-
 stage sdk-std sdk_std
 check_sha(){ printf '%s  %s\n' "$1" "$2" | sha256sum --quiet -c -; }
 check_sha 3c647d91c7c943ffb65a31ec406392de328daa7a6d2779e44e71c3561068b7dc "$root/upstream/horizon-wasm-std.wasm" || { echo "STOP: SDK standard member differs"; exit 1; }
+# Official package reader/verifier confirms the pinned published package;
+# actual SDK index::check_file also checks the live registry at screen entry.
+stage published-jei-sdk-check "$root/target/debug/cargo-horizon-mod" check "$root/world-lab/jei.hmod" --kind mod --json
 fixture_dir="$root/upstream/sdk/tests/hpe-registry-probe"
 mkdir -p "$fixture_dir/src"
-cp "$root/guest-template/"{Cargo.toml,horizon-mod.toml} "$fixture_dir/"
-cp "$root/guest-template/guest-lock/Cargo.lock" "$fixture_dir/"
 make_fixture(){
-  cp "$root/world-lab/$1" "$fixture_dir/src/lib.rs" || return
-  # Reset only the fixture's exact original lock; the SDK itself builds the
-  # staged group and may normalize lock paths. Compare its resulting lock too.
-  cp "$root/guest-template/guest-lock/Cargo.lock" "$fixture_dir/Cargo.lock" || return
-  cd "$fixture_dir" || return
-  "$root/target/debug/cargo-horizon-mod" build --wasm || return
-  cmp "$fixture_dir/target/horizon-mod/group/Cargo.lock" "$root/guest-template/guest-lock/group-Cargo.lock" || return
-  cp "$fixture_dir/target/horizon-mod/hpe_registry_probe.hmod" "$root/world-lab/$2" || return
-  check_sha "$3" "$root/world-lab/$2" || { echo "Fixture reconstruction digest mismatch; stop for independent source review"; return 4; }
+  local mode="$1" source
+  case "$mode" in
+    large) source=recipe-world-fixture-large-baseline.rs;;
+    small) source=recipe-world-fixture-small.rs;;
+    screen) source=screen-fixture.rs;;
+    *) return 2;;
+  esac
+  python3 "$root/tools/fixture_receipt.py" input "$root" "$mode" || return
+  local which
+  for which in first final; do
+    # Fresh package generation from the same exact own source/template/locks;
+    # preserve the expensive compiler target cache for the independent warm
+    # repack. Remove only outputs of this private fixture.
+    cp "$root/world-lab/$source" "$fixture_dir/src/lib.rs" || return
+    cp "$root/guest-template/"{Cargo.toml,horizon-mod.toml} "$fixture_dir/" || return
+    cp "$root/guest-template/guest-lock/Cargo.lock" "$fixture_dir/Cargo.lock" || return
+    rm -f -- "$fixture_dir/mod.wasm" "$fixture_dir/target/horizon-mod/hpe_registry_probe.hmod" || return
+    cd "$fixture_dir" || return
+    "$root/target/debug/cargo-horizon-mod" build --wasm || { echo "FIXTURE_FAILED mode=$mode phase=build code=OFFICIAL_BUILDER"; return 3; }
+    cmp "$fixture_dir/target/horizon-mod/group/Cargo.lock" "$root/guest-template/guest-lock/group-Cargo.lock" || { echo "FIXTURE_FAILED mode=$mode phase=build code=GROUP_LOCK"; return 3; }
+    "$root/target/debug/cargo-horizon-mod" check "$fixture_dir/target/horizon-mod/hpe_registry_probe.hmod" --kind mod --json || { echo "FIXTURE_FAILED mode=$mode phase=build code=OFFICIAL_PACKAGE_CHECK"; return 3; }
+    python3 "$root/tools/fixture_receipt.py" build "$root" "$mode" "$which" || return
+  done
+  python3 "$root/tools/fixture_receipt.py" seal "$root" "$mode" || return
 }
-stage fixture-large make_fixture recipe-world-fixture-large-baseline.rs fixture.hmod e6f2fc717cf933e617e41ca4e4f20afa0be7621490227e15c5ceba2d15ecca30
-stage fixture-small make_fixture recipe-world-fixture-small.rs small-fixture.hmod daf90d68cdeb68aec03c43eb3a19e147167260bd6e509b86e2e7b732925c4813
-stage fixture-screen make_fixture screen-fixture.rs screen-fixture.hmod e24f54db1d1cc909af523df9db39c92770a37e70a9792b74f218589e5e7c0a3c
+stage fixture-large make_fixture large
+stage fixture-small make_fixture small
+stage fixture-screen make_fixture screen
+stage fixture-compile-pins python3 "$root/tools/fixture_receipt.py" generate "$root"
 # This private lab has no caches/artifacts exported. Drop own build
 # intermediates only to make room for the fresh Game; pinned inputs remain.
 rm -rf -- "$fixture_dir/target" "$root/upstream/sdk/target" "$root/target"
@@ -119,8 +135,10 @@ logrun world-small isolated bash "$root/world-lab/run-world.sh" small "$exe" "$r
 logrun world-baseline-100ms isolated bash "$root/world-lab/run-world.sh" baseline "$exe" "$res" "$std" && baseline=0
 logrun world-isolated-load-30000ms isolated bash "$root/world-lab/run-world.sh" measure "$exe" "$res" "$std" && measure=0
 logrun screen-independent-fixture isolated bash "$root/world-lab/run-screen.sh" fixture "$exe" "$res" "$std" && screen=0
-if [[ "$screen" == 0 && "$jei_ready" == 1 ]]; then
+if [[ "$screen" == 0 ]]; then
   logrun published-jei-screen-diagnostic isolated bash "$root/world-lab/run-screen.sh" jei "$exe" "$res" "$std" "$root/world-lab/official-registry.json" || true
+else
+  echo "PUBLISHED_JEI_SCREEN_NOT_RUN stock_fixture_failed"
 fi
 printf 'Independent test exits (0=completed): small=%d baseline=%d isolated_measure=%d stock_screen=%d\n' "$small" "$baseline" "$measure" "$screen"
 # We intentionally do NOT mark the job green for production JEI; the exact

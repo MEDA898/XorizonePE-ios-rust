@@ -7,9 +7,10 @@ mode="$1"; exe="$(realpath "$2")"; resource="$(realpath "$3")"; sdkstd="$(realpa
 [[ -x "$exe" && -d "$resource" && -f "$resource/registries.json" && -f "$sdkstd" ]] || { echo 'Missing genuine test inputs'; exit 2; }
 check(){ local got; got="$(sha256sum "$1" | cut -d' ' -f1)"; [[ "$got" == "$2" ]] || { echo "Hash mismatch $1: $got"; exit 2; }; }
 check "$sdkstd" 3c647d91c7c943ffb65a31ec406392de328daa7a6d2779e44e71c3561068b7dc
+check_local(){ (cd "$here" && sha256sum --quiet -c verified-local-fixtures.sha256) || { echo 'Local fixture receipt mismatch'; exit 2; }; }
 unset HPE_ACTUAL_WORLD_PROBE HPE_PROBE_SMALL HPE_PROBE_DIAGNOSTIC_LOAD_BUDGET HPE_PROBE_JEI_REGISTRY
 case "$mode" in
- fixture) fixture="$here/screen-fixture.hmod"; check "$fixture" e24f54db1d1cc909af523df9db39c92770a37e70a9792b74f218589e5e7c0a3c;;
+ fixture) fixture="$here/screen-fixture.hmod"; check_local;;
  jei) [[ $# == 5 ]] || exit 2; fixture="$here/jei.hmod"; check "$fixture" 30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f; export HPE_PROBE_JEI_REGISTRY="$(realpath "$5")";;
  *) exit 2;;
 esac

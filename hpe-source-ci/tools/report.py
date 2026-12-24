@@ -57,3 +57,39 @@ if name=="resource-manifest":
     )
     for pattern in patterns:
         for match in re.findall(pattern,t,re.M): print(" ",match)
+
+# New guarded published preflight and own-local fixture receipts:
+# only fixed modes/phases, codes and bounded hex. Do not emit raw guest text.
+if name=="published-jei-pin":
+    patterns=(
+        r"^JEI_PREFLIGHT_FAILED code=[A-Z0-9_]{1,48} phase=(?:registry_read|registry|package_read|package|complete)$",
+        r"^JEI_REGISTRY_PIN_VERIFIED bytes=3866586 sha256=30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f$",
+        r"^JEI_PACKAGE_VERIFIED bytes=3866586 sha256=30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f wasm_sha512=48897c03243faddc471dae464303cf03dbb5f0cb31c224b73ab8f2e776013f600b5d0eed2ea4553d8d65e3fbab8dd327567a0cd2a43449d288415166605de6bc$",
+    )
+    for pattern in patterns:
+        for match in re.findall(pattern,t,re.M): print(" ",match)
+if name in ("fixture-large","fixture-small","fixture-screen","fixture-compile-pins"):
+    patterns=(
+        r"^FIXTURE_FAILED mode=(?:large|small|screen|none) phase=(?:input|build|seal|generate|unknown) code=[A-Z0-9_]{1,48}$",
+        r"^FIXTURE_VERIFIED mode=(?:large|small|screen) pass=(?:first|final) source=[a-f0-9]{64} package=[a-f0-9]{64} manifest=[a-f0-9]{64} wasm=[a-f0-9]{128} historical_match=(?:true|false)$",
+        r"^FIXTURE_REPEAT mode=(?:large|small|screen) members_match=true package_match=(?:true|false) package=[a-f0-9]{64}$",
+        r"^LOCAL_FIXTURE_COMPILE_PINS_VERIFIED count=3$",
+    )
+    for pattern in patterns:
+        for match in re.findall(pattern,t,re.M): print(" ",match)
+    for m in re.finditer(r"(?m)^\s*-->\s+(?:[A-Za-z0-9_./-]+/)?src/lib\.rs:([0-9]+):([0-9]+)\s*$",t):
+        print("  fixture_rust_location src/lib.rs",int(m[1]),int(m[2]))
+
+# Stable Cargo/Rust failure classes only; never raw stderr, commands or paths.
+if int(code)!=0 and (name in ("sdk-tool","world-build","world-locked-dependencies","sdk-std") or name.startswith("fixture-")):
+    buckets={
+        "cargo_lock_update_required":("lock file needs to be updated","lock file needs to be generated"),
+        "cargo_download_failed":("failed to download","failed to get"),
+        "cargo_offline_missing_dependency":("offline mode","no matching package named"),
+        "out_of_disk":("No space left on device",),
+        "compiler_sigkill":("signal: 9, SIGKILL","signal: 9 (SIGKILL)"),
+        "linker_failed":("linking with", "linker `cc` not found"),
+        "rust_compile_failed":("could not compile",),
+    }
+    for label,needles in buckets.items():
+        if any(needle.lower() in t.lower() for needle in needles):print("  build_failure_class",label)

@@ -33,3 +33,19 @@ Full source lab восстановлен с 60-minute timeout. Пин центр
 manifest SHA и exporter verified. Metadata-only helper сохранён как
 reusable source, но full workflow его не запускает (нет лишнего запроса).
 Прежде чем сообщать прогресс extractor, требуется фактический новый CI marker.
+
+## Исправление проверочного происхождения собственных fixture
+Run51539831497 успешно извлёк старые ресурсы, подтвердил SDK tool и exact std.
+Отказ published-jei-pin вызван доказанным расхождением официального registry
+mirror и старого ошибочного allowlist авторского репозитория. Точный
+registry release URL/size/digest подтверждены; никакого альтернативного
+источника, изменения опубликованного SHA или ослабления auth/revocation.
+Собственные fixture строятся официальным pinned builder и проходят CLI
+package check. Первое холодное создание и тёплая повторная упаковка дают
+проверенные receipt из источника/lock/manifest/wasm/rlib/build identity,
+сравниваются совпадающие внутренние members и вычисляется exact SHA
+созданного пакета, который встраивается в lab-only compile-time constants.
+Никакой подстановки опубликованных модов или произвольного runtime хеша.
+Полная сборка IPA/релиз по-прежнему не выполняются, результат реального JEI
+не подтверждён, пока actual local stock screen и настоящий JEI guest не
+проверены.
