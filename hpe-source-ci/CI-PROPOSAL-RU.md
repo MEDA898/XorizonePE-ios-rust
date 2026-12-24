@@ -49,3 +49,13 @@ package check. Первое холодное создание и тёплая п
 Полная сборка IPA/релиз по-прежнему не выполняются, результат реального JEI
 не подтверждён, пока actual local stock screen и настоящий JEI guest не
 проверены.
+
+## Узкий официальный registry-only preflight
+После отказа BOUNDED_RESPONSE_REFUSED phase=registry_read в run51544068398
+этот временный workflow только измеряет официальный index (16MiB encoded и
+decoded cap ровно как SDK record::MAX_INDEX; 504 active TOML blobs суммарно
+4,498,351 B), валидирует HTTP/status/encoding/length до чтения, bounded gzip
+и JSON structure/revocation, далее фиксированный reviewed JEI asset.
+Exact URL/size/пакет и inner WASM SHA не изменены. 10 минут timeout, ни
+resource ZIP, toolchain/SDK/Game, stock screen/JEI execution, IPA или artifact.
+Никакой повторной тяжёлой сборки до фактического preflight результата.

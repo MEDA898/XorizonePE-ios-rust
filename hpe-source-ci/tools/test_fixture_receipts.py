@@ -148,6 +148,13 @@ class ReceiptTests(unittest.TestCase):
         self.refusal("VERSION_MISSING_OR_DUPLICATE",jei.official_registry_pin,index_bytes(reg))
         reg=index();reg["revoked"]=[{"id":"jei_horizon","sha256":jei.JEI_SHA,"reason":"test only"}]
         self.refusal("PUBLISHED_REVOKED",jei.official_registry_pin,index_bytes(reg))
+    def test_signature_pair_and_unreviewed_signature_refused(self):
+        reg=index();reg["projects"][0]["key"]="synthetic"
+        self.refusal("PUBLISHED_SIGNATURE_PAIR",jei.official_registry_pin,index_bytes(reg))
+        reg=index();reg["projects"][0]["versions"][0]["file"]["signature"]="synthetic"
+        self.refusal("PUBLISHED_SIGNATURE_PAIR",jei.official_registry_pin,index_bytes(reg))
+        reg["projects"][0]["key"]="synthetic"
+        self.refusal("PUBLISHED_SIGNATURE_CHANGED",jei.official_registry_pin,index_bytes(reg))
     def test_fake_or_wrong_published_package_not_accepted(self):
         # No emulation of a trusted hash. Wrong bytes fail before ZIP decode.
         self.refusal("PACKAGE_SIZE",jei.verify_published_package,b"not a mod")

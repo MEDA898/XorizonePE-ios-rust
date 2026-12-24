@@ -117,3 +117,32 @@ Published JEI remains fixed; historical local binary pins reported as
 historical matches, not required to be reproduced across different machines.
 13 new offline fixture/provenance/security tests + existing 27 = 40/40
 local tests passed. No actual new fixture build, JEI or Game execution yet.
+
+Run51544068398/job159299770184: all offline tests passed; mandatory published
+preflight stopped at JEI_PREFLIGHT_FAILED code=BOUNDED_RESPONSE_REFUSED phase=registry_read.
+This was BEFORE any JEI URL/package read, resource ZIP, SDK/Game build.
+Official mirror correction is independently proven but not the observed cause
+of that run. Old reader used 4MiB and lumped HTTP/encoding/size refusals.
+Local exact official Pages index HEAD refused DNS; no payload read.
+Read-only official horizon-mods main 8ab8c341... counted 504 active mods/*.toml
+descriptor blobs totaling 4,498,351 B, before generated JSON expansion.
+Authoritative pinned Horizon SDK 7ec3f5b crates/horizon-mod-package/src/index/record.rs
+line16 MAX_INDEX=16<<20, reused in official launcher/src/browser/horizon.rs and
+game's mod_registry.rs. New encoded and decoded caps therefore 16MiB, not
+unbounded. This is a concrete justification, not yet actual index measurement.
+
+Registry-only narrow job: exact official HTTPS index path/final URL, fixed
+status/encoding/content-length diagnostic before body, reject invalid/over-cap
+declared length, otherwise cap+1 read and exact declared length, gzip single
+member checksum/EOF/bounded decode (no trailing/multiple/decompression bomb).
+Compare observed response to previous 4MiB identity-only rule with fixed
+old-gate reason. No raw registry or signed URLs in logs. JSON schema/revoked
+list/project/version/API/game/asset exact identity checks remain mandatory;
+known prior unsigned JEI key/signature pair must remain absent. Binary asset
+only exact registry URL and GitHub release-CDN redirect hosts, exact size and
+immutable SHA + inner WASM/manifest checks. No alternative package or pin.
+Official SDK signature/revocation/auth and actual Game screen checks remain
+required when full lab is later authorized. This run only official live index
+and exact reviewed asset preflight in ephemeral workspace; no SDK/Game,
+resource ZIP, release, IPA or output artifacts. 14 synthetic transport +14
+fixture/registry +19 resource +8 manifest tests = 55 local checks.

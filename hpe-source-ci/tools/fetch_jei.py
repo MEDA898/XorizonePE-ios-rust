@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Read the exact official Registry mirror of the reviewed JEI0.4.9 package.
 No author-repo fallback, index pin substitution, revoked package or audio."""
-from exact_fetch import read_bounded,verified_write
+from exact_fetch import verified_write
+from official_registry_fetch import INDEX_URL,JEI_ASSET_URL,JEI_ASSET_SIZE,read_official_index,read_fixed_asset,RegistryReadError
 import hashlib,io,json,pathlib,re,tomllib,urllib.error,zipfile
 ROOT=pathlib.Path(__file__).resolve().parents[1]/"world-lab"
-INDEX="https://horizon-rust.github.io/horizon-mods/index.json"
-JEI_URL="https://github.com/horizon-rust/horizon-mods/releases/download/jei_horizon-0.4.9/jei_horizon-0.4.9.hmod"
+INDEX=INDEX_URL
+JEI_URL=JEI_ASSET_URL
 JEI_NAME="jei_horizon-0.4.9.hmod"
-JEI_SIZE=3866586
+JEI_SIZE=JEI_ASSET_SIZE
 JEI_SHA="30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f"
 JEI_WASM="48897c03243faddc471dae464303cf03dbb5f0cb31c224b73ab8f2e776013f600b5d0eed2ea4553d8d65e3fbab8dd327567a0cd2a43449d288415166605de6bc"
 AUDIO={".ogg",".mp3",".wav",".flac",".aac",".m4a",".mid",".midi",".opus",".aiff",".jar",".zip",".hmod",".mp4",".webm"}
@@ -48,6 +49,13 @@ def official_registry_pin(raw):
         serial=json.dumps(rev)
         require(not(JEI_SHA in serial or "jei_horizon" in serial),"PUBLISHED_REVOKED","registry")
     require(f.get("url")==JEI_URL and f.get("name")==JEI_NAME,"PUBLISHED_URL","registry")
+    # Structural key/signature pairing is mandatory here; actual signature
+    # verification remains in the pinned SDK index::check_file during the
+    # full lab. For this exact prior reviewed unsigned JEI release, both must
+    # be absent; unexpected signature/key requires review, not a bypass.
+    key=project.get("key");signature=f.get("signature")
+    require((key is None)==(signature is None),"PUBLISHED_SIGNATURE_PAIR","registry")
+    require(key is None and signature is None,"PUBLISHED_SIGNATURE_CHANGED","registry")
     require(type(f.get("size")) is int and f["size"]==JEI_SIZE,"PUBLISHED_SIZE","registry")
     return reg
 
@@ -71,22 +79,15 @@ def verify_published_package(body):
     except Refusal:raise
     except (zipfile.BadZipFile,ValueError,KeyError,OSError,UnicodeError):raise Refusal("PACKAGE_STRUCTURE","package") from None
 
-def bounded(url,n,phase):
-    try:return read_bounded(url,n)
-    except urllib.error.HTTPError as e:
-        status=e.code;e.close()
-        raise Refusal(f"HTTP_{status}" if isinstance(status,int) and 100<=status<=599 else "HTTP_OTHER",phase) from None
-    except (TimeoutError,urllib.error.URLError,ConnectionError,OSError):
-        raise Refusal("NETWORK_READ",phase) from None
-    except ValueError:
-        raise Refusal("BOUNDED_RESPONSE_REFUSED",phase) from None
-
 def main():
     try:
-        raw=bounded(INDEX,4<<20,"registry_read")
-        official_registry_pin(raw)
+        try:raw=read_official_index()
+        except RegistryReadError as e:raise Refusal(e.code,"registry_read") from None
+        index=official_registry_pin(raw)
+        print(f"REGISTRY_INDEX_SHAPE schema=1 projects={len(index['projects'])} revoked={len(index['revoked'])}",flush=True)
         print(f"JEI_REGISTRY_PIN_VERIFIED bytes={JEI_SIZE} sha256={JEI_SHA}",flush=True)
-        body=bounded(JEI_URL,JEI_SIZE,"package_read")
+        try:body=read_fixed_asset()
+        except RegistryReadError as e:raise Refusal(e.code,"package_read") from None
         verify_published_package(body)
         verified_write(ROOT/"jei.hmod",body,JEI_SHA)
         (ROOT/"official-registry.json").write_bytes(raw)

@@ -63,6 +63,10 @@ if name=="resource-manifest":
 if name=="published-jei-pin":
     patterns=(
         r"^JEI_PREFLIGHT_FAILED code=[A-Z0-9_]{1,48} phase=(?:registry_read|registry|package_read|package|complete)$",
+        r"^REGISTRY_HTTP_METADATA status=(?:0|[1-5][0-9]{2}) encoding=(?:identity|gzip|br|deflate|other|multiple) length=(?:unknown|invalid|[0-9]{1,12}) limit=16777216$",
+        r"^REGISTRY_INDEX_BODY wire=[0-9]{1,8} decoded=[0-9]{1,8} sha256=[a-f0-9]{64} previous_gate=(?:encoding_refused|size_limit|within_previous_cap)$",
+        r"^REGISTRY_INDEX_SHAPE schema=1 projects=[0-9]{1,6} revoked=[0-9]{1,6}$",
+        r"^JEI_ASSET_HTTP_METADATA status=(?:0|[1-5][0-9]{2}) encoding=(?:identity|gzip|br|deflate|other|multiple) length=(?:unknown|invalid|[0-9]{1,12}) final_host=(?:registry|github_asset|refused)$",
         r"^JEI_REGISTRY_PIN_VERIFIED bytes=3866586 sha256=30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f$",
         r"^JEI_PACKAGE_VERIFIED bytes=3866586 sha256=30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f wasm_sha512=48897c03243faddc471dae464303cf03dbb5f0cb31c224b73ab8f2e776013f600b5d0eed2ea4553d8d65e3fbab8dd327567a0cd2a43449d288415166605de6bc$",
     )
