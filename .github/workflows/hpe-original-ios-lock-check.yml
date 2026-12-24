@@ -27,7 +27,7 @@ jobs:
           test "$GITHUB_REPOSITORY" = MEDA898/XorizonePE-ios-rust
           test "$GITHUB_REF" = refs/heads/hpe-source-verification-02438
           test "$GITHUB_EVENT_NAME" = push
-          test "$(git rev-parse HEAD^)" = aeae5512407b30e1cbe79651d95ea5e8fce1e745
+          test "$(git rev-parse HEAD^)" = 811f0bc915d74e3edceb6a4c8b1a3038653a84ae
           python3 hpe-ios-lock-check/verify-source-bundle.py hpe-ios-lock-check/source-bundle.zip "$RUNNER_TEMP/hpe-ios-lock-source"
       - name: Resolve verified full Orbital and original SDK iOS target graph only
         shell: bash

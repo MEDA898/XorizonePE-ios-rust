@@ -1,6 +1,6 @@
 from pathlib import Path,PurePosixPath
 import hashlib,re,sys,stat,zipfile
-p,out=map(Path,sys.argv[1:]);assert p.stat().st_size==388239 and hashlib.sha256(p.read_bytes()).hexdigest()=="acc0d057358fdbb77ab793244bd1c76d74d976151dca7b27b9878ae0510d6c22" and not out.exists()
+p,out=map(Path,sys.argv[1:]);assert p.stat().st_size==388894 and hashlib.sha256(p.read_bytes()).hexdigest()=="a03541eda6269789fe6c3cca9b54f0893e8d6f42d1cb7977ef81129e05edf939" and not out.exists()
 out.mkdir(mode=0o700)
 with zipfile.ZipFile(p) as z:
  entries=z.infolist();assert len(entries)==66 and len({i.filename for i in entries})==66 and z.testzip() is None and sum(i.file_size for i in entries)<=8<<20
@@ -14,4 +14,4 @@ with zipfile.ZipFile(p) as z:
   data=z.read(i);data.decode('utf-8')
   if i.filename!='SOURCE-SHA256SUMS.txt':assert hashlib.sha256(data).hexdigest()==manifest[i.filename]
   target=out.joinpath(*name.parts);target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
-print('HPE_IOS_LOCK_SOURCE_BUNDLE_VERIFIED entries=66 sha256=acc0d057358fdbb77ab793244bd1c76d74d976151dca7b27b9878ae0510d6c22')
+print('HPE_IOS_LOCK_SOURCE_BUNDLE_VERIFIED entries=66 sha256=a03541eda6269789fe6c3cca9b54f0893e8d6f42d1cb7977ef81129e05edf939')
