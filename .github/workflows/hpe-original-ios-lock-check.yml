@@ -1,0 +1,47 @@
+# Source-only full iOS dependency graph check, no IPA, no gameplay or publish.
+name: Horizon PE original-code full iOS source-only lock candidate
+on:
+  push:
+    branches: [hpe-source-verification-02438]
+    paths:
+      - '.github/workflows/hpe-original-ios-lock-check.yml'
+      - 'hpe-ios-lock-check/**'
+permissions:
+  contents: read
+concurrency:
+  group: horizon-pe-original-ios-lock-check
+  cancel-in-progress: false
+jobs:
+  full-ios-lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Confirm exact approved temporary lock-check parent and source receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = MEDA898/XorizonePE-ios-rust
+          test "$GITHUB_REF" = refs/heads/hpe-source-verification-02438
+          test "$GITHUB_EVENT_NAME" = push
+          test "$(git rev-parse HEAD^)" = aeae5512407b30e1cbe79651d95ea5e8fce1e745
+          python3 hpe-ios-lock-check/verify-source-bundle.py hpe-ios-lock-check/source-bundle.zip "$RUNNER_TEMP/hpe-ios-lock-source"
+      - name: Resolve verified full Orbital and original SDK iOS target graph only
+        shell: bash
+        # Narrow explicit owner-approved incidental Git source test fixture:
+        # exact signed source rev, path+Git blob+448B in runner; no package output.
+        env:
+          HPE_APPROVED_PINNED_SIGNED_TEST_FIXTURE: '1'
+        run: bash "$RUNNER_TEMP/hpe-ios-lock-source/run-ios-lock-candidate.sh"
+      - name: Preserve only validated public candidate dependency lock and metadata SHA receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: hpe-original-ios-public-lock-candidate
+          path: |
+            ${{ runner.temp }}/hpe-original-ios-lock-public/engine.Cargo.lock
+            ${{ runner.temp }}/hpe-original-ios-lock-public/candidate-receipt.txt
+          if-no-files-found: error
+          retention-days: 7
