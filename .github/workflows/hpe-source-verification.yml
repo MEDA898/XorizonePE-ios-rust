@@ -1,34 +1,38 @@
-# r7: one exact original JEI calibrated finite watchdog, strict100ms source-only.
-name: Horizon PE original JEI r7 strict-wall verification
+# Source-only native original-mod preparation check; no game data, no IPA.
+name: Horizon PE original-code native pre-live source typecheck
 on:
   push:
     branches: [hpe-source-verification-02438]
-    paths: ['.github/workflows/hpe-source-verification.yml']
+    paths:
+      - '.github/workflows/hpe-source-verification.yml'
+      - 'hpe-prelive-check/**'
 permissions:
   contents: read
 concurrency:
   group: horizon-pe-source-verification-02438
   cancel-in-progress: false
 jobs:
-  source-lab:
-    if: github.repository == 'MEDA898/XorizonePE-ios-rust' && github.ref == 'refs/heads/hpe-source-verification-02438' && github.event_name == 'push'
+  native-source-check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
-      - name: Fetch only isolated original JEI test sources
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Confirm exact temporary source-only branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = MEDA898/XorizonePE-ios-rust
+          test "$GITHUB_REF" = refs/heads/hpe-source-verification-02438
+          test "$GITHUB_EVENT_NAME" = push
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 1
-          lfs: false
-          submodules: false
-          sparse-checkout: |
-            /.github/workflows/hpe-source-verification.yml
-            /hpe-jade-ci/
-          sparse-checkout-cone-mode: false
-      - name: Verify the exact source-only bundle
+          fetch-depth: 2
+      - name: Verify the exact approved r7 parent and source-only bundle
         shell: bash
-        run: python3 hpe-jade-ci/verify-source-bundle.py hpe-jade-ci/source-bundle.zip "$RUNNER_TEMP/hpe-jade-bundle"
-      - name: Test exact original JEI with finite calibrated watchdog (no IPA)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 99adcca98d9fb7dc4728cdff9d0889e34144dd9f
+          python3 hpe-prelive-check/verify-source-bundle.py hpe-prelive-check/source-bundle.zip "$RUNNER_TEMP/hpe-native-source-bundle"
+      - name: Typecheck actual pinned SDK and old Game (no IPA or resources)
         shell: bash
-        run: bash "$RUNNER_TEMP/hpe-jade-bundle/run-jei-source.sh"
+        run: bash "$RUNNER_TEMP/hpe-native-source-bundle/run-native-typecheck.sh"
