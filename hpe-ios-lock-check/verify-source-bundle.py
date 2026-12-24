@@ -1,9 +1,9 @@
 from pathlib import Path,PurePosixPath
 import hashlib,re,sys,stat,zipfile
-p,out=map(Path,sys.argv[1:]);assert p.stat().st_size==388894 and hashlib.sha256(p.read_bytes()).hexdigest()=="a03541eda6269789fe6c3cca9b54f0893e8d6f42d1cb7977ef81129e05edf939" and not out.exists()
+p,out=map(Path,sys.argv[1:]);assert p.stat().st_size==391177 and hashlib.sha256(p.read_bytes()).hexdigest()=="d7af116b0bd74f0e01cb1456e2c59399a82eb7015b743332d4a6dea808edea86" and not out.exists()
 out.mkdir(mode=0o700)
 with zipfile.ZipFile(p) as z:
- entries=z.infolist();assert len(entries)==66 and len({i.filename for i in entries})==66 and z.testzip() is None and sum(i.file_size for i in entries)<=8<<20
+ entries=z.infolist();assert len(entries)==67 and len({i.filename for i in entries})==67 and z.testzip() is None and sum(i.file_size for i in entries)<=8<<20
  manifest={}
  for line in z.read('SOURCE-SHA256SUMS.txt').decode('utf-8').splitlines():
   h,n=line.split('  ',1);assert re.fullmatch('[a-f0-9]{64}',h) and n not in manifest;manifest[n]=h
@@ -14,4 +14,4 @@ with zipfile.ZipFile(p) as z:
   data=z.read(i);data.decode('utf-8')
   if i.filename!='SOURCE-SHA256SUMS.txt':assert hashlib.sha256(data).hexdigest()==manifest[i.filename]
   target=out.joinpath(*name.parts);target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
-print('HPE_IOS_LOCK_SOURCE_BUNDLE_VERIFIED entries=66 sha256=a03541eda6269789fe6c3cca9b54f0893e8d6f42d1cb7977ef81129e05edf939')
+print('HPE_IOS_LOCK_SOURCE_BUNDLE_VERIFIED entries=67 sha256=d7af116b0bd74f0e01cb1456e2c59399a82eb7015b743332d4a6dea808edea86')
