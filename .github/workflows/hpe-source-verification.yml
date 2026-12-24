@@ -1,0 +1,33 @@
+name: Horizon PE source-only compatibility verification
+on:
+  push:
+    branches: [hpe-source-verification-02438]
+    paths: ['.github/workflows/hpe-source-verification.yml']
+permissions:
+  contents: read
+concurrency:
+  group: horizon-pe-source-verification-02438
+  cancel-in-progress: false
+jobs:
+  source-lab:
+    if: github.repository == 'MEDA898/XorizonePE-ios-rust' && github.ref == 'refs/heads/hpe-source-verification-02438'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Fetch only the isolated test sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+          sparse-checkout: |
+            /.github/workflows/hpe-source-verification.yml
+            /hpe-source-ci/
+          sparse-checkout-cone-mode: false
+      - name: Verify the source bundle
+        run: sha256sum --quiet -c hpe-source-ci/SHA256SUMS
+      - name: Run bounded source and local compatibility tests
+        shell: bash
+        run: bash hpe-source-ci/ci-runner.sh
+

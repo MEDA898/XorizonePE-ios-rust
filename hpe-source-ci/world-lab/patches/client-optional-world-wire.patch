@@ -1,0 +1,23 @@
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -11,8 +11,11 @@
+ autotests = false
+ 
+ [dependencies]
++# Isolated headless compatibility laboratory only; default builds unchanged.
++hpe_recipe_projection_lab = { package="hpe-recipe-projection-lab", path="../../../../recipe-lab", optional=true, features=["world-wire"] }
++
+ self_cell = "=1.2.1"
+-pe_registry_sign = { package = "horizon-release-sign", git = "https://github.com/horizon-rust/horizon.git", rev = "aa3b2806e9b0b857774d1360fae760c90649a315" }
++pe_registry_sign = { package = "horizon-release-sign", path = "../../../../world-lab/release-sign-exact" }
+ pe_registry_url = { package = "url", version = "2" }
+ pe_registry_tempfile = { package = "tempfile", version = "3" }
+ horizon-cosmetics = { path = "../horizon-cosmetics" }
+@@ -117,6 +120,7 @@
+ winresource = "0.1"
+ 
+ [features]
++hpe-world-probe = ["dep:hpe_recipe_projection_lab"]
+ default = ["audio", "controllers"]
+ # Sound output. Without it (and `controllers`) the program links neither libasound nor libudev on
+ # Linux: the server build (`--no-default-features`, released as horizon-engine; docs/server.md).

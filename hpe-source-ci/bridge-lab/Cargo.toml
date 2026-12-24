@@ -1,0 +1,16 @@
+[package]
+name = "hpe-compat-host-probe"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+pe_items = { package = "horizon-items", path = "../old/engine/crates/horizon-items" }
+pe_world = { package = "horizon-world", path = "../old/engine/crates/horizon-world" }
+pe_protocol = { package = "horizon-protocol", path = "../old/engine/crates/horizon-protocol" }
+pe_client_core = { package = "horizon-client-core", path = "../old/engine/crates/horizon-client-core" }
+tempfile = "3"
+sdk_api = { package = "horizon-mod-api", path = "../upstream/sdk/crates/horizon-mod-api" }
+sdk_wasm = { package = "horizon-mod-wasm", path = "../upstream/sdk/crates/horizon-mod-wasm" }
+sdk_package = { package = "horizon-mod-package", path = "../upstream/sdk/crates/horizon-mod-package", default-features = false, features = ["index"] }
+sdk_stack = { package = "horizon-guest-stack", path = "../upstream/sdk/crates/horizon-guest-stack" }
+sha2 = "0.10"
+serde_json = "1"

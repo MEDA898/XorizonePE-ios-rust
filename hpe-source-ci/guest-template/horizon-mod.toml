@@ -1,0 +1,11 @@
+id = "hpe_registry_probe"
+name = "HPE Registry Bridge Test (local lab only)"
+version = "0.1.0"
+description = "Read-only compatibility ABI test, no gameplay or world writes."
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[wasm]
+sha512 = "e35481ea902a2cf1bd5eaf6b7a6460fa3015dcf2a35449cc2fea15660dc28920eab54c373072d5dc5629caf709a06ae85b387a4ff0dfdc33d565882b51f3ad42"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

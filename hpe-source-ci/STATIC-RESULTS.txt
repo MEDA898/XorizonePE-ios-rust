@@ -1,0 +1,11 @@
+2026-12-24: local independent source/fixture verification AFTER recovery.
+PASS exactly ordered 14 host patch SHA256 and application (base archive 68abd8c24135a4c63412ef396e2aaaf521572b17 + exact d13a9d36... combined candidate, f323d53dc855dab020ca5958169bba28a7afb246; exact full remote commit checked by proposed runner). No real user branch altered.
+PASS scripts/integrate.py on disposable clean exact engine source 69462f01ee04c2d1040eb553fdbfc70217f71ff3 with signed registry enabled.
+PASS 19/19 existing core server resource pack/modal Rust tests and integrated iOS source dispatch/HUD checks.
+PASS 7/7 existing soft keyboard Rust fixtures and source checks, using preserved local Rust 1.90.0 (small fixture compilation only).
+PASS two existing provenance patch apply-checks, separately, against integrated engine.
+PASS eight ordered laboratory patch applications and copied modules against clean integrated engine.
+PASS YAML scoped exact repo/temporary branch, read-only permission, no upload, no IPA, no cancel, bounded job; ordinary 100ms/diagnostic-only load budget gates; no-JIT lock/version, optional feature, genuine KeyE and stock screen lifecycle calls, existing native dispatch retained. Bash and Python syntax verified.
+PASS 3 inexact resource range responses refused before any payload read, 1 exact range, unapproved host rejected. Synthetic PNG parser boundary tests accepted valid PNG/refused truncated PNG; this is not an actual screen.
+Official eight inherited workflows inspected at f323d53: all push refs point only to prior release/preview branches, none matches source-verification branch. Exact actions/checkout full commit and SDK official license blob verified via read-only connector.
+No new full Rust/SDK/Game build or real guest execution, no new resources/package fetch, no external game connection, no GitHub write/run, no IPA. Latest reconstructed fixtures have not executed; exact old successful Game and 100ms failure documented in separate durable baseline. CI is an unexecuted proposal; actual environment, exact rebuilt fixture digests, and screen hook types still to be checked. No JEI UI claim.

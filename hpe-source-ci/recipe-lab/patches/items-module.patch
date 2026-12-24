@@ -1,0 +1,9 @@
+--- a/crates/horizon-items/src/lib.rs
++++ b/crates/horizon-items/src/lib.rs
+@@ -17,5 +17,6 @@
+ pub mod items;
+ pub mod random_sequences;
+ pub mod recipe_filters;
++pub mod recipe_sources;
+ pub mod use_animation;
+ pub use horizon_client_core::Result;

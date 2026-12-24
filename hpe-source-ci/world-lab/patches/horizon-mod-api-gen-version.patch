@@ -1,0 +1,10 @@
+--- a/crates/horizon-mod-api-gen/Cargo.toml
++++ b/crates/horizon-mod-api-gen/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "horizon-mod-api-gen"
+-version = "0.1.0"
++version = "0.1.0-hpe-pinned.69462f"
+ edition.workspace = true
+ license.workspace = true
+ publish = false

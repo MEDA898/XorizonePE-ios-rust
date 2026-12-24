@@ -1,0 +1,171 @@
+--- a/crates/horizon-mod-wasm/src/runtime.rs
++++ b/crates/horizon-mod-wasm/src/runtime.rs
+@@ -115,8 +115,43 @@
+     }
+ }
+ 
++/// Generic old-engine adapter boundary: raw generated ABI imports still link
++/// normally, but a guest can only invoke calls implemented by the platform.
++/// This extra fence never grants any access; the original wire, phase,
++/// capability and permission checks still run inside `host`.
++#[derive(Clone, Debug)]
++pub struct HpeHostAccess {
++    allowed: Option<Arc<std::collections::BTreeSet<String>>>,
++    observed: Arc<Mutex<std::collections::BTreeMap<String,u64>>>,
++}
++impl HpeHostAccess {
++    /// For an adapter: deny every name not explicitly implemented.
++    pub fn only(implemented: impl IntoIterator<Item=String>) -> Self {
++        Self { allowed:Some(Arc::new(implemented.into_iter().collect())),
++            observed:Arc::new(Mutex::new(Default::default())) }
++    }
++    /// Isolated full official SDK host audit only, never a partial engine adapter.
++    pub fn complete_official_host_audit() -> Self {
++        Self { allowed:None, observed:Arc::new(Mutex::new(Default::default())) }
++    }
++    pub fn observed(&self) -> std::collections::BTreeMap<String,u64> {
++        self.observed.lock().expect("probe access audit lock").clone()
++    }
++    fn check(&self,key:&str) -> wasmtime::Result<()> {
++        let mut counts=self.observed.lock().map_err(|_|wasmtime::Error::msg("host access audit poisoned"))?;
++        let n=counts.entry(key.to_string()).or_default();
++        *n=n.saturating_add(1);
++        drop(counts);
++        if self.allowed.as_ref().is_some_and(|a|!a.contains(key)){
++            return Err(wasmtime::Error::msg(format!("Horizon PE host service unavailable: {key}")));
++        }
++        Ok(())
++    }
++}
++
+ pub(crate) struct State {
+     limits: Limits,
++    hpe_access: Option<HpeHostAccess>,
+     cx: Box<Cx>,
+     memory: Option<Memory>,
+     replies: Vec<Writer>,
+@@ -139,6 +174,7 @@
+     pub(crate) fn new(limits: Limits) -> Self {
+         Self {
+             limits,
++            hpe_access:None,
+             cx: Box::default(),
+             memory: None,
+             replies: Vec::new(),
+@@ -179,6 +215,14 @@
+ /// The settings of the engine mods run on, without its epoch ticker.
+ pub(crate) fn engine_config() -> wasmtime::Config {
+     let mut config = wasmtime::Config::new();
++    // Local HPE lab only: enforce interpreter bytecode target, not native JIT.
++    config.target("pulley64").expect("Pulley target supported")
++        .signals_based_traps(false)
++        .memory_guard_size(0)
++        .memory_reservation(0)
++        .memory_reservation_for_growth(0)
++        .cranelift_opt_level(wasmtime::OptLevel::None);
++
+     without_threads(&mut config);
+     config.epoch_interruption(ENGINE_CONFIG.1);
+     config.max_wasm_stack(horizon_guest_stack::GUEST_STACK_BYTES);
+@@ -796,6 +840,42 @@
+         .and_then(|end| data.get(ptr..end))
+         .ok_or_else(|| wasmtime::Error::msg("reply outside memory"))?;
+     Ok(Reader::decode(bytes)?)
++}
++
++fn hpe_named_host(
++    caller: Caller<'_, State>, key:&str, id:u32, ptr:u32, len:u32, out:u32, cap:u32
++) -> wasmtime::Result<u32> {
++    if let Some(policy)=&caller.data().hpe_access { policy.check(key)?; }
++    host(caller,id,ptr,len,out,cap)
++}
++
++/// The actual adapter call gate, exercised without a game or permissions.
++/// Both calls use the same binding as a generated typed SDK import. Denied
++/// must stop before touching memory/host; admitting a name must NOT fake a
++/// successful service when the actual frame is absent.
++pub fn hpe_named_gate_probe() -> Result<(),String> {
++    let engine=engine().map_err(|e|e.to_string())?;
++    let key="Host::block_item";
++    let id=crate::boundary::import_by_name(
++        crate::boundary::import_name("Host","block_item").ok_or("missing generated name")?
++    ).map_err(|_|"missing generated import id")?;
++    for (allow, expected) in [(false,"Horizon PE host service unavailable"),(true,"host import during instantiation")] {
++        let limits=Limits::new("probe".into(),16);
++        let mut state=State::new(limits);
++        let policy=HpeHostAccess::only(allow.then_some(key.to_string()));
++        state.hpe_access=Some(policy.clone());
++        let mut store=Store::new(&engine,state);
++        store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
++        let func=Func::wrap(&mut store,move |caller:Caller<'_,State>, ptr:u32,len:u32,out:u32,cap:u32|
++            hpe_named_host(caller,key,id,ptr,len,out,cap));
++        let typed=func.typed::<(u32,u32,u32,u32),u32>(&store).map_err(|e|e.to_string())?;
++        let err=typed.call(&mut store,(0,0,0,0)).expect_err("no live host frame");
++        if !format!("{err:#}").contains(expected) {
++            return Err(format!("expected {expected}, got {err:#}"));
++        }
++        if policy.observed().get(key)!=Some(&1) {return Err("gate attempt was not audited".into());}
++    }
++    Ok(())
+ }
+ 
+ fn host(
+@@ -976,6 +1056,15 @@
+         members: &[Member<'_>],
+         cache: Option<&crate::module_cache::ModuleCache>,
+     ) -> Result<Vec<Self>, Refusal> {
++        Self::instantiate_with_hpe_access(engine,memory_mib,members,cache,None)
++    }
++    pub(crate) fn instantiate_with_hpe_access(
++        engine: &Engine,
++        memory_mib: u32,
++        members: &[Member<'_>],
++        cache: Option<&crate::module_cache::ModuleCache>,
++        access: Option<HpeHostAccess>,
++    ) -> Result<Vec<Self>, Refusal> {
+         horizon_guest_stack::check_current().map_err(|error| Refusal::Runtime(error.into()))?;
+         std::sync::LazyLock::force(&EXPORT_NAMES);
+         std::sync::LazyLock::force(&OUTSIDE_GUEST);
+@@ -988,7 +1077,9 @@
+             })
+             .collect();
+         let limits = Limits::new(group.join("+").into(), memory_mib);
+-        let mut store = Store::new(engine, State::new(limits));
++        let mut state=State::new(limits);
++        state.hpe_access=access;
++        let mut store = Store::new(engine,state);
+         store.limiter(|state| &mut state.limits);
+         store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
+         let mut armed = false;
+@@ -1025,10 +1116,11 @@
+                     match crate::boundary::import_by_name(name) {
+                         Ok(id) => {
+                             imported.insert(key.to_owned());
++                            let mobile_key=key.to_owned();
+                             Some(Extern::Func(Func::wrap(
+                                 store,
+                                 move |caller: Caller<'_, State>, ptr, len, out, cap| {
+-                                    host(caller, id, ptr, len, out, cap)
++                                    hpe_named_host(caller,&mobile_key,id,ptr,len,out,cap)
+                                 },
+                             )))
+                         }
+@@ -1522,3 +1614,18 @@
+         Ok(())
+     }
+ }
++
++
++#[cfg(test)]
++mod hpe_access_policy_tests {
++    use super::*;
++    #[test]
++    fn denies_unimplemented_game_services_and_counts_attempts() {
++        let policy=HpeHostAccess::only(["Host::block_item".to_owned()]);
++        assert!(policy.check("Host::block_item").is_ok());
++        assert!(policy.check("ClientHost::screen_hovered_item").is_err());
++        let again=policy.clone();
++        assert!(again.check("ClientHost::screen_hovered_item").is_err());
++        assert_eq!(policy.observed().get("ClientHost::screen_hovered_item"),Some(&2));
++    }
++}

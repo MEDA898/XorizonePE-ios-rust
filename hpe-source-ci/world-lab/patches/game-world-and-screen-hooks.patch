@@ -1,0 +1,24 @@
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -146,6 +146,10 @@
+ mod growth;
+ mod hand;
+ mod headless;
++#[cfg(feature="hpe-world-probe")]
++mod hpe_world_probe;
++#[cfg(feature="hpe-world-probe")]
++mod hpe_screen_probe;
+ mod ime;
+ #[cfg(target_os = "ios")]
+ mod pe_soft_keyboard;
+@@ -19284,6 +19288,10 @@
+             self.exit_on_error(event_loop);
+             return;
+         }
++        #[cfg(feature="hpe-world-probe")]
++        if self.hpe_actual_world_probe(event_loop) { return; }
++        #[cfg(feature="hpe-world-probe")]
++        if self.hpe_actual_screen_idle(event_loop) { return; }
+         // The world a backup made before its upgrade opens (EditWorldScreen's callback).
+         if let Some(folder) = self.title.as_mut().and_then(|t| t.take_open_request())
+             && let Err(error) = self.open_world(&folder, None, None, false, None)

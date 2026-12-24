@@ -1,0 +1,874 @@
+diff --git a/ios/App.swift b/ios/App.swift
+index 7fa8f2d38f4232ad763f6f7be9a5cddd037fb28c..5ae52106c996bc93404fcc4f2dacaf97dbddad23 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -1760,7 +1760,7 @@ struct Launcher:View {
+                 HStack {
+                     Text("HORIZON PE")
+                     Spacer()
+-                    Text(PanelLook.version)
++                    Text(PanelLook.version + (PanelLook.isRelease ? " Release" : ""))
+                 }
+                 .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                 .tracking(1.4)
+@@ -2353,7 +2353,7 @@ struct Launcher:View {
+         Card {
+             PanelHeading(title:"О приложении",icon:"info.circle")
+                 .publicAssistantSection("settingsSection","about")
+-            Link("Horizon PE  •  \(PanelLook.version)",
++            Link("Horizon PE  •  \(PanelLook.version)\(PanelLook.isRelease ? " Release" : "")",
+                  destination:URL(string:"https://github.com/MEDA898/XorizonePE-ios-rust")!)
+             Text(PanelLook.isRelease ? "Релиз" : "Альфа-релиз").font(.caption).foregroundStyle(PanelLook.dim)
+         }
+diff --git a/ios/Catalog.swift b/ios/Catalog.swift
+index 2cadcad91c9be0fa04c4ce74913d773301dbc072..b444f45cc4ab5fe04da499a997a5727d4acccc22 100644
+--- a/ios/Catalog.swift
++++ b/ios/Catalog.swift
+@@ -82,7 +82,10 @@ private struct HorizonCatalogAsset: Decodable, Sendable {
+ private struct CatalogPage {
+     let entries:[CatalogEntry]
+     let next:Int?
++    var candidateTotal:Int? = nil
++    var revision:String? = nil
+ }
++
+ private struct ModrinthResponse:Decodable {
+     struct Hit:Decodable {
+         let project_id:String
+@@ -233,31 +236,50 @@ private enum AddonStore {
+         var id:String = ""
+         var version:String = ""
+         var hash:String = ""
++        var offset:Int = 0
++        var revision:String = ""
++    }
++    private struct HorizonPageReply: Decodable, Sendable {
++        let cards:[HorizonCatalogAsset]
++        let next:Int?
++        let total:Int
++        let revision:String
++
++        func valid(offset:Int,expectedRevision:String) -> Bool {
++            offset >= 0 && total >= offset && cards.count <= 12 &&
++            cards.count <= total-offset && revision.utf8.count == 64 &&
++            revision.utf8.allSatisfy{ (48...57).contains($0) || (97...102).contains($0) } &&
++            (next.map({$0 > offset && $0 < total}) ?? true) &&
++            (expectedRevision.isEmpty || expectedRevision == revision)
++        }
+     }
+ 
+-    static func horizonVerified(_ tab:AddonTab,_ query:String) async throws -> [CatalogEntry] {
+-        let request=HorizonRequest(tab:tab.rawValue,query:String(query.prefix(120)))
+-        let cards = try await Task.detached(priority:.utility) {
++    static func horizonVerified(_ tab:AddonTab,_ query:String,offset:Int=0,revision:String="") async throws -> CatalogPage {
++        let request=HorizonRequest(tab:tab.rawValue,query:String(query.prefix(120)),offset:offset,revision:revision)
++        let page = try await Task.detached(priority:.utility) {
+             try invokeHorizon(request,install:false)
+         }.value
+-        return cards.map { asset in
++        guard page.valid(offset:offset,expectedRevision:revision)
++        else { throw CatalogError("Каталог Horizon обновился. Повтори поиск.") }
++        let entries = page.cards.map { asset in
+             CatalogEntry(id:asset.id,source:.horizon,horizonAsset:asset,title:asset.title,
+                          description:asset.description,author:asset.author.isEmpty ? nil : asset.author,
+                          icon:nil,horizonArtwork:HorizonArtworkSource.verifiedProject(id:asset.id,
+                              icon:asset.icon,screenshots:asset.screenshots),page:nil)
+         }
++        return CatalogPage(entries:entries,next:page.next,candidateTotal:page.total,revision:page.revision)
+     }
+ 
+     static func installHorizon(_ asset:HorizonCatalogAsset,tab:AddonTab) async throws {
+         let request=HorizonRequest(tab:tab.rawValue,id:asset.id,version:asset.version,hash:asset.hash)
+         let cards=try await Task.detached(priority:.userInitiated) {
+-            try invokeHorizon(request,install:true)
++            try invokeHorizon(request,install:true).cards
+         }.value
+         guard cards.count == 1, cards.first?.hash == asset.hash, cards.first?.installed == true
+         else { throw CatalogError("Не удалось подтвердить установку Horizon.") }
+     }
+ 
+-    private static func invokeHorizon(_ request:HorizonRequest,install:Bool) throws -> [HorizonCatalogAsset] {
++    private static func invokeHorizon(_ request:HorizonRequest,install:Bool) throws -> HorizonPageReply {
+         let dict=Thread.current.threadDictionary
+         dict.removeObject(forKey:addonFailureKey)
+         defer { dict.removeObject(forKey:addonFailureKey) }
+@@ -271,7 +293,7 @@ private enum AddonStore {
+         guard result == 1, let reply else {
+             throw CatalogError(reply ?? "Не удалось проверить дополнения Horizon.")
+         }
+-        return try JSONDecoder().decode([HorizonCatalogAsset].self,from:Data(reply.utf8))
++        return try JSONDecoder().decode(HorizonPageReply.self,from:Data(reply.utf8))
+     }
+     #endif
+ 
+@@ -406,6 +428,8 @@ struct Catalog:View {
+     @State private var importTab:AddonTab = .textures
+     @State private var pendingRemoval:InstalledAddon?
+     @State private var nextOffset:Int?
++    @State private var horizonRevision:String?
++    @State private var horizonCandidateTotal:Int?
+     @State private var revision=0
+     @State private var orbitalState: OrbitalPreview.State?
+     private var orbitalInstalled:Bool {
+@@ -767,6 +791,11 @@ struct Catalog:View {
+             Text(tab == .mods ? "HORIZON REGISTRY" : "MODRINTH").font(.caption2.monospaced())
+                 .foregroundStyle(PanelLook.dim)
+         }.padding(.horizontal,3)
++        if tab == .mods, let total=horizonCandidateTotal {
++            Text("Показано \(entries.count) · Найдено по данным Horizon: \(total)")
++                .font(.caption).foregroundStyle(PanelLook.dim)
++                .accessibilityIdentifier("catalog-horizon-count")
++        }
+         if showsPinnedOrbital {
+             entryCard(Self.orbitalEntry,orbital:true)
+                 .accessibilityElement(children:.contain)
+@@ -780,7 +809,7 @@ struct Catalog:View {
+                 Text(status).font(.footnote)
+                 Button("Повторить") { revision += 1 }.launcherAction(look)
+             }
+-        } else if entries.isEmpty && !fetching && !showsPinnedOrbital {
++        } else if entries.isEmpty && !fetching && !showsPinnedOrbital && nextOffset == nil {
+             Card {
+                 Label(key.query.isEmpty ? "Нет пакетов для Java 26.3" : "Ничего не найдено",
+                       systemImage:"magnifyingglass").font(.subheadline)
+@@ -793,7 +822,7 @@ struct Catalog:View {
+             Button { Task { await loadMore(more,for:key) } } label: {
+                 if pageLoading { ProgressView() }
+                 else { Label("Показать ещё",systemImage:"arrow.down.circle") }
+-            }.launcherAction(look).disabled(pageLoading || fetching || working != nil)
++            }.launcherAction(look).disabled(pageLoading || fetching || working != nil).accessibilityIdentifier("catalog-show-more")
+         }
+     }
+ 
+@@ -901,6 +930,12 @@ struct Catalog:View {
+                     }
+                 }
+                 Text(item.description).font(.caption).foregroundStyle(PanelLook.dim).lineLimit(2)
++                if tab == .mods && item.source == .horizon && !orbital && !horizonInstalled {
++                    Text("Совместимость проверяется при установке. Моды с кодом пока не поддерживаются.")
++                        .font(.caption2).foregroundStyle(PanelLook.dim)
++                        .accessibilityIdentifier("catalog-mod-compatibility")
++                }
++
+                 HStack {
+                         if let url=item.page { Link(destination:url) {
+                             Label(item.source == .horizon ? "Каталог Horizon" : "О проекте",systemImage:"arrow.up.right").font(.caption)
+@@ -918,7 +953,7 @@ struct Catalog:View {
+                                         Text("Устанавливаю…")
+                                     }
+                                 } else {
+-                                    Label(alreadyInstalled ? "Установлено" : (tab == .mods && !orbital ? "Проверить и установить" : "Установить"),
++                                    Label(alreadyInstalled ? "Установлено" : "Установить",
+                                           systemImage:alreadyInstalled ? "checkmark.circle" : "plus.circle")
+                                 }
+                             }
+@@ -962,7 +997,7 @@ struct Catalog:View {
+     private func changeTab(_ choice:AddonTab) {
+         guard choice != tab else {return}
+         cancelAssistantSearch()
+-        entries=[];status="";query="";nextOffset=nil;tab=choice
++        entries=[];status="";query="";nextOffset=nil;horizonRevision=nil;horizonCandidateTotal=nil;tab=choice
+         fetching=choice != .installed
+         if choice == .installed { installed=AddonStore.installed() }
+     }
+@@ -972,6 +1007,9 @@ struct Catalog:View {
+         fetching=true
+         status=""
+         nextOffset=nil
++        horizonRevision=nil
++        horizonCandidateTotal=nil
++        pageLoading=false
+         entries=[]
+         do {
+             if !request.query.isEmpty { try await Task.sleep(nanoseconds:320_000_000) }
+@@ -981,7 +1019,7 @@ struct Catalog:View {
+         async let modrinthPage:CatalogPage? = request.source == .horizon || request.tab == .mods ? nil :
+             AddonStore.fromModrinth(request.tab,request.query,offset:0)
+         #if HORIZON_SIGNED_REGISTRY
+-        async let horizonVerified:[CatalogEntry] = request.source == .modrinth ? [] :
++        async let horizonVerified:CatalogPage? = request.source == .modrinth ? nil :
+             AddonStore.horizonVerified(request.tab,request.query)
+         #else
+         let cached=registry
+@@ -996,9 +1034,11 @@ struct Catalog:View {
+         } catch { failures.append("Не удалось загрузить Modrinth.") }
+         do {
+             #if HORIZON_SIGNED_REGISTRY
+-            let hits=try await horizonVerified
+-            if !Task.isCancelled,key==request {
+-                entries.append(contentsOf:request.tab == .mods ? hits.filter { $0.canInstall(in:.mods) } : hits)
++            if let page=try await horizonVerified, !Task.isCancelled,key==request {
++                entries.append(contentsOf:request.tab == .mods ? page.entries.filter { $0.canInstall(in:.mods) } : page.entries)
++                nextOffset=page.next
++                horizonRevision=page.revision
++                horizonCandidateTotal=page.candidateTotal
+             }
+             #else
+             if let payload=try await horizonPayload, !Task.isCancelled,key==request {
+@@ -1025,14 +1065,24 @@ struct Catalog:View {
+     }
+ 
+     @MainActor private func loadMore(_ offset:Int,for request:SearchKey) async {
+-        guard !pageLoading,!fetching,request.source != .horizon,request.tab != .installed else {return}
++        guard !pageLoading,!fetching,request.tab != .installed,key==request,nextOffset==offset else {return}
+         pageLoading=true
+-        defer {pageLoading=false}
++        defer { if key==request { pageLoading=false } }
+         do {
+-            let page=try await AddonStore.fromModrinth(request.tab,request.query,offset:offset)
++            let page: CatalogPage
++            if request.source == .horizon {
++                #if HORIZON_SIGNED_REGISTRY
++                guard let horizonRevision else { return }
++                page=try await AddonStore.horizonVerified(request.tab,request.query,offset:offset,revision:horizonRevision)
++                #else
++                return
++                #endif
++            } else {
++                page=try await AddonStore.fromModrinth(request.tab,request.query,offset:offset)
++            }
+             guard !Task.isCancelled,key==request else {return}
+-            let known=Set(entries.map(\.listID))
+-            entries.append(contentsOf:page.entries.filter{!known.contains($0.listID)})
++            var known=Set(entries.map(\.listID))
++            entries.append(contentsOf:page.entries.filter{known.insert($0.listID).inserted})
+             nextOffset=page.next
+         } catch { if key==request {status=error.localizedDescription} }
+     }
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+index d0cdc07a44179218c898574496464fb2ceccfd34..5dd89e93a20f8c85220436085550b7ae141ea0c8 100644
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -194,7 +194,8 @@ struct ReleaseNotesCard: View {
+                 ("server.rack", "В настройках появился раздел «Bedrock-серверы». Можно указать адрес и узнать, отвечает ли сервер. Вход через Microsoft/Xbox и игра в мире пока недоступны."),
+                 ("hand.tap", "В окне серверного набора ресурсов кнопкам «Да» и «Нет» отдан приоритет перед игровым управлением. Esc отклоняет запрос; для обязательного набора это выход с сервера."),
+                 ("sparkles", "Фоновые частицы теперь обновляются в ритме экрана, а не с фиксированной частотой 24 кадра в секунду."),
+-                ("bubble.left", "В гостевом чате стало больше места для сообщений.")
++                ("bubble.left", "В гостевом чате стало больше места для сообщений."),
++                ("puzzlepiece", "Каталог распознаёт дополнительные сведения о лицензиях и сайтах контентных модов. Моды с кодом пока не поддерживаются.")
+             ]
+         }
+         if (PanelLook.version == "0.24.36" && PanelLook.build == 58 || PanelLook.version == "0.24.37" && PanelLook.build == 59), PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+@@ -314,7 +315,7 @@ struct ReleaseNotesCard: View {
+         }
+     }
+     private var summary: String {
+-        if PanelLook.version == "0.24.38", PanelLook.build == 60, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Новое в 0.24.38 (60)" }
++        if PanelLook.version == "0.24.38", PanelLook.build == 60, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Новое в 0.24.38 Release" }
+         if PanelLook.version == "0.24.37", PanelLook.build == 59, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 по 0.24.37 (59)" }
+         if PanelLook.version == "0.24.36", PanelLook.build == 58, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 по 0.24.36 (58)" }
+         if PanelLook.version == "0.24.33", PanelLook.build == 57, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.32 (53) по 0.24.33 (57)" }
+diff --git a/patches/hpe-engine-pe-content-manifest.patch b/patches/hpe-engine-pe-content-manifest.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc731ca87f21a793a152e3ffc00d24c8f09ed784
+--- /dev/null
++++ b/patches/hpe-engine-pe-content-manifest.patch
+@@ -0,0 +1,274 @@
++diff --git a/crates/horizon-mods/src/lib.rs b/crates/horizon-mods/src/lib.rs
++index 8e9475973f9fa1a258244ab8db6635111af2ecd6..91c1669f3509a9ea0a8bb26a2feedd076d388c43 100644
++--- a/crates/horizon-mods/src/lib.rs
+++++ b/crates/horizon-mods/src/lib.rs
++@@ -10,3 +10,6 @@ pub mod modpack;
++ 
++ pub use content::Content;
++ pub use manifest::{Capability, Manifest, Package, Side, find};
+++
+++#[cfg(feature = "index")]
+++pub mod pe_content;
++diff --git a/crates/horizon-mods/src/manifest.rs b/crates/horizon-mods/src/manifest.rs
++index a3bca6f1bdb40c1b99fcbb26bb3093126008af1e..e95ccc3bc11b3165e6ebe880fb157e671ac7844a 100644
++--- a/crates/horizon-mods/src/manifest.rs
+++++ b/crates/horizon-mods/src/manifest.rs
++@@ -40,6 +40,20 @@ pub struct Manifest {
++     pub description: String,
++     #[serde(default)]
++     pub authors: Vec<String>,
+++    // Display/provenance only: never opened, fetched, or used to resolve
+++    // dependencies, permissions, executable code, signatures or identity.
+++    #[serde(default)]
+++    pub license: Option<String>,
+++    #[serde(default)]
+++    pub license_url: Option<String>,
+++    #[serde(default)]
+++    pub credits: Option<String>,
+++    #[serde(default)]
+++    pub homepage: Option<String>,
+++    #[serde(default)]
+++    pub issues: Option<String>,
+++    #[serde(default)]
+++    pub ported_from: Option<PortedFrom>,
++     /// The API line the mod was built for: `0.1`, or `0.2` for content.
++     pub api: String,
++     #[serde(default)]
++@@ -60,6 +74,32 @@ pub struct Manifest {
++     pub experimental: Vec<Capability>,
++ }
++ 
+++#[derive(Clone, Debug, Deserialize, PartialEq)]
+++#[serde(deny_unknown_fields)]
+++pub struct PortedFrom {
+++    pub id: String,
+++    pub version: String,
+++    pub license: String,
+++    pub url: String,
+++}
+++
+++fn metadata_text(s: &str, max: usize) -> bool {
+++    !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control)
+++}
+++
+++fn metadata_url(s: &str) -> bool {
+++    if !metadata_text(s, 2048) || s.chars().any(char::is_whitespace) || s.contains('\\') {
+++        return false;
+++    }
+++    // Only inert HTTPS references, no userinfo. This is intentionally not a
+++    // network URL validator; these strings are never used as request targets.
+++    s.strip_prefix("https://").is_some_and(|rest| {
+++        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+++        !host.is_empty() && !host.contains('@') && host.bytes().all(|c|
+++            c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+++    })
+++}
+++
++ #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
++ #[serde(rename_all = "lowercase")]
++ pub enum Side {
++@@ -221,6 +261,16 @@ impl fmt::Display for Capability {
++ impl Manifest {
++     pub fn parse(text: &str) -> Result<Self, String> {
++         let m: Manifest = toml::from_str(text).map_err(|e| format!("{MANIFEST}: {e}"))?;
+++        if m.license.as_deref().is_some_and(|s| s.len() > 256 || s.chars().any(char::is_control))
+++            || m.license_url.as_deref().is_some_and(|s| !metadata_url(s))
+++            || m.credits.as_deref().is_some_and(|s| s.len() > 4096 || s.chars().any(|c| c.is_control() && c != '\n'))
+++            || m.homepage.as_deref().is_some_and(|s| !metadata_url(s))
+++            || m.issues.as_deref().is_some_and(|s| !metadata_url(s))
+++            || m.ported_from.as_ref().is_some_and(|p|
+++                !metadata_text(&p.id, 256) || !metadata_text(&p.version, 256)
+++                || !metadata_text(&p.license, 256) || !metadata_url(&p.url)) {
+++            return Err(format!("{MANIFEST}: invalid display/provenance metadata"));
+++        }
++         let id_ok = (1..=64).contains(&m.id.len())
++             && m.id
++                 .bytes()
++diff --git a/crates/horizon-mods/src/pe_content.rs b/crates/horizon-mods/src/pe_content.rs
++new file mode 100644
++index 0000000000000000000000000000000000000000..ac06ef14fd014f0ad16434353a66dcbba1c6f544
++--- /dev/null
+++++ b/crates/horizon-mods/src/pe_content.rs
++@@ -0,0 +1,70 @@
+++//! PE installs data-only mods. Inspect the container before attempting TOML
+++//! compatibility, so legacy code bundles get a truthful runtime error even if
+++//! their manifest uses fields from a newer SDK. No executable data is run.
+++use std::{collections::HashSet, fs::File, path::Path};
+++use crate::{Package, manifest::{MANIFEST, WASM}};
+++
+++pub const WASM_UNAVAILABLE: &str =
+++    "Моду нужны новый загрузчик WebAssembly (WASM) и совместимый API Horizon. В этой версии Horizon PE кодовые моды из каталога ещё не поддерживаются. Мод не установлен.";
+++pub const NATIVE_UNAVAILABLE: &str =
+++    "Мод содержит нативный код и требует отдельной сборки движка. Мод не установлен.";
+++
+++pub fn check(path: &Path) -> Result<(), String> {
+++    let file = File::open(path).map_err(|e| e.to_string())?;
+++    let meta = file.metadata().map_err(|e| e.to_string())?;
+++    if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
+++        return Err("Мод должен быть обычным файлом до 64 МБ".into());
+++    }
+++    let mut zip = zip::ZipArchive::new(file).map_err(|_| "Не удалось прочитать архив мода")?;
+++    if zip.len() == 0 || zip.len() > crate::content::MAX_FILES {
+++        return Err("Недопустимое число файлов в архиве мода".into());
+++    }
+++    let mut seen = HashSet::new();
+++    let mut code = false;
+++    let mut native = false;
+++    for i in 0..zip.len() {
+++        let entry = zip.by_index_raw(i).map_err(|_| "Некорректный архив мода")?;
+++        let name = entry.name().map_err(|_| "Некорректное имя файла в моде")?;
+++        if entry.enclosed_name().is_none() || name.contains('\\')
+++            || name.chars().any(char::is_control)
+++            || entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000)
+++            || !seen.insert(name.to_ascii_lowercase())
+++        {
+++            return Err("Небезопасный путь или дублирующийся файл в архиве мода".into());
+++        }
+++        code |= name.eq_ignore_ascii_case(WASM);
+++        native |= name.eq_ignore_ascii_case("horizon-native.json");
+++        if name.eq_ignore_ascii_case(MANIFEST) && entry.size() > 65_536 {
+++            return Err("Слишком большой манифест мода".into());
+++        }
+++    }
+++    if native { return Err(NATIVE_UNAVAILABLE.into()); }
+++    if code { return Err(WASM_UNAVAILABLE.into()); }
+++    drop(zip);
+++    let package = Package::read(path).map_err(|e| {
+++        if e.starts_with("horizon-mod.toml:") {
+++            if e.contains("unknown field") && e.contains("dependencies") {
+++                "Мод объявляет зависимости; их проверка и установка пока не поддерживаются.".into()
+++            } else {
+++                "Не удалось проверить манифест мода: неизвестные или некорректные поля, несовместимая версия формата либо разрешения. Мод не установлен.".into()
+++            }
+++        } else { e }
+++    })?;
+++    if package.wasm.is_some() {
+++        return Err(WASM_UNAVAILABLE.into());
+++    }
+++    if package.manifest.api != "0.2" {
+++        return Err("Поддерживаются только контентные моды Horizon API 0.2.".into());
+++    }
+++    crate::index::inspect(&crate::index::Kind::Mod, path).map_err(|e| {
+++        if let Some((_, tail)) = e.split_once("unknown field `") {
+++            if let Some((field, _)) = tail.split_once('`') {
+++                if field.len() <= 64 && field.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+++                    return format!("Игровой движок этой версии не поддерживает поле контента «{field}». Требуется совместимая версия мода. Мод не установлен.");
+++                }
+++            }
+++        }
+++        e
+++    })?;
+++    Ok(())
+++}
++diff --git a/crates/horizon-mods/tests/pe_content_install.rs b/crates/horizon-mods/tests/pe_content_install.rs
++new file mode 100644
++index 0000000000000000000000000000000000000000..c26140e4ec9b876eafe7d4150716312ceb878fac
++--- /dev/null
+++++ b/crates/horizon-mods/tests/pe_content_install.rs
++@@ -0,0 +1,106 @@
+++#![cfg(feature = "index")]
+++use horizon_mods::{Capability, Manifest, Side, pe_content, index::{self, Index}};
+++use std::{io::Write, path::{Path, PathBuf}};
+++use sha2::{Digest, Sha256};
+++const BASE: &str = "id='fixture'\nname='Fixture'\nversion='1'\napi='0.2'\nside='both'\ncapabilities=['registries']\n";
+++struct Scratch(PathBuf);
+++impl Scratch {
+++    fn new() -> Self {
+++        let p=std::env::temp_dir().join(format!("pe-content-{}-{:?}",std::process::id(),std::thread::current().id()));
+++        std::fs::create_dir(&p).unwrap(); Self(p)
+++    }
+++    fn archive(&self,manifest:&str, extras:&[(&str,&[u8])])->PathBuf {
+++        let path=self.0.join("fixture.hmod");
+++        let mut zip=zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+++        for (n,b) in [("horizon-mod.toml",manifest.as_bytes())].into_iter().chain(extras.iter().copied()) {
+++            zip.start_file(n,zip::write::SimpleFileOptions::default()).unwrap(); zip.write_all(b).unwrap();
+++        }
+++        zip.finish().unwrap();path
+++    }
+++}
+++impl Drop for Scratch{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+++
+++fn registry(path:&Path)->Index {
+++    let b=std::fs::read(path).unwrap(); let hash=format!("{:x}",Sha256::digest(&b));
+++    Index::parse(&serde_json::json!({"schema":1,"revoked":[],"projects":[{
+++        "id":"fixture","kind":"mod","name":"Fixture","summary":"local","license":"MIT",
+++        "source":"https://github.com/horizon-rust/horizon-mods",
+++        "versions":[{"version":"1","api":"0.2","game":"26.3","side":"both","capabilities":["registries"],"file":{
+++            "name":"fixture.hmod","url":"https://github.com/horizon-rust/horizon-mods/releases/download/v1/fixture.hmod",
+++            "size":b.len(),"sha256":hash
+++        }}]
+++    }]}).to_string()).unwrap()
+++}
+++fn pin(idx:&Index,path:&Path)->Result<index::Trust,String>{
+++    let p=&idx.projects[0];index::check_file(idx,p,&p.versions[0],path)
+++}
+++#[test]
+++fn pe_content_metadata_and_pin() {
+++    let tmp=Scratch::new();
+++    let m=format!("{BASE}license='MIT'\nhomepage='https://example.org/mod'\nissues='https://example.org/issues'\nlicense_url='https://example.org/license'\ncredits='Authors'\n[ported_from]\nid='old'\nversion='1'\nlicense='MIT'\nurl='https://example.org/original'\n");
+++    let parsed=Manifest::parse(&m).unwrap();
+++    assert_eq!(parsed.side,Side::Both);
+++    assert_eq!(parsed.capabilities,vec![Capability::Registries]);
+++    let path=tmp.archive(&m,&[]);
+++    pe_content::check(&path).unwrap();let idx=registry(&path);pin(&idx,&path).unwrap();
+++    let modified=tmp.archive(&m.replace("Authors","Changed"),&[]);
+++    assert!(pin(&idx,&modified).is_err());
+++    let mut idx=registry(&modified);
+++    idx.revoked.push(index::Revoked{id:"fixture".into(),sha256:None,reason:"withdrawn fixture".into(),date:String::new()});
+++    assert!(pin(&idx,&modified).unwrap_err().contains("taken down"));
+++    let unlisted=tmp.archive(&m.replace("version='1'","version='2'"),&[]);
+++    let idx=registry(&unlisted);
+++    assert!(pin(&idx,&unlisted).is_err());
+++}
+++#[test]
+++fn pe_content_unknown_fields_remain_invalid() {
+++    for s in ["network=true","[dependencies]\nother={version='1'}","[wasm]\nsha512='unverified'","[native]\nsource='x'",
+++        "capability='world'","homepage=42","homepage='javascript:alert(1)'","homepage='https://a@b.test/p'",
+++        "[ported_from]\nid='orig'\nversion='1'\nlicense='MIT'\nurl='https://example.org'\nrun=true"] {
+++        assert!(Manifest::parse(&format!("{BASE}{s}\n")).is_err(), "{s}");
+++    }
+++    let long=format!("{BASE}homepage='https://example.org/{}'","a".repeat(2050));
+++    assert!(Manifest::parse(&long).is_err());
+++    for bad in [BASE.replace("api='0.2'","api='0.99'"),BASE.replace("['registries']","['ui']"),BASE.replace("side='both'","side='server'")] {
+++        assert!(Manifest::parse(&bad).is_err());
+++    }
+++}
+++#[test]
+++fn pe_content_no_wasm_native_or_unsafe_paths() {
+++    let tmp=Scratch::new();
+++    let path=tmp.archive(&format!("{BASE}[wasm]\nsha512='ignored'\n"),&[("mod.wasm",b"\x00asm")]);
+++    assert_eq!(pe_content::check(&path).unwrap_err(),pe_content::WASM_UNAVAILABLE);
+++    let path=tmp.archive(BASE,&[("horizon-native.json",b"{}")]);
+++    assert_eq!(pe_content::check(&path).unwrap_err(),pe_content::NATIVE_UNAVAILABLE);
+++    for extras in [vec![("../escape",b"x".as_slice())],vec![("HORIZON-MOD.TOML",b"x".as_slice())],vec![("assets\\bad",b"x".as_slice())]] {
+++        assert!(pe_content::check(&tmp.archive(BASE,&extras)).is_err());
+++    }
+++}
+++#[test]
+++fn pe_content_published_registry_packages() {
+++    let Some(dir)=std::env::var_os("HPE_REAL_REGISTRY") else { return };
+++    let dir=PathBuf::from(dir);
+++    let raw:serde_json::Value=serde_json::from_slice(&std::fs::read(dir.join("registry.json")).unwrap()).unwrap();
+++    let mut checked=0;
+++    for (id,file) in [("additional_lights","additional_lights"),("arsenal","arsenal"),
+++     ("betterdeserttemples","betterdeserttemples"),("compact_blocks","compact_blocks"),("flesh_to_leather","flesh_to_leather"),
+++     ("nethersdelight","nethersdelight"),("netherstarrecipe","netherstarrecipe"),("silentgems","silentgems"),
+++     ("simplylight","simplylight"),("wayfarer_stones","wayfarer_stones"),("jei_horizon","jei")] {
+++        let p=raw["projects"].as_array().unwrap().iter().find(|p|p["id"]==id).unwrap();
+++        let mut p=p.clone();p["versions"]=serde_json::json!([p["versions"][0]]);
+++        let path=dir.join(format!("{file}.hmod"));
+++        let b=std::fs::read(&path).unwrap();
+++        assert_eq!(p["versions"][0]["file"]["sha256"],format!("{:x}",Sha256::digest(&b)));
+++        assert_eq!(p["versions"][0]["file"]["size"],b.len());
+++        let result=pe_content::check(&path);
+++        let idx=Index::parse(&serde_json::json!({"schema":1,"generated":raw["generated"],"revoked":raw["revoked"],"projects":[p]}).to_string());
+++        println!("{id}: guard={result:?}, index={:?}",idx.as_ref().map(|_|()));
+++        if id=="jei_horizon" { assert_eq!(result.unwrap_err(),pe_content::WASM_UNAVAILABLE); assert!(pe_content::WASM_UNAVAILABLE.contains("WASM") && pe_content::WASM_UNAVAILABLE.contains("API") && pe_content::WASM_UNAVAILABLE.contains("Мод не установлен")); }
+++        else if id=="nethersdelight" { assert!(result.unwrap_err().contains("зависимости")); }
+++        else if id=="additional_lights" { assert!(result.unwrap_err().contains("state_light")); }
+++        else if id=="simplylight" { assert!(result.unwrap_err().contains("state_light")); }
+++        else { result.unwrap();let trust=pin(&idx.unwrap(),&path).unwrap();println!("{id}: pin={trust:?}"); }
+++        checked+=1;
+++    }
+++    assert_eq!(checked,11);
+++}
+diff --git a/scripts/bridge/ios_ffi.rs b/scripts/bridge/ios_ffi.rs
+index a6c15724ab8d21a64213f317cec09d9b0e9764b9..25c1b254d4f728114439c30fd354998e4b377a01 100644
+--- a/scripts/bridge/ios_ffi.rs
++++ b/scripts/bridge/ios_ffi.rs
+@@ -140,22 +140,7 @@ fn addon_action(op:i32,a:&str,b:&str) -> Result<(),String> {
+     use std::{fs,io::Read,path::Path};
+     match op {
+         4..=6 => remove_addon(Path::new(b),op,a),
+-        7 => {
+-            let path=Path::new(a);
+-            let meta=fs::metadata(path).map_err(|e|e.to_string())?;
+-            if !meta.is_file() || meta.len()>64*1024*1024 {
+-                return Err("Мод должен быть обычным файлом до 64 МБ".into());
+-            }
+-            let package=horizon_mods::Package::read(path)?;
+-            if package.wasm.is_some() {
+-                return Err("Этот мод требует запуска WebAssembly, которого нет в Horizon PE.".into());
+-            }
+-            if package.manifest.api != "0.2" {
+-                return Err("Поддерживаются только контентные моды Horizon API 0.2.".into());
+-            }
+-            horizon_mods::index::inspect(&horizon_mods::index::Kind::Mod,path)?;
+-            Ok(())
+-        }
++        7 => horizon_mods::pe_content::check(Path::new(a)),
+         // The text is a path to the exact HTTPS index fetched by the launcher.
+         3 => {
+             let path=Path::new(a);
+diff --git a/scripts/bridge/pe_registry_install.rs b/scripts/bridge/pe_registry_install.rs
+index 377a66ab461f087c2ff381eaee5fe1255840f579..092a37883c422e145578521812f3b710605ca8f3 100644
+--- a/scripts/bridge/pe_registry_install.rs
++++ b/scripts/bridge/pe_registry_install.rs
+@@ -22,8 +22,13 @@ struct Request {
+     version: String,
+     #[serde(default)]
+     hash: String,
++    #[serde(default)]
++    offset: usize,
++    #[serde(default)]
++    revision: String,
+ }
+ 
++
+ #[derive(Serialize)]
+ struct Card {
+     id: String,
+@@ -38,6 +43,19 @@ struct Card {
+     installed: bool,
+ }
+ 
++#[derive(Serialize)]
++struct Page {
++    cards: Vec<Card>,
++    next: Option<usize>,
++    total: usize,
++    revision: String,
++}
++
++fn page_next(offset: usize, consumed: usize, count: usize) -> Option<usize> {
++    let end=offset.saturating_add(consumed);
++    (consumed != 0 && end < count).then_some(end)
++}
++
+ fn get(url: &str, cap: usize, asset: bool) -> Result<Vec<u8>, String> {
+     // Reuse connections for the small signed registry files from the same
+     // host. No automatic redirects; each destination is still checked below.
+@@ -157,7 +175,13 @@ fn prepare_activation(root: &Path,id: &str) -> Result<(pe_registry_tempfile::Nam
+ pub(super) fn run(documents: &Path, request: &str, install: bool) -> Result<String, String> {
+     if request.len()>2048 { return Err("Слишком длинный запрос каталога.".into()); }
+     let request: Request = serde_json::from_str(request).map_err(|_| "Некорректный запрос каталога.")?;
+-    if request.tab>2 || (install && (request.id.is_empty() || request.version.is_empty() || request.hash.len()!=64)) {
++    if request.tab>2 || request.offset>100_000 ||
++        (install && (request.id.is_empty() || request.version.is_empty() || request.hash.len()!=64 ||
++                     request.offset != 0 || !request.revision.is_empty())) ||
++        (!install && (!request.id.is_empty() || !request.version.is_empty() || !request.hash.is_empty() ||
++                     (request.offset == 0) != request.revision.is_empty() ||
++                     (!request.revision.is_empty() && (request.revision.len()!=64 ||
++                       !request.revision.bytes().all(|c| c.is_ascii_hexdigit()))))) {
+         return Err("Не указано проверенное дополнение.".into());
+     }
+     static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+@@ -190,6 +214,9 @@ pub(super) fn run(documents: &Path, request: &str, install: bool) -> Result<Stri
+             return Err("Каталог Horizon устарел.".into());
+         }
+         let registry = state.registry()?;
++        if !request.revision.is_empty() && request.revision != registry.index.sha256 {
++            return Err("Каталог Horizon обновился. Нажми «Повторить», чтобы загрузить список заново.".into());
++        }
+         let cap = usize::try_from(registry.index.size).map_err(|e| e.to_string())?;
+         if cap > 16 * 1024 * 1024 { return Err("Каталог Horizon слишком большой.".into()); }
+         type CachedIndex = Option<(String, usize, std::sync::Arc<Value>)>;
+@@ -211,6 +238,9 @@ pub(super) fn run(documents: &Path, request: &str, install: bool) -> Result<Stri
+             parsed
+         };
+         let candidates = candidates(&index,&request)?;
++        let count = candidates.len();
++        if request.offset > count { return Err("Страница каталога больше недоступна.".into()); }
++
+         // This JSON has already been checked against the signed registry pin.
+         // Extract optional artwork without widening the package capability.
+         let artwork = index["projects"].as_array().into_iter().flatten()
+@@ -219,16 +249,23 @@ pub(super) fn run(documents: &Path, request: &str, install: bool) -> Result<Stri
+         let mut cards = Vec::new();
+         let mut total = 0_usize;
+         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+-        for idx in candidates.into_iter().take(MAX_PREFLIGHT) {
++        let mut consumed=0;
++        for idx in candidates.into_iter().skip(request.offset).take(MAX_PREFLIGHT) {
+             if !install && std::time::Instant::now() >= deadline { break; }
+             let p = &idx.projects[0];
+             let v = &p.versions[0];
+             let size=v.file.size as usize;
+-            if total.saturating_add(size)>MAX_TOTAL { continue; }
+-            total += size;
+             let (sub, ext, op) = target(&p.kind,request.tab).ok_or("Неподдерживаемый тип.")?;
+             let filename=format!("horizon-{}.{ext}",p.id);
+             let folder=root.join(sub);
++            // Metadata-only rows do not consume the archive inspection budget.
++            // Existing copies and actual downloads still do; if the next
++            // package exceeds the per-page budget, resume there on the next page.
++            if install || request.tab != 2 || folder.join(&filename).symlink_metadata().is_ok() {
++                if total.saturating_add(size)>MAX_TOTAL { break; }
++                total += size;
++            }
++            consumed+=1;
+             let result=(|| -> Result<bool, String> {
+                 if install { fs::create_dir_all(&folder).map_err(|e| e.to_string())?; }
+                 if folder.exists() && folder.canonicalize().ok().as_deref()!=Some(folder.as_path()) {
+@@ -299,7 +336,12 @@ pub(super) fn run(documents: &Path, request: &str, install: bool) -> Result<Stri
+                 filename,icon,screenshots,installed });
+         }
+         if install && cards.len()!=1 { return Err("Проверенная версия больше недоступна.".into()); }
+-        serde_json::to_string(&cards).map_err(|e| e.to_string())
++        if !install && consumed==0 && request.offset<count {
++            return Err("Не удалось проверить эту страницу каталога. Нажми «Повторить».".into());
++        }
++        serde_json::to_string(&Page { cards, total:count,
++            next: if install { None } else { page_next(request.offset,consumed,count) },
++            revision:registry.index.sha256.clone() }).map_err(|e| e.to_string())
+     })
+ }
+ 
+@@ -322,7 +364,7 @@ mod tests {
+     }
+ 
+     fn request(tab: u8) -> Request {
+-        Request { tab, query:String::new(),id:String::new(),version:String::new(),hash:String::new() }
++        Request { tab, query:String::new(),id:String::new(),version:String::new(),hash:String::new(),offset:0,revision:String::new() }
+     }
+ 
+     #[test]
+@@ -344,6 +386,67 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn one_malformed_or_unsupported_entry_does_not_hide_other_mods() {
++        let mut bad=project("broken","mod","hmod");
++        bad["versions"][0]["file"]["sha256"]=json!("bad");
++        let mut code=project("code","mod","hmod");
++        code["versions"][0]["api_level"]=json!(2);
++        let mut dependent=project("dependent","mod","hmod");
++        dependent["versions"][0]["requires"]=json!([{"id":"other","version":"1","sha256":HASH}]);
++        let good=project("fences","mod","hmod");
++        let data=json!({"schema":1,"revoked":[],"projects":[bad,code,dependent,good]});
++        let cards=candidates(&data,&request(2)).unwrap();
++        assert_eq!(cards.len(),1);
++        assert_eq!(cards[0].projects[0].id,"fences");
++    }
++
++    #[test]
++    fn registry_pages_do_not_drop_candidates_after_twelve() {
++        let data=json!({"schema":1,"revoked":[],"projects":(0..31).map(|i|
++            project(&format!("mod_{i:02}"),"mod","hmod")).collect::<Vec<_>>()});
++        let list=candidates(&data,&request(2)).unwrap();
++        assert_eq!(list.len(),31);
++        let mut offset=0;
++        let mut displayed=std::collections::BTreeSet::new();
++        loop {
++            let page:Vec<_>=list.iter().skip(offset).take(MAX_PREFLIGHT).collect();
++            for entry in &page {assert!(displayed.insert(entry.projects[0].id.clone()));}
++            if let Some(next)=page_next(offset,page.len(),list.len()) {offset=next;}
++            else {break;}
++        }
++        assert_eq!(displayed.len(),31);
++        assert_eq!(page_next(0,12,31),Some(12));
++        assert_eq!(page_next(12,5,31),Some(17)); // deadline/byte budget
++        assert_eq!(page_next(24,7,31),None);
++        assert_eq!(page_next(12,0,31),None);
++        assert_eq!(page_next(0,0,0),None);
++    }
++
++    #[test]
++    fn published_mods_page_count_if_supplied() {
++        let Some(dir)=std::env::var_os("HPE_REAL_REGISTRY") else { return };
++        let raw:Value=serde_json::from_slice(&std::fs::read(std::path::PathBuf::from(dir).join("registry.json")).unwrap()).unwrap();
++        let list=candidates(&raw,&request(2)).unwrap();
++        let count=list.len();
++        assert!(count>MAX_PREFLIGHT);
++        let mut offset=0;
++        let mut ids=std::collections::BTreeSet::new();
++        loop {
++            let page:Vec<_>=list.iter().skip(offset).take(MAX_PREFLIGHT).collect();
++            for entry in &page {
++                let p=&entry.projects[0];let v=&p.versions[0];
++                assert_eq!(p.kind,PackageKind::Mod);
++                assert_eq!(v.api,"0.2");assert!(v.api_level.is_none());
++                assert!(ids.insert(p.id.clone()));
++            }
++            if let Some(next)=page_next(offset,page.len(),count) {offset=next;}
++            else {break;}
++        }
++        assert_eq!(ids.len(),count);
++        println!("Actual public registry: {count} metadata-qualified Horizon mods over {} pages; NOT a count of verified playable mods.",count.div_ceil(MAX_PREFLIGHT));
++    }
++
+     #[test]
+     fn altered_or_stale_selection_is_not_installable() {
+         let mut data=json!({"schema":1,"revoked":[],"projects":[project("fences","mod","hmod")]});
+diff --git a/scripts/integrate.py b/scripts/integrate.py
+index 60e9efceb377b37930ce860d84752b21d58b21f6..af46bac29c23d2e388bb85b4d57b7b846d8fb073 100644
+--- a/scripts/integrate.py
++++ b/scripts/integrate.py
+@@ -33,6 +33,12 @@ for options in (['--check'], []):
+     subprocess.run(['git', 'apply', *options, str(pack_modal_patch)],
+                    cwd=crates.parent.resolve(), check=True)
+ 
++# Only inert publisher metadata; no downgrade of package, signature or runtime checks.
++content_manifest_patch = base / 'patches/hpe-engine-pe-content-manifest.patch'
++for options in (['--check'], []):
++    subprocess.run(['git', 'apply', *options, str(content_manifest_patch)],
++                   cwd=crates.parent.resolve(), check=True)
++
+ # Match the resource pack loader after the shared ZIP safety checks.
+ pack_loader = crates/'horizon-client-render/src/packs.rs'
+ pack_anchor = 'fn pack(id: String, title: Text, source: Source) -> Option<Pack> {'
+diff --git a/scripts/stage-pe-registry-tests.py b/scripts/stage-pe-registry-tests.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ace264e53ffb50b9dddeea895a4ae673eba2b83
+--- /dev/null
++++ b/scripts/stage-pe-registry-tests.py
+@@ -0,0 +1,18 @@
++"""Generate a test target from the exact shipping catalogue filter and cursor.
++Only extracts pure Rust functions; the tests never call remote endpoints.
++"""
++from pathlib import Path
++import sys
++r=Path(__file__).resolve().parents[1]
++s=(r/'scripts/bridge/pe_registry_install.rs').read_text()
++req=s.split('#[derive(Deserialize)]',1)[1].split('#[derive(Serialize)]',1)[0]
++pagination=s[s.index('fn page_next('):s.index('fn get(')]
++targets=s[s.index('fn target('):s.index('fn prepare_activation(')]
++tests=s[s.index('#[cfg(test)]\nmod tests'):]
++path=Path(sys.argv[1])/'crates/horizon-mods/tests/pe_candidates.rs'
++assert not path.exists()
++path.parent.mkdir(parents=True,exist_ok=True)
++constants='\n'.join(l for l in s.splitlines() if l.startswith(('const MAX_ASSET:','const MAX_PREFLIGHT:')))
++assert constants.count('const ')==2
++path.write_text('#![allow(dead_code)]\nuse serde_json::Value; use serde::Deserialize; use horizon_mods::index::{self, Index, Kind as PackageKind}; \n'+constants+'\n#[derive(Deserialize)]'+req+pagination+targets+tests)
++print("Staged exact candidate and cursor tests")
+diff --git a/scripts/test-build60-candidate.py b/scripts/test-build60-candidate.py
+index 051734b7fb182e8ca70cef0bd01fae6ba2407722..a5593288b58c004c756bb58baafd26ed8e55afa3 100644
+--- a/scripts/test-build60-candidate.py
++++ b/scripts/test-build60-candidate.py
+@@ -23,6 +23,22 @@ ambient=data('ios/AmbientDesign.swift')
+ assert 'preferredFrameRateRange' in ambient and 'CADisplayLink(target:' in ambient and 'link?.invalidate()' in ambient and '1.0 / 24.0' not in ambient
+ i=plistlib.loads((root/'ios/Info.plist').read_bytes())
+ assert i['CFBundleVersion']=='60' and i['CFBundleShortVersionString']=='0.24.38' and i['CADisableMinimumFrameDurationOnPhone'] is True
+-assert 'Новое в 0.24.38 (60)' in data('ios/PanelDesign.swift')
++assert 'Новое в 0.24.38 Release' in data('ios/PanelDesign.swift')
+ assert 'HorizonReleaseNotesApproved' in i and i['HorizonReleaseNotesApproved']
++assert '0.24.38 (60)' not in data('ios/PanelDesign.swift')
++assert 'Text(PanelLook.version + (PanelLook.isRelease ? " Release" : ""))' in app
++assert '7 => horizon_mods::pe_content::check(Path::new(a))' in data('scripts/bridge/ios_ffi.rs')
++assert 'catalog-mod-compatibility' in data('ios/Catalog.swift')
++cat=data('ios/Catalog.swift')
++assert 'Label(alreadyInstalled ? "Установлено" : "Установить",' in cat
++assert 'Label("Показать ещё",systemImage:"arrow.down.circle")' in cat
++assert 'catalog-horizon-count' in cat and 'horizonRevision=page.revision' in cat
++assert 'offset:offset,revision:horizonRevision' in cat and 'nextOffset=page.next' in cat
++assert 'key==request,nextOffset==offset' in cat
++bridge=data('scripts/bridge/pe_registry_install.rs')
++assert '.skip(request.offset).take(MAX_PREFLIGHT)' in bridge
++assert 'request.revision != registry.index.sha256' in bridge
++assert 'page_next(request.offset,consumed,count)' in bridge
++assert 'dist_store::refresh' in bridge and 'dist::check_list' in bridge and 'index::check_file' in bridge
++
+ print('PASS: 60 routing, honest Bedrock buttons, no guest banner, retained disclosures, frame driver, compact build settings and release notes.')
+diff --git a/scripts/test-pe-catalog-page.py b/scripts/test-pe-catalog-page.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..45236575f38bec21b7be5515b8c0f97af23b45a6
+--- /dev/null
++++ b/scripts/test-pe-catalog-page.py
+@@ -0,0 +1,27 @@
++from pathlib import Path
++import os,subprocess,tempfile
++r=Path(__file__).resolve().parents[1]
++s=(r/'ios/Catalog.swift').read_text()
++asset=s[s.index('private struct HorizonCatalogAsset:'):s.index('private struct CatalogPage')].replace('private struct','struct',1)
++page=s[s.index('    private struct HorizonPageReply:'):s.index('    static func horizonVerified')].replace('    private struct','struct',1)
++with tempfile.TemporaryDirectory() as d:
++ p=Path(d)/'page.swift'
++ p.write_text("import Foundation\n"+asset+"\n"+page+"""
++let revision=String(repeating:"a",count:64)
++func reply(_ next:Int?,_ total:Int,_ hash:String)->HorizonPageReply {
++    HorizonPageReply(cards:[],next:next,total:total,revision:hash)
++}
++precondition(reply(12,31,revision).valid(offset:0,expectedRevision:""))
++precondition(reply(24,31,revision).valid(offset:12,expectedRevision:revision))
++precondition(reply(nil,31,revision).valid(offset:24,expectedRevision:revision))
++precondition(!reply(12,31,revision).valid(offset:12,expectedRevision:revision))
++precondition(!reply(31,31,revision).valid(offset:12,expectedRevision:revision))
++precondition(!reply(24,31,revision).valid(offset:12,expectedRevision:String(repeating:"b",count:64)))
++precondition(!reply(24,31,"abc").valid(offset:12,expectedRevision:""))
++precondition(!reply(nil,0,revision).valid(offset:1,expectedRevision:revision))
++let json="{\\\"cards\\\":[],\\\"next\\\":12,\\\"total\\\":31,\\\"revision\\\":\\\""+revision+"\\\"}"
++let wire=try! JSONDecoder().decode(HorizonPageReply.self,from:Data(json.utf8))
++precondition(wire.valid(offset:0,expectedRevision:"") && wire.next==12)
++print("PASS: actual page DTO, decode, first/next/end, invalid/stale revision and cursor")
++""")
++ subprocess.run([os.environ.get('SWIFT','swift'),'-swift-version','5',str(p)],check=True)
+diff --git a/scripts/test-release58-avatar-catalog.py b/scripts/test-release58-avatar-catalog.py
+index 3a0839392f5b3eb6d2741ad1f15023dc8be37204..a3cc32d402919af27db802c3d92bba87e5adfbb2 100644
+--- a/scripts/test-release58-avatar-catalog.py
++++ b/scripts/test-release58-avatar-catalog.py
+@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as d:
+ cat=(r/'ios/Catalog.swift').read_text()
+ assert 'HorizonArtworkView(sources:[icon],compact:true)' in cat and 'HorizonArtworkView(sources:item.horizonArtwork)' in cat
+ assert 'id:"built-in:orbital",source:.horizon' in cat and 'UIImage(named:"HPEOrbitalCover.jpg")' in cat and 'UIImage(named:"HPEOrbitalIcon.png")' in cat
+-assert 'tab == .mods && !orbital ? "Проверить и установить"' in cat
++assert 'Label(alreadyInstalled ? "Установлено" : "Установить",' in cat and '"Проверить и установить"' not in cat
+ assert 'request.tab == .mods ? nil' in cat and 'try await AddonStore.installHorizon(asset,tab:category)' in cat
+ rs=(r/'scripts/bridge/pe_registry_install.rs').read_text()
+ assert 'if !install && request.tab == 2 { return Ok(false); }' in rs

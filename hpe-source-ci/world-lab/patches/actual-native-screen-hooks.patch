@@ -1,0 +1,20 @@
+--- a/crates/horizon-client/src/game/native_hooks.rs
++++ b/crates/horizon-client/src/game/native_hooks.rs
+@@ -3438,6 +3438,8 @@
+     /// A screen was observed closing, at most once per frame.
+     pub(super) fn native_screen_closing(&self, screen: &NativeScreenView<'_>) {
+         mod_api::dispatch_screen_closing(self, mod_api::mods(), screen);
++        #[cfg(feature="hpe-world-probe")]
++        self.hpe_actual_screen_closing(screen);
+     }
+     /// The open screen has drawn itself and its tooltips (`Screen.render`,
+     /// the point of `ScreenEvent.Render.Post`): draw over it with
+@@ -3463,6 +3465,8 @@
+         screen: &NativeScreenView<'_>,
+     ) {
+         mod_api::dispatch_screen_render_post(self, mod_api::mods(), batch, screen);
++        #[cfg(feature="hpe-world-probe")]
++        self.hpe_actual_screen_post(batch, screen);
+     }
+     /// A mouse button went down over the open screen
+     /// (`ScreenEvent.MouseButtonPressed.Pre`, vanilla's

@@ -1,0 +1,7 @@
+[package]
+name="hpe-world-probe"
+version="0.1.0"
+edition="2024"
+[dependencies]
+horizon-client = { path="../old/engine/crates/horizon-client", default-features=false, features=["hpe-world-probe","system-allocator"] }
+sdk_stack = { package="horizon-guest-stack", path="../upstream/sdk/crates/horizon-guest-stack" }

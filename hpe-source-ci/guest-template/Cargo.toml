@@ -1,0 +1,12 @@
+[package]
+name = "hpe-registry-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[lib]
+crate-type = ["cdylib", "rlib"]
+[dependencies]
+horizon-mod-api = { path = "../../crates/horizon-mod-api" }
+[package.metadata.horizon]
+sdk = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
+[workspace]

@@ -1,0 +1,203 @@
+--- a/crates/horizon-mod-wasm/src/lib.rs
++++ b/crates/horizon-mod-wasm/src/lib.rs
+@@ -497,15 +497,97 @@
+     launch: &horizon_mod_package::selection::LaunchArguments,
+     player_dir: &Path,
+ ) -> (Loaded, horizon_mod_package::selection::StartupPackages) {
++    load_installed_mode(launch, player_dir, None)
++}
++
++/// Local mobile-port probe, not a production trust store. The caller must pass
++/// pins already authenticated independently (the real app needs a signed registry
++/// receipt). No developer-path overrides, native-code loading or serialized module
++/// deserialization is allowed by this entry point.
++pub use runtime::{HpeHostAccess,hpe_named_gate_probe};
++#[derive(Clone, Debug)]
++pub struct HpeRegistryPin {
++    pub version: String,
++    pub sha256: String,
++}
++struct HpeMobileProbe<'a> {
++    std_member: &'a [u8],
++    pins: &'a BTreeMap<String, HpeRegistryPin>,
++    access:HpeHostAccess,
++}
++fn hpe_verify_pin(
++    selected: &horizon_mod_package::selection::SelectedPackage,
++    pins: &BTreeMap<String, HpeRegistryPin>,
++) -> Result<(), String> {
++    use sha2::{Digest,Sha256};
++    use std::io::Read;
++    let m=&selected.package.manifest;
++    let pin=pins.get(&m.id).ok_or("no independently verified registry pin")?;
++    if m.version!=pin.version || pin.sha256.len()!=64 ||
++       !pin.sha256.bytes().all(|c|c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
++        return Err("registry version or hash refused".into());
++    }
++    let meta=std::fs::symlink_metadata(&selected.path).map_err(|e|e.to_string())?;
++    if !meta.is_file() || meta.len()==0 || meta.len()>32*1024*1024 {
++        return Err("mobile probe refuses non-regular or oversized package".into());
++    }
++    let mut file=std::fs::File::open(&selected.path).map_err(|e|e.to_string())?;
++    let mut digest=Sha256::new();
++    let mut total=0;
++    let mut buf=[0u8;16384];
++    loop {
++        let n=file.read(&mut buf).map_err(|e|e.to_string())?;
++        if n==0 {break;}
++        total+=n;
++        if total>32*1024*1024 {return Err("package grew beyond mobile limit".into());}
++        digest.update(&buf[..n]);
++    }
++    if format!("{:x}",digest.finalize())!=pin.sha256 {
++        return Err("installed archive no longer matches approved registry hash".into());
++    }
++    Ok(())
++}
++/// Test the ordinary upstream installed-package entry point in a bounded, isolated
++/// mobile policy. The production iOS caller is deliberately not wired yet: it must
++/// supply a durable trusted receipt, run compilation off the UI thread, and solve
++/// lifecycle/memory/compile-time cancellation under iOS.
++pub fn hpe_load_mobile_installed(
++    launch: &horizon_mod_package::selection::LaunchArguments,
++    player_dir: &Path,
++    std_member: &[u8],
++    std_sha256: &str,
++    pins: &BTreeMap<String,HpeRegistryPin>,
++    access:HpeHostAccess,
++) -> Result<(Loaded,horizon_mod_package::selection::StartupPackages),String> {
++    if !launch.context.dev_mods.is_empty() || launch.installation_side()!=horizon_mod_package::manifest::Side::Client {
++        return Err("mobile probe refuses development or dedicated-server launch overrides".into());
++    }
++    if pins.len()>8 || std_member.is_empty() {
++        return Err("mobile probe requires trusted std and at most eight pinned packages".into());
++    }
++    use sha2::{Digest,Sha256};
++    if format!("{:x}",Sha256::digest(std_member))!=std_sha256 {
++        return Err("mobile probe std differs from trusted SDK hash".into());
++    }
++    Ok(load_installed_mode(launch,player_dir,Some(HpeMobileProbe{std_member,pins,access})))
++}
++fn load_installed_mode(
++    launch: &horizon_mod_package::selection::LaunchArguments,
++    player_dir: &Path,
++    mobile: Option<HpeMobileProbe<'_>>,
++) -> (Loaded, horizon_mod_package::selection::StartupPackages) {
+     let game_dir = &launch.context.game_dir;
+     let dev = &launch.context.dev_mods;
+     let budget = compile_budget::CompileBudget::read(launch, player_dir);
+-    let mut cache = module_cache::ModuleCache::new(game_dir.join(module_cache::CACHE_DIR));
+-    if let Ok(budget) = budget.as_ref() {
+-        cache.budget = *budget;
+-    }
++    let cache = mobile.is_none().then(|| {
++        let mut cache = module_cache::ModuleCache::new(game_dir.join(module_cache::CACHE_DIR));
++        if let Ok(budget) = budget.as_ref() { cache.budget = *budget; }
++        cache
++    });
+     let mod_list = horizon_mod_package::mod_list::ModList::load(game_dir);
+-    let memory_cap_mib = mod_list.wasm_memory_cap();
++    let memory_cap_mib = if mobile.is_some() {
++        mod_list.wasm_memory_cap().min(128)
++    } else { mod_list.wasm_memory_cap() };
+     let enabled = mod_list.enabled;
+     let packages_timer = load_times::timer(load_times::Phase::Packages);
+     let installed: Vec<_> =
+@@ -561,11 +643,24 @@
+                 ));
+                 return None;
+             }
++            if let Some(policy)=&mobile {
++                if let Err(why)=hpe_verify_pin(&selected,policy.pins) {
++                    refused.push((selected.package.manifest.id.clone(),Refusal::Package(why)));
++                    return None;
++                }
++            }
+             match selected.package.wasm(&selected.path) {
+-                Ok(module) => Some(WasmPackage {
+-                    manifest: selected.package.manifest.clone(),
+-                    module,
+-                }),
++                Ok(module) => {
++                    // Package::wasm authenticates SHA512 from the already-read manifest.
++                    // Recheck the file pin before admitting any executable bytes.
++                    if let Some(policy)=&mobile {
++                        if let Err(why)=hpe_verify_pin(&selected,policy.pins) {
++                            refused.push((selected.package.manifest.id.clone(),Refusal::Package(why)));
++                            return None;
++                        }
++                    }
++                    Some(WasmPackage{manifest:selected.package.manifest.clone(),module})
++                },
+                 Err(why) => {
+                     refused.push((selected.package.manifest.id.clone(), Refusal::Package(why)));
+                     None
+@@ -583,16 +678,20 @@
+             ..Loaded::default()
+         },
+         Ok(_) => {
+-            let std = std::env::current_exe()
+-                .ok()
+-                .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok());
+-            load_available_std(
+-                std.as_deref(),
+-                packages,
+-                Some(&cache),
+-                memory_cap_mib,
+-                launch.installation_side(),
+-            )
++            // The probe receives std bytes from a trusted source, and never opens
++            // the desktop disk cache or spawns a compiler child. Engine production
++            // integration must embed/hash-pin these exact SDK bytes.
++            let std = if mobile.is_none() {
++                std::env::current_exe().ok().and_then(|exe|
++                    std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok())
++            } else { None };
++            if let Some(policy)=mobile.as_ref() {
++                load_with_cache_hpe(policy.std_member,packages,None,memory_cap_mib,
++                    launch.installation_side(),Some(policy.access.clone()))
++            } else {
++                load_available_std(std.as_deref(),packages,cache.as_ref(),memory_cap_mib,
++                    launch.installation_side())
++            }
+         }
+     };
+     refused.append(&mut loaded.refused);
+@@ -742,6 +841,16 @@
+     cache: Option<&module_cache::ModuleCache>,
+     memory_cap_mib: u32,
+     side: horizon_mod_package::manifest::Side,
++) -> Loaded {
++    load_with_cache_hpe(std_member,packages,cache,memory_cap_mib,side,None)
++}
++fn load_with_cache_hpe(
++    std_member: &[u8],
++    packages: Vec<WasmPackage>,
++    cache: Option<&module_cache::ModuleCache>,
++    memory_cap_mib: u32,
++    side: horizon_mod_package::manifest::Side,
++    access: Option<HpeHostAccess>,
+ ) -> Loaded {
+     let (groups, refused) = groups(&packages, side);
+     let mut loaded = Loaded {
+@@ -778,7 +887,7 @@
+             .map(|(&i, name)| (name.as_str(), &packages[i].manifest))
+             .collect();
+         let result = group_memory(&manifests, memory_cap_mib)
+-            .and_then(|memory_mib| WasmMod::instantiate(&engine, memory_mib, &members, cache))
++            .and_then(|memory_mib| WasmMod::instantiate_with_hpe_access(&engine, memory_mib, &members, cache, access.clone()))
+             .and_then(|mods| {
+                 if mods.len() != indices.len() {
+                     return Err(Refusal::Runtime("missing mod boundary exports".into()));
+@@ -1485,3 +1594,11 @@
+     let engine = runtime::engine().map_err(|error| error.to_string())?;
+     Ok(module_cache::ModuleCache::key(&engine, bytes))
+ }
++
++
++// HPE lab: exact official loader, same checks/typed host, bounded isolated memory.
++// Never used in the launcher or production.
++pub fn hpe_load_probe(std_member: &[u8], packages: Vec<WasmPackage>) -> Loaded {
++    load_with_cache(std_member, packages, None, 128,
++        horizon_mod_package::manifest::Side::Both)
++}
