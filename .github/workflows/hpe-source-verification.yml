@@ -1,5 +1,5 @@
-# r5: use the same locked Game binary for exhaustive native proof; exact HUD mode guard.
-name: Horizon PE original Jade source-only verification
+# r6: exact original JEI native typed cache, real UI source-only diagnostic.
+name: Horizon PE original JEI source-only verification
 on:
   push:
     branches: [hpe-source-verification-02438]
@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - name: Fetch only isolated original HUD test sources
+      - name: Fetch only isolated original JEI test sources
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -29,6 +29,6 @@ jobs:
       - name: Verify the exact source-only bundle
         shell: bash
         run: python3 hpe-jade-ci/verify-source-bundle.py hpe-jade-ci/source-bundle.zip "$RUNNER_TEMP/hpe-jade-bundle"
-      - name: Test actual original Jade HUD on local Linux Game (no IPA)
+      - name: Test exact original JEI on local Linux Game (no IPA)
         shell: bash
-        run: bash "$RUNNER_TEMP/hpe-jade-bundle/run-jade-source.sh"
+        run: bash "$RUNNER_TEMP/hpe-jade-bundle/run-jei-source.sh"
