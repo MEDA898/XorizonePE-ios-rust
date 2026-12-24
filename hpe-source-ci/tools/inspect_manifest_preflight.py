@@ -8,11 +8,11 @@ import pathlib
 import re
 from exact_fetch import exact_range, RangeError
 from fetch_non_audio import make_plan,extract_member,ResourceFailure,require
-from resource_pin import URL,SIZE
+from resource_pin import URL,SIZE,EXPORTER_SHA
 
 BASE=pathlib.Path(__file__).parent
 NAME="resources/horizon-resources.json"
-EXPECTED_EXPORTER="0091b8c47697502f9b8d26d4ea4a7316e069538ee71bceb12074ae10ba1ba104"
+EXPECTED_EXPORTER=EXPORTER_SHA
 MAX_SPAN=64*1024
 
 def read_one_manifest(d,fetcher=exact_range):

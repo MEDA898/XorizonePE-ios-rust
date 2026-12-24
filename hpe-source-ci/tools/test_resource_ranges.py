@@ -2,6 +2,8 @@
 """Offline synthetic protocol/ZIP regression tests ONLY. No actual resources,
 music, font files, mods, HTTP requests or game binaries are downloaded."""
 import io
+import contextlib
+import hashlib
 import json
 import pathlib
 import struct
@@ -151,16 +153,45 @@ class ResourceRangeTests(unittest.TestCase):
             self.assertEqual([(j[0][1]["offset"],j[-1][2]) for j in jobs],[(0,50),(100,150)])
             self.require_code("CENTRAL_PIN",res.make_plan,{**data,"central_sha256":"different"})
             self.require_code("PLAN_TOTALS",res.make_plan,{**data,"entries":[{**x,"raw":4} if x["offset"]==0 else x for x in data["entries"]]})
+    def test_real_verified_resource_pin_constants(self):
+        self.assertEqual(res.MANIFEST_SIZE,5778)
+        self.assertEqual(res.MANIFEST_SHA,"368ae30ea139edb5018a38a878ef9e939db0a4a5ceca1c5a9d8621d6bc847dfd")
+        self.assertEqual(res.EXPORTER_SHA,"145c943637ed177cc4ef8a85f2484da8afd164868e84a8463882feec1653a860")
+        self.assertEqual(res.CD_SHA,"967077bd6c9654c7cecf31f3910eed23b89050850899140e784d80bc319de699")
     def test_required_metadata_refusals(self):
         with tempfile.TemporaryDirectory() as d:
-            root=pathlib.Path(d);m={"schema":7,"minecraft":"26.3","data_version":5023,"exporter_sha256":"0091b8c47697502f9b8d26d4ea4a7316e069538ee71bceb12074ae10ba1ba104"}
-            (root/"horizon-resources.json").write_text(json.dumps(m))
+            root=pathlib.Path(d);m={"schema":7,"minecraft":"26.3","data_version":5023,"exporter_sha256":res.EXPORTER_SHA}
+            file=root/"horizon-resources.json"
             (root/"block-behaviours.json").write_text(json.dumps({k:[] for k in ("blocks","states","items","fluids","fire")}))
-            res.verify_metadata(root)
-            (root/"horizon-resources.json").write_text(json.dumps({**m,"schema":6}))
-            self.require_code("MANIFEST_SCHEMA",res.verify_metadata,root)
-            (root/"horizon-resources.json").write_text(json.dumps({**m,"exporter_sha256":"bad"}))
-            self.require_code("MANIFEST_EXPORTER",res.verify_metadata,root)
+            def synthetic_gate(value):
+                raw=json.dumps(value).encode();file.write_bytes(raw)
+                # Synthetic tests exercise schema and semantic checks
+                # independently of the real immutable manifest hash.
+                return patch.multiple(res,MANIFEST_SIZE=len(raw),MANIFEST_SHA=hashlib.sha256(raw).hexdigest())
+            with synthetic_gate(m),contextlib.redirect_stdout(io.StringIO()) as out:res.verify_metadata(root)
+            self.assertIn('RESOURCE_MANIFEST_PIN_VERIFIED',out.getvalue())
+            with synthetic_gate({**m,"schema":6}):
+                self.require_code("MANIFEST_SCHEMA",res.verify_metadata,root)
+            with synthetic_gate({**m,"exporter_sha256":"bad"}):
+                self.require_code("MANIFEST_EXPORTER",res.verify_metadata,root)
+            with synthetic_gate(m):
+                raw=file.read_bytes();file.write_bytes(raw+b" ")
+                self.require_code("MANIFEST_PIN_SIZE",res.verify_metadata,root)
+            with synthetic_gate(m):
+                raw=file.read_bytes();file.write_bytes(raw.replace(b"26.3",b"26.4"))
+                self.require_code("MANIFEST_PIN_SHA",res.verify_metadata,root)
+            with synthetic_gate(m):
+                (root/"block-behaviours.json").write_text("{}")
+                self.require_code("BLOCK_BEHAVIOUR_SCHEMA",res.verify_metadata,root)
+    def test_manifest_pin_log_filter(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/"private.log"
+            marker=f"RESOURCE_MANIFEST_PIN_VERIFIED bytes={res.MANIFEST_SIZE} sha256={res.MANIFEST_SHA} exporter={res.EXPORTER_SHA}"
+            p.write_text(marker+"\nRESOURCE_MANIFEST_PIN_VERIFIED bytes=5778 sha256="+"0"*64+" exporter="+"1"*64+"\n")
+            script=pathlib.Path(__file__).with_name("report.py")
+            out=subprocess.check_output([sys.executable,str(script),"resource-selected-ranges",str(p),"0"],text=True)
+            self.assertIn(marker,out)
+            self.assertNotIn("sha256="+"0"*64,out)
     def test_redacted_machine_diagnostic(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)/"private.log"

@@ -53,3 +53,24 @@ field labels including only predefined forensic aliases. Mismatch remains
 a failure, expected old digest untouched; no raw JSON or resource artifacts.
 17 existing + 8 new synthetic regression tests pass locally. Actual field
 requires this one approved metadata-only Actions run.
+
+Metadata-only Actions run 51539278001/job159283992322 passed 17+8 tests and
+exact central pin 967077bd6c9654c7cecf31f3910eed23b89050850899140e784d80bc319de699.
+Exact one manifest ZIP local record: 2099 transferred bytes, 5778 raw bytes.
+CRC/size/schema7/Minecraft26.3/data_version5023 verified.
+Actual manifest SHA256 368ae30ea139edb5018a38a878ef9e939db0a4a5ceca1c5a9d8621d6bc847dfd.
+Actual top-level exporter_sha256 canonical lower hex:
+145c943637ed177cc4ef8a85f2484da8afd164868e84a8463882feec1653a860.
+It differs from older descriptive note 0091b8c4...; independently confirmed
+actual SHA256 of exact source file mods/horizon/src/test/java/dev/horizonlab/parity/VanillaHeightmapOracle.java
+at meehandaniel4/horizon-iOS@69462f01ee04c2d1040eb553fdbfc70217f71ff3,
+8717 bytes, public Git blob 6aab393dbba46a9052199fd4bbbd0a914d0a7a0d.
+No missing/nested/uppercase field issue. The corrected pin is verified, not
+fabricated. Full gate now requires exact captured manifest byte count and hash,
+the canonical exporter source SHA, and existing schema and block-behaviour
+checks. Existing central SHA, range plan, local CRC, audio exclusion, no
+full-archive fallback all unchanged. Test a new valid synthetic manifest,
+size/digest tampering, invalid schema/exporter/behaviour rejection and safe
+logging. 19+8=27 offline checks passed. Full bounded source-only workflow
+restored, metadata-preflight script remains reusable but not invoked by full
+job (no duplicate request). No actual full runner or JEI success claimed yet.

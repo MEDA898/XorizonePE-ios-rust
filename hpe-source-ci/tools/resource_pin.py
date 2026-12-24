@@ -12,3 +12,15 @@ RANGE_COUNT=16
 RANGE_BYTES=24756850
 RAW_BYTES=159129287
 
+
+# Verified single-record CRC/size/schema read in source-only Actions run
+# 51539278001: raw 5778 bytes, exact SHA256 below. Exporter SHA also independently
+# matches the actual 8717-byte source file:
+# meehandaniel4/horizon-iOS@69462f01ee04c2d1040eb553fdbfc70217f71ff3
+# mods/horizon/src/test/java/dev/horizonlab/parity/VanillaHeightmapOracle.java
+# Git blob 6aab393dbba46a9052199fd4bbbd0a914d0a7a0d.
+# These pins identify the user's existing compatible old exporter metadata,
+# NOT the modern SDK version5 export or a promise of gameplay compatibility.
+MANIFEST_SIZE=5778
+MANIFEST_SHA="368ae30ea139edb5018a38a878ef9e939db0a4a5ceca1c5a9d8621d6bc847dfd"
+EXPORTER_SHA="145c943637ed177cc4ef8a85f2484da8afd164868e84a8463882feec1653a860"

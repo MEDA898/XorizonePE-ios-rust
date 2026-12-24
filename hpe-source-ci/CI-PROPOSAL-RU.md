@@ -22,3 +22,14 @@ Exact central pin + одна запись manifest (≤64 KiB), CRC/size/schema/
 только безопасный canonical SHA256 экспортера или фиксированный код отсутствия/
 типа, SHA самого manifest. Старый ожидаемый exporter pin не меняется. Никаких
 ресурсных/программных артефактов и IPA.
+
+## Возвращённая полная source-only проверка
+Metadata-only run51539278001 достоверно установил exporter
+145c943637ed177cc4ef8a85f2484da8afd164868e84a8463882feec1653a860
+(совпадение с exact pinned engine source) и manifest SHA
+368ae30ea139edb5018a38a878ef9e939db0a4a5ceca1c5a9d8621d6bc847dfd.
+Full source lab восстановлен с 60-minute timeout. Пин центрального каталога
+967077bd… и выбор 16 non-audio ranges сохранены; дополнительно exact 5778B
+manifest SHA и exporter verified. Metadata-only helper сохранён как
+reusable source, но full workflow его не запускает (нет лишнего запроса).
+Прежде чем сообщать прогресс extractor, требуется фактический новый CI marker.

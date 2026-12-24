@@ -1,4 +1,4 @@
-name: Horizon PE source-only resource manifest diagnostic
+name: Horizon PE source-only compatibility verification
 on:
   push:
     branches: [hpe-source-verification-02438]
@@ -9,10 +9,10 @@ concurrency:
   group: horizon-pe-source-verification-02438
   cancel-in-progress: false
 jobs:
-  manifest-only:
+  source-lab:
     if: github.repository == 'MEDA898/XorizonePE-ios-rust' && github.ref == 'refs/heads/hpe-source-verification-02438'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 60
     steps:
       - name: Fetch only the isolated test sources
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -31,7 +31,7 @@ jobs:
         run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_resource_ranges.py
       - name: Verify one-record manifest preflight offline (synthetic data only)
         run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_manifest_preflight.py
-      - name: Read verified resource manifest only (no full payload or build)
+      - name: Run bounded source and local compatibility tests
         shell: bash
-        run: bash hpe-source-ci/manifest-preflight.sh
+        run: bash hpe-source-ci/ci-runner.sh
 

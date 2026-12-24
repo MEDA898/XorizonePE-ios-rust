@@ -12,7 +12,7 @@ import struct
 import zipfile
 import zlib
 from exact_fetch import exact_range, RangeError
-from resource_pin import URL, SIZE, COUNT, CD_SIZE, CD_SHA, FILE_COUNT, RANGE_COUNT, RANGE_BYTES, RAW_BYTES
+from resource_pin import URL, SIZE, COUNT, CD_SIZE, CD_SHA, FILE_COUNT, RANGE_COUNT, RANGE_BYTES, RAW_BYTES, MANIFEST_SIZE, MANIFEST_SHA, EXPORTER_SHA
 
 BASE = pathlib.Path(__file__).parent
 ALLOWED = {".json", ".nbt", ".png", ".mcmeta", ".fsh", ".vsh", ".glsl", ".txt", ".cache"}
@@ -188,16 +188,21 @@ def fetch_job(range_no,job,root,fetcher=exact_range):
 
 def verify_metadata(root):
     try:
-        manifest=json.loads((root/"horizon-resources.json").read_text())
+        with (root/"horizon-resources.json").open("rb") as f:
+            raw=f.read(MANIFEST_SIZE+1)
+        require(len(raw)==MANIFEST_SIZE,"MANIFEST_PIN_SIZE","metadata")
+        require(hashlib.sha256(raw).hexdigest()==MANIFEST_SHA,"MANIFEST_PIN_SHA","metadata")
+        manifest=json.loads(raw)
         behaviours=json.loads((root/"block-behaviours.json").read_text())
     except (OSError,ValueError,UnicodeError):
         raise ResourceFailure("METADATA_JSON_INVALID",phase="metadata") from None
     require(isinstance(manifest,dict) and manifest.get("schema")==7,"MANIFEST_SCHEMA","metadata")
     require(manifest.get("minecraft")=="26.3","MANIFEST_MINECRAFT","metadata")
     require(manifest.get("data_version")==5023,"MANIFEST_DATA_VERSION","metadata")
-    require(manifest.get("exporter_sha256")=="0091b8c47697502f9b8d26d4ea4a7316e069538ee71bceb12074ae10ba1ba104","MANIFEST_EXPORTER","metadata")
+    require(manifest.get("exporter_sha256")==EXPORTER_SHA,"MANIFEST_EXPORTER","metadata")
     require(not (root/"horizon-prepare.json").exists() and not (root/"datafix-tables.json").exists(),"MODERN_STAMP_UNEXPECTED","metadata")
     require(isinstance(behaviours,dict) and set(behaviours)=={"blocks","states","items","fluids","fire"},"BLOCK_BEHAVIOUR_SCHEMA","metadata")
+    print(f"RESOURCE_MANIFEST_PIN_VERIFIED bytes={MANIFEST_SIZE} sha256={MANIFEST_SHA} exporter={EXPORTER_SHA}",flush=True)
 
 def main():
     try:
