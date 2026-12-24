@@ -1,11 +1,12 @@
-3d82199a099df540e011f1c100f850ec7e386032ac94ab8ba61648aa644b7a9a  hpe-source-ci/CI-PROPOSAL-RU.md
+d56dcb0c2356b6e01389d4350bc200b5511b7e777d74307efe7494cc4db329aa  hpe-source-ci/CI-PROPOSAL-RU.md
 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  hpe-source-ci/LICENSES/GPL-3.0.txt
 a491b0409de749041b92677686c180ce67a511896de999839ace73a6f9e7ccf0  hpe-source-ci/LICENSES/Horizon-SDK-LGPL-3.0.txt
 b4b374ae9d0f2d8f7be35c6783e41327431da3b5662605da9ba31493630621df  hpe-source-ci/LICENSES/Horizon-pinned-MIT.txt
 fadd1997b73dde7ece0196b474857962c4db22c59547d7d332b4554c3fd0707c  hpe-source-ci/LICENSES/MEDA898-MIT.txt
 6740f7799980f60867b339e537696710553050483f5b0030694b3124f85d8705  hpe-source-ci/NOTICE.md
+5193890963e676956dc47e764a9285bdd3afa5bc8224088f30947383bbe8dbb9  hpe-source-ci/RESOURCE-MANIFEST-DIAGNOSTIC-RU.md
 e575b5e8a7ce06c007a9321c95501fe326d0d1834520ad4fb7d103ae317c19bb  hpe-source-ci/RESOURCE-RANGE-REVISION-RU.md
-32c4575cf1186eea4baf4dc6f25edd2188d58826d7940e406e140fa1d282d670  hpe-source-ci/STATIC-RESULTS.txt
+413981a7672e4f704ea1876d5aa96c830365a16f44400a0c7a9d5dddc8444e9b  hpe-source-ci/STATIC-RESULTS.txt
 89b3458685ee402b0b53362c0d54b5cae1cb40d524fc87c05746e8d1f4cabd23  hpe-source-ci/bridge-lab/Cargo.lock
 f9182b10ac93faf7ab467dde2a9f3d5c491d36eed41c8768a70a9b739baca0c2  hpe-source-ci/bridge-lab/Cargo.toml
 0f433d6228e9218c43edfe2f7bab17148b3885c7c1a88faf15bf73dc5a7c0169  hpe-source-ci/bridge-lab/patches/lib.rs.patch
@@ -21,6 +22,7 @@ c2692efbccbc60bb7abfbf22d2dcf5433c82af3ca5dd1029980b323bc7057497  hpe-source-ci/
 6460df36aa2d78905a93cefbedea78b8b60fc2a46de23233326c6d149ae0a537  hpe-source-ci/host-layer-order.txt
 bdd28fcf573509cadd4dba905d2c8d2e9247b733035362e7f571d1b1348f8c08  hpe-source-ci/host-patches/hpe-build60-assistant-display-refresh.patch
 66deee16cd67af1f7a9b7c3caa550decb6e97426afb221da7340ee31b6ac88dd  hpe-source-ci/host-patches/hpe-build60-content-compatibility.patch
+c26516ba032e9fc59f1636dcb3dab2471d47da1a599b1fd810942c1bc09aa7e8  hpe-source-ci/manifest-preflight.sh
 6ae54b295aae2a23c766fc2cf9d79ee7ac49d25727cf473fa72ffc1c81a71afa  hpe-source-ci/recipe-lab/Cargo.lock
 2e9557903203048aac5042e02409e0ebabbac85fe29de0d4f31001138431c7da  hpe-source-ci/recipe-lab/Cargo.toml
 18f3ac00ab197c186afcea9c88dd1d99dbf485875a6ae1c28146120ab7a1ed21  hpe-source-ci/recipe-lab/patches/crafting-source-delegate.patch
@@ -36,11 +38,13 @@ d4b65613065a11c904b56906dc98529f6d99c96ac6642f0b9dde192a05f27930  hpe-source-ci/
 0bc0bb8dc04ecc676530f77a05fc0ae4950f1b27a9b81b21bc71dcbd26784dc7  hpe-source-ci/tools/fetch_jei.py
 0ab388b0194059972bcfc882cbeded00cc54820006dda20ff1bc5d5cbdc78be1  hpe-source-ci/tools/fetch_non_audio.py
 13bd317b1d5ed5c3df2321e2878d377427264fb22fcf3c042857851f6b4a7e14  hpe-source-ci/tools/fetch_release_sign.py
+a4f4510b1d79af81437c03403af216dc6bd8930338a7f1204a3206dac77e681e  hpe-source-ci/tools/inspect_manifest_preflight.py
 f218390eee0515dd690940e9f099309c56ebf42698daea881f52eddab7c028fb  hpe-source-ci/tools/inspect_remote_zip.py
 6489eb7421ecf716abae65cfe47b9a48cb81fd0009c1e42b7da76de428588886  hpe-source-ci/tools/isolate-game.sh
-f325d7277ce557f1c00eb36c48f89ab2b9264dcdce4787abe9dba8b9e09d4fbb  hpe-source-ci/tools/report.py
+1bb56f580fede5150d94ccc29f0bce35b8a284b13b1cbe122344d4e963165885  hpe-source-ci/tools/report.py
 daeeeeb01976991e15de6062b462c85d1dfb18a90b931da5dabc2aa496d3da71  hpe-source-ci/tools/resource_pin.py
 9117cb370c5fc7140afcd9be73786462d7d9890afa8126be25850589b682a4cf  hpe-source-ci/tools/sparse-source.py
+37cbebce72582531ac839275c16cad3a4de25671a9837d1959d50079aa9d1bc4  hpe-source-ci/tools/test_manifest_preflight.py
 0f1fa315cb121adeee3884d8d2a48da80c069cf6e7352af77634da2ccf320571  hpe-source-ci/tools/test_resource_ranges.py
 d1f535c24bc07cfec58f1739b69196b7fca02472539bd4fed7d73523325de507  hpe-source-ci/world-lab/Cargo.lock
 3c92313eee0fdc768d0d1aa84fd109e1c70de703a7c3784fbbe2286bc8392326  hpe-source-ci/world-lab/Cargo.toml

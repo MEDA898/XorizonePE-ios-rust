@@ -32,11 +32,26 @@ for p in (r"^RESOURCE_CENTRAL_VERIFIED count=29520 bytes=4014772 sha256=[a-f0-9]
     for match in re.findall(p,t,re.M): print(" ",match)
 
 # Print only deterministic resource markers, never raw exception text or paths.
-if name in ("resource-directory","resource-selected-ranges"):
+if name in ("resource-directory","resource-selected-ranges","resource-manifest"):
     patterns=(
         r"^RESOURCE_PLAN_VERIFIED count=[0-9]{1,5} ranges=[0-9]{1,3} transferred=[0-9]{1,10} raw=[0-9]{1,10}$",
         r"^RESOURCE_RANGE_OK range=[0-9]{1,3} count=[0-9]{1,5} raw=[0-9]{1,10}$",
         r"^RESOURCE_FAILED code=[A-Z0-9_]{1,48} phase=(?:directory|plan|fetch|entry|write|metadata|complete) range=(?:-1|[0-9]{1,3}) entry=(?:-1|[0-9]{1,5}) category=(?:none|directory|font_archive|json|nbt|png|shader|metadata|text|cache|other)$",
+    )
+    for pattern in patterns:
+        for match in re.findall(pattern,t,re.M): print(" ",match)
+
+# Only the fixed public metadata field labels and canonical SHA256 are allowed.
+if name=="resource-manifest":
+    fields=r"(?:exporter_sha256|origin_exporter_sha256|exporterSha256|exporter_hash|heightmap_exporter_sha256)"
+    expected=r"0091b8c47697502f9b8d26d4ea4a7316e069538ee71bceb12074ae10ba1ba104"
+    patterns=(
+        r"^RESOURCE_MANIFEST_RANGE_VERIFIED ranges=1 transferred=[0-9]{1,5} raw=[0-9]{1,5}$",
+        r"^RESOURCE_MANIFEST_VERIFIED bytes=[0-9]{1,5} sha256=[a-f0-9]{64} schema=7 minecraft=26\.3 data_version=5023$",
+        rf"^RESOURCE_EXPORTER_FIELD field={fields} state=hex case=(?:lower|mixed_or_upper) expected={expected} observed=[a-f0-9]{{64}} exact_match=(?:true|false)$",
+        rf"^RESOURCE_EXPORTER_FIELD field={fields} state=(?:missing|invalid_hex) expected={expected}$",
+        rf"^RESOURCE_EXPORTER_FIELD field={fields} state=type_invalid type=(?:string|number|object|array|boolean|null|other) expected={expected}$",
+        r"^RESOURCE_MANIFEST_ONLY_COMPLETE result=(?:match|mismatch|missing|invalid_hex|type_invalid)$",
     )
     for pattern in patterns:
         for match in re.findall(pattern,t,re.M): print(" ",match)

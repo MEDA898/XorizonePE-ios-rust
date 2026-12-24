@@ -34,3 +34,22 @@ same exact range once; malformed or full-body responses never read/retried.
 Offline synthetic test_resource_ranges.py: 17/17 passed locally; Bash/Python
 syntax passed. Tests are synthetic ZIP protocol/header/guard tests, no
 actual Game or world, JEI or production loader success claim.
+
+Approved diagnostic run 51538266185/job 159280698700: all 16/16 exact
+non-audio ranges, 23,061 files and 159,129,287 raw bytes verified, then
+RESOURCE_FAILED code=MANIFEST_EXPORTER phase=metadata. Schema/minecraft/data
+version checks had succeeded; exact observed exporter value was not emitted.
+All four previous exact durable lab source archives checked again: prior
+0091b8c4... appears only in two descriptive notes, not in raw manifest logs.
+No automatic change of exporter pin.
+
+Narrow one-record diagnostic revision: workflow 10 min, no toolchain, source
+clone, SDK/Game build, full 16 payload ranges, JEI or IPA. Metadata EOCD and
+pinned central SHA, then only exact local record resources/horizon-resources.json
+bounded by next offset and <=64 KiB, validates local name/size/CRC and schema
+7, Minecraft 26.3, data_version 5023. Reports only manifest SHA, byte counts,
+fixed expected/observed safe canonical 64-hex digest/type/absence, and fixed
+field labels including only predefined forensic aliases. Mismatch remains
+a failure, expected old digest untouched; no raw JSON or resource artifacts.
+17 existing + 8 new synthetic regression tests pass locally. Actual field
+requires this one approved metadata-only Actions run.

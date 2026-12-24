@@ -1,0 +1,6 @@
+# Одноточечная проверка исходного resource manifest
+Run51538266185: все 16 HTTP206 диапазонов, CRC/границы/формат ZIP, 23061 файла и 159129287 raw bytes успешно проверены. Отказ MANIFEST_EXPORTER phase=metadata произошёл после проверки schema7, Minecraft26.3 и data_version5023. Никакого Game/JEI теста.
+
+Проверены четыре ранее сохранённых source-архива (World, Recipe, Registry, Resource-blocker) по exact SHA. В старых отчётах есть 0091b8c4… как ожидаемый digest, но оригинального поля/лога его чтения не сохранено. Нельзя менять ожидаемый hash без фактически наблюдаемого поля.
+
+Этот отдельный разрешённый workflow на той же временной ветке проверяет только каталог ZIP по подтверждённому SHA256 967077bd… и читает ровно одну nonaudio запись resources/horizon-resources.json (local record bounded by next offset, ≤64 KiB). CRC/размер/имя/структура ZIP64, schema7, Minecraft26.3, data_version5023 проверяются. Вывод ограничен manifest SHA256, размером, фиксированными названиями metadata полей и canonical 64-hex exporter hash / кодом отсутствия, типа или некорректного hex. Прежний pin не меняется и несоответствие остаётся отказом. Никакого полного набора 16 ranges, clone/SDK/Rust/Game build/JEI, публикации или IPA. Сохранены только новые исходники. 
