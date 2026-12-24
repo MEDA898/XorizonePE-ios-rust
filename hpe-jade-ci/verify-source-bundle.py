@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify exact source-only ZIP prior to any compilation; no guest/resource payloads."""
 import hashlib,pathlib,sys,zipfile,stat,re
-p=pathlib.Path(sys.argv[1]);out=pathlib.Path(sys.argv[2]);assert p.stat().st_size==332845 and hashlib.sha256(p.read_bytes()).hexdigest()=="d57cf67d230f23522632a9f9141aa0221f9eac0b95adf9f23674515983b3b073","SOURCE_BUNDLE_PIN";assert not out.exists();out.mkdir()
+p=pathlib.Path(sys.argv[1]);out=pathlib.Path(sys.argv[2]);assert p.stat().st_size==331824 and hashlib.sha256(p.read_bytes()).hexdigest()=="ac5224dfaa7dc211fe0ec9bc2529a541025a1f9c3316fe3afc24d1d0fcc59f6f","SOURCE_BUNDLE_PIN";assert not out.exists();out.mkdir()
 with zipfile.ZipFile(p) as z:
  entries=z.infolist();assert len(entries)==79 and len({i.filename for i in entries})==79 and z.testzip() is None,"SOURCE_BUNDLE_ENTRIES";assert sum(i.file_size for i in entries)<=8<<20
  for i in entries:
@@ -12,4 +12,4 @@ with zipfile.ZipFile(p) as z:
  assert set(manifest)==set(z.namelist())-{'SOURCE-SHA256SUMS.txt'};assert all(hashlib.sha256(z.read(n)).hexdigest()==h for n,h in manifest.items())
  for i in entries:
   target=out.joinpath(*pathlib.PurePosixPath(i.filename).parts);target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(z.read(i))
-print('HPE_SOURCE_ONLY_BUNDLE_VERIFIED entries=79 sha256=d57cf67d230f23522632a9f9141aa0221f9eac0b95adf9f23674515983b3b073')
+print('HPE_SOURCE_ONLY_BUNDLE_VERIFIED entries=79 sha256=ac5224dfaa7dc211fe0ec9bc2529a541025a1f9c3316fe3afc24d1d0fcc59f6f')

@@ -1,3 +1,4 @@
+# r3: exact pinned SDK HUD imports and unavailable client-effect backend; no release.
 name: Horizon PE original Jade source-only verification
 on:
   push:
