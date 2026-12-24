@@ -85,6 +85,25 @@ if name in ("fixture-large","fixture-small","fixture-screen","fixture-compile-pi
     for m in re.finditer(r"(?m)^\s*-->\s+(?:[A-Za-z0-9_./-]+/)?src/lib\.rs:([0-9]+):([0-9]+)\s*$",t):
         print("  fixture_rust_location src/lib.rs",int(m[1]),int(m[2]))
 
+# Exact real screen lifecycle and screenshot milestones, with no raw pixels,
+# paths, guest text or arbitrary errors in the public diagnostic.
+if name in ("screen-independent-fixture","published-jei-screen-diagnostic"):
+    patterns=(
+        r"^HPE_SCREEN_CAPTURE_REQUESTED$",
+        r"^HPE_SCREEN_POST_OK vertices=[1-9][0-9]{0,8}$",
+        r"^HPE_SCREEN_CLOSE_REQUESTED bytes=[1-9][0-9]{0,9}$",
+        r"^HPE_SCREEN_CLOSE_KEY_RETURN playing=true$",
+        r"^HPE_SCREEN_CLOSING_OBSERVED$",
+        r"^HPE_SCREEN_CLOSING_DISPATCHED$",
+        r"^HPE_SCREEN_ABORT code=(?:CLOSING_TIMEOUT|CAPTURE_TIMEOUT|RENDER_POST_TIMEOUT|CLOSE_KEY_ERROR|CLOSE_KEY_NO_TRANSITION|INITIALIZATION|DRAW_INVALID|POST_REFUSED|CLOSING_VIEW_UNSUPPORTED|CLOSING_REFUSED)$",
+        r"^HPE_SCREEN_PROCESS_RESULT mode=(?:fixture|jei) code=[0-9]{1,3} screenshot=(?:true|false) lifecycle=(?:true|false)$",
+        r"^Actual screenshot markers: size=[0-9]{1,4}x[0-9]{1,4}, magenta=[0-9]{1,8}, green=[0-9]{1,8}$",
+    )
+    for pattern in patterns:
+        for match in sorted(set(re.findall(pattern,t,re.M))): print(" ",match)
+if name=="pulley-profile":
+    for match in re.findall(r"^PULLEY_AOT_PROFILE_(?:VERIFIED opt_level=3|REFUSED)$",t,re.M): print(" ",match)
+
 # Stable Cargo/Rust failure classes only; never raw stderr, commands or paths.
 if int(code)!=0 and (name in ("sdk-tool","world-build","world-locked-dependencies","sdk-std") or name.startswith("fixture-")):
     buckets={

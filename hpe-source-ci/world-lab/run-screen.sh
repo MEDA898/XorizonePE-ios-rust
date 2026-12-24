@@ -44,7 +44,17 @@ set +e
 timeout --signal=TERM --kill-after=20s 300s "$exe" --offscreen --resources "$resource" --world HPEInventoryProof --seed 0 --width 800 --height 600 --render-distance 2 --game-dir "$W/game" --home "$W/home" --player-dir "$W/player" > "$W/actual-screen-run.log" 2>&1
 code=$?
 set -e
-tail -100 "$W/actual-screen-run.log"; echo "Lab log: $W/actual-screen-run.log (exit $code)"
+# Keep first occurrences of exact milestone/log categories even if later
+# frames or shutdown crowded them out of the last hundred private lines.
+# report.py independently allowlists all public output.
+for marker in 'Actual old game stock inventory opened via normal E input' 'Actual native screen_render_post' 'Actual native HUD batch gained' 'Actual native screen_closing dispatched' 'ACTUAL_SCREEN_POST_LIMIT:' 'HPE_SCREEN_CAPTURE_REQUESTED' 'HPE_SCREEN_POST_OK' 'HPE_SCREEN_CLOSE_REQUESTED' 'HPE_SCREEN_CLOSE_KEY_RETURN' 'HPE_SCREEN_CLOSING_OBSERVED' 'HPE_SCREEN_CLOSING_DISPATCHED' 'HPE_SCREEN_ABORT' 'HPE_REAL_OLD_GAME_SCREEN_PROBE_LIFECYCLE_PASS'; do
+ grep -m 1 -F "$marker" "$W/actual-screen-run.log" || true
+done
+tail -100 "$W/actual-screen-run.log"
+capture=false; lifecycle=false
+[[ -s "$W/actual-inventory.png" ]] && capture=true
+grep -qx 'HPE_REAL_OLD_GAME_SCREEN_PROBE_LIFECYCLE_PASS' "$W/actual-screen-run.log" && lifecycle=true
+printf 'HPE_SCREEN_PROCESS_RESULT mode=%s code=%d screenshot=%s lifecycle=%s\n' "$mode" "$code" "$capture" "$lifecycle"
 if [[ "$mode" == jei ]]; then echo 'JEI mode is a fail-closed diagnostic only, never a successful JEI UI claim'; if [[ "$code" == 0 ]]; then exit 5; else exit "$code"; fi; fi
 [[ "$code" == 0 ]] && grep -q '^HPE_REAL_OLD_GAME_SCREEN_PROBE_LIFECYCLE_PASS$' "$W/actual-screen-run.log" && [[ -s "$W/actual-inventory.png" ]] || { echo 'Actual lifecycle/screenshot not verified'; exit 4; }
 # Pixel evidence from actual screenshot, not a synthetic visual. Exact color

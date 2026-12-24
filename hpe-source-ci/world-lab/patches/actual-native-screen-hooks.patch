@@ -1,6 +1,21 @@
 --- a/crates/horizon-client/src/game/native_hooks.rs
 +++ b/crates/horizon-client/src/game/native_hooks.rs
-@@ -3438,6 +3438,8 @@
+@@ -1121,6 +1121,13 @@
+     pub(super) fn observe_screen(&mut self) {
+         // Free with no native mod: the snapshot clones the title and menu.
+-        if mod_api::mods().is_empty() {
++        // The isolated SDK laboratory installs a guest in its own SDK runtime,
++        // not in this old engine's native list. It still needs the real screen
++        // observer so opening/closing snapshots describe the actual game.
++        #[cfg(feature="hpe-world-probe")]
++        let hpe_screen_observer = self.hpe_actual_screen_observation_enabled();
++        #[cfg(not(feature="hpe-world-probe"))]
++        let hpe_screen_observer = false;
++        if mod_api::mods().is_empty() && !hpe_screen_observer {
+             return;
+         }
+         let current = self.observed_screen_view().map(|view| ObservedScreen {
+@@ -3438,6 +3445,8 @@
      /// A screen was observed closing, at most once per frame.
      pub(super) fn native_screen_closing(&self, screen: &NativeScreenView<'_>) {
          mod_api::dispatch_screen_closing(self, mod_api::mods(), screen);
@@ -9,7 +24,7 @@
      }
      /// The open screen has drawn itself and its tooltips (`Screen.render`,
      /// the point of `ScreenEvent.Render.Post`): draw over it with
-@@ -3463,6 +3465,8 @@
+@@ -3463,6 +3472,8 @@
          screen: &NativeScreenView<'_>,
      ) {
          mod_api::dispatch_screen_render_post(self, mod_api::mods(), batch, screen);

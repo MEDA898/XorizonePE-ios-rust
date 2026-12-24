@@ -117,9 +117,10 @@ rm -rf -- "$fixture_dir/target" "$root/upstream/sdk/target" "$root/target"
 mkdir -p "$root/target"
 disk 5368709120
 world_fetch(){ cd "$root/world-lab" || return; cargo fetch --locked; }
-world_build(){ cd "$root/world-lab" || return; cargo build --locked --offline; }
+world_build(){ cd "$root/world-lab" || return; cargo build --locked --offline --verbose; }
 stage world-locked-dependencies world_fetch
 stage world-build world_build
+stage pulley-profile python3 "$root/tools/check-pulley-profile.py" "$root/logs/world-build.log"
 # Confirm actual no-JIT implementation selected. This is a source/provenance
 # check in addition to the later runtime test, not a substitute for it.
 grep -Fq 'config.target("pulley64")' "$root/upstream/sdk/crates/horizon-mod-wasm/src/runtime.rs"

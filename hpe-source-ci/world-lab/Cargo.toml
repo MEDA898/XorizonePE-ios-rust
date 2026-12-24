@@ -5,3 +5,8 @@ edition="2024"
 [dependencies]
 horizon-client = { path="../old/engine/crates/horizon-client", default-features=false, features=["hpe-world-probe","system-allocator"] }
 sdk_stack = { package="horizon-guest-stack", path="../upstream/sdk/crates/horizon-guest-stack" }
+
+# Source-only performance lab: native AOT optimize the Pulley interpreter
+# itself, never a guest JIT. All original guest API/limits/fixtures remain.
+[profile.dev.package.pulley-interpreter]
+opt-level = 3
