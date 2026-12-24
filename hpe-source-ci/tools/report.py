@@ -14,7 +14,7 @@ markers={
     "screen_draw":"Actual native HUD batch gained",
     "screen_close":"Actual native screen_closing dispatched",
     "normal_epoch_refusal":"epoch deadline",
-    "jei_screen_refusal":"ACTUAL_SCREEN_POST_LIMIT",
+    "jei_screen_refusal":"actual SDK screen stage stopped:",
 }
 print(name,"exit",int(code))
 for label,marker in markers.items():
@@ -90,14 +90,18 @@ if name in ("fixture-large","fixture-small","fixture-screen","fixture-compile-pi
 if name in ("screen-independent-fixture","published-jei-screen-diagnostic"):
     patterns=(
         r"^HPE_SCREEN_CAPTURE_REQUESTED$",
-        r"^HPE_SCREEN_POST_OK vertices=[1-9][0-9]{0,8}$",
+        r"^HPE_SCREEN_(?:FOREGROUND|POST)_OK vertices=[0-9]{1,9}$",
+        r"^HPE_SCREEN_LIVE_SNAPSHOT registries=[0-9]{1,7} enchantments=[0-9]{1,7} recipes=[0-9]{1,7} names=[0-9]{1,7}$",
+        r"^HPE_SCREEN_ASSET_SNAPSHOT files=[0-9]{1,7} bytes=[0-9]{1,9}$",
+        r"^HPE_SDK_HOOK_STATS hook=(?:foreground|post|closing) result=(?:completed|stopped) elapsed_us=[0-9]{1,12} calls=[0-9]{1,9} unsupported=(?:none|[A-Z][A-Za-z0-9_]{0,80}::[a-z][A-Za-z0-9_]{0,80})$",
+        r"^HPE_SDK_HOOK_CALL hook=(?:foreground|post|closing) service=[A-Z][A-Za-z0-9_]{0,80}::[a-z][A-Za-z0-9_]{0,80} count=[1-9][0-9]{0,8}$",
         r"^HPE_SCREEN_CLOSE_REQUESTED bytes=[1-9][0-9]{0,9}$",
         r"^HPE_SCREEN_CLOSE_KEY_RETURN playing=true$",
         r"^HPE_SCREEN_CLOSING_OBSERVED$",
         r"^HPE_SCREEN_CLOSING_DISPATCHED$",
-        r"^HPE_SCREEN_ABORT code=(?:CLOSING_TIMEOUT|CAPTURE_TIMEOUT|RENDER_POST_TIMEOUT|CLOSE_KEY_ERROR|CLOSE_KEY_NO_TRANSITION|INITIALIZATION|DRAW_INVALID|POST_REFUSED|CLOSING_VIEW_UNSUPPORTED|CLOSING_REFUSED)$",
+        r"^HPE_SCREEN_ABORT code=(?:CLOSING_TIMEOUT|CAPTURE_TIMEOUT|RENDER_POST_TIMEOUT|CLOSE_KEY_ERROR|CLOSE_KEY_NO_TRANSITION|INITIALIZATION|DRAW_INVALID|FOREGROUND_NOT_OBSERVED|FOREGROUND_REFUSED|POST_REFUSED|CLOSING_VIEW_UNSUPPORTED|CLOSING_REFUSED)$",
         r"^HPE_SCREEN_PROCESS_RESULT mode=(?:fixture|jei) code=[0-9]{1,3} screenshot=(?:true|false) lifecycle=(?:true|false)$",
-        r"^Actual screenshot markers: size=[0-9]{1,4}x[0-9]{1,4}, magenta=[0-9]{1,8}, green=[0-9]{1,8}$",
+        r"^Actual screenshot markers: size=[0-9]{1,4}x[0-9]{1,4}, magenta=[0-9]{1,8}, green=[0-9]{1,8}, cyan=[0-9]{1,8}$",
     )
     for pattern in patterns:
         for match in sorted(set(re.findall(pattern,t,re.M))): print(" ",match)

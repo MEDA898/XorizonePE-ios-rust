@@ -5,22 +5,173 @@ pub use sdk_api as api;
 use super::*;
 use hpe_compat_host_probe::CatalogHost;
 use pe_protocol::registry::Builtin;
-use sdk_api::{ClientHost,DrawContext,ScreenView,PackageInfo,PackageKind,Side};
+use sdk_api::{ClientHost,DrawContext,ScreenView,PackageInfo,PackageKind,Side,EnchantmentInfo,ItemKey,PackType};
 use sdk_api::prelude::*;
 use sdk_package::{index::{self,Index},manifest::Package,mod_list::{self,ModList},selection::{LaunchArguments,ModSelectionContext}};
 use sdk_wasm::{HpeHostAccess,HpeRegistryPin};
 use sha2::{Digest,Sha256};
-use std::sync::OnceLock;
+use std::{io::Read,path::PathBuf,sync::OnceLock,time::Instant};
+pub type OldStack=pe_items::items::ItemStack;
+type Tables=BTreeMap<String,Vec<String>>;
+const MAX_LAB_ASSET:u64=4*1024*1024;
+const MAX_LAB_ASSETS:u64=16*1024*1024;
+
+/// No pack reload or external world in this local lab. The exact independently
+/// verified installed HMOD's selected assets are read into memory once, before
+/// the first hook, over the genuine old base resource root. No audio, opaque
+/// bundles, private files, networking, or guest-supplied filesystem paths.
+struct SelectedAssets{base:PathBuf,own:BTreeMap<String,Vec<u8>>,english:BTreeMap<String,String>}
+fn allowed_asset(name:&str)->bool{
+ name.starts_with("assets/")&&sdk_package::content::check_path(name).is_ok()&&
+ matches!(Path::new(name).extension().and_then(|x|x.to_str()),Some("json"|"png"|"mcmeta"|"txt"|"properties"|"glsl"|"vsh"|"fsh"))
+}
+impl SelectedAssets{
+ fn load(root:&Path,installed:&Path,pkg:&sdk_package::Manifest)->Result<Self,String>{
+  let base=root.canonicalize().map_err(|e|e.to_string())?;
+  let content=sdk_package::Content::read(installed,pkg)?;
+  // Never materialize or execute the package's source, data or opaque files.
+  let mut own=BTreeMap::new();let mut english=BTreeMap::new();let mut total=0u64;let mut reader=content.reader()?;
+  for name in content.files.iter().filter(|n|allowed_asset(n)){
+   let bytes=reader.read(name)?;
+   if bytes.len() as u64>MAX_LAB_ASSET{return Err("local selected asset exceeds bound".into());}
+   total=total.checked_add(bytes.len() as u64).ok_or("local assets overflow")?;
+   if total>MAX_LAB_ASSETS{return Err("local selected asset aggregate exceeds bound".into());}
+   if name.ends_with("/lang/en_us.json"){let lang:BTreeMap<String,String>=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;english.extend(lang);}
+   own.insert(name.clone(),bytes);
+  }
+  println!("HPE_SCREEN_ASSET_SNAPSHOT files={} bytes={total}",own.len());
+  Ok(Self{base,own,english})
+ }
+ fn resource(&self,kind:PackType,id:&Identifier)->Option<Vec<u8>>{
+  if kind!=PackType::ClientResources{return None;}
+  let name=format!("assets/{}/{}",id.namespace(),id.path());
+  if !allowed_asset(&name){return None;}
+  if let Some(b)=self.own.get(&name){return Some(b.clone());}
+  // Resource stack of this fresh baseline world has no selected external
+  // overrides. Refuse out-of-root/symlink/non-regular/oversize files.
+  let p=self.base.join(&name);
+  let canon=p.canonicalize().ok()?;
+  if !canon.starts_with(&self.base)||canon!=p{return None;}
+  let stat=std::fs::symlink_metadata(&p).ok()?;
+  if !stat.is_file()||stat.len()>MAX_LAB_ASSET{return None;}
+  let mut bytes=Vec::new();std::fs::File::open(canon).ok()?.take(MAX_LAB_ASSET+1).read_to_end(&mut bytes).ok()?;
+  (bytes.len() as u64<=MAX_LAB_ASSET).then_some(bytes)
+ }
+}
+
+/// Exactly the old and SDK NBT codecs, never transmuted types or protocol ids.
+/// No game writes: conversion is for inspecting/drawing a detached value.
+fn from_old_stack(host:&dyn Host,old:&OldStack)->Option<ItemStack>{
+ let tag=pe_items::item_nbt::item_to_nbt(old);
+ let bytes=pe_world::nbt::write_network(&tag,pe_world::nbt::Limits::default()).ok()?;
+ let (tag,used)=sdk_core::nbt::read_network(&bytes,sdk_core::nbt::Limits::default()).ok()?;
+ if used!=bytes.len(){return None;}
+ let sdk_core::nbt::Tag::Compound(c)=tag else{return None;};
+ ItemStack::from_nbt(host,&c)
+}
+pub fn old_draw_stack(items:&Items,stack:&ItemStack)->Option<OldStack>{
+ use sdk_core::nbt::{Tag,JavaString};
+ let id=sdk_api::__private::item_key_id(stack.item())?;
+ if id=="minecraft:air"||items.get(id).is_none(){return None;}
+ if stack.components().is_none()&&stack.damage_component().is_none(){return Some(OldStack::new(id,stack.count()));}
+ // Preserve actual component patch and damage. An old codec that loses a
+ // component refuses this detached draw/read rather than dropping it.
+ let mut patch=stack.components().map(|p|p.as_nbt().clone()).unwrap_or_default();
+ if let Some(damage)=stack.damage_component(){
+  patch.insert(JavaString::from("minecraft:damage"),Tag::Int(i32::try_from(damage).ok()?));
+ }
+ let mut entries=vec![("id",Tag::String(id.into())),("count",Tag::Int(1))];
+ if !patch.is_empty(){entries.push(("components",Tag::Compound(patch)));}
+ let tag=Tag::compound(entries);
+ let bytes=sdk_core::nbt::write_network(&tag,sdk_core::nbt::Limits::default()).ok()?;
+ let (tag,used)=pe_world::nbt::read_network(&bytes,pe_world::nbt::Limits::default()).ok()?;
+ if used!=bytes.len(){return None;}
+ let mut old=pe_items::item_nbt::item_from_nbt(&tag)?;
+ if &*old.item!=id{return None;}
+ if pe_items::item_nbt::item_to_nbt(&old).get("components")!=tag.get("components"){return None;}
+ old.count=stack.count();
+ Some(old)
+}
+pub fn item_id(key:ItemKey)->Option<&'static str>{sdk_api::__private::item_key_id(key)}
+
+/// Frame-borrowed actual game services. Its clock and hover/translation reads
+/// are delegated back to the real old Game, not a synthetic client.
+pub struct LiveScreenServices<'a>{
+ pub items:&'a Items,
+ pub hover_name:&'a dyn Fn(&OldStack)->String,
+ pub translate:&'a dyn Fn(&str)->Option<String>,
+ pub millis:&'a dyn Fn()->u64,
+}
 const JEI_SHA:&str="30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f";
 const STD_SHA:&str="3c647d91c7c943ffb65a31ec406392de328daa7a6d2779e44e71c3561068b7dc";
-struct Session{access:HpeHostAccess,id:String,jei:bool}
+struct Session{
+ access:HpeHostAccess,allowed:BTreeSet<String>,id:String,jei:bool,
+ _private:tempfile::TempDir, assets:SelectedAssets,
+ registries:Tables,enchantments:Vec<EnchantmentInfo>,recipes:BTreeMap<String,Arc<[Recipe]>>,plain_names:BTreeMap<String,String>,
+}
 static SESSION:OnceLock<Session>=OnceLock::new();
-struct ScreenReadOnlyHost;
-macro_rules! unsupported{($($a:ident),* $(,)?)=>{$(impl $a for ScreenReadOnlyHost{})*};}
-unsupported!(BlockEntitiesHost,BlockStatesHost,ClientViewHost,ConfigHost,DiagnosticsHost,EntitiesHost,FluidsHost,ItemEntitiesHost,ItemsHost,KeysHost,LevelsHost,LivingHost,MathHost,MobsHost,ModStateHost,PayloadTokensHost,PlayersHost,RecipePropertiesHost,RecipesHost,ResourcesHost,TagsHost,TextHost,ClientInputClientHost,ClientNarratorClientHost,ClientOptionsClientHost,ClientRenderClientHost,ClientTextClientHost,ClientViewClientHost,ConfigClientHost,DrawClientHost,EffectsClientHost,ExportClientHost,HudLayersClientHost,ItemParticlesClientHost,ItemsClientHost,MenusClientHost,MerchantsClientHost,NetworkClientHost,PayloadsClientHost,PlayersClientHost,RecipesClientHost,RecordingClientHost,RecordingsClientHost,ReplayClientHost,ScreensClientHost,ServicesClientHost,TitleRequestClientHost,WindowIconClientHost,WorldRequestClientHost);
-impl Host for ScreenReadOnlyHost{}impl ClientHost for ScreenReadOnlyHost{}
+struct ScreenReadOnlyHost<'a>{live:&'a LiveScreenServices<'a>,session:&'static Session}
+impl ItemsHost for ScreenReadOnlyHost<'_>{
+ fn item_key(&self,id:&Identifier)->Option<ItemKey>{let k=sdk_api::__private::item_key_by_identifier(id)?;self.live.items.get(sdk_api::__private::item_key_id(k)?)?;Some(k)}
+ fn max_stack_size(&self,k:ItemKey)->Option<u32>{self.live.items.get(sdk_api::__private::item_key_id(k)?).map(|i|i.max_stack)}
+ fn max_damage(&self,k:ItemKey)->Option<u32>{self.live.items.get(sdk_api::__private::item_key_id(k)?).map(|i|i.max_damage)}
+ fn item_from_snbt(&self,snbt:&str)->Option<ItemStack>{
+  if snbt.len()>2*1024*1024{return None;}
+  let (tag,end)=pe_world::nbt::parse_snbt(snbt).ok()?;
+  if !snbt.as_bytes().get(end..)?.iter().all(u8::is_ascii_whitespace){return None;}
+  if let Some(count)=tag.get("count")&&pe_client_core::nbt_value::number(Some(count)).is_none_or(|n|!(1..=99).contains(&n)){return None;}
+  // Old ItemStack.CODEC handles bare ids, canonical components and air.
+  let old=pe_items::item_nbt::item_from_nbt(&tag)?;
+  self.live.items.get(&old.item)?;
+  from_old_stack(self,&old)
+ }
+}
+impl KeysHost for ScreenReadOnlyHost<'_>{
+ fn item_keys(&self)->Vec<ItemKey>{sdk_api::__private::item_keys()}
+ fn registry_entries(&self,registry:&str)->Option<Vec<Identifier>>{
+  let names=self.session.registries.get(registry)?;
+  let mut seen=BTreeSet::new();
+  names.iter().filter(|id|!id.is_empty()&&seen.insert((*id).clone())).map(|id|Identifier::parse(id).ok()).collect()
+ }
+}
+impl KeysBackend for ScreenReadOnlyHost<'_>{
+ fn item_key_id(&self,k:ItemKey)->String{sdk_api::__private::item_key_id(k).expect("SDK validated item key").to_owned()}
+}
+sdk_api::impl_backend_areas!(ScreenReadOnlyHost<'_>,except(keys));
+impl sdk_api::Backend for ScreenReadOnlyHost<'_>{}
+impl ResourcesHost for ScreenReadOnlyHost<'_>{fn resource(&self,kind:PackType,id:&Identifier)->Option<Vec<u8>>{self.session.assets.resource(kind,id)}}
+impl RecipesHost for ScreenReadOnlyHost<'_>{
+ fn recipe_types(&self)->Arc<[String]>{self.session.recipes.keys().cloned().collect::<Vec<_>>().into()}
+ fn recipes_of_type(&self,kind:&str)->Arc<[Recipe]>{self.session.recipes.get(kind).cloned().unwrap_or_default()}
+}
+impl ItemsClientHost for ScreenReadOnlyHost<'_>{
+ fn enchantments(&self)->Vec<EnchantmentInfo>{self.session.enchantments.clone()}
+ fn hover_name(&self,stack:&ItemStack)->String{
+  if stack.components().is_none()&&stack.damage_component().is_none(){
+   if let Some(name)=sdk_api::__private::item_key_id(stack.item()).and_then(|id|self.session.plain_names.get(id)){return name.clone();}
+  }
+  old_draw_stack(self.live.items,stack).map(|old|(self.live.hover_name)(&old)).unwrap_or_default()
+ }
+}
+impl ClientInputClientHost for ScreenReadOnlyHost<'_>{fn millis(&self)->u64{(self.live.millis)()}}
+impl ConfigClientHost for ScreenReadOnlyHost<'_>{
+ fn translate(&self,key:&str)->Option<String>{(self.live.translate)(key).or_else(||self.session.assets.english.get(key).cloned())}
+}
+sdk_api::impl_host_areas!(ScreenReadOnlyHost<'_>,except(items,keys,resources,recipes));
+sdk_api::impl_client_host_areas!(ScreenReadOnlyHost<'_>,except(items,client_input,config));
+impl Host for ScreenReadOnlyHost<'_>{fn backend(&self)->Option<sdk_api::BackendRef<'_>>{Some(sdk_api::__private::backend_ref(self))}}
+impl ClientHost for ScreenReadOnlyHost<'_>{}
+const READ_ONLY_IMPORTS:&[&str]=&[
+ "DrawContext::size","DrawContext::fill","DrawContext::text","DrawContext::push_clip","DrawContext::pop_clip","DrawContext::text_width","DrawContext::item","DrawContext::item_stack",
+ "Host::item_key","Host::item_keys","Host::max_stack_size","Host::max_damage","Host::item_from_snbt","Backend::item_key_id","Host::registry_entries","Host::resource","Host::recipe_types","Host::recipes_of_type",
+ "ClientHost::enchantments","ClientHost::hover_name","ClientHost::millis","ClientHost::translate",
+ // Real, declarative registrar only; no commands/give/payload send, mutable
+ // settings, clipboard, private data files or world writes are implemented.
+ "Registrar::add_typed_payload","Registrar::register_key_mapping","Registrar::register_setting",
+];
 pub fn initialized()->bool{SESSION.get().is_some()}
-pub fn prepare_real_screen(root:&Path,items:&Items,fixture:&Path,std_path:&Path,jei_registry:Option<&Path>)->Result<(),String>{
+pub fn local_fixture()->bool{SESSION.get().is_some_and(|s|!s.jei)}
+pub fn prepare_real_screen(root:&Path,items:&Items,fixture:&Path,std_path:&Path,jei_registry:Option<&Path>,live_registries:Option<Tables>,enchantments:Vec<EnchantmentInfo>,plain_names:BTreeMap<String,String>,evidence:super::world_wire::LiveEvidence)->Result<(),String>{
  if initialized(){return Err("screen lab already initialized".into());}
  let is_jei=jei_registry.is_some();let sha=if is_jei{JEI_SHA}else{crate::local_fixture_pins::SCREEN_SHA};
  let fail=|e:std::io::Error|e.to_string();let bytes=std::fs::read(fixture).map_err(fail)?;if format!("{:x}",Sha256::digest(&bytes))!=sha{return Err("screen fixture hash mismatch".into());}let std=std::fs::read(std_path).map_err(fail)?;
@@ -33,37 +184,56 @@ pub fn prepare_real_screen(root:&Path,items:&Items,fixture:&Path,std_path:&Path,
   let idx=Index::parse(&serde_json::json!({"schema":1,"generated":registry["generated"],"revoked":registry["revoked"],"projects":[project]}).to_string()).map_err(|e|format!("{e}"))?;let verified_project=idx.projects.first().ok_or("official SDK rejected pinned JEI project")?;let verified_version=verified_project.versions.first().ok_or("official SDK rejected pinned JEI version")?;if verified_project.id!="jei_horizon"||verified_version.version!="0.4.9"||verified_version.file.sha256!=JEI_SHA{return Err("official SDK registry identity mismatch".into());}index::check_file(&idx,verified_project,verified_version,fixture).map_err(|e|format!("{e}"))?;
  }else if pkg.id!="hpe_registry_probe"||pkg.version!="0.1.0"{return Err("wrong local screen fixture".into());}
  sdk_api::__private::initialize().map_err(str::to_owned)?;
- let temp=tempfile::tempdir().map_err(fail)?;let private=temp.path();let dir=private.join(mod_list::DIR);std::fs::create_dir(&dir).map_err(fail)?;std::fs::copy(fixture,dir.join(format!("horizon-{}.hmod",pkg.id))).map_err(fail)?;
+ let temp=tempfile::tempdir().map_err(fail)?;let private=temp.path();let dir=private.join(mod_list::DIR);std::fs::create_dir(&dir).map_err(fail)?;let installed=dir.join(format!("horizon-{}.hmod",pkg.id));std::fs::copy(fixture,&installed).map_err(fail)?;
+ let assets=SelectedAssets::load(root,&installed,&pkg)?;
  let mut list=ModList::load(private);list.enabled.insert(pkg.id.clone());list.save(private);
  let launch=LaunchArguments{context:ModSelectionContext{game_dir:private.to_path_buf(),home:private.to_path_buf(),dev_mods:vec![]},rest:vec![]};let pin=BTreeMap::from([(pkg.id.clone(),HpeRegistryPin{version:pkg.version.clone(),sha256:sha.into()})]);
- // Only these actual drawing primitives are bridged in old Game, and only
- // exact Registrar declarations (if JEI). Unknown services stop the guest.
- let mut allowed=vec!["DrawContext::size","DrawContext::fill","DrawContext::text","DrawContext::push_clip","DrawContext::pop_clip"];
- if is_jei{allowed.extend(["Registrar::add_typed_payload","Registrar::register_key_mapping","Registrar::register_setting"]);}
- let access=HpeHostAccess::only(allowed.into_iter().map(str::to_owned));
+ // Same service allowlist for every installed guest in the experiment.
+ // The existing capability/phase/ABI checks still run inside the SDK.
+ let allowed:BTreeSet<String>=READ_ONLY_IMPORTS.iter().map(|s|(*s).to_owned()).collect();
+ let access=HpeHostAccess::only(allowed.iter().cloned());
  let (mut loaded,_)=sdk_wasm::hpe_load_mobile_installed(&launch,private,&std,STD_SHA,&pin,access.clone())?;if !loaded.refused.is_empty()||loaded.mods.len()!=1{return Err(format!("screen module refused {:?}",loaded.refused));}
  let info=PackageInfo::new(pkg.id.clone(),pkg.version.clone(),PackageKind::Code,if is_jei{Side::Both}else{Side::Client},std::iter::once(pkg.id.clone()).chain(pkg.namespaces.iter().cloned()).collect(),vec![]);loaded.initialize(&[info.clone()]).map_err(|e|format!("{e:?}"))?;sdk_api::__private::install(std::mem::take(&mut loaded.mods).into());sdk_api::__private::install_packages(&[info],&[]);
- let builtin=Builtin::load(&root.join("registries.json")).map_err(|e|format!("{e}"))?;let registries=builtin.registries.into_iter().map(|(name,ids)|(name,ids.names)).collect();
- use std::os::unix::ffi::OsStrExt;sdk_api::__private::install_registration_data(sdk_api::__private::RegistrationData::new(registries,BTreeMap::new(),sdk_api::InstanceDirectory::Unix(private.as_os_str().as_bytes().to_vec()),sdk_api::RuntimeEnvironment::new(sdk_api::Dist::Client,"26.3".into(),"HPE actual old client screen probe".into(),true)));
+ let builtin=Builtin::load(&root.join("registries.json")).map_err(|e|format!("{e}"))?;let builtin_tables:Tables=builtin.registries.into_iter().map(|(name,ids)|(name,ids.names)).collect();let registries=live_registries.unwrap_or_else(||builtin_tables.clone());
+ use std::os::unix::ffi::OsStrExt;sdk_api::__private::install_registration_data(sdk_api::__private::RegistrationData::new(builtin_tables,BTreeMap::new(),sdk_api::InstanceDirectory::Unix(private.as_os_str().as_bytes().to_vec()),sdk_api::RuntimeEnvironment::new(sdk_api::Dist::Client,"26.3".into(),"HPE actual old client screen probe".into(),true)));
  let rules:Vec<_>=pe_client_core::gamerules::available_rules(false).collect();let category=|id:&str|rules.iter().any(|r|r.category==id.strip_prefix("minecraft:").unwrap_or(id));let position=|id:&str|rules.iter().position(|r|r.name==id.strip_prefix("minecraft:").unwrap_or(id)).and_then(|i|u32::try_from(i).ok());let schema=sdk_api::__private::RuleSchema{category:&category,position:&position,rule_count:rules.len().try_into().map_err(|_|"too many actual rules")?};sdk_api::__private::install_parts(sdk_api::__private::mods(),&schema,|_|false).map_err(|e|format!("{e:?}"))?;
- let _actual_catalog=CatalogHost::from_completed_old_catalog(items)?;
- SESSION.set(Session{access,id:pkg.id,jei:is_jei}).map_err(|_|"screen session already set".to_owned())?;Ok(())
+ // Cache genuine active client recipe data BEFORE inventory opens; exact
+ // live table equality is mandatory. The ordinary guest decode budget and
+ // ABI remain unchanged. No artificial load/reload event is dispatched.
+ let catalog=CatalogHost::from_completed_old_catalog(items)?;
+ if plain_names.len()!=items.registry_order.iter().filter(|id|&***id!="minecraft:air").count(){return Err("actual old item hover-name snapshot incomplete".into());}
+ let p=from_actual_sources(root,items,&catalog,&PackOverlay::NONE)?;
+ super::world_wire::verify_actual_tables(&p,&evidence)?;
+ let recipes:BTreeMap<String,Arc<[Recipe]>>=p.by_type.into_iter().map(|(k,v)|(k,v.into())).collect();
+ println!("HPE_SCREEN_LIVE_SNAPSHOT registries={} enchantments={} recipes={} names={}",registries.len(),enchantments.len(),recipes.values().map(|v|v.len()).sum::<usize>(),plain_names.len());
+ SESSION.set(Session{access,allowed,id:pkg.id,jei:is_jei,_private:temp,assets,registries,enchantments,recipes,plain_names}).map_err(|_|"screen session already set".to_owned())?;Ok(())
 }
-pub fn real_screen_post(draw:&mut dyn DrawContext,screen:&ScreenView<'_>)->Result<(),String>{
+fn screen(name:&ScreenView<'_>)->Result<(),String>{
+ if !matches!(name.id,"inventory"|"creative")||name.title.is_some()||name.menu.is_some(){return Err("only actual own inventory/creative with no typed menu/title in this lab".into());}Ok(())
+}
+fn audited(live:&LiveScreenServices<'_>,hook:&str,call:impl FnOnce(&dyn ClientHost))->Result<(),String>{
  let s=SESSION.get().ok_or("screen lab not initialized")?;
- if screen.id!="inventory"||screen.title.is_some()||screen.menu.is_some(){return Err("only actual own inventory screen with absent title/menu is supported by this lab".into());}
+ let host=ScreenReadOnlyHost{live,session:s};
  let _phase=sdk_api::__private::PhaseOwner::scope(sdk_api::__private::ModPhase::World);
- let start=std::time::Instant::now();sdk_api::dispatch_screen_render_post(&ScreenReadOnlyHost,draw,screen);
- let seen=s.access.observed();let refused=sdk_wasm::refusal(&s.id);
- println!("Actual native screen_render_post id={} rect={:?} slots={} SDK guest {} calls {:?} refusal {:?} elapsed {:?}",screen.id,screen.rect,screen.slots,s.id,seen,refused,start.elapsed());
- if s.jei{return Err(format!("published JEI post-event reached; limited host refused={refused:?}; not a working JEI screen"));}
- if refused.is_some(){return Err(format!("local screen guest stopped {refused:?}"));}
- for key in ["DrawContext::fill","DrawContext::text","DrawContext::size","DrawContext::push_clip","DrawContext::pop_clip"]{if seen.get(key).copied().unwrap_or(0)==0{return Err(format!("actual screen guest did not call {key}"));}}
+ let before=s.access.observed();let start=Instant::now();
+ call(&host);
+ let us=start.elapsed().as_micros();let after=s.access.observed();let refusal=sdk_wasm::refusal(&s.id);
+ let count=after.iter().map(|(k,v)|v.saturating_sub(before.get(k).copied().unwrap_or(0))).sum::<u64>();
+ for (key,n) in after.iter().map(|(k,v)|(k,v.saturating_sub(before.get(k).copied().unwrap_or(0)))).filter(|(_,n)|*n>0).take(64){println!("HPE_SDK_HOOK_CALL hook={hook} service={key} count={n}");}
+ let denied=after.iter().find(|(k,v)|!s.allowed.contains(*k)&&**v>before.get(*k).copied().unwrap_or(0)).map(|(k,_)|k.as_str()).unwrap_or("none");
+ // The allowlist is from the generated SDK import identities, never guest
+ // log text. The runner independently restricts public diagnostic labels.
+ println!("HPE_SDK_HOOK_STATS hook={hook} result={} elapsed_us={us} calls={count} unsupported={denied}",if refusal.is_some(){"stopped"}else{"completed"});
+ if refusal.is_some()||denied!="none"{return Err(format!("actual SDK {hook} stopped: {refusal:?}; unsupported {denied}"));}
  Ok(())
 }
-pub fn real_screen_closing(screen:&ScreenView<'_>)->Result<(),String>{
- let s=SESSION.get().ok_or("screen lab not initialized")?;if s.jei||screen.id!="inventory"{return Err("unsupported closing probe".into());}
- let _phase=sdk_api::__private::PhaseOwner::scope(sdk_api::__private::ModPhase::World);sdk_api::dispatch_screen_closing(&ScreenReadOnlyHost,screen);
- if sdk_wasm::refusal(&s.id).is_some(){return Err("real closing hook refused".into());}
- println!("Actual native screen_closing dispatched id={} SDK local guest no refusal",screen.id);Ok(())
+pub fn real_screen_foreground(live:&LiveScreenServices<'_>,draw:&mut dyn DrawContext,view:&ScreenView<'_>)->Result<(),String>{
+ screen(view)?;audited(live,"foreground",|host|sdk_api::dispatch_screen_render_foreground(host,draw,view))
+}
+pub fn real_screen_post(live:&LiveScreenServices<'_>,draw:&mut dyn DrawContext,view:&ScreenView<'_>)->Result<(),String>{
+ screen(view)?;audited(live,"post",|host|sdk_api::dispatch_screen_render_post(host,draw,view))
+}
+pub fn real_screen_closing(live:&LiveScreenServices<'_>,view:&ScreenView<'_>)->Result<(),String>{
+ screen(view)?;audited(live,"closing",|host|sdk_api::dispatch_screen_closing(host,view))?;
+ println!("Actual native screen_closing dispatched id={} SDK guest no refusal",view.id);Ok(())
 }

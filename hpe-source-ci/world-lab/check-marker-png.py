@@ -23,7 +23,7 @@ dec=zlib.decompressobj();raw=dec.decompress(b''.join(chunks),expected+1);assert 
 def paeth(a,b,c):
  q=a+b-c;pa,pb,pc=abs(q-a),abs(q-b),abs(q-c)
  return a if pa<=pb and pa<=pc else b if pb<=pc else c
-prior=bytearray(stride);magenta=green=0
+prior=bytearray(stride);magenta=green=cyan=0
 for y in range(h):
  pos=y*(stride+1);f=raw[pos];row=bytearray(raw[pos+1:pos+stride+1]);assert f<=4,'bad PNG filter'
  for x in range(stride):
@@ -34,7 +34,7 @@ for y in range(h):
   elif f==4:row[x]=(row[x]+paeth(a,b,c))&255
  if y<min(h,150):
   for x in range(min(w,180)):
-   r,g,b=row[x*bpp:x*bpp+3];magenta+=r>200 and g<80 and b>200;green+=r<100 and g>180 and b<100
+   r,g,b=row[x*bpp:x*bpp+3];magenta+=r>200 and g<80 and b>200;green+=r<100 and g>180 and b<100;cyan+=r<80 and g>200 and b>200
  prior=row
-print(f'Actual screenshot markers: size={w}x{h}, magenta={magenta}, green={green}')
-assert magenta>30 and green>10,'No verified local guest drawn marker'
+print(f'Actual screenshot markers: size={w}x{h}, magenta={magenta}, green={green}, cyan={cyan}')
+assert magenta>30 and green>10 and cyan>30,'No verified local guest drawn marker'

@@ -11,7 +11,31 @@
  mod ime;
  #[cfg(target_os = "ios")]
  mod pe_soft_keyboard;
-@@ -19284,6 +19288,10 @@
+@@ -9734,6 +9738,11 @@
+         } else {
+             None
+         };
++        #[cfg(feature="hpe-world-probe")]
++        {
++            let view = self.screen_view(batch, Screen::Inventory);
++            self.hpe_actual_screen_foreground(batch, &view);
++        }
+         self.draw_carried(batch);
+         self.draw_slot_tooltip(batch);
+         self.draw_native_screen_tooltip(batch);
+@@ -15513,6 +15522,11 @@
+         let effect_tip = self.draw_inventory_effects(batch, (ox, oy), Creative::WIDTH as i32);
+         self.draw_creative_pages(batch, ox, oy);
++        #[cfg(feature="hpe-world-probe")]
++        {
++            let view = self.screen_view(batch, Screen::Creative);
++            self.hpe_actual_screen_foreground(batch, &view);
++        }
+         for t in tabs.iter().filter(|t| self.creative_screen.on_page(t)) {
+             let (tx, ty) = Creative::tab_position(t);
+             if self.cursor.0 >= ox + tx
+                 && self.cursor.0 < ox + tx + 26.0
+@@ -19284,6 +19298,10 @@
              self.exit_on_error(event_loop);
              return;
          }

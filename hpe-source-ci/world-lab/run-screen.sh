@@ -47,8 +47,12 @@ set -e
 # Keep first occurrences of exact milestone/log categories even if later
 # frames or shutdown crowded them out of the last hundred private lines.
 # report.py independently allowlists all public output.
-for marker in 'Actual old game stock inventory opened via normal E input' 'Actual native screen_render_post' 'Actual native HUD batch gained' 'Actual native screen_closing dispatched' 'ACTUAL_SCREEN_POST_LIMIT:' 'HPE_SCREEN_CAPTURE_REQUESTED' 'HPE_SCREEN_POST_OK' 'HPE_SCREEN_CLOSE_REQUESTED' 'HPE_SCREEN_CLOSE_KEY_RETURN' 'HPE_SCREEN_CLOSING_OBSERVED' 'HPE_SCREEN_CLOSING_DISPATCHED' 'HPE_SCREEN_ABORT' 'HPE_REAL_OLD_GAME_SCREEN_PROBE_LIFECYCLE_PASS'; do
+for marker in 'Actual old game stock inventory opened via normal E input' 'HPE_SCREEN_LIVE_SNAPSHOT' 'HPE_SCREEN_ASSET_SNAPSHOT' 'HPE_SCREEN_FOREGROUND_OK' 'Actual native HUD batch gained' 'Actual native screen_closing dispatched' 'actual SDK screen stage stopped:' 'epoch deadline' 'Horizon PE host service unavailable:' 'HPE_SCREEN_CAPTURE_REQUESTED' 'HPE_SCREEN_POST_OK' 'HPE_SCREEN_CLOSE_REQUESTED' 'HPE_SCREEN_CLOSE_KEY_RETURN' 'HPE_SCREEN_CLOSING_OBSERVED' 'HPE_SCREEN_CLOSING_DISPATCHED' 'HPE_SCREEN_ABORT' 'HPE_REAL_OLD_GAME_SCREEN_PROBE_LIFECYCLE_PASS'; do
  grep -m 1 -F "$marker" "$W/actual-screen-run.log" || true
+done
+for phase in foreground post closing; do
+ grep -m 1 -F "HPE_SDK_HOOK_STATS hook=$phase " "$W/actual-screen-run.log" || true
+ grep -m 64 -F "HPE_SDK_HOOK_CALL hook=$phase " "$W/actual-screen-run.log" || true
 done
 tail -100 "$W/actual-screen-run.log"
 capture=false; lifecycle=false
@@ -61,4 +65,4 @@ if [[ "$mode" == jei ]]; then echo 'JEI mode is a fail-closed diagnostic only, n
 # can vary by framebuffer conversion; require the distinctive markers of the
 # local guest and validate stock inventory manually too. Do not mark JEI UI.
 python3 "$here/check-marker-png.py" "$W/actual-inventory.png"
-echo 'Actual local fixture rendered and closed. Inspect stock inventory screenshot; actual published JEI UI remains unverified.'
+echo 'Actual local fixture rendered and closed. Distinct foreground and post markers verified in actual stock inventory screenshot; actual published JEI UI remains unverified.'

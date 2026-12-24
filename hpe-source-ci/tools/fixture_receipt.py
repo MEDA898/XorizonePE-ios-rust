@@ -18,7 +18,7 @@ FLAGS="-Crelocation-model=pic -Zshare-generics=n -Zdefault-visibility=hidden --c
 FIXTURES={
  "large":("recipe-world-fixture-large-baseline.rs","fb0e5ca0887586ee9a33a16365d3e4e3684b70d132b7311d25fc001f4680161e","fixture.hmod","e6f2fc717cf933e617e41ca4e4f20afa0be7621490227e15c5ceba2d15ecca30","WORLD_LARGE_SHA"),
  "small":("recipe-world-fixture-small.rs","d8cacc60b11bfc2e41902551c5f166ec5be6dbb9f97eb812002fc6099ad57bb3","small-fixture.hmod","daf90d68cdeb68aec03c43eb3a19e147167260bd6e509b86e2e7b732925c4813","WORLD_SMALL_SHA"),
- "screen":("screen-fixture.rs","ee731478d859cd033a2017c173cbdf262e4a6a15f798b8333e3a915cd550268d","screen-fixture.hmod","e24f54db1d1cc909af523df9db39c92770a37e70a9792b74f218589e5e7c0a3c","SCREEN_SHA"),
+ "screen":("screen-fixture.rs","46adf8610267eb7092c16ac19b37208859ecb6c09ce89e8201b9aa75034eafea","screen-fixture.hmod","e24f54db1d1cc909af523df9db39c92770a37e70a9792b74f218589e5e7c0a3c","SCREEN_SHA"),
 }
 CAP=32*1024*1024
 HEADER=b"\x00asm\x01\x00\x00\x00"
