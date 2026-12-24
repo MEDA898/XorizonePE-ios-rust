@@ -1,5 +1,5 @@
 # Source-only native original-mod preparation check; no game data, no IPA.
-name: Horizon PE original-code native pre-live targeted compiler correction
+name: Horizon PE original-code actual original JEI production-like Linux proof
 on:
   push:
     branches: [hpe-source-verification-02438]
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   native-source-check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - name: Confirm exact temporary source-only branch
         shell: bash
@@ -31,8 +31,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = e42b38bd8a50ca7982fa3306cb1ab24d1226dabf
+          test "$(git rev-parse HEAD^)" = 87e958e9ffb90c911a58e80719e7fda1aa379eff
           python3 hpe-prelive-check/verify-source-bundle.py hpe-prelive-check/source-bundle.zip "$RUNNER_TEMP/hpe-native-source-bundle"
-      - name: Typecheck actual pinned SDK and old Game (no IPA or resources)
+      - name: Typecheck, link and verify actual signed install and local original JEI (no IPA)
         shell: bash
         run: bash "$RUNNER_TEMP/hpe-native-source-bundle/run-native-typecheck.sh"
