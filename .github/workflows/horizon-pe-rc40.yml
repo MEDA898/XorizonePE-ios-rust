@@ -44,11 +44,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Apply 19 verified existing host layers plus original-runtime build staging layer
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = f323d53dc855dab020ca5958169bba28a7afb246
+          # Exact original integration and license-only corrective lineage.
+          test "$(git rev-parse HEAD^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
+          test "$(git rev-parse HEAD^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
+          test "$(git rev-parse HEAD^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
