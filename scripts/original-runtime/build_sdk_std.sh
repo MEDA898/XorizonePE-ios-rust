@@ -21,5 +21,8 @@ assert out.parent.is_dir() and not out.exists()
 with out.open('xb') as f:f.write(data)
 print('Official standard member pin verified (652958 bytes; no HMOD)')
 PY
+# Mandatory actual native generator ABI admission gate before preparing any
+# iOS candidate. The std member above was built from unmodified upstream.
+bash "$here/verify_sdk_wire_layout.sh" "$W/source" "$W/target"
 # Only temporary reproducible own work; never delete active SDK, engine or lock.
 rm -rf -- "$W"

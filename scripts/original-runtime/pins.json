@@ -1,13 +1,13 @@
 {
   "engine_commit": "69462f01ee04c2d1040eb553fdbfc70217f71ff3",
   "files": {
-    "hpe-native-initial-sdk-merged-r7.patch": "0816515a0de0f09b85833ca407ea02a88f4066a222861b7c87270f1fd2eb9d5d",
+    "hpe-native-initial-sdk-merged-r7.patch": "553317246dc81b1fbd21c0eba0d305a45d553459f442379ddc10e8fa50297bc6",
     "modules/mobile_budget.rs": "e70039cd234dc99fbc8d34c5b790a9911dd770b3d4158a356f72cafd646f8fbb",
     "modules/mobile_compile_child.rs": "73d1766f3f71c8a045cc558a32b08fe7169fa0bdfc003c528cc4401594a1e3da",
     "modules/mobile_link.rs": "32725caf36ae17760affd4da4c79c5c4d5118c74a2867816c498d1d8b9a63b22",
     "modules/mobile_module_cache.rs": "33f9cf9db24436fe225c48d0537164d55cc4e77edaf5f7b7e33b2070ed4e698a",
     "modules/mobile_runtime.rs": "4da4b3dabe7f2a059505286761b8e57c474ef8680d1a6e2a788c4c2fcdbdf9da",
-    "sdk-exact-merged.txt": "a7827868f44ac260272c9ebad37cf0a1de93562d1234899dfef3454feb0e52b3",
+    "sdk-exact-merged.txt": "0f8aacbbf5af0229838789698a08f977819ff49d81628545de3517c457c5e5f7",
     "sdk-exact-preimages.txt": "43f63db38d606a5fa496e22eccceba2d639249696c3c9e395f09d2cdcee8fdb3",
     "sdk-tracked.patch": "14f858ed1a237bc280b06752a36b2985524c6a2d680e9a2e8cdef69f399283e7"
   },
@@ -30,5 +30,13 @@
     "linux_candidate_lock_sha256": "a4e093bd88acc7f5be8e531253927eae50b7cfaa80bb1720a69f539b499c8336",
     "run": 51654105330,
     "scope": "actual Rust1.99.1 Linux game library+bin typecheck, no Orbital, no gameplay or iOS lock"
+  },
+  "wire_layout_repair": {
+    "actual_original_guest_proof": "JEI0.4.9 Jade0.1.3 original exact HMOD prior actual Wasmi native layout/calls and typed registration; not fresh gameplay",
+    "expected_pristine_and_original_guest": "ffd44b2f4c3ef9db",
+    "native_inspection_sha256": "5e27f31ff75bb21538d3d2dea1176dac6015a8ba39a2bae9577c9a6bd07008bf",
+    "wire_slots_build60_sha256": "c2fc3e7c55a2b76db4b042f8debc718c888a40a58af02c1540a0744c5a50fb98",
+    "wire_slots_corrected_sha256": "149a148016c0f6079b42cd7377551884213d7074c46776c63c9ee7cc780d9023",
+    "wire_slots_pristine_sha256": "ad9cfecf873982b79bb542c5496790f8a1441b603cfb8d848af8a69949a6534b"
   }
 }

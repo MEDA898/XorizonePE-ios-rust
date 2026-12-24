@@ -1,6 +1,7 @@
 471ffae0494b4a66c97d445698d864cea5ecb6840029c8a60c3fbc1947dd46b3  crates/horizon-mod-api-gen/src/wire/host.rs
+5e27f31ff75bb21538d3d2dea1176dac6015a8ba39a2bae9577c9a6bd07008bf  crates/horizon-mod-vocab/src/hpe_native_slot_inspection.rs
 a242c461c1aa23d2b87eba07d56ff0c14b637abc7dcc26b0439e4342b1bcda0e  crates/horizon-mod-vocab/src/lib.rs
-c2fc3e7c55a2b76db4b042f8debc718c888a40a58af02c1540a0744c5a50fb98  crates/horizon-mod-vocab/src/wire/wire_slots.rs
+149a148016c0f6079b42cd7377551884213d7074c46776c63c9ee7cc780d9023  crates/horizon-mod-vocab/src/wire/wire_slots.rs
 73a921ad25921a930ce63faa08ba3cb9f96a8eef36d0b405934c033f864e80cf  crates/horizon-mod-wasm/src/lib.rs
 209c919fbc16f2211d85c40c421a1cc4a43aa370d486215002c1f246fc95ad63  crates/horizon-mod-wasm/src/mobile_budget.rs
 4e7c152614fe02f82fdf4a8666bc000781131a6b85e1dca3f4f0ca668d2ba635  crates/horizon-mod-wasm/src/mobile_runtime.rs

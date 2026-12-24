@@ -10,8 +10,10 @@ MODULES={'mobile_budget.rs','mobile_compile_child.rs','mobile_link.rs','mobile_m
 BASE_TRACKED={'crates/horizon-mod-api-gen/src/host.rs','crates/horizon-mod-api-gen/src/wire/host.rs','crates/horizon-mod-wasm/Cargo.toml','crates/horizon-mod-wasm/src/lib.rs','crates/horizon-mod-wasm/src/runtime.rs'}
 NATIVE_VOCAB={'crates/horizon-mod-vocab/src/lib.rs','crates/horizon-mod-vocab/src/wire/wire_slots.rs'}
 TRACKED=BASE_TRACKED|NATIVE_VOCAB|{'crates/horizon-mod-wasm/src/prepared.rs'}
-ADDED={'crates/horizon-mod-wasm/src/'+m for m in MODULES}
-MERGED=NATIVE_VOCAB|{'crates/horizon-mod-api-gen/src/wire/host.rs','crates/horizon-mod-wasm/src/lib.rs','crates/horizon-mod-wasm/src/mobile_budget.rs','crates/horizon-mod-wasm/src/mobile_runtime.rs','crates/horizon-mod-wasm/src/prepared.rs'}
+NATIVE_ADDED={'crates/horizon-mod-vocab/src/hpe_native_slot_inspection.rs'}
+ADDED={'crates/horizon-mod-wasm/src/'+m for m in MODULES}|NATIVE_ADDED
+MERGED_PRE=NATIVE_VOCAB|{'crates/horizon-mod-api-gen/src/wire/host.rs','crates/horizon-mod-wasm/src/lib.rs','crates/horizon-mod-wasm/src/mobile_budget.rs','crates/horizon-mod-wasm/src/mobile_runtime.rs','crates/horizon-mod-wasm/src/prepared.rs'}
+MERGED_POST=MERGED_PRE|NATIVE_ADDED
 AUDIO={'.ogg','.mp3','.wav','.mid','.midi','.m4a','.opus','.flac','.aac','.aiff'}
 def require(c,m):
  if not c:raise SystemExit('STOP SDK: '+m)
@@ -23,7 +25,8 @@ def hashes(path):
  rows={}
  for line in path.read_text().splitlines():
   digest,rel=line.split('  ',1);require(re.fullmatch('[a-f0-9]{64}',digest) and rel not in rows,'invalid merged receipt');rows[rel]=digest
- require(set(rows)==MERGED,'merged receipt path drift');return rows
+ expected=MERGED_PRE if path.name=='sdk-exact-preimages.txt' else MERGED_POST if path.name=='sdk-exact-merged.txt' else set()
+ require(set(rows)==expected,'merged receipt path drift');return rows
 def verify_hashes(root,receipt):
  for n,d in receipt.items():require((root/n).is_file() and not (root/n).is_symlink() and sha(root/n)==d,'exact R7 hash drift '+n)
 def verify_source_bundle():
@@ -44,21 +47,24 @@ def verify_checkout(root,pristine):
 def apply(root,patch):
  for mode in ('--check',None):subprocess.run(['git','-C',str(root),'apply','--whitespace=error',*([mode] if mode else []),str(patch)],check=True)
 def verify_native_vocab(before,after):
- """Strictly additive native-only audit of both exact modified vocab files.
- The native source writer/hook order helpers are not guest wire operations.
- """
+ """Exact native helpers do not change the official serialized codec inputs."""
  import difflib
- count={'lib.rs':2,'wire_slots.rs':1}
- for rel in NATIVE_VOCAB:
-  old=(before/rel).read_text().splitlines();new=(after/rel).read_text().splitlines();ops=difflib.SequenceMatcher(a=old,b=new,autojunk=False).get_opcodes();adds=[]
-  for tag,i,j,k,l in ops:
-   if tag=='equal':continue
-   require(tag=='insert','guest vocabulary deletion or replacement '+rel);adds.extend(new[k:l])
-  cfgs=[x for x in adds if x.strip().replace(' ','')=='#[cfg(not(target_arch="wasm32"))]'];require(len(cfgs)==count[Path(rel).name],'native-only vocabulary cfg drift')
-  funcs=[x.strip() for x in adds if x.strip().startswith('pub fn ')];require(len(funcs)==len(cfgs) and all(f.startswith('pub fn hpe_') for f in funcs),'unexpected guest vocabulary function')
-  # The exact expected SHA256 pin is the definitive source identity. This check
-  # also rejects making the native-only helpers available on wasm32.
-  require(not any(x.strip().startswith(('pub struct','pub enum','pub trait','pub mod','pub use','#[repr','#[derive','macro_rules!')) for x in adds),'unexpected vocabulary ABI item')
+ rel='crates/horizon-mod-vocab/src/lib.rs'
+ old=(before/rel).read_text().splitlines();new=(after/rel).read_text().splitlines();ops=difflib.SequenceMatcher(a=old,b=new,autojunk=False).get_opcodes();adds=[]
+ for tag,i,j,k,l in ops:
+  if tag=='equal':continue
+  require(tag=='insert','guest vocabulary deletion or replacement '+rel);adds.extend(new[k:l])
+ cfgs=[x for x in adds if x.strip().replace(' ','')=='#[cfg(not(target_arch="wasm32"))]'];require(len(cfgs)==2,'native-only vocabulary cfg drift')
+ funcs=[x.strip() for x in adds if x.strip().startswith('pub fn ')];require(len(funcs)==len(cfgs) and all(f.startswith('pub fn hpe_') for f in funcs),'unexpected guest vocabulary function')
+ require(not any(x.strip().startswith(('pub struct','pub enum','pub trait','pub mod','pub use','#[repr','#[derive','macro_rules!')) for x in adds),'unexpected vocabulary ABI item')
+ require(all(x not in (after/rel).read_text() for x in ('Wire for','wire(via = String)')),'noncodec vocabulary helper became codec input')
+ rel='crates/horizon-mod-vocab/src/wire/wire_slots.rs'
+ before_text=(before/rel).read_text();after_text=(after/rel).read_text()
+ declaration='#[cfg(not(target_arch = "wasm32"))]\n#[path = "../hpe_native_slot_inspection.rs"]\nmod hpe_native_slot_inspection;\n\n'
+ require(after_text.count(declaration)==1 and after_text.replace(declaration,'',1)==before_text,'wire codec source changed beyond out-of-line native module')
+ helper=after/'crates/horizon-mod-vocab/src/hpe_native_slot_inspection.rs'
+ ht=helper.read_text();require('self.slots.iter().any(|slot| slot.value.is_some())' in ht and 'Wire for' not in ht and 'wire(via = String)' not in ht,'native inspection overlaps codec inputs')
+ require(sha(after/rel)==PINS['wire_layout_repair']['wire_slots_corrected_sha256'] and sha(helper)==PINS['wire_layout_repair']['native_inspection_sha256'],'wire repair exact file drift')
 def apply_exact(root,p):
  apply(root,p/'sdk-tracked.patch')
  dst=root/'crates/horizon-mod-wasm/src'

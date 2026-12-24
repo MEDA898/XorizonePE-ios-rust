@@ -58,19 +58,28 @@
 +}
 --- a/crates/horizon-mod-vocab/src/wire/wire_slots.rs
 +++ b/crates/horizon-mod-vocab/src/wire/wire_slots.rs
-@@ -48,6 +48,12 @@
+@@ -46,6 +46,10 @@
+         }
+     }
  }
++
++#[cfg(not(target_arch = "wasm32"))]
++#[path = "../hpe_native_slot_inspection.rs"]
++mod hpe_native_slot_inspection;
  
  impl<T> Slots<T> {
-+    /// Native pre-live ownership fence; no live owner-thread resource may
-+    /// cross from the preparation worker to the game dispatcher.
-+    #[cfg(not(target_arch="wasm32"))]
-+    #[doc(hidden)]
-+    pub fn hpe_has_live_values(&self)->bool { self.slots.iter().any(|slot|slot.value.is_some()) }
-+
      fn put(&mut self, value: T, framed: bool) -> Id {
-         let index = match self.free.pop() {
-             Some(index) => index,
+--- /dev/null
++++ b/crates/horizon-mod-vocab/src/hpe_native_slot_inspection.rs
+@@ -0,0 +1,8 @@
++//! Native host-only owner-thread resource inspection. No serialized operations.
++//! The wire slot implementation remains the exact upstream transport.
++impl<T> super::Slots<T> {
++    #[doc(hidden)]
++    pub fn hpe_has_live_values(&self) -> bool {
++        self.slots.iter().any(|slot| slot.value.is_some())
++    }
++}
 --- a/crates/horizon-mod-wasm/src/lib.rs
 +++ b/crates/horizon-mod-wasm/src/lib.rs
 @@ -41,6 +41,18 @@
