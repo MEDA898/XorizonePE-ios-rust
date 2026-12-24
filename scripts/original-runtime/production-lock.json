@@ -14,7 +14,7 @@
   "sdk_staged_sha256": "a1d7a2264577002a55420c8dd94f7606cbccf140e4f61d4e95fa646d5186eab9",
   "selected_policy": "REGISTRY_DELTA_REVIEWED",
   "source_manifest_sha256": "4ac61edfaedfb06e308bac78ce93e84e1d55348ae5157cb314b70dba5e075584",
-  "source_offer_sha256": "bd8b57e51200f26de83df2cb5c4c004a79466b833324d303f8be8b69b27a792c",
+  "source_offer_sha256": "139c6846013db7a8e4191f342551b2d0e5fd109c65847e481d7287e67ec95e5a",
   "stage_pins_sha256": "01eb564a5bb64bf5ad057650f849bc35452ee17242a84b78aeda12d2666cacdb",
   "target_native_compiler": false,
   "wasmi": "2.0.6"

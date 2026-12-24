@@ -23,16 +23,11 @@ put(app/'horizon-wasm-std.wasm',raw)
 put(app/'Horizon-Original-SDK-LICENSE.txt',read_regular(sdk/'LICENSE'))
 put(app/'Horizon-Original-SDK-GPL-3.0.txt',read_regular(HERE/'licenses/GPL-3.0.txt'))
 put(app/'Horizon-Original-SDK-LGPL-3.0.txt',read_regular(HERE/'licenses/Horizon-SDK-LGPL-3.0.txt'))
-metadata=json.loads(read_regular(meta,64<<20));notices=[]
-for name in ('wasmi','wasmi_core','wasmi_ir','wasmi_collections'):
- matches=[p for p in metadata['packages'] if p['name']==name and p['version']=='2.0.6'];req(len(matches)==1,'Wasmi dependency notice identity differs: '+name)
- pkg=matches[0];root=Path(pkg['manifest_path']).parent;req(pkg.get('source','').startswith('registry+'),'untrusted notice source')
- # Copy actual crate-supplied licenses, do not manufacture package notices.
- candidates=sorted(p for p in root.iterdir() if p.is_file() and p.name.upper().startswith(('LICENSE','COPYRIGHT','NOTICE')))
- req(candidates and len(candidates)<=16,'actual crate notices absent: '+name)
- notices.append(f'\n=== {name} {pkg["version"]} ({pkg.get("license")}) ===\n'.encode())
- for f in candidates:notices.append(f'\n--- {f.name} ---\n'.encode()+read_regular(f)+b'\n')
-put(app/'Horizon-Original-Wasmi-NOTICES.txt',b''.join(notices))
+from wasmi_notices import build as build_wasmi_notices
+metadata=json.loads(read_regular(meta,64<<20))
+try:notice=build_wasmi_notices(metadata,HERE)
+except (ValueError,OSError,KeyError,TypeError) as e:raise SystemExit('STOP SDK bundle: '+str(e))
+put(app/'Horizon-Original-Wasmi-NOTICES.txt',notice)
 # A reviewed corresponding-source and relink offer must be supplied with the
 # final distribution. This verifier merely ensures actual reviewed text exists
 # and matches the final source/lock proof; no external publication is performed.

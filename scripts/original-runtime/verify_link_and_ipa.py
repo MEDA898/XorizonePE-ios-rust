@@ -28,6 +28,9 @@ with zipfile.ZipFile(ipa) as z:
  req(not unexpected,'guest module unexpectedly embedded')
  for f in ('Horizon-Original-SDK-LICENSE.txt','Horizon-Original-SDK-GPL-3.0.txt','Horizon-Original-SDK-LGPL-3.0.txt','Horizon-Original-Wasmi-NOTICES.txt','Horizon-Original-SDK-SOURCE-OFFER.txt'):
   req(app+f in names and len(z.read(app+f))>0,'missing '+f)
+ from wasmi_notices import verify_notice_blob
+ try:verify_notice_blob(z.read(app+'Horizon-Original-Wasmi-NOTICES.txt'),HERE)
+ except (ValueError,OSError,KeyError,TypeError) as e:raise SystemExit('STOP original runtime package: '+str(e))
  info=plistlib.loads(z.read(app+'Info.plist'));req(info.get('CADisableMinimumFrameDurationOnPhone') is True,'layer19 ProMotion flag missing');req(info.get('CFBundleShortVersionString')=='0.24.38' and info.get('CFBundleVersion')=='60','release identity changed')
  req(z.read(app+'HorizonPE')==bin.read_bytes(),'linked binary modified during packaging')
 print('HPE_ORIGINAL_RUNTIME_ARM64_LINK_BUNDLE_VERIFIED; physical device test remains separate')

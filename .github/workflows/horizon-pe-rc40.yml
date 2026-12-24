@@ -176,8 +176,10 @@ jobs:
           xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI -target arm64-apple-ios17.0 -swift-version 5 -D HORIZON_SIGNED_REGISTRY -D HORIZON_GEMMA_CONTEXT_CANDIDATE -typecheck ios/*.swift
       - name: Require chat configuration
         run: python3 scripts/configure_chat.py --require-chat
-      - name: Require reviewed actual original runtime source, locks and source offer
-        run: python3 scripts/original-runtime/check_ready.py --mode release
+      - name: Require reviewed original runtime source, lock, source offer and exact Wasmi licences
+        run: |
+          python3 scripts/original-runtime/check_ready.py --mode release
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts/original-runtime python3 -c 'from pathlib import Path; from wasmi_notices import texts; texts(Path("scripts/original-runtime")); print("HPE_WASMI_OFFICIAL_ROOT_LICENSE_PINS_VERIFIED")'
       - name: Pin the actual official SDK guest toolchain for the original-code runtime
         run: |
           # Retain the existing separate Orbital desktop producer toolchain.
