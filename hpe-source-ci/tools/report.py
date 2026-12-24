@@ -31,3 +31,12 @@ for key in sorted(set(re.findall(r"\b(?:Host|ClientHost|DrawContext|Registrar)::
 for p in (r"^RESOURCE_CENTRAL_VERIFIED count=29520 bytes=4014772 sha256=[a-f0-9]{64}$",r"^PASS only selected non-audio resources 23061 raw bytes 159129287$",r"^RESOURCE_NONAUDIO_MANIFEST_SHA256 [a-f0-9]{64}$",r"^OFFICIAL_RELEASE_VERIFIER_PINNED$",r"^EXACT_PUBLISHED_JEI_VERIFIED_FOR_DIAGNOSTIC$"):
     for match in re.findall(p,t,re.M): print(" ",match)
 
+# Print only deterministic resource markers, never raw exception text or paths.
+if name in ("resource-directory","resource-selected-ranges"):
+    patterns=(
+        r"^RESOURCE_PLAN_VERIFIED count=[0-9]{1,5} ranges=[0-9]{1,3} transferred=[0-9]{1,10} raw=[0-9]{1,10}$",
+        r"^RESOURCE_RANGE_OK range=[0-9]{1,3} count=[0-9]{1,5} raw=[0-9]{1,10}$",
+        r"^RESOURCE_FAILED code=[A-Z0-9_]{1,48} phase=(?:directory|plan|fetch|entry|write|metadata|complete) range=(?:-1|[0-9]{1,3}) entry=(?:-1|[0-9]{1,5}) category=(?:none|directory|font_archive|json|nbt|png|shader|metadata|text|cache|other)$",
+    )
+    for pattern in patterns:
+        for match in re.findall(pattern,t,re.M): print(" ",match)

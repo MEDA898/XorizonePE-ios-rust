@@ -27,6 +27,8 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Verify the source bundle
         run: sha256sum --quiet -c hpe-source-ci/SHA256SUMS
+      - name: Verify resource range parser offline (synthetic data only)
+        run: PYTHONDONTWRITEBYTECODE=1 python3 hpe-source-ci/tools/test_resource_ranges.py
       - name: Run bounded source and local compatibility tests
         shell: bash
         run: bash hpe-source-ci/ci-runner.sh

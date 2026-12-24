@@ -9,3 +9,28 @@ PASS YAML scoped exact repo/temporary branch, read-only permission, no upload, n
 PASS 3 inexact resource range responses refused before any payload read, 1 exact range, unapproved host rejected. Synthetic PNG parser boundary tests accepted valid PNG/refused truncated PNG; this is not an actual screen.
 Official eight inherited workflows inspected at f323d53: all push refs point only to prior release/preview branches, none matches source-verification branch. Exact actions/checkout full commit and SDK official license blob verified via read-only connector.
 No new full Rust/SDK/Game build or real guest execution, no new resources/package fetch, no external game connection, no GitHub write/run, no IPA. Latest reconstructed fixtures have not executed; exact old successful Game and 100ms failure documented in separate durable baseline. CI is an unexecuted proposal; actual environment, exact rebuilt fixture digests, and screen hook types still to be checked. No JEI UI claim.
+
+2026-12-24: approved source run 51536626326 / job 159275345040 passed
+checkout, source hash verification, toolchain, exact source integration,
+lab patches, exact release verifier and central-directory validation.
+RESOURCE_CENTRAL_VERIFIED count=29520 bytes=4014772 sha256=967077bd6c9654c7cecf31f3910eed23b89050850899140e784d80bc319de699.
+Old resource-selected-ranges refused with exit 1; old redaction omitted the
+exact exception. No JEI or Game execution. Local repeat of metadata only was
+DNS-blocked, without reading payload. No claim that the actual refusal was
+ZIP64: it remains to be verified in the approved diagnostic run.
+
+Fixed independently demonstrated legitimate ZIP64 local-size bug: real
+Python zipfile forced ZIP64 small entry has both local sizes 0xffffffff,
+while actual central sizes and CRC are correct. Previously raw comparison
+refused it. The updated parser decodes the ZIP64 local extra, then enforces
+central sizes, CRC, bounded payload and ordinary/streaming metadata; missing,
+malformed or mismatched ZIP64 still refused. Valid empty directory records
+checked without writing directory payload. Same known nonaudio offsets,
+count/byte budgets and exact central SHA required, no full ZIP fallback.
+Safe deterministic stage/range/entry/category diagnostics; network timeout,
+HTTP/Content-Range/encoding, header/size/CRC, font, count and required metadata
+failures distinguished. Only a transient timeout/HTTP error can retry the
+same exact range once; malformed or full-body responses never read/retried.
+Offline synthetic test_resource_ranges.py: 17/17 passed locally; Bash/Python
+syntax passed. Tests are synthetic ZIP protocol/header/guard tests, no
+actual Game or world, JEI or production loader success claim.
