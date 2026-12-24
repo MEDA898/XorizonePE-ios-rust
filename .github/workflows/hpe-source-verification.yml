@@ -1,4 +1,4 @@
-# r4: use exact SDK qualified draw types and actual old Game Resources accessors; no release.
+# r5: use the same locked Game binary for exhaustive native proof; exact HUD mode guard.
 name: Horizon PE original Jade source-only verification
 on:
   push:
