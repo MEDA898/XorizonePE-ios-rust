@@ -1,4 +1,4 @@
-name: Horizon PE 0.24.37 Compact Release
+name: Horizon PE 0.24.38 Compact Release
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: horizon-pe-build59-account-default
+  group: horizon-pe-build60-compact
   cancel-in-progress: false
 jobs:
   ios-engine-bridge:
@@ -21,8 +21,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
-      HPE_RELEASE_VERSION: '0.24.37'
-      HPE_RELEASE_BUILD: '59'
+      HPE_RELEASE_VERSION: '0.24.38'
+      HPE_RELEASE_BUILD: '60'
       HPE_COMPACT_PNG: '1'
       HPE_EXTRA_DEFLATE: '2'
       HPE_ASSISTANT_ENDPOINT: 'https://horizon-assistant.akulicevt.workers.dev/v1/assistant'
@@ -39,10 +39,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 3
-      - name: Apply verified Build 56 and the separate no-strip candidate patch
+      - name: Apply 11 verified compact Build 59 layers and Build 60 integration
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = fabb85be9477d70be12495ca11f6343b4fe1d6e2
+          test "$(git rev-parse HEAD^)" = 68abd8c24135a4c63412ef396e2aaaf521572b17
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
@@ -87,6 +87,10 @@ jobs:
           printf '%s  %s\n' "42503eb247125275fedc1bd0f7b52e004c6c6f21c5205d98732fa815e22f5329" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
           git apply "$patch"
+          patch="patches/hpe-build60-combined.patch"
+          printf '%s  %s\n' "d13a9d36c27e6c00df07e9ca7bb9db8fba7d7c0d80158f77257262d75ee0ad1e" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
       # Exercise the portable harness with the runner's CoreGraphics module on macOS.
       # Regression includes the canonical local render-scale phrase in mixed plans.
       # Keep the action verb attached to the Play button during dictation.
@@ -95,6 +99,10 @@ jobs:
           python3 scripts/candidate_assistant_config.py
           python3 scripts/test-candidate-assistant-config.py
           python3 scripts/test-settings-entry.py
+          python3 scripts/test-build60-candidate.py
+          node tests/bedrock-cancel.cjs
+          swiftc -swift-version 6 -parse-as-library ios/HPEBedrockMenuState.swift tests/ios/BedrockMenuTests.swift -o "$RUNNER_TEMP/bedrock-menu-tests"
+          "$RUNNER_TEMP/bedrock-menu-tests"
           python3 scripts/test-update-policy.py
           python3 scripts/test-optional-popup-only.py
           python3 scripts/test-release-stats-consent.py
@@ -1589,6 +1597,7 @@ jobs:
           read -r HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256 < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["runtime_sha256"],p["content_sha256"])' "$HORIZON_ORBITAL_PACKAGES/package.json")
           export HORIZON_ORBITAL_RUNTIME_PACKAGE_SHA256 HORIZON_ORBITAL_CONTENT_PACKAGE_SHA256
           python3 scripts/integrate.py engine
+          python3 scripts/test-server-pack-modal.py engine
           python3 scripts/test-soft-keyboard.py --integrated-engine engine
           for patch in horizon-11944-ios-provenance.patch horizon-12043-ios-provenance.patch; do
             git -C engine apply --check "$GITHUB_WORKSPACE/patches/$patch"
@@ -1790,10 +1799,12 @@ jobs:
               info=plistlib.loads(z.read(app+"Info.plist"))
               assert info["CFBundleIdentifier"]=="dev.horizonpe.ios.orbitalalpha"
               assert info["CFBundleDisplayName"]=="Horizon PE" and info["CFBundleExecutable"]=="HorizonPE"
-              assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="59"
-              assert info["CFBundleShortVersionString"]==os.environ["HPE_RELEASE_VERSION"]=="0.24.37"
+              assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="60"
+              assert info["CFBundleShortVersionString"]==os.environ["HPE_RELEASE_VERSION"]=="0.24.38"
               assert info["HorizonReleaseChannel"]=="release" and info["HorizonReleaseTelemetryEnabled"] is True
               assert info["HorizonReleaseNotesApproved"] is True
+              assert z.read(app+"HPEBedrockDiagnostic.html")==Path("ios/HPEBedrockDiagnostic.html").read_bytes()
+              assert not any(n.endswith("pack-session.mjs") for n in z.namelist())
               assert z.read(app+"HPEOrbitalCover.jpg").startswith(bytes.fromhex("ffd8ff")) and len(z.read(app+"HPEOrbitalCover.jpg")) < 192*1024
               assert hashlib.sha256(z.read(app+"HPEOrbitalIcon.png")).hexdigest()=="87303682529f678f24067b3cf5cda71ebcc9aaf62f9883e12602e752c91921dd"
               assert z.read(app+"HorizonPE")==Path("engine/target/aarch64-apple-ios/fast/horizon-client").read_bytes(), "Unstripped executable unexpectedly modified"
@@ -1827,12 +1838,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.37-Release.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-Release.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.37-build59-iPhone
-          path: dist/Horizon-PE-0.24.37-Release.ipa
+          name: Horizon-PE-0.24.38-build60-iPhone
+          path: dist/Horizon-PE-0.24.38-Release.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

@@ -1,0 +1,1340 @@
+diff --git a/experiments/bedrock-session/pack-session.mjs b/experiments/bedrock-session/pack-session.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e63f4996074f34104ce5ed9cd2f3d754942680f6
+--- /dev/null
++++ b/experiments/bedrock-session/pack-session.mjs
+@@ -0,0 +1,91 @@
++// Version-specific packet bodies AFTER authenticated transport, decryption, decompression and batch splitting.
++// No login, network, extraction, filesystem, content keys, executable scripts, auto-approval or ACKs here.
++const MAX_PACK=16*1024*1024,MAX_TOTAL=32*1024*1024,MAX_CHUNK=1024*1024,MAX_FRAME=MAX_CHUNK+512,MAX_PACKS=32;
++const uuidPattern=/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
++const nil="00000000-0000-0000-0000-000000000000", enc=new TextDecoder('utf-8',{fatal:true});
++function invalid(s="invalid pack packet"){throw new Error(s)}
++class Reader{
++ constructor(b){if(!(b instanceof Uint8Array)||b.byteLength>MAX_FRAME)invalid("packet limit");this.b=b;this.p=0}
++ take(n){if(!Number.isSafeInteger(n)||n<0||this.p+n>this.b.length)invalid("truncated");const v=this.b.subarray(this.p,this.p+n);this.p+=n;return v}
++ d(n){let a=this.take(n);return new DataView(a.buffer,a.byteOffset,n)}
++ u8(){return this.take(1)[0]} u32(){return this.d(4).getUint32(0,true)}
++ size(max){const n=this.d(8).getBigUint64(0,true);if(n>BigInt(max))invalid("size limit");return Number(n)}
++ bool(){const b=this.u8();if(b>1)invalid("invalid flag");return b===1}
++ vu(max=0xffffffff){let n=0;for(let i=0;i<5;i++){const b=this.u8();if(i===4&&b>15)invalid("varuint overflow");n+=(b&127)*2**(7*i);if(!(b&128)){if((i&&b===0)||n>max)invalid("field limit");return n}}invalid()}
++ bytes(max){return this.take(this.vu(max))} str(max){return enc.decode(this.bytes(max))}
++ // Content keys, external URLs and identity fields are deliberately not decoded, returned or logged.
++ nonempty(max){return this.bytes(max).length!==0}
++ uuid(){const b=this.take(16);const a=Array.from(b.subarray(0,8)).reverse().concat(Array.from(b.subarray(8)).reverse());
++  const h=a.map(n=>n.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20)}
++ end(){if(this.p!==this.b.length)invalid('trailing data')}
++}
++function id(s){if(!uuidPattern.test(s)||s.toLowerCase()===nil)invalid("invalid pack ID");return s.toLowerCase()}
++function version(s){if(!/^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$/.test(s))invalid('unsupported version');return s}
++function tag(s){const i=s.indexOf('_');return {id:id(i<0?s:s.slice(0,i)),version:i<0?null:version(s.slice(i+1))}}
++function parseInfo(r){
++ const required=r.bool(),addons=r.bool(),scripts=r.bool();r.bool();r.uuid();r.str(128);
++ const n=r.vu(MAX_PACKS),packs=new Map();let total=0;
++ for(let i=0;i<n;i++){
++  const uuid=id(r.uuid()),ver=version(r.str(64)),size=r.size(MAX_PACK);
++  if(!size||packs.has(uuid)||(total+=size)>MAX_TOTAL)invalid('pack list limit or duplicate');
++  const protectedContent=r.nonempty(4096),sub=r.str(128);r.nonempty(512);
++  const usesScript=r.bool(),addon=r.bool(),rtx=r.bool(),external=r.nonempty(4096);
++  packs.set(uuid,{uuid,version:ver,size,sub,unsupported:protectedContent||usesScript||addon||rtx||external});
++ }
++ r.end();return {required,addons,scripts,packs,total}
++}
++function verifyTag(s,offer){let t=tag(s),p=offer.packs.get(t.id);if(!p||(t.version&&t.version!==p.version))invalid('pack not offered');return p}
++export class PackInspector2259{
++ #phase='initial';#offer;#transfers=new Map();#checked=new Map();#stack=[];#generation=0;#busy=false;
++ constructor(protocol){if(protocol!==2259)invalid('unsupported protocol')}
++ get status(){return Object.freeze({phase:this.#phase,required:this.#offer?.required??null,offered:this.#offer?.packs.size??0,verified:this.#checked.size,stack:Object.freeze([...this.#stack]),installed:false,worldReady:false})}
++ close(){this.#generation++;this.#phase='closed';this.#offer=undefined;this.#transfers.clear();this.#checked.clear();this.#stack=[]}
++ // On invalid input discard all cached data. A caller must serialise validated packets per connection.
++ async receive(bytes){
++  if(this.#busy)invalid('concurrent packet');
++  if(['closed','failed','review','unsupported'].includes(this.#phase))invalid('session not receiving');
++  this.#busy=true;const g=this.#generation;
++  try{
++   const r=new Reader(bytes);const packet=r.vu();
++   if(this.#phase==='initial'){
++    if(packet!==6)invalid('expected resource pack offer');this.#offer=parseInfo(r);
++    const unsupported=this.#offer.addons||this.#offer.scripts||[...this.#offer.packs.values()].some(p=>p.unsupported);
++    this.#phase=unsupported?'unsupported':this.#offer.packs.size?'consent-required':'checking';return this.status
++   }
++   if(this.#phase!=='checking')invalid('local consent required');
++   if(packet===82){ // ResourcePackDataInfo
++    const p=verifyTag(r.str(128),this.#offer),step=r.u32(),count=r.u32(),size=r.size(MAX_PACK),digest=r.bytes(32).slice(),premium=r.bool(),type=r.u8();r.end();
++    if(premium||type!==6){this.#phase='unsupported';this.#transfers.clear();this.#checked.clear();return this.status}
++    if(this.#transfers.has(p.uuid)||this.#checked.has(p.uuid)||!step||step>MAX_CHUNK||size!==p.size||count!==Math.ceil(size/step)||count>4096||digest.length!==32)invalid('invalid chunk description');
++    this.#transfers.set(p.uuid,{buffer:new Uint8Array(size),step,count,next:0,digest});return this.status
++   }
++   if(packet===83){ // ResourcePackChunkData
++    const p=verifyTag(r.str(128),this.#offer),t=this.#transfers.get(p.uuid),i=r.u32(),off=r.size(MAX_PACK),data=r.bytes(MAX_CHUNK);r.end();
++    if(!t||i!==t.next||i>=t.count||off!==i*t.step||data.length!==Math.min(t.step,p.size-off))invalid('unexpected chunk');
++    t.buffer.set(data,off);t.next++;
++    if(t.next===t.count){
++     const result=new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',t.buffer));
++     if(g!==this.#generation)return this.status;
++     if(!result.every((v,k)=>v===t.digest[k]))invalid('pack checksum mismatch');
++     this.#transfers.delete(p.uuid);this.#checked.set(p.uuid,{bytes:t.buffer,version:p.version});
++    }
++    return this.status
++   }
++   if(packet===7){ // ResourcePackStack
++    const required=r.bool(),n=r.vu(MAX_PACKS),stack=[],seen=new Set();let unsupported=false;
++    for(let i=0;i<n;i++){const u=id(r.str(64)),v=version(r.str(64)),sub=r.str(128),p=this.#offer.packs.get(u);
++     if(!p||seen.has(u)||v!==p.version||sub!==p.sub||this.#checked.get(u)?.version!==v)invalid('unverified stack entry');seen.add(u);stack.push(u)}
++    r.str(128);const experiments=r.u32();if(experiments>64)invalid('experiment limit');
++    for(let i=0;i<experiments;i++){r.str(128);if(r.bool())unsupported=true}
++    r.bool();if(r.u8()!==0)unsupported=true;r.end();
++    if(this.#transfers.size||this.#checked.size!==this.#offer.packs.size)invalid('pack transfer incomplete');
++    // Keep the stricter requirement. An ordered stack is metadata, never proof the renderer has installed it.
++    this.#offer.required ||= required;this.#stack=stack;this.#phase=unsupported?'unsupported':'review';return this.status
++   }
++   invalid('not a resource pack packet');
++  }catch(e){if(this.#generation===g){this.close();this.#phase='failed'}throw e}finally{this.#busy=false}
++ }
++ acceptLocalInspection(){if(this.#phase!=='consent-required')invalid('no pending offer');this.#phase='checking'}
++ // Deliberately no extraction. Return a copy only after stack review to a future validating installer.
++ verifiedArchive(uuid){if(this.#phase!=='review'||!this.#stack.includes(id(uuid)))invalid('not reviewed');return this.#checked.get(id(uuid)).bytes.slice()}
++}
+diff --git a/ios/AmbientDesign.swift b/ios/AmbientDesign.swift
+index cc39065d548d2fb4f99e75948924bb8e0b336dfd..4e912e3512dd815f745e8a6881db6a79ec6dec49 100644
+--- a/ios/AmbientDesign.swift
++++ b/ios/AmbientDesign.swift
+@@ -1,6 +1,7 @@
+ import SwiftUI
+ import CoreMotion
+ import UIKit
++import QuartzCore
+ 
+ private struct LauncherEffectsActiveKey: EnvironmentKey {
+     static let defaultValue = false
+@@ -97,6 +98,77 @@ struct MovingPanorama: View {
+     }
+ }
+ 
++// Keep the Canvas clock on the actual display cadence, not a 24 Hz timer.
++// A weak target prevents the display link from retaining a detached view.
++@MainActor private final class AmbientDisplayLinkView: UIView {
++    @MainActor private final class Target: NSObject {
++        weak var owner: AmbientDisplayLinkView?
++        @objc func tick(_ link: CADisplayLink) {
++            guard let owner else { link.invalidate(); return }
++            owner.onFrame?(link.targetTimestamp)
++        }
++    }
++
++    private let target = Target()
++    private var link: CADisplayLink?
++    private var enabled = false
++    private var requestedMaximum = 0
++    var onFrame: ((TimeInterval) -> Void)?
++
++    override func didMoveToWindow() {
++        super.didMoveToWindow()
++        refreshLink()
++    }
++
++    func setEnabled(_ value: Bool) {
++        enabled = value
++        refreshLink()
++    }
++
++    private func refreshLink() {
++        guard enabled, let screen = window?.screen else { stop(); return }
++        let maximum = max(1, screen.maximumFramesPerSecond)
++        if link != nil && requestedMaximum == maximum { return }
++        stop()
++        requestedMaximum = maximum
++        target.owner = self
++        let next = CADisplayLink(target: target, selector: #selector(Target.tick(_:)))
++        let fps = Float(maximum)
++        // Request the screen's full rate; iOS still adapts to power/thermal limits.
++        next.preferredFrameRateRange = CAFrameRateRange(minimum: min(30, fps), maximum: fps, preferred: fps)
++        next.add(to: .main, forMode: .common)
++        link = next
++    }
++
++    func stop() {
++        link?.invalidate()
++        link = nil
++        requestedMaximum = 0
++    }
++}
++
++private struct AmbientFrameDriver: UIViewRepresentable {
++    let enabled: Bool
++    let onFrame: (TimeInterval) -> Void
++
++    func makeUIView(context: Context) -> AmbientDisplayLinkView {
++        let view = AmbientDisplayLinkView()
++        view.isUserInteractionEnabled = false
++        view.isAccessibilityElement = false
++        return view
++    }
++
++    func updateUIView(_ uiView: AmbientDisplayLinkView, context: Context) {
++        uiView.onFrame = onFrame
++        uiView.setEnabled(enabled)
++    }
++
++    static func dismantleUIView(_ uiView: AmbientDisplayLinkView, coordinator: ()) {
++        uiView.stop()
++        uiView.onFrame = nil
++    }
++}
++
+ struct AmbientParticles: View {
+     let style: AmbientStyle
+     let animate: Bool
+@@ -104,62 +176,68 @@ struct AmbientParticles: View {
+     var preview = false
+     var vivid = false
+     @Environment(\.accessibilityReduceMotion) private var reduced
++    @State private var displayTime: TimeInterval = CACurrentMediaTime()
+ 
+     @ViewBuilder var body: some View {
+         let moving = animate && !reduced
+         if style != .off && (style != .sakura || moving || preview) {
+-            TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !moving)) { frame in
+-                let t = moving ? frame.date.timeIntervalSinceReferenceDate : 0
+-                Canvas { context, size in
+-                    guard size.width > 0, size.height > 0 else { return }
+-                    if style == .sakura {
+-                        drawSakura(in: context, size: size, time: t)
+-                        return
+-                    }
+-                    let count = vivid ? (soft ? 30 : 36) : (soft ? 16 : 30)
+-                    for i in 0..<count {
+-                        let seed = Double(i)
+-                        let x0 = unit(seed * 0.6180339887 + 0.043)
+-                        let y0 = unit(seed * 0.4142135624 + 0.21)
+-                        let variant = unit(seed * 0.7548776662 + 0.37)
+-                        let phase = unit(t / 18 + variant) * 2 * Double.pi
+-                        var x = x0 * Double(size.width)
+-                        var y = y0 * Double(size.height)
+-                        var radius: Double
+-                        var opacity: Double
+-                        var color: Color
+-                        switch style {
+-                        case .fireflies:
+-                            x += sin(phase + seed) * (4 + 9 * variant)
+-                            y += cos(phase + seed * 1.7) * (4 + 8 * variant)
+-                            radius = 0.65 + 1.25 * variant
+-                            opacity = (0.25 + 0.32 * variant) * (0.69 + 0.31 * sin(phase * 2 + seed))
+-                            color = variant > 0.64 ? Color(red:1,green:0.72,blue:0.36)
+-                                                   : Color(red:1,green:0.88,blue:0.59)
+-                        case .snow:
+-                            x += sin(phase + seed) * (4 + 5 * variant)
+-                            y = unit(y0 + t * (0.018 + 0.015 * variant)) * Double(size.height)
+-                            radius = 0.75 + 1.3 * variant
+-                            opacity = 0.25 + 0.31 * variant
+-                            color = Color(red:0.83,green:0.92,blue:1)
+-                        case .stardust:
+-                            x = unit(x0 + t * (0.007 + 0.009 * variant)) * Double(size.width)
+-                            y += sin(phase + seed) * 5
+-                            radius = 0.55 + 1.2 * variant
+-                            opacity = (0.22 + 0.35 * variant) * (0.74 + 0.26 * cos(phase + seed))
+-                            color = variant > 0.6 ? Color(red:0.57,green:0.73,blue:1)
+-                                                  : Color(red:0.79,green:0.64,blue:1)
+-                        case .sakura, .off: continue
+-                        }
+-                        if vivid {
+-                            radius *= 1.65
+-                            opacity = min(0.94, opacity * 1.85)
+-                        } else if soft { opacity *= 0.68 }
+-                        let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
+-                        context.fill(dot(point, radius: CGFloat(radius * 2.4)), with: .color(color.opacity(opacity * (vivid ? 0.26 : 0.12))))
+-                        context.fill(dot(point, radius: CGFloat(radius)), with: .color(color.opacity(opacity)))
++            let t = moving ? displayTime : 0
++            Canvas { context, size in
++                guard size.width > 0, size.height > 0 else { return }
++                if style == .sakura {
++                    drawSakura(in: context, size: size, time: t)
++                    return
++                }
++                let count = vivid ? (soft ? 30 : 36) : (soft ? 16 : 30)
++                for i in 0..<count {
++                    let seed = Double(i)
++                    let x0 = unit(seed * 0.6180339887 + 0.043)
++                    let y0 = unit(seed * 0.4142135624 + 0.21)
++                    let variant = unit(seed * 0.7548776662 + 0.37)
++                    let phase = unit(t / 18 + variant) * 2 * Double.pi
++                    var x = x0 * Double(size.width)
++                    var y = y0 * Double(size.height)
++                    var radius: Double
++                    var opacity: Double
++                    var color: Color
++                    switch style {
++                    case .fireflies:
++                        x += sin(phase + seed) * (4 + 9 * variant)
++                        y += cos(phase + seed * 1.7) * (4 + 8 * variant)
++                        radius = 0.65 + 1.25 * variant
++                        opacity = (0.25 + 0.32 * variant) * (0.69 + 0.31 * sin(phase * 2 + seed))
++                        color = variant > 0.64 ? Color(red:1,green:0.72,blue:0.36)
++                                               : Color(red:1,green:0.88,blue:0.59)
++                    case .snow:
++                        x += sin(phase + seed) * (4 + 5 * variant)
++                        y = unit(y0 + t * (0.018 + 0.015 * variant)) * Double(size.height)
++                        radius = 0.75 + 1.3 * variant
++                        opacity = 0.25 + 0.31 * variant
++                        color = Color(red:0.83,green:0.92,blue:1)
++                    case .stardust:
++                        x = unit(x0 + t * (0.007 + 0.009 * variant)) * Double(size.width)
++                        y += sin(phase + seed) * 5
++                        radius = 0.55 + 1.2 * variant
++                        opacity = (0.22 + 0.35 * variant) * (0.74 + 0.26 * cos(phase + seed))
++                        color = variant > 0.6 ? Color(red:0.57,green:0.73,blue:1)
++                                              : Color(red:0.79,green:0.64,blue:1)
++                    case .sakura, .off: continue
+                     }
++                    if vivid {
++                        radius *= 1.65
++                        opacity = min(0.94, opacity * 1.85)
++                    } else if soft { opacity *= 0.68 }
++                    let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
++                    context.fill(dot(point, radius: CGFloat(radius * 2.4)), with: .color(color.opacity(opacity * (vivid ? 0.26 : 0.12))))
++                    context.fill(dot(point, radius: CGFloat(radius)), with: .color(color.opacity(opacity)))
++                }
++            }
++            .background {
++                AmbientFrameDriver(enabled: moving) { timestamp in
++                    displayTime = timestamp
+                 }
++                .allowsHitTesting(false)
++                .accessibilityHidden(true)
+             }
+             .allowsHitTesting(false)
+             .accessibilityHidden(true)
+diff --git a/ios/App.swift b/ios/App.swift
+index 5a874a38201cd71a256a418b4ee14a34aa63c07c..7fa8f2d38f4232ad763f6f7be9a5cddd037fb28c 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -2164,6 +2164,9 @@ struct Launcher:View {
+ 
+     @ViewBuilder private func settings(decoding: Bool, wallpaperIssue: String?,
+                                        chooseWallpaper: @escaping () -> Void) -> some View {
++        PanoramaChapterContent(chapter:.bedrock) {
++            HPEBedrockSettingsSection().id(PanelChapter.bedrock)
++        }
+         if look == .panorama {
+             PanoramaChapterContent(chapter:.theme) {
+                 launcherViewCard
+diff --git a/ios/HPEBedrockDiagnostic.html b/ios/HPEBedrockDiagnostic.html
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ac75a40a07c237870e194981753ecea1b8dbf38
+--- /dev/null
++++ b/ios/HPEBedrockDiagnostic.html
+@@ -0,0 +1,55 @@
++<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>NetherNet diagnostic</title><script>
++"use strict";
++(() => {
++ let pc,started=false,ended=false;const timers=[];let cancel;const cancelled=new Promise(ok=>{cancel=ok});
++ const signal=(op,data="")=>window.webkit.messageHandlers.hpeNether.postMessage({op,data});
++ function stop(){if(ended)return;ended=true;cancel();if(pc)pc.close();timers.forEach(clearTimeout)}
++ window.hpeStop=stop;
++ const limit=(ms)=>new Promise((_,no)=>timers.push(setTimeout(()=>no(Error("timeout")),ms)));
++ function wait(target,event,ready,ms){return Promise.race([new Promise((yes,no)=>{const check=()=>{if(ready()||ended){target.removeEventListener(event,check);ready()?yes():no(Error("closed"))}};target.addEventListener(event,check);check()}),limit(ms)])}
++ // Documented, single-packet, pre-login exchange only. Never send Login or apply the settings.
++ // NetherNet prefixes one segment counter, NOT the RakNet 0xfe header.
++ async function checkSettings(channel,version) {
++   const request=Uint8Array.of(0,6,0xc1,1,0,0,(version>>>8)&255,version&255);
++   channel.binaryType="arraybuffer";
++   let onMessage,onClose;
++   const reply=new Promise((yes,no)=>{
++     onClose=()=>no(Error("closed"));
++     onMessage=({data})=>{
++       try{
++         const n=version===2259?15:14;
++         if(!data || data.byteLength!==n)throw Error("size");
++         const b=ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):new Uint8Array(data);
++         const d=new DataView(b.buffer,b.byteOffset,b.byteLength);
++         if(b[0]!==0||b[1]!==n-2||b[2]!==0x8f||b[3]!==1||![0,1,65535].includes(d.getUint16(6,true))||b[8]>1||!Number.isFinite(d.getFloat32(10,true))||(version===2259&&b[14]>2))throw Error("settings");
++         yes();
++       }catch(e){no(e)}
++     };
++     channel.addEventListener("message",onMessage);channel.addEventListener("close",onClose);
++   });
++   try{channel.send(request);await Promise.race([reply,limit(3500)])}
++   finally{channel.removeEventListener("message",onMessage);channel.removeEventListener("close",onClose)}
++ }
++ async function attempt(){
++   if(typeof RTCPeerConnection!=="function")throw Error("unavailable");
++   const version=await signal("probe");if(ended)return;
++   pc=new RTCPeerConnection({iceServers:[],iceCandidatePoolSize:0});
++   const reliable=pc.createDataChannel("ReliableDataChannel",{ordered:true});
++   const unreliable=pc.createDataChannel("UnreliableDataChannel",{ordered:false,maxRetransmits:0});
++   await pc.setLocalDescription(await pc.createOffer());
++   await wait(pc,"icegatheringstatechange",()=>pc.iceGatheringState==="complete",7000);if(ended)return;
++   const offer=pc.localDescription.sdp;if(offer.length>65536)throw Error("size");
++   const sdp=await signal("offer",offer);if(ended)return;
++   if(typeof sdp!=="string"||sdp.length>65536)throw Error("sdp");
++   await pc.setRemoteDescription({type:"answer",sdp});
++   await Promise.all([reliable,unreliable].map(c=>wait(c,"open",()=>c.readyState==="open",12000)));
++   if(ended||reliable.readyState!=="open"||unreliable.readyState!=="open")throw Error("closed");
++   if(version===2225||version===2259){
++     try{await checkSettings(reliable,version)}catch{if(!ended)await signal("settingsFailed");return}
++     if(!ended)await signal("settings",String(version));
++   }else{await signal("open")}
++
++ }
++ window.hpeStart=async()=>{if(started||ended)return;started=true;try{await Promise.race([attempt(),limit(24000),cancelled])}catch{if(!ended){try{await signal("failed")}catch{}}}finally{stop()}};
++})();
++</script>
+diff --git a/ios/HPEBedrockDiagnostic.swift b/ios/HPEBedrockDiagnostic.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6285cc84d35ba7663e085c21e63ebf9819b4a64
+--- /dev/null
++++ b/ios/HPEBedrockDiagnostic.swift
+@@ -0,0 +1,92 @@
++import SwiftUI
++import Foundation
++import WebKit
++
++private final class HPEBedrockRedirectPolicy:NSObject,URLSessionTaskDelegate {
++    func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){completionHandler(nil)}
++}
++@MainActor
++struct HPEBedrockProbe:UIViewRepresentable {
++    let r:HPEBedrockRun, update:(UUID,String,Bool)->Void
++    func makeCoordinator()->Bridge { Bridge(r,update) }
++    func makeUIView(context:Context)->WKWebView {
++        let c=WKWebViewConfiguration();c.websiteDataStore = .nonPersistent()
++        c.userContentController.addScriptMessageHandler(context.coordinator,contentWorld:.page,name:"hpeNether")
++        let v=WKWebView(frame:.zero,configuration:c);context.coordinator.start(v);return v
++    }
++    func updateUIView(_ uiView:WKWebView,context:Context){}
++    static func dismantleUIView(_ v:WKWebView,coordinator:Bridge){coordinator.stop();v.navigationDelegate=nil;v.configuration.userContentController.removeScriptMessageHandler(forName:"hpeNether",contentWorld:.page);v.evaluateJavaScript("window.hpeStop?.()",completionHandler:nil);v.stopLoading()}
++    @MainActor final class Bridge:NSObject,WKScriptMessageHandlerWithReply,WKNavigationDelegate {
++        enum Phase{case loading,probe,probing,offer,posting,opening,done}
++        let r:HPEBedrockRun,update:(UUID,String,Bool)->Void, nonce=String(UInt64.random(in:1...UInt64.max))
++        let file=Bundle.main.url(forResource:"HPEBedrockDiagnostic",withExtension:"html")
++        weak var view:WKWebView?
++        var agreedProtocol:Int?
++        var phase=Phase.loading,session:URLSession?,work:Task<Void,Never>?,timer:Task<Void,Never>?
++        init(_ r:HPEBedrockRun,_ update:@escaping(UUID,String,Bool)->Void){self.r=r;self.update=update}
++        func start(_ v:WKWebView){
++            r.whenCancelled { [weak self,weak v] in
++                self?.stop();v?.evaluateJavaScript("window.hpeStop?.()",completionHandler:nil);v?.stopLoading()
++            }
++            guard !r.cancelled else{return}
++            view=v;v.navigationDelegate=self
++            guard let file else{DispatchQueue.main.async{self.end("Нет встроенного модуля диагностики.")};return}
++            let c=URLSessionConfiguration.ephemeral;c.httpShouldSetCookies=false;c.httpCookieStorage=nil;c.urlCredentialStorage=nil;c.urlCache=nil;c.timeoutIntervalForResource=12
++            session=URLSession(configuration:c,delegate:HPEBedrockRedirectPolicy(),delegateQueue:nil)
++            timer=Task{[weak self] in do{try await Task.sleep(nanoseconds:26_000_000_000)}catch{return};self?.end("Время проверки истекло.")}
++            v.loadFileURL(file,allowingReadAccessTo:file)
++        }
++        func end(_ text:String){guard phase != .done else{return};stop();update(r.id,text,true)}
++        func stop(){phase = .done;work?.cancel();timer?.cancel();session?.invalidateAndCancel();session=nil}
++        func webView(_ v:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
++            guard let file,action.targetFrame?.isMainFrame==true,action.request.url?.standardizedFileURL==file.standardizedFileURL else{decisionHandler(.cancel);return};decisionHandler(.allow)
++        }
++        func webView(_ v:WKWebView,didFinish navigation:WKNavigation!){guard phase == .loading else{return};phase = .probe;v.evaluateJavaScript("void window.hpeStart()"){[weak self] _,err in if err != nil {self?.end("На устройстве не удалось запустить проверку.")}}}
++        func webViewWebContentProcessDidTerminate(_ v:WKWebView){end("WebRTC остановлен системой.")}
++        func webView(_ v:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){end("Не удалось открыть встроенный модуль.")}
++        struct BadResponse:Error{}
++        struct HTTPStatus:Error { let code:Int }
++        private func fetch(_ offer:String?)async throws->Data {
++            guard let session else{throw CancellationError()};var url=r.origin.appendingPathComponent("v1").appendingPathComponent("join")
++            if offer != nil {url.appendPathComponent(nonce)} else {var c=URLComponents(url:url,resolvingAgainstBaseURL:false)!;c.queryItems=[URLQueryItem(name:"id",value:nonce)];url=c.url!}
++            var req=URLRequest(url:url);req.timeoutInterval=10;req.setValue(offer==nil ? "application/json":"application/sdp",forHTTPHeaderField:"Accept")
++            if let offer{req.httpMethod="POST";req.setValue("application/sdp",forHTTPHeaderField:"Content-Type");req.httpBody=Data(offer.utf8)}
++            let(bytes,resp)=try await session.bytes(for:req)
++            let cap=offer==nil ? 16384:65536
++            guard let h=resp as? HTTPURLResponse,h.url==url else{throw BadResponse()}
++            guard (200...299).contains(h.statusCode) else{throw HTTPStatus(code:h.statusCode)}
++            guard h.expectedContentLength<=Int64(cap),offer==nil || h.mimeType?.lowercased()=="application/sdp" else{throw BadResponse()}
++            var b=Data();for try await x in bytes{try Task.checkCancellation();guard b.count<cap else{throw BadResponse()};b.append(x)};return b
++        }
++        func userContentController(_ c:WKUserContentController,didReceive m:WKScriptMessage,replyHandler:@escaping(Any?,String?)->Void) {
++            guard let file,phase != .done,m.webView === view,view?.url?.standardizedFileURL==file.standardizedFileURL,m.frameInfo.isMainFrame,let d=m.body as? [String:Any],let op=d["op"] as? String,let data=d["data"] as? String else{replyHandler(nil,"closed");return}
++            if op=="failed"{replyHandler(true,nil);end("Не удалось открыть оба канала NetherNet. Вход в игру не выполнялся.");return}
++            if op=="settings",phase == .opening,let version=agreedProtocol,data==String(version) {
++                replyHandler(true,nil);end("Сервер ответил на первый пакет Bedrock (протокол \(version)). Вход в аккаунт и в мир не выполнялся.");return
++            }
++            if op=="settingsFailed",phase == .opening,agreedProtocol != nil {
++                replyHandler(true,nil);end("Оба канала открылись, но сервер не подтвердил сетевые настройки Bedrock. Вход не выполнялся.");return
++            }
++            if op=="open",phase == .opening,agreedProtocol==nil {replyHandler(true,nil);end(r.requestSettings ? "Оба канала открылись. Сервер не объявил поддерживаемый протокол; игровой пакет не отправлялся." : "Оба канала NetherNet открылись. Это не вход в мир.");return}
++            let probe=op=="probe" && phase == .probe && data.isEmpty
++            guard probe || (op=="offer" && phase == .offer && data.hasPrefix("v=0") && data.utf8.count<=65536) else{replyHandler(nil,"state");return}
++            phase=probe ? .probing:.posting
++            work=Task{[weak self] in guard let self else{replyHandler(nil,"closed");return};do{
++                let b=try await fetch(probe ? nil:data);try Task.checkCancellation();guard phase != .done else{throw CancellationError()}
++                if probe {
++                    // Vanilla BDS may return an empty 2xx. Never mark this alone a connection.
++                    if !b.isEmpty {guard let j=try JSONSerialization.jsonObject(with:b) as? [String:Any],j["name"] is String,let n=j["protocol"] as? Int,n>0,j["version"] is String else{throw BadResponse()};if r.requestSettings && [2225,2259].contains(n){agreedProtocol=n}}
++                    phase = .offer;update(r.id,"Сигнализация ответила. Проверяю два канала WebRTC…",false);if let n=agreedProtocol {replyHandler(n,nil)}else{replyHandler(true,nil)}
++                }else{guard let s=String(data:b,encoding:.utf8),s.hasPrefix("v=0"),s.contains("m=application"),!s.contains("m=audio"),!s.contains("m=video") else{throw BadResponse()};phase = .opening;replyHandler(s,nil)}
++            }catch let e as HTTPStatus {
++                replyHandler(nil,"request refused")
++                let phaseName=probe ? "проверку адреса" : "предложение соединения"
++                if e.code==401 || e.code==403 {
++                    end("Сервер отклонил \(phaseName) (HTTP \(e.code)). Диагностика не предъявляет Xbox-удостоверение. Вход не выполнялся.")
++                } else {
++                    end("Сервер не принял \(phaseName) (HTTP \(e.code)). Причина не подтверждена; игровой вход не выполнялся.")
++                }
++            }catch{replyHandler(nil,"request failed");end("Не удалось подтвердить HTTPS-сигнализацию NetherNet. Проверь адрес и доверие к сертификату сервера. Вход не выполнялся.")}}
++        }
++    }
++}
+diff --git a/ios/HPEBedrockMenuState.swift b/ios/HPEBedrockMenuState.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5e4285aa3eb29a2fea02cf0b3b8c8e9675720fa
+--- /dev/null
++++ b/ios/HPEBedrockMenuState.swift
+@@ -0,0 +1,121 @@
++import Foundation
++#if canImport(Darwin)
++import Darwin
++#elseif canImport(Glibc)
++import Glibc
++#endif
++
++// This state has no networking, persistence or account API. Only the opt-in Boolean lives
++// in AppStorage in the view. Address, diagnostic mode, state, and results are ephemeral.
++@MainActor
++final class HPEBedrockRun: Identifiable {
++    let id = UUID()
++    let origin: URL
++    let requestSettings: Bool
++    private(set) var cancelled = false
++    private var cleanup: (() -> Void)?
++
++    init?(_ raw: String, _ requestSettings: Bool) {
++        guard let origin = Self.origin(raw) else { return nil }
++        self.origin = origin
++        self.requestSettings = requestSettings
++    }
++    func whenCancelled(_ action: @escaping () -> Void) {
++        if cancelled { action() } else { cleanup = action }
++    }
++    func cancel() {
++        guard !cancelled else { return }
++        cancelled = true
++        let action = cleanup
++        cleanup = nil
++        action?()
++    }
++    private static func origin(_ raw: String) -> URL? {
++        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
++        let h = s.lowercased().hasPrefix("https://") ? String(s.dropFirst(8)) : s
++        guard !h.isEmpty, h.utf8.count <= 262 else { return nil }
++        var host: String
++        var port: Substring?
++        if h.hasPrefix("[") {
++            guard let close = h.firstIndex(of: "]") else { return nil }
++            let literal = String(h[h.index(after: h.startIndex)..<close])
++            var addr = in6_addr()
++            guard !literal.utf8.contains(0), inet_pton(AF_INET6, literal, &addr) == 1 else { return nil }
++            host = "[" + literal + "]"
++            let tail = h[h.index(after: close)...]
++            if !tail.isEmpty { guard tail.first == ":" else { return nil }; port = tail.dropFirst() }
++        } else {
++            let parts = h.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
++            guard let first = parts.first else { return nil }
++            host = String(first)
++            if parts.count == 2 { port = parts[1] }
++            let base = host.hasSuffix(".") ? String(host.dropLast()) : host
++            guard !base.isEmpty, base.utf8.count <= 253 else { return nil }
++            let labels = base.split(separator: ".", omittingEmptySubsequences: false)
++            for label in labels {
++                guard !label.isEmpty, label.utf8.count <= 63, label.first != "-", label.last != "-",
++                      label.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }) else { return nil }
++            }
++            if base.utf8.allSatisfy({ (48...57).contains($0) || $0 == 46 }) {
++                var addr = in_addr()
++                guard inet_pton(AF_INET, base, &addr) == 1 else { return nil }
++            }
++        }
++        let number: UInt16
++        if let port {
++            guard !port.isEmpty, port.utf8.count <= 5, port.utf8.allSatisfy({ (48...57).contains($0) }),
++                  let value = UInt16(port), value > 0 else { return nil }
++            number = value
++        } else { number = 19132 }
++        return URL(string: "https://\(host):\(number)")
++    }
++}
++
++@MainActor
++struct HPEBedrockMenuState {
++    private(set) var enabled = false
++    private(set) var expanded = false
++    var address = ""
++    var requestSettings = false
++    private(set) var run: HPEBedrockRun?
++    private(set) var message = ""
++
++    mutating func setEnabled(_ new: Bool) {
++        guard enabled != new else { return }
++        enabled = new
++        if new { expanded = true } else { clearDraft() }
++    }
++    mutating func setExpanded(_ new: Bool) {
++        guard enabled else { return }
++        expanded = new
++        if !new { stop() }
++    }
++    mutating func start() {
++        guard enabled, expanded, run == nil else { return }
++        guard let next = HPEBedrockRun(address,requestSettings) else {
++            message = "Введи имя или IP сервера. Порт, если нужен, должен быть от 1 до 65535."
++            return
++        }
++        message = "Проверяю соединение…"
++        run = next
++    }
++    mutating func update(id: UUID, message value: String, finished: Bool) {
++        guard enabled, expanded, run?.id == id else { return }
++        message = value
++        if finished { run = nil }
++    }
++    mutating func stop() {
++        guard let old = run else { return }
++        run = nil
++        old.cancel()
++        message = "Проверка остановлена."
++    }
++    mutating func leave() { clearDraft(); enabled = false }
++    private mutating func clearDraft() {
++        stop()
++        expanded = false
++        address = ""
++        requestSettings = false
++        message = ""
++    }
++}
+diff --git a/ios/HPEBedrockSettingsSection.swift b/ios/HPEBedrockSettingsSection.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc421de25adaf9610b6feb684bdffd9c827dd53f
+--- /dev/null
++++ b/ios/HPEBedrockSettingsSection.swift
+@@ -0,0 +1,118 @@
++import SwiftUI
++
++/// The settings switch is persistent; no network request follows from enabling or expanding it.
++@MainActor
++struct HPEBedrockSettingsSection: View {
++    @AppStorage("hpe.bedrock.experimental.enabled.v1") private var preference = false
++    @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
++    @Environment(\.scenePhase) private var scenePhase
++    @Environment(\.accessibilityReduceMotion) private var reduceMotion
++    @FocusState private var addressFocused: Bool
++    @State private var menu = HPEBedrockMenuState()
++
++    private var tint: Color { look == .panorama ? Lagoon.ice : green }
++
++    var body: some View {
++        Card {
++            Toggle(isOn: Binding(get: { preference }, set: { value in
++                addressFocused = false
++                menu.setEnabled(value)
++                preference = value
++            })) {
++                VStack(alignment: .leading, spacing: 4) {
++                    PanelHeading(title: "Bedrock-серверы", icon: "server.rack")
++                    Text("Экспериментальная функция").font(.caption).foregroundStyle(PanelLook.dim)
++                }
++            }
++            .accessibilityLabel("Bedrock-серверы")
++            .accessibilityHint("Показывает настройки. Само включение не подключает к серверу.")
++            .accessibilityIdentifier("settings.bedrock.enable")
++
++            if preference && menu.enabled {
++                Button {
++                    addressFocused = false
++                    menu.setExpanded(!menu.expanded)
++                } label: {
++                    HStack {
++                        Text(menu.expanded ? "Свернуть настройки сервера" : "Развернуть настройки сервера")
++                            .multilineTextAlignment(.leading)
++                        Spacer(minLength: 8)
++                        Image(systemName: menu.expanded ? "chevron.up" : "chevron.down")
++                            .accessibilityHidden(true)
++                    }
++                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
++                    .contentShape(Rectangle())
++                }
++                .buttonStyle(.plain).foregroundStyle(tint)
++                .accessibilityValue(menu.expanded ? "Развёрнуто" : "Свёрнуто")
++                .accessibilityIdentifier("settings.bedrock.expand")
++
++                if menu.expanded { details }
++            }
++        }
++        .tint(tint)
++        .onAppear { menu.setEnabled(preference) }
++        .onChange(of: preference) { _, value in menu.setEnabled(value) }
++        .onDisappear { addressFocused = false; menu.leave() }
++        .onChange(of: scenePhase) { _, p in if p != .active { addressFocused = false; menu.stop() } }
++        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: menu.expanded)
++        .background {
++            if preference, menu.expanded, let run = menu.run {
++                HPEBedrockProbe(r: run) { id, text, finished in
++                    menu.update(id: id, message: text, finished: finished)
++                }
++                .id(run.id).frame(width: 1, height: 1).allowsHitTesting(false).accessibilityHidden(true)
++            }
++        }
++    }
++
++    @ViewBuilder private var details: some View {
++        VStack(alignment: .leading, spacing: 8) {
++            Label("Адрес сервера", systemImage: "network").font(.subheadline.weight(.semibold))
++            TextField("Например, play.example.org:19132", text: $menu.address)
++                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
++                .textFieldStyle(.roundedBorder).frame(minHeight: 44).focused($addressFocused).submitLabel(.done)
++                .onSubmit { addressFocused = false }.disabled(menu.run != nil)
++                .accessibilityLabel("Адрес Bedrock-сервера")
++                .accessibilityIdentifier("settings.bedrock.address")
++            caption("Можно указать домен или IP. Если не вводить порт, используется 19132.")
++        }
++        Divider()
++        VStack(alignment: .leading, spacing: 8) {
++            Text("Аккаунт и игра").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
++            Button {} label: { Label("Войти через Microsoft/Xbox", systemImage: "person.crop.circle") }
++                .buttonStyle(.bordered).controlSize(.large).disabled(true)
++                .accessibilityIdentifier("settings.bedrock.signIn")
++            Button {} label: { Label("Подключиться", systemImage: "arrow.right.circle") }
++                .buttonStyle(.bordered).controlSize(.large).disabled(true)
++                .accessibilityIdentifier("settings.bedrock.connect")
++            caption("Вход в Xbox и игровой мир пока недоступен. Ни одна из этих кнопок не отправляет данные.")
++        }
++        Divider()
++        VStack(alignment: .leading, spacing: 8) {
++            Text("Диагностика").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
++            caption("Проверяй только свой сервер или сервер, который разрешает сторонние клиенты. Нужен HTTPS; сервер увидит IP. Проверка не входит в аккаунт или мир.")
++            Toggle("Проверить также протокол Bedrock", isOn: $menu.requestSettings)
++                .disabled(menu.run != nil).accessibilityIdentifier("settings.bedrock.checkProtocol")
++            if menu.requestSettings { caption("Если версия поддерживается, отправится один запрос сетевых настроек.") }
++            if menu.run == nil {
++                Button { addressFocused = false; menu.start() } label: {
++                    Label("Проверить соединение", systemImage: "waveform.path.ecg")
++                }
++                .buttonStyle(.bordered).controlSize(.large).disabled(menu.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
++                .accessibilityIdentifier("settings.bedrock.diagnose")
++            } else {
++                Button("Остановить проверку") { menu.stop() }
++                    .buttonStyle(.bordered).controlSize(.large).accessibilityIdentifier("settings.bedrock.stop")
++            }
++            if !menu.message.isEmpty {
++                Text(menu.message).font(.footnote.weight(.medium)).fixedSize(horizontal: false, vertical: true)
++                    .accessibilityLabel("Результат проверки: " + menu.message)
++                    .accessibilityIdentifier("settings.bedrock.result")
++            }
++        }
++    }
++    private func caption(_ s: String) -> some View {
++        Text(s).font(.footnote).foregroundStyle(PanelLook.dim).fixedSize(horizontal: false, vertical: true)
++    }
++}
+diff --git a/ios/Info.plist b/ios/Info.plist
+index 139b735d3c71cb8cab5dcc49d1c530e1b46347db..5f2ef80e7ac4d51135af31c34138384f89c7fe3d 100644
+--- a/ios/Info.plist
++++ b/ios/Info.plist
+@@ -29,7 +29,7 @@
+ 	<key>CFBundlePackageType</key>
+ 	<string>APPL</string>
+ 	<key>CFBundleShortVersionString</key>
+-	<string>0.24.37</string>
++	<string>0.24.38</string>
+ 	<key>CFBundleSupportedPlatforms</key>
+ 	<array>
+ 		<string>iPhoneOS</string>
+@@ -46,7 +46,7 @@
+ 		</dict>
+ 	</array>
+ 	<key>CFBundleVersion</key>
+-	<string>59</string>
++	<string>60</string>
+ 	<key>HorizonReleaseChannel</key>
+ 	<string>alpha</string>
+ 	<key>HorizonReleaseNotesApproved</key>
+diff --git a/ios/LauncherChatPanel.swift b/ios/LauncherChatPanel.swift
+index 290a002517101c38e05ef4d0d4caba110dce55c4..c91afbed36c53590a63bcd18001d43070621bfc2 100644
+--- a/ios/LauncherChatPanel.swift
++++ b/ios/LauncherChatPanel.swift
+@@ -404,11 +404,6 @@ struct LauncherChatPanel<Handle: View>: View {
+             case .ready(let messages): transcript(messages)
+             case .unavailable: Text("Лента пока недоступна.").frame(maxHeight:.infinity)
+             }
+-            if Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseTelemetryEnabled") as? Bool == true {
+-                Text("Для новых аккаунтов включён счётчик активности. Его можно отключить в «Настройки → О приложении».")
+-                    .font(.caption).foregroundStyle(PanelLook.dim).multilineTextAlignment(.center)
+-                    .padding(.horizontal,8)
+-            }
+             Button {
+                 Task {
+                     await model.authenticateGoogle { url,scheme in
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+index 1f3fff1ab4f1516d1bfa2b8476afa98a2cc437d2..d0cdc07a44179218c898574496464fb2ceccfd34 100644
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -189,6 +189,14 @@ struct ReleaseNotesCard: View {
+     }
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     private var lines: [(String, String)] {
++        if PanelLook.version == "0.24.38", PanelLook.build == 60, PanelLook.isRelease, PanelLook.approvedReleaseNotes {
++            return [
++                ("server.rack", "В настройках появился раздел «Bedrock-серверы». Можно указать адрес и узнать, отвечает ли сервер. Вход через Microsoft/Xbox и игра в мире пока недоступны."),
++                ("hand.tap", "В окне серверного набора ресурсов кнопкам «Да» и «Нет» отдан приоритет перед игровым управлением. Esc отклоняет запрос; для обязательного набора это выход с сервера."),
++                ("sparkles", "Фоновые частицы теперь обновляются в ритме экрана, а не с фиксированной частотой 24 кадра в секунду."),
++                ("bubble.left", "В гостевом чате стало больше места для сообщений.")
++            ]
++        }
+         if (PanelLook.version == "0.24.36" && PanelLook.build == 58 || PanelLook.version == "0.24.37" && PanelLook.build == 59), PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+             return [
+                 ("shippingbox", "Облегчённая упаковка: IPA примерно на 63% меньше, чем в 0.24.32. Графика и содержимое Orbital Laser сохранены."),
+@@ -306,6 +314,7 @@ struct ReleaseNotesCard: View {
+         }
+     }
+     private var summary: String {
++        if PanelLook.version == "0.24.38", PanelLook.build == 60, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Новое в 0.24.38 (60)" }
+         if PanelLook.version == "0.24.37", PanelLook.build == 59, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 по 0.24.37 (59)" }
+         if PanelLook.version == "0.24.36", PanelLook.build == 58, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 по 0.24.36 (58)" }
+         if PanelLook.version == "0.24.33", PanelLook.build == 57, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.32 (53) по 0.24.33 (57)" }
+diff --git a/ios/PanoramaWorkspace.swift b/ios/PanoramaWorkspace.swift
+index 5c37b48a2df95c86142a958b15540cf4369c00ed..faa40500b20e317caffd9163eafa630fcc1badec 100644
+--- a/ios/PanoramaWorkspace.swift
++++ b/ios/PanoramaWorkspace.swift
+@@ -2,6 +2,7 @@ import SwiftUI
+ 
+ // Settings use selection; other workspaces keep their existing scroll anchors.
+ enum PanelChapter: String {
++    case bedrock = "Bedrock-серверы"
+     case theme = "Вид и фон", display = "Запуск и экран", memory = "Память"
+     case benchmark = "Бенчмарк", about = "О приложении"
+     case layout = "Редактор HUD", inventory = "Инвентарь", camera = "Камера и HUD"
+@@ -12,6 +13,7 @@ enum PanelChapter: String {
+ 
+     var symbol: String {
+         switch self {
++        case .bedrock: "server.rack"
+         case .theme: "photo.on.rectangle"
+         case .display: "rectangle.on.rectangle"
+         case .memory: "memorychip"
+@@ -36,7 +38,7 @@ extension Launcher.Page {
+     var chapters: [PanelChapter] {
+         switch self {
+         case .controls: [.hudControls,.actions,.inventory]
+-        case .settings: [.theme,.layout,.display,.memory,.benchmark,.about]
++        case .settings: [.theme,.layout,.display,.memory,.benchmark,.bedrock,.about]
+         case .profile: [.player,.skin]
+         case .resources: [.package,.source]
+         case .news,.catalog,.assistant,.assistantDM: []
+diff --git a/patches/hpe-engine-server-pack-modal.patch b/patches/hpe-engine-server-pack-modal.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..25623f5269374f198e8bf719de7b4a144c373f62
+--- /dev/null
++++ b/patches/hpe-engine-server-pack-modal.patch
+@@ -0,0 +1,192 @@
++--- a/crates/horizon-client/src/game/touch.rs
+++++ b/crates/horizon-client/src/game/touch.rs
++@@ -132,7 +132,7 @@
++ 
++     /// The world is being played, with no screen over it: the controls are up.
++     fn touch_playing(&self) -> bool {
++-        !self.pad_in_menu() && self.player.is_some() && !self.ui.hide_gui
+++        !self.pack_prompt_open() && !self.pad_in_menu() && self.player.is_some() && !self.ui.hide_gui
++     }
++ 
++     /// The mouse events `touch` stands for: a finger over a menu, or one that
++@@ -146,6 +146,7 @@
++         let mouse = self.pad.touch_mouse.finger() == Some(touch.id);
++         // The Esc button, top left in a world: Escape's job.
++         if !mouse
+++            && (!self.pack_prompt_open() || self.pad.touch_mouse.finger().is_none())
++             && touch.phase == TouchPhase::Started
++             && let Some(batch) = self.gui_scale()
++             && let Some(close) = self.touch_close_button(&batch)
++@@ -155,10 +156,21 @@
++             ))
++         {
++             log::info!("Horizon: touch Esc");
++-            if let Err(e) = self.pad_back() {
+++            let back = if self.pack_prompt_open() {
+++                self.pe_pack_escape()
+++            } else {
+++                self.pad_back()
+++            };
+++            if let Err(e) = back {
++                 log::warn!("Horizon: closing the menu: {e}");
++             }
++             return Vec::new();
+++        }
+++        // This modal sits over Playing (or a container). Deliver the touch to
+++        // the normal GUI mouse dispatcher, not the HUD, OSK or inventory pad.
+++        if self.pack_prompt_open() {
+++            let event = WindowEvent::Touch(touch);
+++            return self.pad.touch_mouse.translate(event);
++         }
++         // The on-screen keyboard takes every finger while it is open.
++         if !mouse && self.pad.menu.osk.is_some() {
++--- a/crates/horizon-client/src/game/server_packs.rs
+++++ b/crates/horizon-client/src/game/server_packs.rs
++@@ -22,17 +22,25 @@
++     sync::mpsc::{Receiver, TryRecvError},
++ };
++ 
++-/// `ClientCommonPacketListenerImpl.PackConfirmScreen`: the packs it asks
++-/// about, whether the last one is required, and the server's message.
+++/// Pending requests do not enter the downloader until the player answers.
+++struct PendingPack {
+++    id: u128,
+++    url: String,
+++    hash: String,
+++    required: bool,
+++    message: Option<Text>,
+++}
+++#[derive(Default)]
++ pub(super) struct PackPrompt {
++-    requests: Vec<(u128, String, String)>,
++-    required: bool,
++-    prompt: Option<Text>,
+++    requests: Vec<PendingPack>,
++ }
++ impl PackPrompt {
+++    fn required(&self) -> bool {
+++        self.requests.iter().any(|r| r.required)
+++    }
++     fn texts(&self) -> (Text, Text, [Text; 2]) {
++         let t = |key: &str| Text::translate(key, &[]);
++-        let (title, line2) = if self.required {
+++        let (title, line2) = if self.required() {
++             let yellow = named_color("yellow").unwrap_or(0xFFFF55);
++             (
++                 t("multiplayer.requiredTexturePrompt.line1"),
++@@ -47,14 +55,14 @@
++             )
++         };
++         // preparePackPrompt.
++-        let message = match &self.prompt {
+++        let message = match self.requests.last().and_then(|r| r.message.as_ref()) {
++             Some(prompt) => Text::translate(
++                 "multiplayer.texturePrompt.serverPrompt",
++                 &[line2, prompt.clone()],
++             ),
++             None => line2,
++         };
++-        let buttons = if self.required {
+++        let buttons = if self.required() {
++             [t("gui.proceed"), t("menu.disconnect")]
++         } else {
++             [t("gui.yes"), t("gui.no")]
++@@ -264,8 +272,9 @@
++             self.send_pack_status(p.id, action::INVALID_URL);
++             return;
++         }
++-        let setting = self.server_setting();
++-        let prompt = Prompt::for_server(setting);
+++        // connect() initialized this from the saved server entry; allow/reject
+++        // then owns it for this connection, including unsaved Direct Connect.
+++        let prompt = self.server_packs.packs.prompt();
++         if prompt != Prompt::Pending && (!p.required || prompt != Prompt::Declined) {
++             self.server_packs
++                 .packs
++@@ -275,32 +284,33 @@
++         // addOrUpdatePackPrompt: one prompt for every pack pushed before it is answered.
++         let text = p.prompt.as_ref().map(|t| comp_text(&tag_to_json(t)));
++         let state = &mut self.server_packs;
++-        let open = state.prompt.get_or_insert(PackPrompt {
++-            requests: Vec::new(),
++-            required: p.required,
++-            prompt: None,
+++        let open = state.prompt.get_or_insert_with(PackPrompt::default);
+++        open.requests.retain(|r| r.id != p.id);
+++        open.requests.push(PendingPack {
+++            id: p.id, url: p.url, hash: p.hash, required: p.required, message: text,
++         });
++-        open.requests.push((p.id, p.url, p.hash));
++-        open.required = p.required;
++-        open.prompt = text;
++         // Gui.setScreen: KeyMapping.releaseAll, so no walking behind the prompt.
++         self.keys.clear();
++         self.capture(false);
++     }
++     /// `handleResourcePackPop`: one pack, or all of them.
++     pub(super) fn handle_pack_pop(&mut self, id: Option<u128>) {
+++        // A server can withdraw a queued request while the dialog is still
+++        // open. Never answer or download a pack the server no longer wants.
+++        if let Some(p) = self.server_packs.prompt.as_mut() {
+++            p.requests.retain(|r| id.is_some_and(|id| id != r.id));
+++            if p.requests.is_empty() {
+++                self.server_packs.prompt = None;
+++                if self.player.is_some() && self.screen == super::Screen::Playing
+++                    && !self.screen_over_playing() {
+++                    self.capture(true);
+++                }
+++            }
+++        }
++         match id {
++             Some(id) => self.server_packs.packs.pop(id),
++             None => self.server_packs.packs.pop_all(),
++         }
++-    }
++-    /// The joined server's entry in the server list: its `acceptTextures`.
++-    fn server_setting(&self) -> Option<bool> {
++-        let address = self.server_packs.address.as_deref()?;
++-        servers::load(&multiplayer::servers_file(&saves()))
++-            .into_iter()
++-            .find(|s| s.ip == address)?
++-            .accept_textures
++     }
++     fn send_pack_status(&self, id: u128, status: i32) {
++         if let Some(r) = &self.remote {
++@@ -321,6 +331,19 @@
++     pub(super) fn pack_prompt_open(&self) -> bool {
++         self.server_packs.prompt.is_some()
++     }
+++    /// Touch Escape must not open Pause behind the native pack dialog. Match
+++    /// the desktop input ordering if another screen currently covers it.
+++    pub(super) fn pe_pack_escape(&mut self) -> Result<()> {
+++        if !self.focused || self.pack_reload.is_some() { return Ok(()); }
+++        if self.command_prompt.is_some() {
+++            self.command_prompt_key(super::KeyCode::Escape);
+++        } else if self.link_prompt.is_some() {
+++            self.answer_link_prompt(false);
+++        } else if self.code_of_conduct.is_none() {
+++            return self.answer_pack_prompt(false);
+++        }
+++        Ok(())
+++    }
++     /// The prompt's answer (`PackConfirmScreen`'s callback): the server's
++     /// setting follows it, declining a required pack disconnects, and every
++     /// pack it asked about is pushed.
++@@ -336,14 +359,14 @@
++             Some(true)
++         } else {
++             self.server_packs.packs.reject();
++-            if prompt.required {
+++            if prompt.required() {
++                 let reason = Text::translate("multiplayer.requiredTexturePrompt.disconnect", &[]);
++                 return self.leave_server(Some(reason.plain()));
++             }
++             Some(false)
++         };
++-        for (id, url, hash) in prompt.requests {
++-            self.server_packs.packs.push(id, &url, parse_sha1(&hash));
+++        for r in prompt.requests {
+++            self.server_packs.packs.push(r.id, &r.url, parse_sha1(&r.hash));
++         }
++         // ServerList.saveSingleServer.
++         if let Some(address) = &self.server_packs.address {
+diff --git a/scripts/integrate.py b/scripts/integrate.py
+index 561b0a1ca64b5c973f30c87ee26e91b0b402458b..60e9efceb377b37930ce860d84752b21d58b21f6 100644
+--- a/scripts/integrate.py
++++ b/scripts/integrate.py
+@@ -25,6 +25,14 @@ def once(s, before, after):
+ def patch(path, before, after):
+     path.write_text(once(path.read_text(), before, after))
+ 
++# Keep the resource-pack UI fix on the exact pinned engine sources. No
++# network/download code, server configuration or distribution changes here.
++import subprocess
++pack_modal_patch = base / 'patches/hpe-engine-server-pack-modal.patch'
++for options in (['--check'], []):
++    subprocess.run(['git', 'apply', *options, str(pack_modal_patch)],
++                   cwd=crates.parent.resolve(), check=True)
++
+ # Match the resource pack loader after the shared ZIP safety checks.
+ pack_loader = crates/'horizon-client-render/src/packs.rs'
+ pack_anchor = 'fn pack(id: String, title: Text, source: Source) -> Option<Pack> {'
+diff --git a/scripts/package.sh b/scripts/package.sh
+index 760f9a2eeea829dcb45818e7f8901daaeb978772..9aff3d0e8b602139de8cfc105e15dd48412bd9ef 100644
+--- a/scripts/package.sh
++++ b/scripts/package.sh
+@@ -31,6 +31,7 @@ for name in horizon-resources.json block-tags.json items.json registries.json fa
+ done
+ fi
+ plutil -lint "$app/Info.plist"
++cp ios/HPEBedrockDiagnostic.html "$app/HPEBedrockDiagnostic.html"
+ cp engine/LICENSE "$app/Horizon-LICENSE.txt"
+ cp engine/THIRD_PARTY_NOTICES.md "$app/"
+ # This configuration links the optional Orbital runtime and its pinned Wasmtime.
+@@ -83,6 +84,7 @@ host="$PWD/dist/HorizonPEUI.o"
+     -C strip=none ${legacy_link[@]+"${legacy_link[@]}"} -C link-arg="$host" -C link-arg="-L$swift_lib" \
+     -C link-arg="-L$sdk/usr/lib/swift" -C link-arg=-Wl,-rpath,/usr/lib/swift \
+     -C link-arg=-Wl,-u,_voxel_unpack_resources -C link-arg=-Wl,-u,_voxel_play -C link-arg=-Wl,-u,_voxel_transform \
++    -C link-arg=-framework -C link-arg=WebKit \
+     -C link-arg=-Wl,-u,_voxel_free -C link-arg=-Wl,-u,_horizon_prepare
+ )
+ cp engine/target/aarch64-apple-ios/fast/horizon-client "$app/HorizonPE"
+diff --git a/scripts/test-build60-candidate.py b/scripts/test-build60-candidate.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..051734b7fb182e8ca70cef0bd01fae6ba2407722
+--- /dev/null
++++ b/scripts/test-build60-candidate.py
+@@ -0,0 +1,28 @@
++"""Release-specific gates on fully applied RC40 + combined overlay. Does not connect."""
++from pathlib import Path
++import plistlib, re, hashlib
++root=Path(__file__).resolve().parents[1]
++def data(s):return (root/s).read_text()
++chat=data("ios/LauncherChatPanel.swift");app=data("ios/App.swift")
++assert 'Для новых аккаунтов включён счётчик активности.' not in chat
++assert 'case .ready(let messages): transcript(messages)' in chat
++assert 'Гостевой код включается отдельно. При создании нового аккаунта учёт его активности включён по умолчанию; здесь его можно отключить.' in app
++assert 'Для новых аккаунтов учёт включён по умолчанию.' in data('ios/ReleaseDashboard.swift')
++assert 'HPEBedrockSettingsSection().id(PanelChapter.bedrock)' in app
++assert 'benchmark,.bedrock,.about]' in data('ios/PanoramaWorkspace.swift')
++menu=data('ios/HPEBedrockSettingsSection.swift')
++assert '@AppStorage("hpe.bedrock.experimental.enabled.v1") private var preference = false' in menu
++for t in ('Войти через Microsoft/Xbox','Подключиться'):
++ assert re.search(r'Button \{\} label: \{ Label\("'+t+'".*?\}\s*\.buttonStyle\(.bordered\).controlSize\(.large\).disabled\(true\)',menu,re.S)
++assert menu.count('menu.start()')==1
++pk=data('scripts/package.sh')
++for a in ('swift_sources=(ios/*.swift)','-C strip=none','-C link-arg=WebKit','cp ios/HPEBedrockDiagnostic.html'):
++ assert a in pk
++assert 'pack-session.mjs' not in pk
++ambient=data('ios/AmbientDesign.swift')
++assert 'preferredFrameRateRange' in ambient and 'CADisplayLink(target:' in ambient and 'link?.invalidate()' in ambient and '1.0 / 24.0' not in ambient
++i=plistlib.loads((root/'ios/Info.plist').read_bytes())
++assert i['CFBundleVersion']=='60' and i['CFBundleShortVersionString']=='0.24.38' and i['CADisableMinimumFrameDurationOnPhone'] is True
++assert 'Новое в 0.24.38 (60)' in data('ios/PanelDesign.swift')
++assert 'HorizonReleaseNotesApproved' in i and i['HorizonReleaseNotesApproved']
++print('PASS: 60 routing, honest Bedrock buttons, no guest banner, retained disclosures, frame driver, compact build settings and release notes.')
+diff --git a/scripts/test-server-pack-modal.py b/scripts/test-server-pack-modal.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b2601e786ce7f9979bdf055a43ba530d9a97f2e3
+--- /dev/null
++++ b/scripts/test-server-pack-modal.py
+@@ -0,0 +1,64 @@
++"""Offline build-59 source regression. No Cargo downloads, services, CI or IPA.
++Usage: python3 scripts/test-server-pack-modal.py path/to/integrated/engine [--rustc /path]
++Unchanged Rust implementation is extracted, not rewritten as a behavior model.
++OS event types, HUD font/layout, IO, and unrelated game systems are test doubles.
++"""
++from pathlib import Path
++import argparse, re, subprocess, tempfile
++p = argparse.ArgumentParser()
++p.add_argument('engine', type=Path)
++p.add_argument('--rustc', default='rustc')
++p.add_argument('--compare-baseline', type=Path, help='optional unpatched integrated engine; original Playing/Yes and touch Escape regressions must fail there')
++args = p.parse_args()
++crates = args.engine / 'crates'
++src = crates / 'horizon-client/src'
++def method(text, name):
++    m = re.search(r'^([ ]*)(?:pub(?:\([^)]*\))? )?fn '+name+r'\(', text, re.M)
++    assert m, name
++    close = '\n'+m[1]+'}'
++    return text[m.start():text.index(close, m.end())+len(close)]
++game = (src / 'game.rs').read_text()
++touch = (src / 'game/touch.rs').read_text()
++packs = (src / 'game/server_packs.rs').read_text()
++core = (src / 'server_packs.rs').read_text().replace('pub mod download;', 'use crate::log;')
++tm = (crates / 'horizon-client-input/src/touch.rs').read_text()
++confirm = (src / 'confirm_screen.rs').read_text()
++ui = (crates / 'horizon-client-render/src/ui.rs').read_text()
++assert 'for event in events {\n                self.window_event(event_loop, id, event);' in game
++assert 'let events = self.touch_event(touch);' in game
++assert 'self.cursor = (position.x as f32 / b.scale, position.y as f32 / b.scale);' in game
++assert re.search(r'if self.server_packs.prompt.is_some\(\) =>\s*\{\s*if state == ElementState::Pressed && button == MouseButton::Left \{\s*self.pack_prompt_click\(\)\?;', game)
++assert 'state.packs.connect(Prompt::for_server(setting))' in method(packs,'server_packs_connect')
++assert 'self.server_packs.packs.disconnect();' in method(packs,'server_packs_disconnect')
++assert 'self.touch_playing()' in method(touch, 'draw_touch_controls')
++harness = (Path(__file__).resolve().parents[1]/'tests/server_pack_modal_stubs.rs').read_text()
++parts = {
++ 'CORE': core,
++ 'TOUCH_MOUSE': tm[tm.index('#[derive(Default, Debug)]\npub struct TouchMouse'):tm.index('#[cfg(test)]')],
++ 'HOVER': method(ui, 'hovered'), 'HIT':method(confirm, 'answer_at'),
++ 'PENDING': packs[packs.index('struct PendingPack {'):packs.index('impl PackPrompt {')],
++ 'REQUIRED':method(packs,'required'),
++ 'METHODS':'\n'.join([*(method(touch,n) for n in ('touch_playing','touch_event')), *(method(packs,n) for n in ('handle_pack_push','handle_pack_pop','pack_prompt_open','pe_pack_escape','answer_pack_prompt','pack_prompt_click','pack_answer'))])
++}
++for k,v in parts.items():
++    marker = '/*@'+k+'*/'
++    assert harness.count(marker)==1
++    harness = harness.replace(marker,v)
++with tempfile.TemporaryDirectory() as d:
++    unit=Path(d)/'server_pack_modal.rs'; unit.write_text(harness)
++    exe=Path(d)/'local-tests'
++    subprocess.run([args.rustc,'--edition=2024','--test',str(unit),'-o',str(exe)],check=True)
++    subprocess.run([str(exe),'--test-threads=1'],check=True)
++    if args.compare_baseline:
++        old=(args.compare_baseline/'crates/horizon-client/src/game/touch.rs').read_text()
++        baseline=harness
++        for n in ('touch_playing','touch_event'):
++            baseline=baseline.replace(method(touch,n),method(old,n))
++        unit.write_text(baseline)
++        subprocess.run([args.rustc,'--edition=2024','--test',str(unit),'-o',str(exe)],check=True)
++        for n in ('playing_tap_yes_starts_download_without_faking_success','touch_esc_optional_declines_without_disconnect'):
++            name='fixture::'+n
++            result=subprocess.run([str(exe),'--exact',name],capture_output=True,text=True)
++            assert result.returncode==101 and name+' ... FAILED' in result.stdout, result.stdout
++        print('Negative control: the same Yes-in-world and Escape fixtures fail with original build-59 touch routing.')
++print('Integrated iOS event dispatch and HUD source checks: PASS.',flush=True)
+diff --git a/tests/bedrock-cancel.cjs b/tests/bedrock-cancel.cjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b3bfbf7f20965edc15a060a7537c79d1c0f857c
+--- /dev/null
++++ b/tests/bedrock-cancel.cjs
+@@ -0,0 +1,19 @@
++const assert = require('node:assert/strict');
++const fs = require('node:fs'), path=require('node:path'), vm=require('node:vm');
++const source=fs.readFileSync(path.join(__dirname,'../ios/HPEBedrockDiagnostic.html'),'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
++(async()=>{
++  for (const phase of ['before','pending']) {
++    const events=[];let release;
++    const window={webkit:{messageHandlers:{hpeNether:{postMessage({op}) {
++      events.push(op);return new Promise(ok=>{release=ok});
++    }}}}};
++    vm.runInNewContext(source,{window,RTCPeerConnection:function(){throw Error('must not create')},setTimeout,clearTimeout});
++    if (phase==='before') window.hpeStop();
++    const p=window.hpeStart();const duplicate=window.hpeStart();window.hpeStop();window.hpeStop();
++    let t;try {await Promise.race([Promise.all([p,duplicate]),new Promise((_,no)=>{t=setTimeout(()=>no(Error('cancelled call hung')),500)})])}finally{clearTimeout(t)}
++    if(release)release(true);
++    await Promise.resolve();
++    assert.deepEqual(events,phase==='before'?[]:['probe']);
++    console.log('PASS cancellation '+phase+' + repeated start/stop, no terminal success.');
++  }
++})().catch(error=>{console.error(error);process.exitCode=1});
+diff --git a/tests/ios/BedrockMenuTests.swift b/tests/ios/BedrockMenuTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..50c13d9eac60256eadec6646db0b775cca5e3f37
+--- /dev/null
++++ b/tests/ios/BedrockMenuTests.swift
+@@ -0,0 +1,44 @@
++import Foundation
++
++@main
++struct BedrockMenuTests {
++    @MainActor static func main() {
++        var count = 0
++        func check(_ a: @autoclosure () -> Bool, _ label: String) {
++            precondition(a(), "failed: " + label); count += 1
++        }
++        var s = HPEBedrockMenuState()
++        check(!s.enabled && !s.expanded && s.run == nil, "off at first launch")
++        s.address = "localhost"; s.start(); check(s.run == nil, "no traffic while off")
++        s.setExpanded(true); check(!s.expanded, "cannot expand while off")
++        s.setEnabled(true); check(s.enabled && s.expanded && s.run == nil, "toggle opens but does not connect")
++        s.address = "bad/url"; s.start(); check(s.run == nil && !s.message.isEmpty, "validation message")
++        s.address = "example.invalid:19134"; s.requestSettings = true; s.start()
++        guard let a = s.run else { preconditionFailure("valid request") }
++        check(a.origin.absoluteString == "https://example.invalid:19134" && a.requestSettings, "origin and packet opt-in")
++        s.start(); check(s.run === a, "double start retains one session")
++        var stopped = 0; a.whenCancelled { stopped += 1 }
++        s.update(id: a.id, message: "этап", finished: false); check(s.message == "этап" && s.run === a, "progress")
++        s.setExpanded(false); check(stopped == 1 && s.run == nil && !s.expanded && s.address == "example.invalid:19134", "collapse cancels, retains draft")
++        s.update(id: a.id, message: "поздно", finished: true); check(s.message != "поздно", "stale after collapse")
++        s.start(); check(s.run == nil, "collapsed start ignored")
++        s.setExpanded(true);s.start(); guard let b = s.run else { preconditionFailure("restart") }
++        check(a.id != b.id, "new generation")
++        s.update(id: a.id, message: "late", finished: true);check(s.run === b, "old callback not new session")
++        s.setEnabled(false);check(b.cancelled && !s.enabled && !s.expanded && s.address.isEmpty && !s.requestSettings && s.message.isEmpty && s.run == nil, "off clears every draft field")
++        var late = 0; b.whenCancelled { late += 1 }; check(late == 1, "late bridge receives cancellation")
++        s.setEnabled(true);s.address = "localhost";s.start();guard let c = s.run else {preconditionFailure("restart")}
++        s.update(id: c.id, message: "готово", finished: true);check(s.run == nil && s.message == "готово", "complete is not login")
++        s.start();s.stop();let msg = s.message;s.stop();check(s.run == nil && s.message == msg && !s.address.isEmpty,"manual stop idempotent")
++        s.start();guard let d = s.run else {preconditionFailure("restart")};s.leave()
++        check(d.cancelled && !s.enabled && !s.expanded && s.address.isEmpty,"leave clears transient state")
++        s.setEnabled(true);check(s.expanded && s.address.isEmpty && s.run == nil, "restore preference never autoconnects")
++        for (input,expected) in [("localhost","https://localhost:19132"),("127.0.0.1:00443","https://127.0.0.1:443"),(" HTTPS://Example.org:65535 ","https://Example.org:65535"),("[::1]:19133","https://[::1]:19133"),("x.example.","https://x.example.:19132")] {
++            check(HPEBedrockRun(input,false)?.origin.absoluteString == expected,"accepted origin "+input)
++        }
++        for input in ["","  ","http://x","https://host/path","user@host","host?token=1","host#x","a..b","x:","x:0","x:+42","x:65536","1.2.3.999","127.1","127","::1","[garbage]","[::1]x","[::1]:0","host/a","-x.test","x-.test","foo_bar","host:123456","https://x:0/path","[::1\u{0}fake]","x\\y"] {
++            check(HPEBedrockRun(input,false) == nil,"reject invalid address")
++        }
++        print("PASS \(count) Swift model checks: visibility, no automatic connection, origin, single run, cancellation, stale events, clear-on-off/leave.")
++    }
++}
+diff --git a/tests/server_pack_modal_stubs.rs b/tests/server_pack_modal_stubs.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c8d1c95a1d69f0a938a13bd089d4b9122143937
+--- /dev/null
++++ b/tests/server_pack_modal_stubs.rs
+@@ -0,0 +1,94 @@
++// Test doubles only. The driver inserts the implementation from the engine
++// actually integrated by this checkout into each /*@...*/ insertion point.
++#![allow(dead_code, unused_imports, private_interfaces)]
++use std::{path::PathBuf,time::Instant,cell::RefCell};
++#[macro_export] macro_rules! quiet {($($arg:tt)*)=>{{let _=format_args!($($arg)*);}}}
++mod log {pub use crate::quiet as info; pub use crate::quiet as warn; pub use crate::quiet as debug;}
++mod corepack { #![allow(unused)]
++
++ /*@CORE*/
++}
++mod ui { /*@HOVER*/ }
++use corepack::{ServerPacks, Prompt, action, parse_sha1, valid_url};
++#[derive(Clone, Copy, PartialEq, Debug)] enum Screen { Playing, Container }
++#[derive(Clone, Copy)] enum KeyCode { Escape }
++#[derive(Debug,Clone,Copy,PartialEq)] enum ElementState {Pressed, Released}
++#[derive(Debug,Clone,Copy,PartialEq)] enum MouseButton {Left}
++#[derive(Debug,Clone,Copy,PartialEq)] enum TouchPhase {Started,Moved,Ended,Cancelled}
++#[derive(Clone,Copy)] struct Pos{x:f64,y:f64}
++#[derive(Clone,Copy)] struct Touch{id:u64,device_id:u64,location:Pos,phase:TouchPhase}
++enum WindowEvent{Touch(Touch),CursorMoved{device_id:u64,position:Pos},MouseInput{device_id:u64,state:ElementState,button:MouseButton}}
++/*@TOUCH_MOUSE*/
++#[derive(Default)] struct Settings {hide_gui:bool}
++#[derive(Default)] struct Pad {touch_mouse:TouchMouse,pe_keys:Keys,touch:Controls,touch_state:PadState,menu:Menu}
++#[derive(Default)] struct PadState;
++#[derive(Default)] struct Menu {osk:Option<()>}
++#[derive(Default)] struct Keys{editor:bool}
++impl Keys{fn owns(&self,_:u128)->bool{false} fn end(&mut self,_:u128)->Option<KeyCode>{None}}
++struct Batch{scale:f32}
++#[derive(Copy,Clone)] struct Area{x:f32,y:f32,w:f32,h:f32}
++impl Area{fn contains(&self,p:(f32,f32))->bool{ui::hovered(p,self.x,self.y,self.w,self.h)}}
++#[derive(PartialEq,Debug)]enum TouchButton{Edit}
++struct Layout{safe:Area}
++impl Layout{fn button_at(&self,_:(f32,f32))->Option<TouchButton>{None}}
++#[derive(Default)]struct Controls{world_events:usize}
++impl Controls{fn release_all(&mut self){} fn editing(&self)->bool{false} fn touch(&mut self,_:&Layout,_:u64,_:TouchPhase,_:(f32,f32),_:Instant){self.world_events+=1;}}
++mod voxel{pub fn shows_touch_hud()->bool{true}} mod friends{pub fn show_party(){}}
++type Result<T>=std::result::Result<T,String>;
++type Text=TextStub;
++struct TextStub(String);
++impl TextStub{fn translate(s:&str,_:&[Self])->Self{Self(s.into())} fn plain(self)->String{self.0}}
++fn comp_text(v:&str)->Text{TextStub(v.into())} fn tag_to_json(t:&String)->String{t.clone()}
++fn saves()->PathBuf{PathBuf::new()}
++mod multiplayer{use super::*;pub fn servers_file(p:&PathBuf)->PathBuf{p.clone()}}
++mod servers{use super::*;pub struct Entry{pub ip:String,pub accept_textures:Option<bool>}
++pub fn load(_:&PathBuf)->Vec<Entry>{vec![]} pub fn save(_:&PathBuf,_:&[Entry])->Result<()>{Ok(())}}
++struct Confirm{buttons:[(f32,f32);2]} impl Confirm{/*@HIT*/}
++struct Gui{atlas:()} struct Audio;impl Audio{fn play_button_click(&mut self){}}
++struct ResourcePackPush{id:u128,url:String,hash:String,required:bool,prompt:Option<String>}
++mod fixture{
++use super::*;
++/*@PENDING*/
++impl PackPrompt{ /*@REQUIRED*/
++fn layout(&self,_:&(),_:(f32,f32))->Confirm{Confirm{buttons:[(107.,163.),(261.,163.)]}}}
++#[derive(Default)]struct State{packs:ServerPacks,prompt:Option<PackPrompt>,address:Option<String>}
++struct Game{server_packs:State,ui:Settings,player:Option<()>,screen:Screen,focused:bool,pack_reload:Option<()>,command_prompt:Option<()>,link_prompt:Option<()>,code_of_conduct:Option<()>,keys:Vec<KeyCode>,last_input:Instant,cursor:(f32,f32),gui:Gui,audio:Audio,pad:Pad,paused:usize,disconnected:bool,captured:bool,invalid:RefCell<Vec<(u128,i32)>>}
++impl Game{
++fn new()->Self{let mut g=Self{server_packs:State::default(),ui:Settings::default(),player:Some(()),screen:Screen::Playing,focused:true,pack_reload:None,command_prompt:None,link_prompt:None,code_of_conduct:None,keys:vec![],last_input:Instant::now(),cursor:(0.,0.),gui:Gui{atlas:()},audio:Audio,pad:Pad::default(),paused:0,disconnected:false,captured:true,invalid:RefCell::default()};g.server_packs.packs.connect(Prompt::Pending);g}
++fn capture(&mut self,v:bool){self.captured=v;}
++fn leave_server(&mut self,_:Option<String>)->Result<()>{self.disconnected=true;Ok(())}
++fn screen_over_playing(&self)->bool{self.pack_prompt_open()||self.command_prompt.is_some()||self.link_prompt.is_some()||self.code_of_conduct.is_some()}
++fn pad_in_menu(&self)->bool{self.screen!=Screen::Playing}
++fn pad_back(&mut self)->Result<()>{self.paused+=1;Ok(())}
++fn touch_load(&mut self){} fn pe_finish_live_editor(&mut self){}
++fn pe_live_touch(&mut self,_:&Layout,_:&Touch,_:(f32,f32))->bool{false}
++fn pe_forward_editor_touch(&mut self,_:&Layout,_:&Touch,_:(f32,f32)){}
++fn pe_keyboard(&mut self,_:KeyCode,_:bool){} fn mods_touch(&self,_:&Touch)->bool{false}
++fn gui_scale(&self)->Option<Batch>{Some(Batch{scale:4.})} fn gui_size(&self)->(f32,f32){(512.,235.5)}
++fn touch_close_button(&self,_:&Batch)->Option<Area>{Some(Area{x:40.,y:4.,w:28.,h:20.})}
++fn touch_layout(&self)->Option<(Layout,f32)>{Some((Layout{safe:Area{x:0.,y:0.,w:512.,h:235.5}},4.))}
++fn touch_keyboard(&mut self,_:(f32,f32)){} fn pe_begin_live_editor(&mut self){}
++fn pe_friend_tile(&self,_:&Layout)->Option<Area>{None} fn pe_release_keys(&mut self,_:bool){}
++fn pe_key_start(&mut self,_:u64,_:Area,_:(f32,f32))->bool{false}
++fn pe_inventory_touch(&mut self,_:&Touch)->Option<Vec<WindowEvent>>{None}
++fn send_pack_status(&self,id:u128,s:i32){self.invalid.borrow_mut().push((id,s))}
++fn command_prompt_key(&mut self,_:KeyCode){self.command_prompt=None;}
++fn answer_link_prompt(&mut self,_:bool){self.link_prompt=None;}
++/*@METHODS*/
++// Equivalent to the winit dispatch in game.rs; the driver also checks its actual source.
++fn input(&mut self,id:u64,phase:TouchPhase,x:f64,y:f64){for ev in self.touch_event(Touch{id,device_id:1,phase,location:Pos{x,y}}){match ev{WindowEvent::CursorMoved{position,..}=>self.cursor=(position.x as f32/4.,position.y as f32/4.),WindowEvent::MouseInput{state:ElementState::Pressed,button:MouseButton::Left,..} if self.pack_prompt_open()=>self.pack_prompt_click().unwrap(),_=>{}}}}
++fn tap(&mut self,x:f64,y:f64){self.input(1,TouchPhase::Started,x,y);self.input(1,TouchPhase::Ended,x,y);}
++fn push(&mut self,id:u128,required:bool){self.handle_pack_push(ResourcePackPush{id,required,prompt:None,url:format!("https://example.invalid/{id}.zip"),hash:String::new()})}
++}
++#[test] fn playing_tap_yes_starts_download_without_faking_success(){let mut g=Game::new();assert!(g.touch_playing());g.push(1,false);let hud_hidden=!g.touch_playing();g.tap(720.,690.);assert_eq!(g.pack_answer(),Some(true));assert!(hud_hidden);assert!(!g.pack_prompt_open());assert!(g.captured);assert_eq!(g.pad.touch.world_events,0);assert_eq!(g.server_packs.packs.take_replies(),[(1,action::ACCEPTED)]);assert_eq!(g.server_packs.packs.tick().download[0].id,1);assert!(g.server_packs.packs.take_replies().is_empty());}
++#[test] fn tap_no_optional_then_no_world_input_leak(){let mut g=Game::new();g.push(3,false);g.tap(1320.,690.);assert!(!g.pack_prompt_open());assert!(!g.disconnected);assert_eq!(g.server_packs.packs.take_replies(),[(3,action::DECLINED)]);assert_eq!(g.pad.touch.world_events,0);g.tap(720.,690.);assert_eq!(g.pad.touch.world_events,2);}
++#[test]fn touch_esc_required_leaves_server_not_pause(){let mut g=Game::new();g.push(1,true);g.tap(220.,56.);assert!(g.disconnected);assert_eq!(g.paused,0);assert!(!g.pack_prompt_open());}
++#[test]fn touch_esc_optional_declines_without_disconnect(){let mut g=Game::new();g.push(1,false);g.tap(220.,56.);assert_eq!(g.pack_answer(),Some(false));assert!(!g.disconnected);assert_eq!(g.paused,0);}
++#[test]fn direct_join_remembers_answer_only_within_connection(){let mut g=Game::new();g.push(1,false);g.tap(720.,690.);g.push(2,true);assert!(!g.pack_prompt_open());assert_eq!(g.server_packs.packs.take_replies(),[(1,action::ACCEPTED),(2,action::ACCEPTED)]);g.server_packs.packs.disconnect();g.server_packs.packs.connect(Prompt::Pending);g.push(3,false);assert!(g.pack_prompt_open());}
++#[test]fn tap_outside_and_second_finger_do_not_answer(){let mut g=Game::new();g.push(2,false);g.input(1,TouchPhase::Started,400.,90.);g.input(3,TouchPhase::Started,220.,56.);g.input(3,TouchPhase::Ended,220.,56.);g.input(2,TouchPhase::Started,720.,690.);g.input(2,TouchPhase::Ended,720.,690.);g.input(1,TouchPhase::Cancelled,400.,90.);assert!(g.pack_prompt_open());assert_eq!(g.pad.touch.world_events,0);g.tap(720.,690.);assert!(!g.pack_prompt_open());}
++#[test]fn withdrawing_one_or_all_dismisses_only_when_empty(){let mut g=Game::new();g.push(1,true);g.push(2,false);g.handle_pack_pop(Some(1));assert!(g.pack_prompt_open());assert!(!g.server_packs.prompt.as_ref().unwrap().required());g.handle_pack_pop(None);assert!(!g.pack_prompt_open());assert!(g.captured);assert!(g.server_packs.packs.take_replies().is_empty());}
++#[test]fn required_is_not_lost_when_followed_by_optional(){let mut g=Game::new();g.push(1,true);g.push(2,false);g.tap(1320.,690.);assert!(g.disconnected);}
++#[test]fn same_id_replaces_request_before_answer(){let mut g=Game::new();g.push(1,true);g.push(1,false);assert_eq!(g.server_packs.prompt.as_ref().unwrap().requests.len(),1);g.tap(1320.,690.);assert!(!g.disconnected);assert_eq!(g.server_packs.packs.take_replies(),[(1,action::DECLINED)]);}
++#[test]fn modal_precedes_inventory_and_osk(){let mut g=Game::new();g.screen=Screen::Container;g.pad.menu.osk=Some(());g.push(1,false);g.tap(720.,690.);assert_eq!(g.pack_answer(),Some(true));assert!(!g.pack_prompt_open());}
++#[test]fn overlay_above_pack_gets_escape_first(){let mut g=Game::new();g.push(1,true);g.link_prompt=Some(());g.tap(220.,56.);assert!(g.pack_prompt_open());assert!(g.link_prompt.is_none());g.tap(220.,56.);assert!(g.disconnected);}
++}
