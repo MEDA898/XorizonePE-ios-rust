@@ -85,17 +85,32 @@ def check_build_section(module,compiled,rlib_sha):
     expected={"compiler":TOOLCHAIN,"target":"wasm32-unknown-unknown","flags":FLAGS,"rlib":rlib_sha,"dependency_rlibs":{},"profile":"horizon-wasm","member_visibility":"protected","codegen_units":1,"panic":"abort"}
     require(data==expected,"WASM_BUILD_IDENTITY")
 
-def package_contents(body,template):
+# Exact source-bearing Rust-to-WASM package, per the pinned SDK manifest.rs
+# Package::has_source (841-847), directory_files (1198-1277), and
+# manifest/wasm.rs::built_with. The official build has no converter marker.
+# Do NOT strip source or permit arbitrary extra members.
+SOURCE_ENTRIES={"Cargo.toml":(CARGO,128<<10),"Cargo.lock":(LOCK,1<<20)}
+FIXTURE_ENTRIES={"horizon-mod.toml","mod.wasm","Cargo.toml","Cargo.lock","src/lib.rs"}
+def package_contents(body,template,mode,*,diagnose=False):
+    require(mode in FIXTURES,"RECEIPT_MODE")
     require(0<len(body)<=CAP,"PACKAGE_BOUND")
     try:
         with zipfile.ZipFile(io.BytesIO(body)) as z:
             infos=z.infolist()
-            # These own fixtures contain neither data/assets nor Wire layouts,
-            # dependencies or native Rust source. The official SDK selects just
-            # the wasm and manifest for a built [wasm] module with no layouts.
-            require(len(infos)==2 and {x.filename for x in infos}=={"horizon-mod.toml","mod.wasm"},"FIXTURE_ENTRY_SET")
+            # Report only fixed entry classifications/counts, never names of
+            # unexpected members or any bytes. Exact membership still required.
+            if diagnose:
+                names=[x.filename for x in infos]
+                counts=[names.count(n) for n in ("horizon-mod.toml","mod.wasm","Cargo.toml","Cargo.lock","src/lib.rs")]
+                print(f"FIXTURE_ENTRY_SUMMARY count={len(infos)} manifest={counts[0]} wasm={counts[1]} cargo={counts[2]} lock={counts[3]} source={counts[4]} other={len(infos)-sum(counts)}",flush=True)
+            require(len(infos)==len(FIXTURE_ENTRIES) and {x.filename for x in infos}==FIXTURE_ENTRIES,"FIXTURE_ENTRY_SET")
             for x in infos:
-                require(not x.flag_bits&1 and ((x.external_attr>>16)&0o170000)!=0o120000 and 0<x.file_size<=CAP,"FIXTURE_ENTRY_BOUND")
+                require(not x.is_dir() and not x.flag_bits&1 and ((x.external_attr>>16)&0o170000) in (0,0o100000) and 0<x.file_size<=CAP,"FIXTURE_ENTRY_BOUND")
+            require(sum(x.file_size for x in infos)<=CAP,"FIXTURE_TOTAL_BOUND")
+            for name,(expected,limit) in {**SOURCE_ENTRIES,"src/lib.rs":(FIXTURES[mode][1],128<<10)}.items():
+                member=z.getinfo(name)
+                require(member.file_size<=limit,"FIXTURE_SOURCE_BOUND")
+                require(digest(z.read(member))==expected,"FIXTURE_PACKAGED_SOURCE_SHA")
             mf=z.getinfo("horizon-mod.toml")
             require(mf.file_size<=64<<10,"FIXTURE_MANIFEST_BOUND")
             manifest=z.read(mf);module=z.read("mod.wasm")
@@ -141,7 +156,7 @@ def verify_build(root,mode,which):
     stage=fixture/"target"/"horizon-mod"
     body=read_regular(stage/"hpe_registry_probe.hmod")
     template=read_regular(root/"guest-template"/"horizon-mod.toml",64<<10)
-    manifest,module=package_contents(body,template)
+    manifest,module=package_contents(body,template,mode,diagnose=True)
     require(manifest==read_regular(fixture/"horizon-mod.toml",64<<10),"GENERATED_MANIFEST")
     require(module==read_regular(fixture/"mod.wasm"),"GENERATED_WASM")
     artifacts=stage/"wasm32-unknown-unknown"/"horizon-wasm"
@@ -166,7 +181,7 @@ def validate_receipt(r,mode):
 
 def verify_against_receipt(body,template,r,mode):
     validate_receipt(r,mode)
-    mf,wasm=package_contents(body,template)
+    mf,wasm=package_contents(body,template,mode)
     require((digest(body),digest(mf),digest(wasm,"sha512"))==(r["package_sha256"],r["manifest_sha256"],r["wasm_sha512"]),"RECEIPT_PACKAGE")
 def compare_receipts(a,b,mode):
     validate_receipt(a,mode);validate_receipt(b,mode)

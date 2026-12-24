@@ -30,7 +30,7 @@ def build_identity(**changes):
 def module_fixture(**changes):
     compiled=fixture.HEADER+custom("synthetic.marker",b"unit test only")
     return compiled,compiled+custom("horizon.build",json.dumps(build_identity(**changes)).encode())
-def pack(module,alter_manifest=None,extra=None):
+def pack(module,alter_manifest=None,extra=None,*,mode="large",source_changes=None,omit=None):
     text=TEMPLATE.decode()
     old="e35481ea902a2cf1bd5eaf6b7a6460fa3015dcf2a35449cc2fea15660dc28920eab54c373072d5dc5629caf709a06ae85b387a4ff0dfdc33d565882b51f3ad42"
     assert text.count(old)==1
@@ -38,12 +38,17 @@ def pack(module,alter_manifest=None,extra=None):
     if alter_manifest:text=alter_manifest(text)
     buf=io.BytesIO()
     with zipfile.ZipFile(buf,"w") as z:
-        z.writestr("horizon-mod.toml",text)
-        z.writestr("mod.wasm",module)
-        if extra:z.writestr(extra,b"")
+        members={"horizon-mod.toml":text,"mod.wasm":module,
+                 "Cargo.toml":(ROOT/"guest-template"/"Cargo.toml").read_bytes(),
+                 "Cargo.lock":(ROOT/"guest-template"/"guest-lock"/"Cargo.lock").read_bytes(),
+                 "src/lib.rs":(ROOT/"world-lab"/fixture.FIXTURES[mode][0]).read_bytes()}
+        members.update(source_changes or {})
+        for name,body in members.items():
+            if name!=omit:z.writestr(name,body)
+        if extra:z.writestr(extra,b"unexpected")
     return buf.getvalue()
 def receipt(body,mode="large"):
-    mf,wasm=fixture.package_contents(body,TEMPLATE)
+    mf,wasm=fixture.package_contents(body,TEMPLATE,mode)
     return {"mode":mode,"source_sha256":fixture.FIXTURES[mode][1],"package_sha256":fixture.digest(body),"manifest_sha256":fixture.digest(mf),"wasm_sha512":fixture.digest(wasm,"sha512"),"compiled_sha256":"a"*64,"rlib_sha512":RLIB,"sdk":fixture.SDK,"toolchain":fixture.TOOLCHAIN,"std_sha256":fixture.STD,"cargo_sha256":fixture.CARGO,"template_sha256":fixture.TEMPLATE,"lock_sha256":fixture.LOCK,"tool_binary_sha256":"b"*64}
 def index():
     return {"schema":1,"revoked":[],"projects":[{"id":"jei_horizon","kind":"mod","source":"https://github.com/redere1234/jei-horizon","versions":[{"version":"0.4.9","api":"0.2","game":"26.3","file":{"name":jei.JEI_NAME,"url":jei.JEI_URL,"size":jei.JEI_SIZE,"sha256":jei.JEI_SHA}}]}]}
@@ -62,7 +67,7 @@ class ReceiptTests(unittest.TestCase):
     def test_valid_synthetic_wasm_build_section_and_package(self):
         compiled,module=module_fixture()
         fixture.check_build_section(module,compiled,RLIB)
-        body=pack(module);mf,wasm=fixture.package_contents(body,TEMPLATE)
+        body=pack(module);mf,wasm=fixture.package_contents(body,TEMPLATE,"large")
         self.assertIn(b"hpe_registry_probe",mf);self.assertEqual(wasm,module)
         fixture.verify_against_receipt(body,TEMPLATE,receipt(body),"large")
     def test_wasm_identity_mismatch_refused(self):
@@ -78,9 +83,37 @@ class ReceiptTests(unittest.TestCase):
     def test_package_identity_and_entry_set_strict(self):
         _,module=module_fixture()
         for change in (lambda s:s.replace('id = "hpe_registry_probe"','id = "jei_horizon"'),lambda s:s.replace('side = "client"','side = "both"'),lambda s:s.replace('capabilities = ["registries"]','capabilities = []')):
-            self.refusal("FIXTURE_MANIFEST_FIELDS",fixture.package_contents,pack(module,change),TEMPLATE)
-        self.refusal("FIXTURE_ENTRY_SET",fixture.package_contents,pack(module,extra="assets/unknown.txt"),TEMPLATE)
-        self.refusal("FIXTURE_MANIFEST_WASM",fixture.package_contents,pack(module,lambda s:s.replace(hashlib.sha512(module).hexdigest(),"b"*128)),TEMPLATE)
+            self.refusal("FIXTURE_MANIFEST_FIELDS",fixture.package_contents,pack(module,change),TEMPLATE,"large")
+        self.refusal("FIXTURE_ENTRY_SET",fixture.package_contents,pack(module,extra="assets/unknown.txt"),TEMPLATE,"large")
+        self.refusal("FIXTURE_MANIFEST_WASM",fixture.package_contents,pack(module,lambda s:s.replace(hashlib.sha512(module).hexdigest(),"b"*128)),TEMPLATE,"large")
+    def test_exact_five_source_bearing_entries_all_modes(self):
+        _,module=module_fixture()
+        for mode in fixture.FIXTURES:
+            body=pack(module,mode=mode)
+            with self.subTest(mode=mode),contextlib.redirect_stdout(io.StringIO()) as out:
+                fixture.package_contents(body,TEMPLATE,mode,diagnose=True)
+                self.assertEqual(out.getvalue().strip(),"FIXTURE_ENTRY_SUMMARY count=5 manifest=1 wasm=1 cargo=1 lock=1 source=1 other=0")
+    def test_missing_duplicate_unexpected_package_entries_refused(self):
+        import warnings
+        _,module=module_fixture()
+        for name in fixture.FIXTURE_ENTRIES:
+            self.refusal("FIXTURE_ENTRY_SET",fixture.package_contents,pack(module,omit=name),TEMPLATE,"large")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore",UserWarning)
+            self.refusal("FIXTURE_ENTRY_SET",fixture.package_contents,pack(module,extra="src/lib.rs"),TEMPLATE,"large")
+        for extra in ("../src/lib.rs","layouts.json","src/extra.rs","unknown/PRIVATE_TOKEN"):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                with self.assertRaises(fixture.Refusal) as cm:
+                    fixture.package_contents(pack(module,extra=extra),TEMPLATE,"large",diagnose=True)
+                self.assertEqual(cm.exception.code,"FIXTURE_ENTRY_SET")
+                self.assertEqual(out.getvalue().strip(),"FIXTURE_ENTRY_SUMMARY count=6 manifest=1 wasm=1 cargo=1 lock=1 source=1 other=1")
+    def test_each_packaged_source_pin_required(self):
+        _,module=module_fixture()
+        for name in ("Cargo.toml","Cargo.lock","src/lib.rs"):
+            self.refusal("FIXTURE_PACKAGED_SOURCE_SHA",fixture.package_contents,pack(module,source_changes={name:b"tampered"}),TEMPLATE,"large")
+        for mismatched in ("small","screen"):
+            self.refusal("FIXTURE_PACKAGED_SOURCE_SHA",fixture.package_contents,pack(module,mode=mismatched),TEMPLATE,"large")
+        self.refusal("FIXTURE_SOURCE_BOUND",fixture.package_contents,pack(module,source_changes={"src/lib.rs":b"x"*((128<<10)+1)}),TEMPLATE,"large")
     def test_repeat_archive_bytes_only_and_receipt_tampering(self):
         _,module=module_fixture();body=pack(module);r=receipt(body)
         self.assertTrue(fixture.compare_receipts(r,r,"large"))
@@ -102,7 +135,7 @@ class ReceiptTests(unittest.TestCase):
             expected={}
             for mode,(_,_,filename,_,constant) in fixture.FIXTURES.items():
                 _,module=module_fixture()
-                body=pack(module)
+                body=pack(module,mode=mode)
                 (root/"world-lab"/filename).write_bytes(body)
                 r=receipt(body,mode)
                 for which in ("first","final"):
@@ -165,8 +198,8 @@ class ReceiptTests(unittest.TestCase):
             p.write_text("https://example.test/PRIVATE_TOKEN\nJEI_PREFLIGHT_FAILED code=PUBLISHED_URL phase=registry\nJEI_PREFLIGHT_FAILED code=PRIVATE/TOKEN phase=registry\n")
             s=subprocess.check_output([sys.executable,str(ROOT/"tools"/"report.py"),"published-jei-pin",str(p),"1"],text=True)
             self.assertIn("code=PUBLISHED_URL phase=registry",s);self.assertNotIn("PRIVATE_TOKEN",s);self.assertNotIn("PRIVATE/TOKEN",s)
-            p.write_text("FIXTURE_FAILED mode=large phase=build code=GROUP_LOCK\nFIXTURE_FAILED mode=/private/PERSONAL phase=build code=GROUP_LOCK\n")
+            p.write_text("FIXTURE_FAILED mode=large phase=build code=GROUP_LOCK\nFIXTURE_FAILED mode=/private/PERSONAL phase=build code=GROUP_LOCK\nFIXTURE_ENTRY_SUMMARY count=5 manifest=1 wasm=1 cargo=1 lock=1 source=1 other=0\nFIXTURE_ENTRY_SUMMARY count=5 manifest=1 wasm=1 cargo=1 lock=1 source=1 other=PRIVATE_TOKEN\n")
             s=subprocess.check_output([sys.executable,str(ROOT/"tools"/"report.py"),"fixture-large",str(p),"1"],text=True)
-            self.assertIn("FIXTURE_FAILED mode=large phase=build code=GROUP_LOCK",s);self.assertNotIn("PERSONAL",s)
+            self.assertIn("FIXTURE_FAILED mode=large phase=build code=GROUP_LOCK",s);self.assertNotIn("PERSONAL",s);self.assertNotIn("PRIVATE_TOKEN",s);self.assertIn("FIXTURE_ENTRY_SUMMARY count=5 manifest=1 wasm=1 cargo=1 lock=1 source=1 other=0",s)
 if __name__=="__main__":unittest.main(verbosity=2)
 

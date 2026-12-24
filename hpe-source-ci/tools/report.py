@@ -75,6 +75,7 @@ if name=="published-jei-pin":
 if name in ("fixture-large","fixture-small","fixture-screen","fixture-compile-pins"):
     patterns=(
         r"^FIXTURE_FAILED mode=(?:large|small|screen|none) phase=(?:input|build|seal|generate|unknown) code=[A-Z0-9_]{1,48}$",
+        r"^FIXTURE_ENTRY_SUMMARY count=[0-9]{1,7} manifest=[0-9]{1,7} wasm=[0-9]{1,7} cargo=[0-9]{1,7} lock=[0-9]{1,7} source=[0-9]{1,7} other=[0-9]{1,7}$",
         r"^FIXTURE_VERIFIED mode=(?:large|small|screen) pass=(?:first|final) source=[a-f0-9]{64} package=[a-f0-9]{64} manifest=[a-f0-9]{64} wasm=[a-f0-9]{128} historical_match=(?:true|false)$",
         r"^FIXTURE_REPEAT mode=(?:large|small|screen) members_match=true package_match=(?:true|false) package=[a-f0-9]{64}$",
         r"^LOCAL_FIXTURE_COMPILE_PINS_VERIFIED count=3$",
