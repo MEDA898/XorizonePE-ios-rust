@@ -31,7 +31,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 87e958e9ffb90c911a58e80719e7fda1aa379eff
+          test "$(git rev-parse HEAD^)" = b9d349e5729adfc39f336a1f52f5ec89e466724e
           python3 hpe-prelive-check/verify-source-bundle.py hpe-prelive-check/source-bundle.zip "$RUNNER_TEMP/hpe-native-source-bundle"
       - name: Typecheck, link and verify actual signed install and local original JEI (no IPA)
         shell: bash
