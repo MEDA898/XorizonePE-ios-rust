@@ -1,0 +1,48 @@
+--- a/crates/horizon-mod-wasm/src/mobile_runtime.rs
++++ b/crates/horizon-mod-wasm/src/mobile_runtime.rs
+@@ -1891,6 +1891,12 @@
+         Ok(())
+     }
+ }
++// The linker supplies the physical member name from the installed manifest;
++// the registration list uses the logical owner. Require the exact spelling
++// produced by load_with_cache_hpe, never alias/guess the owner's identity.
++fn hpe_initial_exact_member(owner:&str, manifest:&str, member:&str)->bool{
++ !owner.is_empty() && owner==manifest && member==format!("lib{manifest}.so")
++}
+ pub(crate) fn hpe_prepare_initial_client_tick_post(
+     host:&mut dyn mod_api::ClientHost,permit:&mut HpeInitialTickPermit
+ )->Result<HpeInitialTickMetrics,String>{
+@@ -1899,22 +1905,28 @@
+         if !LENT.get().is_null()||HPE_INITIAL_IMPORTS.is_none(){return Err("worker contains loan or generated imports absent".into());}
+         let id=(*HPE_INITIAL_POST_ID).ok_or("generated ClientTickPost export absent")?;
+         let modules=crate::MODULES.get().ok_or("installed SDK module groups absent")?;
+-        for (_,module) in modules{module.hpe_initial_preflight()?;}
++        let mut declared=std::collections::BTreeSet::new();
++        for (manifest,module) in modules{
++            if !declared.insert(manifest.id.as_str()) || !hpe_initial_exact_member(&manifest.id,&manifest.id,module.mod_id()){
++                return Err("duplicate or mismatched installed Wasm member binding".into());
++            }
++            module.hpe_initial_preflight()?;
++        }
+         let mut seen=std::collections::BTreeSet::new();
+         mod_api::hpe_visit_initial_client_tick_post(|owner|{
+             // Official subscriber visitation supplies owner scope and order.
+             // No package-name exception or guessed export is allowed.
+             if !seen.insert(owner.to_owned()){return Err("duplicate actual tick subscriber".into());}
+-            let mut matching=modules.iter().filter(|(manifest,module)|manifest.id==owner&&module.mod_id()==owner);
++            let mut matching=modules.iter().filter(|(manifest,module)|hpe_initial_exact_member(owner,&manifest.id,module.mod_id()));
+             let (_,module)=matching.next().ok_or("actual subscriber not in exact installed Wasm group")?;
+             if matching.next().is_some(){return Err("ambiguous actual subscriber".into());}
+             module.hpe_initial_tick(host,permit,id)
+         })?;
+         // Enabled listeners are official source of order; verify no extra
+         // installed Post subscriber was silently omitted from the transaction.
+-        for (_,module) in modules{
++        for (manifest,module) in modules{
+             if module.subscribed.iter().flatten().any(|hook|*hook as usize==HookId::ClientTickPost as usize)
+-                &&!seen.contains(module.mod_id()){
++                &&!seen.contains(&manifest.id){
+                 return Err("subscribed Post owner not visited (possibly disabled); refuse rather than guess".into());
+             }
+             module.hpe_initial_preflight()?;

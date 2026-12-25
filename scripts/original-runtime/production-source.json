@@ -54,5 +54,5 @@
   "previous_source_manifest_sha256": "0bbc4e6112a578e42c697e63a22bfab41f601d0fe238b46b43ee6a27417c7d26",
   "schema": 1,
   "sdk_commit": "7ec3f5b46c2cd06bff377e8080bffef3e7edff19",
-  "source_evidence": "Build64 exact source candidate: original Jade no-player title-tick regression passes; ordinary manual-local first genuine Post preparation V2 and signed catalog immutable-pin cache compiled together in full Linux Game/horizon-client cargo check (actual iPhone gameplay and native no-restart unverified); unchanged SDK/manifest/graph."
+  "source_evidence": "Build65: same exact 46 native host source files as build64, replay + full Linux source check. First normal local Post route was reproduced in actual Linux world; SDK physical link member versus logical owner mismatch separately corrected by exact stage SDK patch, native library optimized compile passed; actual repeat in-world original guest result and iPhone acceptance pending. No locale or no-restart replacement included."
 }

@@ -2,6 +2,7 @@
   "engine_commit": "69462f01ee04c2d1040eb553fdbfc70217f71ff3",
   "files": {
     "hpe-native-initial-sdk-merged-r7.patch": "553317246dc81b1fbd21c0eba0d305a45d553459f442379ddc10e8fa50297bc6",
+    "initial-member-owner.patch": "e2e8c75894353dffe599f9583179e4764b6fe91edb21f610a6d15beba2c62a26",
     "modules/mobile_budget.rs": "e70039cd234dc99fbc8d34c5b790a9911dd770b3d4158a356f72cafd646f8fbb",
     "modules/mobile_compile_child.rs": "73d1766f3f71c8a045cc558a32b08fe7169fa0bdfc003c528cc4401594a1e3da",
     "modules/mobile_link.rs": "32725caf36ae17760affd4da4c79c5c4d5118c74a2867816c498d1d8b9a63b22",
@@ -10,6 +11,13 @@
     "sdk-exact-merged.txt": "0f8aacbbf5af0229838789698a08f977819ff49d81628545de3517c457c5e5f7",
     "sdk-exact-preimages.txt": "43f63db38d606a5fa496e22eccceba2d639249696c3c9e395f09d2cdcee8fdb3",
     "sdk-tracked.patch": "14f858ed1a237bc280b06752a36b2985524c6a2d680e9a2e8cdef69f399283e7"
+  },
+  "initial_member_owner_repair": {
+    "patch_sha256": "e2e8c75894353dffe599f9583179e4764b6fe91edb21f610a6d15beba2c62a26",
+    "path": "crates/horizon-mod-wasm/src/mobile_runtime.rs",
+    "post_sha256": "debe3bb143b5c93e84d00784683360b6c4f17a2420873c82e810399c830c8175",
+    "pre_sha256": "81c06333373f973f5124ac85082176ab8a494c6a714a3c38ba0ccdda481d2a8a",
+    "scope": "Native-only exact manifest logical owner/physical link member binding; no guest ABI, ACL, budget or Cargo changes."
   },
   "old_path_manifest_sha256": {
     "horizon-core": "e87ac28a37062f16ca532f2bce335c90a84129bdaa69d6c2d1b691809e596fb4",

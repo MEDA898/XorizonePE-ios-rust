@@ -30,7 +30,7 @@ def hashes(path):
 def verify_hashes(root,receipt):
  for n,d in receipt.items():require((root/n).is_file() and not (root/n).is_symlink() and sha(root/n)==d,'exact R7 hash drift '+n)
 def verify_source_bundle():
- p=HERE/'sdk-source';wanted={'sdk-tracked.patch','hpe-native-initial-sdk-merged-r7.patch','sdk-exact-preimages.txt','sdk-exact-merged.txt'}|{'modules/'+m for m in MODULES};require(set(PINS['files'])==wanted,'unexpected bundle entries')
+ p=HERE/'sdk-source';wanted={'sdk-tracked.patch','hpe-native-initial-sdk-merged-r7.patch','sdk-exact-preimages.txt','sdk-exact-merged.txt','initial-member-owner.patch'}|{'modules/'+m for m in MODULES};require(set(PINS['files'])==wanted,'unexpected bundle entries')
  actual={str(f.relative_to(p)) for f in p.rglob('*') if f.is_file()};require(actual==wanted,'unexpected source file')
  for name,digest in PINS['files'].items():
   f=p/name;require(not f.is_symlink() and f.is_file() and sha(f)==digest,'source digest mismatch '+name)
@@ -81,6 +81,13 @@ def apply_exact(root,p):
  literal(dst/'lib.rs','pub use runtime::{HpeHostAccess,HpeResourceScopeKind,hpe_named_gate_probe};','pub use runtime::{HpeHostAccess,HpeResourceScopeKind};\n#[cfg(any(test,feature="test-copy-probe"))]\npub use runtime::hpe_named_gate_probe;')
  literal(dst/'mobile_runtime.rs','    pub fn complete_official_host_audit() -> Self {','    #[cfg(any(test,feature="test-copy-probe"))]\n    pub fn complete_official_host_audit() -> Self {')
  literal(dst/'mobile_runtime.rs','pub fn hpe_named_gate_probe() -> Result<(),String> {','#[cfg(any(test,feature="test-copy-probe"))]\npub fn hpe_named_gate_probe() -> Result<(),String> {')
+ # Build65: exact native member/manifest identity correction AFTER the
+ # unchanged R7 receipts and production-only visibility restrictions.
+ repair=PINS['initial_member_owner_repair'];member=root/repair['path']
+ require(repair['path']=='crates/horizon-mod-wasm/src/mobile_runtime.rs' and sha(member)==repair['pre_sha256'],'initial member owner repair preimage drift')
+ require(sha(p/'initial-member-owner.patch')==repair['patch_sha256'],'initial member owner repair patch drift')
+ apply(root,p/'initial-member-owner.patch')
+ require(sha(member)==repair['post_sha256'],'initial member owner repair postimage drift')
  return {n:sha(root/n) for n in sorted(TRACKED|ADDED)}
 def expected_bytes(root,p):
  # Replay exact patches independently on the tracked source bytes from the
