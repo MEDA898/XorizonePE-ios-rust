@@ -204,7 +204,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
                          horizon_client::spans::time("spawn_player", || self.spawn_player())?;
                      }
 +                    #[cfg(feature="pe-original-code-runtime")]
-+                    match self.pe_original_before_client_steps(){Ok(true)=>return Ok(()),Ok(false)=>{},Err(e)=>{self.pe_original_terminal_fault("NATIVE_PRELIVE_PREP");return Err(e.into());}}
++                    match self.pe_original_before_client_steps(){Ok(true)=>return Ok(()),Ok(false)=>{},Err(e)=>{log::warn!("Horizon PE original mod NATIVE_PRELIVE_PREP: {e}");self.pe_original_terminal_fault("NATIVE_PRELIVE_PREP");return Err(e.into());}}
                      let updated = Instant::now();
                      self.track_toggle_screens();
                      self.heal_hold_latches();
@@ -218,16 +218,16 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
 +                    for _hpe_step in 0..steps {
                          let started = Instant::now();
 +                        #[cfg(feature="pe-original-code-runtime")]
-+                        if let Err(e)=self.pe_original_real_pre(){self.pe_original_terminal_fault("CLIENT_TICK_PRE");return Err(e.into());}
++                        if let Err(e)=self.pe_original_real_pre(){log::warn!("Horizon PE original mod CLIENT_TICK_PRE: {e}");self.pe_original_terminal_fault("CLIENT_TICK_PRE");return Err(e.into());}
                          if self.title.is_none() && !self.pause {
                              horizon_client::spans::time("tick", || self.tick())?;
                              // Cave mood (a shader pack's playerMood) samples on a random
-@@ -19089,10 +19127,14 @@
+@@ -19089,11 +19127,17 @@
                          self.tick_chat_queue();
                          self.tick_music();
                          self.tick_sound_engine();
 +                        #[cfg(feature="pe-original-code-runtime")]
-+                        let original_post_pending=match self.pe_original_real_post(){Ok(v)=>v,Err(e)=>{self.pe_original_terminal_fault("CLIENT_TICK_POST");return Err(e.into());}};
++                        let original_post_pending=match self.pe_original_real_post(){Ok(v)=>v,Err(e)=>{log::warn!("Horizon PE original mod CLIENT_TICK_POST: {e}");self.pe_original_terminal_fault("CLIENT_TICK_POST");return Err(e.into());}};
                          self.clock.record(started.elapsed());
                          if let Some(report) = self.clock.take_sprint_report() {
                              self.sprint_report(&report);
@@ -235,9 +235,12 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
 +                        #[cfg(feature="pe-original-code-runtime")]
 +                        if original_post_pending{self.pe_original_keep_unrun_steps(steps-_hpe_step-1)?;return Ok(());}
                      }
++                    #[cfg(feature="pe-original-code-runtime")]
++                    if self.pe_original_hold_manual_local_frame(){return Ok(());}
                      self.extras_frame(elapsed);
                      self.extras_retry()?;
-@@ -19562,6 +19604,12 @@
+                     self.apply_mouse_look();
+@@ -19562,6 +19606,12 @@
              focused: true,
              #[cfg(target_os = "ios")]
              pe_soft_keyboard: Default::default(),
@@ -250,7 +253,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
              ime_allowed: false,
              ime_area: None,
              focus_lost: None,
-@@ -20070,6 +20118,8 @@
+@@ -20070,6 +20120,8 @@
  
  /// The data the background loader produces for `Game::new`.
  struct Loaded {
@@ -259,7 +262,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
      game_cpu: Option<GameCpuResources>,
      renderer_cpu: Option<horizon_client::gfx::PreparedTextures>,
      root: PathBuf,
-@@ -21088,6 +21138,8 @@
+@@ -21088,6 +21140,8 @@
          (None, None)
      };
      Ok(Loaded {
@@ -268,7 +271,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          game_cpu,
          renderer_cpu,
          root,
-@@ -21763,6 +21815,8 @@
+@@ -21763,6 +21817,8 @@
  
  /// The loading screen's state while the worker loads the resources.
  struct Loading {
@@ -277,7 +280,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
      window: Option<Arc<Window>>,
      renderer: Option<Renderer>,
      /// The boot screen's atlas, until the pack's GUI atlas replaces it.
-@@ -21795,10 +21849,22 @@
+@@ -21795,10 +21851,22 @@
  /// world renderer anyway (a hidden window may never be asked to redraw).
  const TITLE_FRAME_WAIT: Duration = Duration::from_secs(1);
  impl Loading {
@@ -300,7 +303,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          self.title_drawn
              || self.menu.pending.is_some()
              || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
-@@ -21900,6 +21966,7 @@
+@@ -21900,6 +21968,7 @@
          if self.window.as_ref().is_none_or(|w| w.id() != id) {
              return;
          }
@@ -308,7 +311,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          follow_keymap(&mut event);
          if let Err(error) = self.menu_event(event_loop, event) {
              self.error = Some(error);
-@@ -21982,7 +22049,7 @@
+@@ -21982,7 +22051,7 @@
          };
          let mut batch = HudBatch::new(size);
          self.draw_menu(&mut batch);
@@ -317,7 +320,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          let mut frame = loading_frame(&batch);
          frame.yaw = self.panorama_rotation.update(
              self.started.elapsed().as_secs_f32(),
-@@ -21990,7 +22057,7 @@
+@@ -21990,7 +22059,7 @@
          );
          if let Some(renderer) = &mut self.renderer {
              match renderer.render(&frame) {
@@ -326,7 +329,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
                      self.title_drawn = true;
                      self.menu.perf.title_shown()
                  }
-@@ -22007,7 +22074,16 @@
+@@ -22007,7 +22076,16 @@
              );
          }
      }
@@ -344,7 +347,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          let handoff_at = Instant::now();
          let mut options = self.options.take().ok_or("loading already finished")?;
          options.resources = loaded.root.clone();
-@@ -22077,6 +22153,14 @@
+@@ -22077,6 +22155,14 @@
              game.world_renderer_ready = true;
              game.fullscreen = self.fullscreen;
              game.panorama_rotation = self.panorama_rotation;
@@ -359,7 +362,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
              self.menu.handoff(&mut game);
              game.apply_settings();
              game.previous = Instant::now();
-@@ -22323,12 +22407,16 @@
+@@ -22323,12 +22409,16 @@
      vanilla_root: PathBuf,
      pack_error: Option<String>,
      started: Instant,
@@ -377,7 +380,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          window: None,
          renderer: None,
          boot: horizon_client::hud::HudAtlas::boot(),
-@@ -22361,7 +22449,7 @@
+@@ -22361,7 +22451,7 @@
      pack_error: Option<String>,
      started: Instant,
  ) -> Result<()> {
@@ -951,16 +954,44 @@ diff --git a/crates/horizon-client/src/game/pe_original_events.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_events.rs
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,224 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Native owner-thread lifecycle and a strictly resource/identity-only host.
 +//! All real foreground events keep ordinary SDK export classification/deadline.
 +use super::{Game,Screen,pe_original_event_state::EventState,pe_original_resources::OriginalResourceMount};
 +use crate::pe_original_runtime::{self as runtime,ClientPreparation,Registered,session::ProcessIdentity,host::{old_draw_stack,item_id}};
-+use sdk_api::{self as api,ClientHost,Host,Identifier,ItemKey,ItemStack,EnchantmentInfo,PackType,Recipe,PlayerRef,Text,TextFormError,ClientModifiers,SettingValue};
++use sdk_api::{self as api,ClientHost,Host,Identifier,ItemKey,ItemStack,EnchantmentInfo,PackType,Recipe,PlayerRef,Text,TextFormError,ClientModifiers,SettingValue,CrosshairTarget};
 +use sdk_api::prelude::*;
 +use std::{cell::Cell,sync::{Arc,Mutex},thread::ThreadId};
-+const RESOURCE_IMPORTS:&[&str]=&["Host::resource","Host::item_key","Host::item_keys","Host::max_stack_size","Host::max_damage","Backend::item_key_id","ClientHost::hover_name","ClientHost::enchantments","ClientHost::translate","ClientHost::text_string","ClientHost::millis","ClientHost::playing","ClientHost::local_player","ClientHost::mod_key","ClientHost::modifiers","Host::recipe_types","Host::recipes_of_type","ClientHost::setting_bool","ClientHost::setting_choice","ClientHost::setting_f64","ClientHost::setting_color"];
++// Same immutable read-only services in both scopes. A click queue read is
++// permitted only on an actual tick before the native player exists. There is
++// deliberately no press queue in this state: InputState is created with the
++// validated world publication, and records only Playing input.
++macro_rules! resource_imports { ($($extra:literal),*) => {&["Host::resource","Host::item_key","Host::item_keys","Host::max_stack_size","Host::max_damage","Backend::item_key_id","ClientHost::hover_name","ClientHost::enchantments","ClientHost::translate","ClientHost::text_string","ClientHost::millis","ClientHost::playing","ClientHost::local_player","ClientHost::mod_key","ClientHost::modifiers","Host::recipe_types","Host::recipes_of_type","ClientHost::setting_bool","ClientHost::setting_choice","ClientHost::setting_f64","ClientHost::setting_color"$(,$extra)*]}; }
++const RESOURCE_IMPORTS:&[&str]=resource_imports!();
++const EARLY_TICK_IMPORTS:&[&str]=resource_imports!("ClientHost::consume_click","ClientHost::crosshair_target");
++fn early_tick_scope(kind:sdk_wasm::HpeResourceScopeKind)->bool{
++ matches!(kind,sdk_wasm::HpeResourceScopeKind::BeforeWorldTick|sdk_wasm::HpeResourceScopeKind::BeforePlayerTick)
++}
++#[cfg(test)]mod scope_tests{
++ use super::*;
++ #[test]fn only_the_two_preplayer_queries_are_added(){
++  assert_eq!(EARLY_TICK_IMPORTS.len(),RESOURCE_IMPORTS.len()+2);
++  assert!(RESOURCE_IMPORTS.iter().all(|n|EARLY_TICK_IMPORTS.contains(n)));
++  for name in ["ClientHost::consume_click","ClientHost::crosshair_target"]{
++   assert!(!RESOURCE_IMPORTS.contains(&name));
++   assert!(EARLY_TICK_IMPORTS.contains(&name));
++  }
++  for name in ["ClientHost::send_payload_to_server","ClientHost::open_chat","ClientHost::transfer_recipe_id"]{
++   assert!(!EARLY_TICK_IMPORTS.contains(&name));
++  }
++ }
++ #[test]fn title_scope_is_not_setup_or_level_transition(){
++  use sdk_wasm::HpeResourceScopeKind::*;
++  assert!(early_tick_scope(BeforeWorldTick)&&early_tick_scope(BeforePlayerTick));
++  assert!(!early_tick_scope(ClientResources)&&!early_tick_scope(LevelTransition));
++ }
++}
 +#[derive(Clone)]struct Resources{preparation:ClientPreparation,registered:Registered,mount:Arc<OriginalResourceMount>}
 +#[derive(Default)]pub(super) struct OriginalEvents{state:EventState,resources:Option<Resources>,connected:bool,logout_sent:bool}
 +#[derive(Clone,Copy)]enum ProcessSetup{InProgress,Ready(ProcessIdentity,ThreadId),Failed}
@@ -971,7 +1002,7 @@ new file mode 100644
 + *s=Some(ProcessSetup::InProgress);Ok(first)
 +}
 +fn finish_setup(id:ProcessIdentity,success:bool){if let Ok(mut s)=SETUP.lock(){*s=Some(if success{ProcessSetup::Ready(id,std::thread::current().id())}else{ProcessSetup::Failed});}}
-+struct ClientResourceHost<'a,'g>{game:&'a Game<'g>,resources:&'a Resources,allow_player:bool,settings:bool,unsupported:Cell<bool>}
++struct ClientResourceHost<'a,'g>{game:&'a Game<'g>,resources:&'a Resources,allow_player:bool,settings:bool,early_tick:bool,unsupported:Cell<bool>}
 +impl<'a,'g> ClientResourceHost<'a,'g>{
 + fn unsupported<T:Default>(&self)->T{self.unsupported.set(true);T::default()}
 + fn valid_item(&self,k:ItemKey)->bool{item_id(k).is_some_and(|id|self.game.items().get(id).is_some())}
@@ -1007,8 +1038,23 @@ new file mode 100644
 +impl ClientInputClientHost for ClientResourceHost<'_,'_>{
 + fn millis(&self)->u64{u64::try_from(self.game.started.elapsed().as_millis()).unwrap_or(u64::MAX)}
 + fn playing(&self)->bool{let actual=self.game.screen==Screen::Playing&&self.game.title.is_none()&&self.game.player.is_some()&&!self.game.remote_loading();if actual&&!self.allow_player{return self.unsupported();}actual}
++ // Mirror the same no-playing rule as TypedHost. No fabricated input,
++ // no click consumption in another mod's queue and no stale world access.
++ fn consume_click(&mut self,owner:&str,_id:&str)->bool{
++  if !self.early_tick||self.game.player.is_some(){return self.unsupported();}
++  if api::content::crash::current_native_mod()!=Some(owner)||!self.resources.registered.owners.contains(owner){return false;}
++  false // there is no eligible native Playing press queue before a player exists
++ }
 + fn mod_key(&self,owner:&str,id:&str)->Option<(String,ClientModifiers)>{if api::content::crash::current_native_mod()!=Some(owner)||!self.resources.registered.owners.contains(owner){return None;}let known=api::__private::key_mappings().iter().any(|(o,r)|*o==owner&&r.id==id);self.game.hpe_original_key_binding(owner,id).or_else(||if known{self.unsupported()}else{None})}
 + fn modifiers(&self)->ClientModifiers{ClientModifiers::new(super::glfw_modifiers(self.game.modifiers))}
++}
++impl ClientViewClientHost for ClientResourceHost<'_,'_>{
++ // A title/pre-player tick genuinely has no raycast from a native player.
++ // Do not guess a target or admit any world action.
++ fn crosshair_target(&self)->Option<CrosshairTarget>{
++  if !self.early_tick||self.game.player.is_some(){return self.unsupported();}
++  None
++ }
 +}
 +impl MenusClientHost for ClientResourceHost<'_,'_>{fn local_player(&self)->Option<PlayerRef>{if self.allow_player{let answer=self.game.pe_original_player();if self.game.player.is_some()&&answer.is_none(){return self.unsupported();}answer}else if self.game.player.is_some(){self.unsupported()}else{None}}}
 +impl ClientTextClientHost for ClientResourceHost<'_,'_>{fn text_string(&self,text:&Text)->Result<String,TextFormError>{super::pe_original_lifecycle::literal_string(text)}}
@@ -1021,7 +1067,7 @@ new file mode 100644
 +}
 +sdk_api::impl_host_areas!(ClientResourceHost<'_,'_>,except(items,keys,resources,recipes));
 +sdk_api::impl_backend_areas!(ClientResourceHost<'_,'_>,except(keys));
-+sdk_api::impl_client_host_areas!(ClientResourceHost<'_,'_>,except(items,client_input,menus,client_text,config));
++sdk_api::impl_client_host_areas!(ClientResourceHost<'_,'_>,except(items,client_input,menus,client_text,config,client_view));
 +impl api::Backend for ClientResourceHost<'_,'_>{}
 +impl Host for ClientResourceHost<'_,'_>{fn backend(&self)->Option<api::BackendRef<'_>>{Some(api::__private::backend_ref(self))}}
 +impl ClientHost for ClientResourceHost<'_,'_>{}
@@ -1034,9 +1080,12 @@ new file mode 100644
 +  if self.pe_original_prelive_pending(){self.pe_original_cancel_prelive();return Err("actual lifecycle overtook original preparation".into());}
 +  let Some(resources)=self.pe_original_resources()?else{return Ok(());};
 +  if self.renderer.is_none()||self.res.rest.get().is_none()||!resources.mount.matches(&self.options.resources,&resources.preparation){return Err("stale actual client resources for lifecycle hook".into());}
-+  let _scope=sdk_wasm::HpeHostAccess::scope_only(kind,RESOURCE_IMPORTS).map_err(|e|e.to_string())?;
++  let early_tick=early_tick_scope(kind);
++  if early_tick && (allow_player||self.player.is_some()){return Err("early tick unexpectedly owns a native player".into());}
++  let imports=if early_tick{EARLY_TICK_IMPORTS}else{RESOURCE_IMPORTS};
++  let _scope=sdk_wasm::HpeHostAccess::scope_only(kind,imports).map_err(|e|e.to_string())?;
 +  let _phase=api::__private::PhaseOwner::scope(phase);
-+  let mut host=ClientResourceHost{game:self,resources:&resources,allow_player,settings:matches!(phase,api::__private::ModPhase::World),unsupported:Cell::new(false)};
++  let mut host=ClientResourceHost{game:self,resources:&resources,allow_player,early_tick,settings:matches!(phase,api::__private::ModPhase::World),unsupported:Cell::new(false)};
 +  f(&mut host);
 +  if host.unsupported.get()||resources.registered.owners.iter().any(|id|sdk_wasm::refusal(id).is_some()){return Err("original lifecycle resource or guest service unavailable".into());}
 +  if self.pe_original_resource_mount().is_none_or(|m|!Arc::ptr_eq(&m,&resources.mount)){return Err("client lifecycle generation changed".into());}Ok(())
@@ -1903,7 +1952,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_prelive.rs b/crates/hori
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_prelive.rs
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,312 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Native first-real-world-Post preparation. Child of pe_original_lifecycle,
 +//! the only Game-thread owner of actual world/resource publications. This is
@@ -1919,7 +1968,7 @@ new file mode 100644
 +struct WorkerResult{done:Complete,sdk:sdk_wasm::HpeInitialTickPermit}
 +#[derive(Default)]
 +pub(super) struct PreLive{
-+ direct_local:bool,first_world_post_done:bool,native_wait:bool,stage_started:bool,native_deadline:Option<Instant>,
++ direct_local:bool,manual_local:bool,first_world_post_done:bool,native_wait:bool,stage_started:bool,native_deadline:Option<Instant>,
 + original_pause:Option<bool>,gate:Gate,serial:u64,real_pre:Option<u64>,
 + worker:Option<mpsc::Receiver<Result<WorkerResult,String>>>,delayed_steps:u32,
 +}
@@ -1944,11 +1993,53 @@ new file mode 100644
 + fn start_pause(&mut self,paused:bool){if self.original_pause.is_none(){self.original_pause=Some(paused);}}
 +}
 +fn fmt(e:impl std::fmt::Debug)->String{format!("Оригинальные моды: {e:?}")}
++// The first legitimate integrated-world admission can start from the startup
++// Local command OR from an actual successful in-menu integrated connection.
++// Both must satisfy the existing one-shot immutable native Post policy.
++fn eligible_local_post(direct:bool,manual:bool,already:bool,sprinting:bool,
++ title_absent:bool,playing:bool,integrated:bool,used:bool,seen:bool)->bool{
++ (direct||manual)&&!already&&!sprinting&&title_absent&&playing&&integrated&&!used&&!seen
++}
++#[cfg(test)]
++mod local_admission_tests{
++ use super::eligible_local_post;
++ #[test]fn both_routes_share_the_same_gate(){
++  for mask in 0u16..512 {
++   let b=|i:u32|mask&(1u16<<i)!=0;
++   let expected=(b(0)||b(1))&&![2,3,7,8].into_iter().any(b)&&[4,5,6].into_iter().all(b);
++   assert_eq!(eligible_local_post(b(0),b(1),b(2),b(3),b(4),b(5),b(6),b(7),b(8)),expected);
++  }
++ }
++}
 +impl Game<'_>{
 + /// Called by Loading.finish on actual owner, before menu.handoff, only upon
 + /// real StartupMenu pending direct Local. No title/server inference.
 + pub(crate) fn pe_original_mark_direct_local_preparation(&self){
 +  if let Ok(mut s)=self.pe_original_state.try_borrow_mut(){if s.prep.is_some(){s.prelive.direct_local=true;}}
++ }
++ /// Only after poll_integrated_start has accepted the real local pipe and
++ /// installed its owning server handle. Never mark a remote/network attempt.
++ pub(crate) fn pe_original_mark_manual_local_preparation(&self){
++  if self.integrated.is_none(){return;}
++  if let Ok(mut s)=self.pe_original_state.try_borrow_mut(){
++   if s.prep.is_some()&&!s.prelive.direct_local&&!s.prelive.first_world_post_done
++    &&!PROCESS_USED_PRELIVE.with(Cell::get)&&!PROCESS_WORLD_POST_SEEN.with(Cell::get){
++    s.prelive.manual_local=true;
++   }
++  }
++ }
++ /// Gate actual input and presentation only during the first in-menu local
++ /// admission. The existing title/level loader remains visible. If no tick
++ /// is due this frame, retain the previous frame rather than expose gameplay
++ /// before the genuine first Post has been admitted.
++ pub(crate) fn pe_original_manual_local_waiting(&self)->bool{
++  self.pe_original_state.try_borrow().map_or(true,|s|s.prep.is_some()&&s.fault.is_none()&&
++   s.prelive.manual_local&&eligible_local_post(false,true,s.prelive.first_world_post_done,
++    self.clock.sprinting(),self.title.is_none(),self.screen==Screen::Playing,self.integrated.is_some(),
++    PROCESS_USED_PRELIVE.with(Cell::get),PROCESS_WORLD_POST_SEEN.with(Cell::get)))
++ }
++ pub(crate) fn pe_original_hold_manual_local_frame(&self)->bool{
++  self.player.is_some()&&self.pe_original_manual_local_waiting()
 + }
 + pub(crate) fn pe_original_runtime_faulted(&self)->bool{self.pe_original_state.try_borrow().map_or(true,|s|s.fault.is_some())}
 + pub(crate) fn pe_original_prelive_pending(&self)->bool{
@@ -2028,23 +2119,24 @@ new file mode 100644
 + /// and native tick effects. Return true when continuation worker owns it;
 + /// caller must stop native frame before any further event/step.
 + pub(crate) fn pe_original_real_post(&mut self)->Result<bool,String>{
-+  let (actual_pre,world_ready,direct,already)={
++  let (actual_pre,world_ready,direct,manual,already)={
 +   let mut s=self.pe_original_state.try_borrow_mut().map_err(|_|"original post reentry")?;
 +   if s.prep.is_none(){return Ok(false);}
 +   if s.prelive.pending()||s.fault.is_some(){return Err("actual Post overtook preparation".into());}
 +   let pre=s.prelive.real_pre.take().ok_or("actual Post has no completed Pre")?;
-+   (pre,s.world.as_ref().is_some_and(|w|w.ready),s.prelive.direct_local,s.prelive.first_world_post_done)
++   (pre,s.world.as_ref().is_some_and(|w|w.ready),s.prelive.direct_local,s.prelive.manual_local,s.prelive.first_world_post_done)
 +  };
 +  if !world_ready{
 +   self.pe_original_title_tick(false)?;
 +   self.pe_original_state.try_borrow_mut().map_err(|_|"original title post receipt")?.prelive.dispatch_serial()?;
 +   return Ok(false);
 +  }
-+  // No global budget change. Only first direct-local publication, no
-+  // interactive prior world exposure, genuinely immutable complete tables.
-+  let eligible=direct&&!already&&!self.clock.sprinting()
-+   && self.title.is_none()&&self.screen==Screen::Playing&&self.integrated.is_some()
-+   && !PROCESS_USED_PRELIVE.with(Cell::get)&&!PROCESS_WORLD_POST_SEEN.with(Cell::get);
++  // No global budget change. Only the first accepted actual local publication,
++  // no interactive prior world exposure, genuinely immutable complete tables.
++  let eligible=eligible_local_post(direct,manual,already,self.clock.sprinting(),
++   self.title.is_none(),self.screen==Screen::Playing,self.integrated.is_some(),
++   PROCESS_USED_PRELIVE.with(Cell::get),PROCESS_WORLD_POST_SEEN.with(Cell::get));
++  if !already{log::info!("Horizon PE first local original Post: direct={direct} manual={manual} prelive={eligible}");}
 +  if !eligible{
 +   PROCESS_WORLD_POST_SEEN.with(|seen|seen.set(true));
 +   let result=self.pe_original_with_host(|host|{api::dispatch_client_tick_post(host);Ok(())})?;
@@ -2900,7 +2992,7 @@ diff --git a/crates/horizon-client/src/game/voxel.rs b/crates/horizon-client/src
      fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
 +        #[cfg(feature="pe-original-code-runtime")]
 +        if let Some(App::Ready(owned))=&mut self.game {
-+            let (pending,loading)=owned.game(|split|(split.host.pe_original_prelive_pending(),split.host.pe_original_keep_loading_splash()));
++            let (pending,loading)=owned.game(|split|(split.host.pe_original_prelive_pending(),split.host.pe_original_keep_loading_splash()||split.host.pe_original_manual_local_waiting()));
 +            if pending {
 +                if matches!(&event,WindowEvent::CloseRequested|WindowEvent::Destroyed|WindowEvent::Focused(false)|
 +                    WindowEvent::Resized(_)|WindowEvent::ScaleFactorChanged{..}) {
@@ -2924,7 +3016,7 @@ diff --git a/crates/horizon-client/src/game/voxel.rs b/crates/horizon-client/src
      fn device_event(&mut self, el: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
 +        #[cfg(feature="pe-original-code-runtime")]
 +        if let Some(App::Ready(owned))=&mut self.game {
-+            if owned.game(|split|split.host.pe_original_prelive_pending()||split.host.pe_original_keep_loading_splash()){return;}
++            if owned.game(|split|split.host.pe_original_prelive_pending()||split.host.pe_original_keep_loading_splash()||split.host.pe_original_manual_local_waiting()){return;}
 +        }
 +
          if let Some(app) = &mut self.game { app.device_event(el,id,event); }
@@ -5457,7 +5549,81 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
  }
  
  #[derive(Serialize)]
-@@ -172,7 +198,90 @@
+@@ -57,11 +83,22 @@
+ }
+ 
+ fn get(url: &str, cap: usize, asset: bool) -> Result<Vec<u8>, String> {
++    get_with_index_timeout(url,cap,asset,false)
++}
++fn get_with_index_timeout(url:&str,cap:usize,asset:bool,index:bool)->Result<Vec<u8>,String>{
+     // Reuse connections for the small signed registry files from the same
+     // host. No automatic redirects; each destination is still checked below.
+     static HTTP: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+-    let agent = HTTP.get_or_init(|| ureq::AgentBuilder::new().redirects(0)
+-        .timeout(std::time::Duration::from_secs(8)).build());
++    static INDEX_HTTP: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
++    // Only the signed multi-megabyte catalog object receives the longer
++    // request deadline. Signed feed/role and package deadlines stay unchanged.
++    let agent = if index {
++        INDEX_HTTP.get_or_init(||ureq::AgentBuilder::new().redirects(0)
++            .timeout(std::time::Duration::from_secs(25)).build())
++    } else {
++        HTTP.get_or_init(||ureq::AgentBuilder::new().redirects(0)
++            .timeout(std::time::Duration::from_secs(8)).build())
++    };
+     let mut url = Url::parse(url).map_err(|e| e.to_string())?;
+     for _ in 0..3 {
+         let trusted = if asset {
+@@ -94,6 +131,48 @@
+     Err("Слишком много перенаправлений Horizon.".into())
+ }
+ 
++// This cache is only content, never authority. Callers must first refresh and
++// verify the signed registry roles, epoch, sequence and revision as before.
++// Rehash immutable cached bytes against the current signed pin on every hit.
++// No offline authorization, external file trust or stale revision acceptance.
++type RawIndexCache = Option<(String,usize,std::sync::Arc<[u8]>)>;
++static RAW_INDEX:std::sync::Mutex<RawIndexCache>=std::sync::Mutex::new(None);
++fn pinned_index_bytes(bytes:&[u8],digest:&str,cap:usize)->bool{
++    cap>0&&cap<=16*1024*1024&&bytes.len()==cap&&sha256_hex(bytes)==digest
++}
++fn checked_index_object(bases:&[String],digest:&str,cap:usize,use_cache:bool,
++    mut fetch:impl FnMut(&str,usize)->Result<Vec<u8>,String>)->Result<Vec<u8>,String>{
++    if cap==0||cap>16*1024*1024{return Err("Некорректный размер каталога Horizon.".into());}
++    if use_cache {
++        if let Some(bytes)=RAW_INDEX.lock().ok().and_then(|entry|entry.as_ref()
++            .filter(|(d,n,b)|d==digest&&*n==cap&&pinned_index_bytes(b,digest,cap))
++            .map(|(_,_,b)|std::sync::Arc::clone(b))){
++            return Ok(bytes.to_vec());
++        }
++    }
++    let(mut unavailable,mut incompatible)=(0usize,0usize);
++    for base in bases {
++        match fetch(&dist::fill(base,"objects",digest),cap){
++            Ok(bytes) if pinned_index_bytes(&bytes,digest,cap)=>{
++                if let Ok(mut entry)=RAW_INDEX.lock(){
++                    *entry=Some((digest.to_owned(),cap,std::sync::Arc::from(bytes.as_slice())));
++                }
++                return Ok(bytes);
++            }
++            Ok(_)=>incompatible+=1,
++            Err(_)=>unavailable+=1,
++        }
++    }
++    log::warn!("Horizon registry index retrieval failed: unavailable={unavailable}, size_or_digest_mismatch={incompatible}");
++    if incompatible>0{
++        Err("Не удалось подтвердить размер или контрольную сумму каталога Horizon.".into())
++    }else{
++        Err("Не удалось загрузить каталог Horizon. Проверь интернет и повтори.".into())
++    }
++}
++fn download_checked_index(bases:&[String],digest:&str,cap:usize,use_cache:bool)->Result<Vec<u8>,String>{
++    checked_index_object(bases,digest,cap,use_cache,|url,limit|get_with_index_timeout(url,limit,false,true))
++}
+ fn target(kind: &PackageKind, tab: u8) -> Option<(&'static str, &'static str, i32)> {
+     match (tab, kind) {
+         (0, PackageKind::ResourcePack) => Some(("resourcepacks", "zip", 0)),
+@@ -172,7 +251,90 @@
      Ok((stage,setting))
  }
  
@@ -5529,7 +5695,7 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
 +        if current.epoch!=accepted.epoch || current.seq!=accepted.seq || current.digest!=accepted.digest {return Err("Каталог Horizon устарел.".into());}
 +        let registry=state.registry()?;let cap=usize::try_from(registry.index.size).map_err(|e|e.to_string())?;
 +        if cap==0 || cap>16*1024*1024 {return Err("Некорректный размер каталога Horizon.".into());}
-+        let bytes=registry.bases.iter().find_map(|base| {let b=get(&dist::fill(base,"objects",&registry.index.sha256),cap,false).ok()?;(b.len()==cap&&sha256_hex(&b)==registry.index.sha256).then_some(b)}).ok_or("Не удалось подтвердить содержимое каталога Horizon.")?;
++        let bytes=download_checked_index(&registry.bases,&registry.index.sha256,cap,true)?;
 +        let parsed:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
 +        if parsed["schema"]!=1||!parsed["projects"].is_array()||!parsed["revoked"].is_array(){return Err("Неизвестная схема подписанного каталога Horizon.".into());}
 +        Ok((registry.index.sha256.clone(),bytes))
@@ -5549,7 +5715,7 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
      if request.len()>2048 { return Err("Слишком длинный запрос каталога.".into()); }
      let request: Request = serde_json::from_str(request).map_err(|_| "Некорректный запрос каталога.")?;
      if request.tab>2 || request.offset>100_000 ||
-@@ -184,27 +293,26 @@
+@@ -184,27 +346,26 @@
                         !request.revision.bytes().all(|c| c.is_ascii_hexdigit()))))) {
          return Err("Не указано проверенное дополнение.".into());
      }
@@ -5583,7 +5749,7 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
          let state = state?;
          let accepted = state.list(Kind::Registry)?;
          let current = dist::check_list(Kind::Registry,
-@@ -219,24 +327,29 @@
+@@ -219,24 +380,26 @@
          }
          let cap = usize::try_from(registry.index.size).map_err(|e| e.to_string())?;
          if cap > 16 * 1024 * 1024 { return Err("Каталог Horizon слишком большой.".into()); }
@@ -5598,11 +5764,12 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
 +                .map(|(_,_,index,bytes)| (std::sync::Arc::clone(index),std::sync::Arc::clone(bytes))))
          };
 -        let index = if let Some(hit) = hit { hit } else {
+-            let bytes = registry.bases.iter().find_map(|base| {
+-                let bytes = get(&dist::fill(base, "objects", &registry.index.sha256), cap, false).ok()?;
+-                (bytes.len() == cap && sha256_hex(&bytes) == registry.index.sha256).then_some(bytes)
+-            }).ok_or("Не удалось подтвердить содержимое каталога Horizon.")?;
 +        let (index,exact_index) = if let Some(hit) = hit { hit } else {
-             let bytes = registry.bases.iter().find_map(|base| {
-                 let bytes = get(&dist::fill(base, "objects", &registry.index.sha256), cap, false).ok()?;
-                 (bytes.len() == cap && sha256_hex(&bytes) == registry.index.sha256).then_some(bytes)
-             }).ok_or("Не удалось подтвердить содержимое каталога Horizon.")?;
++            let bytes=download_checked_index(&registry.bases,&registry.index.sha256,cap,!install)?;
              let parsed = std::sync::Arc::new(serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())?);
 +            let bytes:std::sync::Arc<[u8]>=bytes.into();
              if let Ok(mut entry) = INDEX.lock() {
@@ -5619,7 +5786,7 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
          let candidates = candidates(&index,&request)?;
          let count = candidates.len();
          if request.offset > count { return Err("Страница каталога больше недоступна.".into()); }
-@@ -266,6 +379,7 @@
+@@ -266,6 +429,7 @@
                  total += size;
              }
              consumed+=1;
@@ -5627,7 +5794,7 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
              let result=(|| -> Result<bool, String> {
                  if install { fs::create_dir_all(&folder).map_err(|e| e.to_string())?; }
                  if folder.exists() && folder.canonicalize().ok().as_deref()!=Some(folder.as_path()) {
-@@ -277,8 +391,18 @@
+@@ -277,8 +441,18 @@
                      if !meta.is_file() || meta.len()!=v.file.size {
                          return Err("Другое дополнение уже занимает этот путь.".into());
                      }
@@ -5647,7 +5814,7 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
                      return Ok(true);
                  }
                  // Browse lists metadata-qualified candidates, NOT installed
-@@ -299,7 +423,15 @@
+@@ -299,7 +473,15 @@
                      .open(&path).map_err(|e| e.to_string())?;
                  file.write_all(&archive).and_then(|_|file.sync_all()).map_err(|e| e.to_string())?;
                  drop(file);
@@ -5664,7 +5831,7 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
                  index::check_file(&idx,p,v,&path)?;
                  if install {
                      if request.tab==2 {
-@@ -333,7 +465,7 @@
+@@ -333,7 +515,7 @@
                  .filter(|url| url.len() <= 350).map(str::to_owned).collect();
              cards.push(Card { id:p.id.clone(),title:p.name.clone(),description:p.summary.clone(),
                  author:p.authors.join(", "),version:v.version.clone(),hash:v.file.sha256.clone(),
@@ -5779,3 +5946,15 @@ new file mode 100644
 +    }
 +    Ok(parsed)
 +}
+diff --git a/crates/horizon-client/src/game/integrated.rs b/crates/horizon-client/src/game/integrated.rs
+--- a/crates/horizon-client/src/game/integrated.rs
++++ b/crates/horizon-client/src/game/integrated.rs
+@@ -597,6 +597,8 @@
+             last_attempt: None,
+         });
+         self.integrated = Some(handle);
++        #[cfg(feature="pe-original-code-runtime")]
++        self.pe_original_mark_manual_local_preparation();
+         Ok(())
+     }
+ 

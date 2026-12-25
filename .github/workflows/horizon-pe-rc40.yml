@@ -1,4 +1,4 @@
-name: Horizon PE 0.24.38 Compact Internal iPhone Test build63
+name: Horizon PE 0.24.38 Compact Internal iPhone Test build64
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: horizon-pe-build63-compact
+  group: horizon-pe-build64-compact
   cancel-in-progress: false
 jobs:
   ios-engine-bridge:
@@ -22,7 +22,7 @@ jobs:
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
       HPE_RELEASE_VERSION: '0.24.38'
-      HPE_RELEASE_BUILD: '63'
+      HPE_RELEASE_BUILD: '64'
       # Deliberate stop until reviewed source+lock+source/relink offer.
       # Internal-test authorization is NOT verified original JEI gameplay.
       HPE_RC60_JEI_GATE: 'integrated-source-lock-internal-test'
@@ -44,18 +44,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 8
+          fetch-depth: 9
       - name: Apply 21 verified existing layers plus assistant drag recovery
         run: |
           set -euo pipefail
           # Exact original integration, licence correction and tested build60 lineage.
-          test "$(git rev-parse HEAD^)" = dead80e09260194d822b9aa2fc9d7d5fa7d84062
-          test "$(git rev-parse HEAD^^)" = da37d1560b5535157493b0da63bc2bbe991ec391
-          test "$(git rev-parse HEAD^^^)" = 417c8db38e53dede30af50dd915d316c7996f9f7
-          test "$(git rev-parse HEAD^^^^)" = 339b555b63915a5567077d27fbd511eb7c5b229a
-          test "$(git rev-parse HEAD^^^^^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
-          test "$(git rev-parse HEAD^^^^^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
-          test "$(git rev-parse HEAD^^^^^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
+          test "$(git rev-parse HEAD^)" = 7cfe7bc0d8d47a0113dfadaf3e0c7b5cec2e3e38
+          test "$(git rev-parse HEAD^^)" = dead80e09260194d822b9aa2fc9d7d5fa7d84062
+          test "$(git rev-parse HEAD^^^)" = da37d1560b5535157493b0da63bc2bbe991ec391
+          test "$(git rev-parse HEAD^^^^)" = 417c8db38e53dede30af50dd915d316c7996f9f7
+          test "$(git rev-parse HEAD^^^^^)" = 339b555b63915a5567077d27fbd511eb7c5b229a
+          test "$(git rev-parse HEAD^^^^^^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
+          test "$(git rev-parse HEAD^^^^^^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
+          test "$(git rev-parse HEAD^^^^^^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
@@ -1924,7 +1925,7 @@ jobs:
               assert info["CADisableMinimumFrameDurationOnPhone"] is True, "Packaged IPA lost ProMotion opt-in"
               assert info["CFBundleIdentifier"]=="dev.horizonpe.ios.orbitalalpha"
               assert info["CFBundleDisplayName"]=="Horizon PE" and info["CFBundleExecutable"]=="HorizonPE"
-              assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="63"
+              assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="64"
               assert info["CFBundleShortVersionString"]==os.environ["HPE_RELEASE_VERSION"]=="0.24.38"
               assert info["HorizonReleaseChannel"]=="release" and info["HorizonReleaseTelemetryEnabled"] is True
               assert info["HorizonReleaseNotesApproved"] is True
@@ -1963,12 +1964,12 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-build63.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-build64.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.38-build63-internal-test-iPhone
-          path: dist/Horizon-PE-0.24.38-build63.ipa
+          name: Horizon-PE-0.24.38-build64-internal-test-iPhone
+          path: dist/Horizon-PE-0.24.38-build64.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
