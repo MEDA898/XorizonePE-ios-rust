@@ -14,12 +14,12 @@
     "crates/horizon-client/src/game/packs.rs": "b188f448212e8288a70d8a232e619eb0f93468c7b80d18f5b01847addaee40f0",
     "crates/horizon-client/src/game/pe_original_draw.rs": "25587ba2a0a22b3fa2405564a5af06980aa3d05ddff1dd9e8f59c81157528cf7",
     "crates/horizon-client/src/game/pe_original_event_state.rs": "82c916c490fafb02a3aa7d0f29c612639c0aa6ce4e619b797910a3944b4b1e34",
-    "crates/horizon-client/src/game/pe_original_events.rs": "a410828161d7462a2e6b5a4fc01491a5d7bc025f20f14601068994fe7fbc1ee3",
+    "crates/horizon-client/src/game/pe_original_events.rs": "8885688cd1f787296ee0f48540ba7576c588278936535d5fa44bb4887fbaf70d",
     "crates/horizon-client/src/game/pe_original_gui_paint.rs": "c6cbd1aa96eef2120918e97eadfc2a49876d76305521119a783c41352d27fac1",
     "crates/horizon-client/src/game/pe_original_launch.rs": "0237411a1db114f83517598e8ebccde44e7c426f73370f87f963ced9dbd0fd8c",
-    "crates/horizon-client/src/game/pe_original_lifecycle.rs": "1f6cad9ed49e32a580be8d4675c9988b43958e3dfcf75a00172439c4dfaef5f5",
+    "crates/horizon-client/src/game/pe_original_lifecycle.rs": "60dc395e4ad5765b2e11a159975254869e7da93016b9155ab9e480a371925bcc",
     "crates/horizon-client/src/game/pe_original_prelive.rs": "6de89cd3bb5aabcb42516c3b4c7158506d2cd266e43d9a1ed218b10c2baeda83",
-    "crates/horizon-client/src/game/pe_original_resources.rs": "aafdfea540d2bac886dce03d367d53410370b4394cea8d00bb6ca38fc1e437c1",
+    "crates/horizon-client/src/game/pe_original_resources.rs": "763acaef5af1dd686a70c0667b352c424ea69389b30dc822dac7a2b2fa10fdc7",
     "crates/horizon-client/src/game/pe_original_ui.rs": "4ac4faf66ca0ab7b517a7aad82750cab7f20822c5deb1e21017db62c9bea2e6e",
     "crates/horizon-client/src/game/pe_original_ui_state.rs": "c022e941927e5e738bd674068699f5060386f2583b499d5804cca32a3d1fe83f",
     "crates/horizon-client/src/game/recipe_book.rs": "bf7ceaa4ba581471106dee7bcb4acce7b40bdf1d1bf779f0bebd7589541326e0",
@@ -48,11 +48,11 @@
     "crates/horizon-items/src/lib.rs": "f6b4460f8f3b0846f9b8429541cabc5b83badd30d6231aef33e35a08d8673b58",
     "crates/horizon-items/src/recipe_sources.rs": "53b8553e7403702ccb7db1c3dd37fa307d9bcb3fff710780d1b37fdc00550386"
   },
-  "parent_patch_sha256": "4d41eef1f4d9ce1a0ef8f14a8e07eef205da94042ac8f2a8fa11e146a1f51089",
-  "patch_sha256": "9cb9832b06fe6fb6a93d6dbbb809abe3ac27870c2208295e5c6d88edcfa9f997",
-  "previous_engine_patch_sha256": "d0600450f70518adb2b0f41a4660242f3d27943a521f882e1beb51c2c03dc1a5",
-  "previous_source_manifest_sha256": "0bbc4e6112a578e42c697e63a22bfab41f601d0fe238b46b43ee6a27417c7d26",
+  "parent_patch_sha256": "9cb9832b06fe6fb6a93d6dbbb809abe3ac27870c2208295e5c6d88edcfa9f997",
+  "patch_sha256": "6b4529244ca73a87c2958477ad283c8a9bfd8ac0f0320c57d865f3876f5b0802",
+  "previous_engine_patch_sha256": "9cb9832b06fe6fb6a93d6dbbb809abe3ac27870c2208295e5c6d88edcfa9f997",
+  "previous_source_manifest_sha256": "585e35bc563439db336e58f72f7d097091af884f9433020946bbba6d97275b85",
   "schema": 1,
   "sdk_commit": "7ec3f5b46c2cd06bff377e8080bffef3e7edff19",
-  "source_evidence": "Build65: same exact 46 native host source files as build64, replay + full Linux source check. First normal local Post route was reproduced in actual Linux world; SDK physical link member versus logical owner mismatch separately corrected by exact stage SDK patch, native library optimized compile passed; actual repeat in-world original guest result and iPhone acceptance pending. No locale or no-restart replacement included."
+  "source_evidence": "Build66: exact Build65 host plus three-file paired optional integration metadata correction 2ed2f69b7d4b0825a52a6d3025c866ff2b5da4604189bfe717327b68ef42dc5a. Full optimized native Linux link and actual normal local world with unchanged original Jade 0.1.4 and JEI 0.4.9: HUD, item list, stick search and recipe, continued ordinary Posts passed; one prior strict bounded worker stop under load retained. Exact known-negative verified immutable mount only; all other unprojected resources denied. iPhone acceptance and restartless mod replacement not verified."
 }

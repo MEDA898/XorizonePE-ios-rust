@@ -954,7 +954,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_events.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_events.rs
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,229 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Native owner-thread lifecycle and a strictly resource/identity-only host.
 +//! All real foreground events keep ordinary SDK export classification/deadline.
@@ -1023,7 +1023,12 @@ new file mode 100644
 +  // The actual final resource root's immutable declared snapshot. Refuse an
 +  // unprojected path; never say a resource is absent merely because we did
 +  // not preload it, and perform no native file I/O in a guest callback.
-+  self.resources.mount.resource(kind,id).or_else(||self.unsupported())
++  use super::pe_original_resources::MountedResource;
++  match self.resources.mount.resource(kind,id){
++   MountedResource::Present(bytes)=>Some(bytes.to_vec()),
++   MountedResource::Absent=>None,
++   MountedResource::Unprojected=>self.unsupported()
++  }
 +}}
 +impl RecipesHost for ClientResourceHost<'_,'_>{
 + // Exact SDK7ec3f5b contract explicitly returns empty outside a world.
@@ -1488,7 +1493,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_lifecycle.rs b/crates/ho
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_lifecycle.rs
-@@ -0,0 +1,459 @@
+@@ -0,0 +1,464 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Real old Game lifecycle and native read projections for the original-code
 +//! process owner. No lab offscreen/fixture/input automation or guest edits.
@@ -1717,7 +1722,12 @@ new file mode 100644
 +  let millis=||u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
 +  let mount=self.pe_original_resource_mount().ok_or("actual original mount unavailable")?;
 +  let resource_unavailable=std::cell::Cell::new(false);
-+  let resource=|kind:PackType,id:&Identifier|mount.resource(kind,id).or_else(||{resource_unavailable.set(true);None});
++  use super::pe_original_resources::MountedResource;
++  let resource=|kind:PackType,id:&Identifier|match mount.resource(kind,id){
++   MountedResource::Present(bytes)=>Some(bytes.to_vec()),
++   MountedResource::Absent=>None,
++   MountedResource::Unprojected=>{resource_unavailable.set(true);None}
++  };
 +  let setting=|owner:&str,key:&str|{let spec=api::__private::setting(owner,key)?;Some(spec.read(prep.settings.get(owner).and_then(|v|v.get(key)).map(String::as_str)))};
 +  let original=OriginalLive{epoch,player,inventory:&self.inventory,binding:&binding,key_down:&key_down,
 +    modifiers:ClientModifiers::new(super::glfw_modifiers(self.modifiers)),exclusions:&exclusions,hovered,
@@ -2269,13 +2279,13 @@ diff --git a/crates/horizon-client/src/game/pe_original_resources.rs b/crates/ho
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_resources.rs
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,138 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Final original-code client pack mount, prepared on the native pack loader.
 +//! Keep the temporary overlay alive while any generation borrows its root.
 +use crate::pe_original_runtime::{self as runtime,ClientPreparation};
 +use sdk_api::{Identifier,PackType};
-+use std::{collections::BTreeMap,fs,io::Read,path::{Path,PathBuf},sync::{Arc,atomic::{AtomicU64,Ordering}}};
++use std::{collections::{BTreeMap,BTreeSet},fs,io::Read,path::{Path,PathBuf},sync::{Arc,atomic::{AtomicU64,Ordering}}};
 +use pe_registry_tempfile as tempfile;
 +const FILE_LIMIT:usize=4<<20;
 +const TOTAL_LIMIT:usize=16<<20;
@@ -2285,11 +2295,46 @@ new file mode 100644
 + let Some((_,rest))=name.strip_prefix("assets/").and_then(|n|n.split_once('/'))else{return false;};
 + rest=="sounds.json"||rest.ends_with(".json")&&rest.split('/').next().is_some_and(|s|matches!(s,"lang"|"font"|"atlases"|"blockstates"))
 +}
++// Only cross-namespace, mod-owned optional JSON conventions supplied by an
++// actual verified package (assets/A/A/file.json) are eligible. No per-frame
++// filesystem calls or wildcard negative answers. Namespaces must themselves
++// have positively verified assets owned by that selected manifest.
++const NEGATIVE_PROBE_LIMIT:usize=4096;
++fn owned_asset<'a>(owner:&str,name:&'a str)->Option<&'a str>{
++ if !sdk_package::index::valid_id(owner)||matches!(owner,"minecraft"|"c")||sdk_package::content::check_path(name).is_err(){return None;}
++ let (namespace,tail)=name.strip_prefix("assets/")?.split_once('/')?;
++ (owner==namespace).then_some(tail)
++}
++fn own_integration<'a>(owner:&str,name:&'a str)->Option<&'a str>{
++ let tail=owned_asset(owner,name)?;
++ let (directory,file)=tail.split_once('/')?;
++ (directory==owner&&!file.contains('/')&&file.len()>5&&file.ends_with(".json")).then_some(tail)
++}
++// This root is a private, immutable mounted generation. Any symlink, including
++// a dangling leaf or a directory redirect, is unprojected, never absence.
++// A normal build creates real dirs for all touched namespace paths.
++fn absent_in_final_mount(root:&Path,name:&str)->bool{
++ if !name.starts_with("assets/")||sdk_package::content::check_path(name).is_err(){return false;}
++ if !fs::symlink_metadata(root).is_ok_and(|m|m.is_dir()&&!m.is_symlink()){return false;}
++ let mut part=root.to_owned();
++ for (i,c) in name.split('/').enumerate(){
++  part.push(c);
++  match fs::symlink_metadata(&part){
++   Ok(m) if m.is_dir()&&!m.is_symlink()=>{},
++   Ok(_)=>return false,
++   // Require the actual assets/ and selected manifest namespace directory.
++   Err(e)=>return i>=2 && e.kind()==std::io::ErrorKind::NotFound,
++  }
++ }
++ false
++}
++pub(super) enum MountedResource<'a>{Present(&'a [u8]),Absent,Unprojected}
 +/// A real overlay built from the actual chosen pack stack, with exact selected
 +/// non-audio resource file bytes captured from the final mounted root. A mod
 +/// cannot use an arbitrary resource identifier to turn this into filesystem I/O.
 +pub(crate) struct OriginalResourceMount{
 + generation:u64,package:[u8;32],root:PathBuf,manifest_digest:[u8;32],own:BTreeMap<String,Arc<[u8]>>,
++ absent:BTreeSet<String>,
 + _temporary:tempfile::TempDir,
 +}
 +impl OriginalResourceMount{
@@ -2325,7 +2370,8 @@ new file mode 100644
 +  };
 +  let package=prep.package.digest();let own_root=prep.asset_pack.canonicalize().map_err(|e|e.to_string())?;
 +  let mut own=BTreeMap::new();let mut total=0usize;
-+  for (_,name,expected) in prep.assets.assets(package).ok_or("stale verified asset set")?{
++  let(mut owners,mut integrations)=(BTreeSet::new(),BTreeSet::new());
++  for (owner,name,expected) in prep.assets.assets(package).ok_or("stale verified asset set")?{
 +   if own.len()>=4096||!name.starts_with("assets/")||sdk_package::content::check_path(name).is_err(){return Err("invalid original resource identity".into());}
 +   let p=root.join(name);let canon=p.canonicalize().map_err(|_|"selected original asset missing from actual pack")?;
 +   // For ordinary original assets, native pack builder links the exact staged
@@ -2345,20 +2391,31 @@ new file mode 100644
 +   // may differ by lower pack layers. Ordinary source bytes may not differ.
 +   if bytes!=expected&&(same_source||!merged_path(name)){return Err("original mounted asset bytes differ".into());}
 +   total=total.checked_add(bytes.len()).ok_or("asset total overflow")?;if total>TOTAL_LIMIT{return Err("original mounted assets exceed aggregate bound".into());}
++   if owned_asset(owner,name).is_some(){owners.insert(owner);}
++   if let Some(tail)=own_integration(owner,name){integrations.insert(tail);}
 +   if own.insert(name.to_owned(),Arc::from(bytes)).is_some(){return Err("duplicate mounted original asset".into());}
 +  }
-+  Ok(Arc::new(Self{generation:next()?,package,root,manifest_digest,own,_temporary:temporary}))
++  let mut absent=BTreeSet::new();
++  if owners.len().checked_mul(integrations.len()).is_some_and(|n|n<=NEGATIVE_PROBE_LIMIT){
++   for owner in owners{for &tail in &integrations{
++    let name=format!("assets/{owner}/{tail}");
++    if !own.contains_key(&name)&&absent_in_final_mount(&root,&name){absent.insert(name);}
++   }}
++  }
++  Ok(Arc::new(Self{generation:next()?,package,root,manifest_digest,own,absent,_temporary:temporary}))
 + }
 + pub(crate) fn generation(&self)->u64{self.generation}
 + pub(crate) fn manifest_digest(&self)->[u8;32]{self.manifest_digest}
 + pub(crate) fn root(&self)->&Path{&self.root}
 + pub(crate) fn matches(&self,path:&Path,prep:&ClientPreparation)->bool{path==self.root&&prep.package.digest()==self.package}
-+ /// None is not a permanent resource-missing claim: caller must refuse the
-+ /// hook as unsupported when the exact bounded publication has no such path.
-+ pub(crate) fn resource(&self,kind:PackType,id:&Identifier)->Option<Vec<u8>>{
-+  if kind!=PackType::ClientResources{return None;}
++ /// Known absent is a bounded fact about this exact generation; any other
++ /// missing name is unprojected and the calling hook must still fail closed.
++ pub(super) fn resource(&self,kind:PackType,id:&Identifier)->MountedResource<'_>{
++  if kind!=PackType::ClientResources{return MountedResource::Unprojected;}
 +  let name=format!("assets/{}/{}",id.namespace(),id.path());
-+  self.own.get(&name).map(|b|b.to_vec())
++  if let Some(bytes)=self.own.get(&name){MountedResource::Present(bytes)}
++  else if self.absent.contains(&name){MountedResource::Absent}
++  else{MountedResource::Unprojected}
 + }
 +}
 diff --git a/crates/horizon-client/src/game/pe_original_ui.rs b/crates/horizon-client/src/game/pe_original_ui.rs
