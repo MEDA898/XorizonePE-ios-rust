@@ -1,0 +1,122 @@
+diff --git a/ios/LauncherAssistantAppearance.swift b/ios/LauncherAssistantAppearance.swift
+--- a/ios/LauncherAssistantAppearance.swift
++++ b/ios/LauncherAssistantAppearance.swift
+@@ -1,5 +1,4 @@
+ import SwiftUI
+-import QuartzCore
+ 
+ enum AssistantMood { case idle, pressed, listening, processing, message, stopped }
+ 
+@@ -131,16 +130,8 @@
+     let style: AssistantStyle
+     let mood: AssistantMood
+     let size: CGFloat
+-    // Both live artwork and visible previews share the demand-driven display
+-    // clock. The preview grid never creates a separate link for each tile.
+-    var stylePreview = false
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     @Environment(\.accessibilityReduceTransparency) private var opaque
+-    @Environment(\.scenePhase) private var scenePhase
+-    @Environment(\.launcherEffectsActive) private var effectsActive
+-    @State private var appeared = false
+-
+-    private var moving: Bool { appeared && !reduced && scenePhase == .active && (!stylePreview || effectsActive) }
+ 
+     private var rim: Color {
+         switch mood {
+@@ -154,14 +145,16 @@
+     }
+ 
+     var body: some View {
+-        LauncherVisualTimeline(enabled: moving, tracksScrollVisibility: stylePreview) { timestamp in
+-            artwork(at: timestamp)
++        // A native SwiftUI animation schedule keeps every assistant appearance
++        // live even if the launcher's shared display driver is unavailable or
++        // a settings sheet does not inherit its active-scene environment.
++        // Leave the interval unspecified: the system selects the cadence.
++        TimelineView(.animation(paused: reduced)) { timeline in
++            artwork(at: reduced ? 0 : timeline.date.timeIntervalSinceReferenceDate)
+         }
+         .frame(width: size, height: size)
+         .shadow(color: rim.opacity(mood == .idle ? 0.25 : 0.55), radius: size * 0.11)
+         .allowsHitTesting(false)
+-        .onAppear { appeared = true }
+-        .onDisappear { appeared = false }
+     }
+ 
+     private func artwork(at time: TimeInterval) -> some View {
+diff --git a/ios/LauncherAssistantSettings.swift b/ios/LauncherAssistantSettings.swift
+--- a/ios/LauncherAssistantSettings.swift
++++ b/ios/LauncherAssistantSettings.swift
+@@ -139,7 +139,7 @@
+         let selected = item == style
+         return Button { chooseStyle(item) } label: {
+             VStack(spacing: 10) {
+-                AssistantIcon(style: item, mood: preview == item ? .message : .idle, size: 58, stylePreview: true)
++                AssistantIcon(style: item, mood: preview == item ? .message : .idle, size: 58)
+                 Text(item.title).font(.subheadline.bold()).multilineTextAlignment(.center)
+                     .fixedSize(horizontal: false, vertical: true).frame(minHeight: 40)
+             }
+diff --git a/scripts/test-assistant-display-refresh.py b/scripts/test-assistant-display-refresh.py
+--- a/scripts/test-assistant-display-refresh.py
++++ b/scripts/test-assistant-display-refresh.py
+@@ -6,15 +6,14 @@
+ appearance = read("ios/LauncherAssistantAppearance.swift")
+ icon = appearance.split("struct AssistantIcon: View {", 1)[1]
+ body = icon.split("var body: some View {", 1)[1].split("private func artwork", 1)[0]
+-assert "var stylePreview = false" in icon
+-assert "appeared && !reduced && scenePhase == .active" in icon
+-assert "@Environment(\\.scenePhase)" in icon and "(!stylePreview || effectsActive)" in icon
+-assert ".onAppear { appeared = true }" in body
+-assert ".onDisappear { appeared = false }" in body
+-assert "LauncherVisualTimeline(enabled: moving, tracksScrollVisibility: stylePreview)" in body
+-assert "artwork(at: timestamp)" in body
+-assert "TimelineView" not in body and "minimumInterval" not in body
+-assert "size: 58, stylePreview: true" in read("ios/LauncherAssistantSettings.swift")
++# Regression: all visible assistant styles must draw on the native timeline,
++# even when the shared driver/scene/effects environment is absent or inactive.
++assert "TimelineView(.animation(paused: reduced))" in body
++assert "artwork(at: reduced ? 0 : timeline.date.timeIntervalSinceReferenceDate)" in body
++assert "minimumInterval" not in body
++assert "LauncherVisualTimeline" not in body and "AmbientFrameDriver" not in body
++assert "@Environment(\\.scenePhase)" not in icon and "effectsActive" not in icon
++assert "size: 58)" in read("ios/LauncherAssistantSettings.swift")
+ assert "size: 56)" in appearance.split("struct AssistantIcon: View {", 1)[0]
+ assert "AssistantIcon(style: style, mood: mood, size: 44)" in read("ios/LauncherAssistantUI.swift")
+ clock = read("ios/LauncherVisualClock.swift")
+@@ -27,4 +26,4 @@
+ assert "forMode: .common" in ambient and "link?.invalidate()" in ambient
+ assert "uiView.setEnabled(false)" in ambient and "uiView.onFrame = nil" in ambient
+ assert plistlib.loads((root / "ios/Info.plist").read_bytes())["CADisableMinimumFrameDurationOnPhone"] is True
+-print("PASS: live/full-chat assistant and visible previews share adaptive display time, visibility, Reduce Motion and ProMotion opt-in.")
++print("PASS: floating/chat/preview assistant uses adaptive native timeline without a shared-driver dependency or fixed interval; Reduce Motion and ProMotion opt-in retained.")
+diff --git a/scripts/test-launcher-display-refresh.py b/scripts/test-launcher-display-refresh.py
+--- a/scripts/test-launcher-display-refresh.py
++++ b/scripts/test-launcher-display-refresh.py
+@@ -32,7 +32,9 @@
+ assert "LauncherVisualTimeline(enabled: true, tracksScrollVisibility: true)" in identity
+ assert "LauncherVisualTimeline(enabled: true, tracksScrollVisibility: true)" in bubble
+ assert "duration: 4.5" in identity and "duration: 5" in bubble
+-assert "LauncherVisualTimeline(enabled: moving, tracksScrollVisibility: stylePreview)" in assistant
++assert "TimelineView(.animation(paused: reduced))" in assistant
++assert "artwork(at: reduced ? 0 : timeline.date.timeIntervalSinceReferenceDate)" in assistant
++assert "LauncherVisualTimeline" not in assistant
+ assert "LauncherVisualTimeline(enabled: moving, tracksScrollVisibility: preview)" in ambient
+ assert "LauncherVisualTimeline(enabled: loading && !reduced, tracksScrollVisibility: true)" in pixel
+ assert pointer.count("LauncherDisplayRefresh.preferDisplayRate(")==5
+@@ -64,7 +66,14 @@
+ for path in sorted((root/"ios").glob("*.swift")):
+     if path.name=="Host.swift": continue # actual game FPS settings unchanged
+     text=path.read_text()
+-    assert not re.search(r"TimelineView\s*\(|minimumInterval\s*:|preferredFramesPerSecond\s*=|\.frameInterval\s*=", text), path
++    # The assistant alone uses the native uncapped animation schedule to
++    # recover real-device animation while retaining the shared clock elsewhere.
++    if path.name=="LauncherAssistantAppearance.swift":
++        assert text.count("TimelineView(")==1
++        assert "TimelineView(.animation(paused: reduced))" in text
++    else:
++        assert not re.search(r"TimelineView\s*\(", text), path
++    assert not re.search(r"minimumInterval\s*:|preferredFramesPerSecond\s*=|\.frameInterval\s*=", text), path
+     if path.name!="AmbientDesign.swift": assert "CADisplayLink(target:" not in text,path
+ assert plistlib.loads((root/"ios/Info.plist").read_bytes())["CADisableMinimumFrameDurationOnPhone"] is True
+ with tempfile.TemporaryDirectory() as work:

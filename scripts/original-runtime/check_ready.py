@@ -25,7 +25,7 @@ def verify_ready(mode):
  require((l.get('selected_policy')=='PASS' and l.get('actual_selected_policy')=='PASS' and l.get('reviewed_registry_delta_count')==0 and l.get('registry_delta_sha256') is None) or (l.get('selected_policy')=='REGISTRY_DELTA_REVIEWED' and l.get('actual_selected_policy')=='REGISTRY_DELTA' and isinstance(l.get('reviewed_registry_delta_count'),int) and 0<l['reviewed_registry_delta_count']<=100 and l.get('registry_delta_sha256') is not None),'reviewed registry delta policy missing')
  import re
  require(re.fullmatch('[0-9]+',l.get('actual_graph_run_id','')) is not None and all(re.fullmatch('[a-f0-9]{64}',l.get(k,'')) for k in ('actual_graph_metadata_sha256','actual_selected_tree_sha256')),'actual selected graph receipt digest absent')
- require(l.get('wire_layout_native_preflight_required') is True and l.get('wire_layout_expected')==PINS['wire_layout_repair']['expected_pristine_and_original_guest'] and l.get('internal_test_build')==61,'native SDK layout preflight/build61 identity absent')
+ require(l.get('wire_layout_native_preflight_required') is True and l.get('wire_layout_expected')==PINS['wire_layout_repair']['expected_pristine_and_original_guest'] and l.get('internal_test_build')==62,'native SDK layout preflight/build62 identity absent')
  require(offer.stat().st_size>0,'empty source/relink offer')
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--mode',choices=['source-only','release'],required=True);a=p.parse_args();verify_ready(a.mode);print('HPE_REVIEWED_SOURCE_READY '+a.mode)
