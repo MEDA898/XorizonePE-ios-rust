@@ -1,0 +1,22 @@
+diff --git a/scripts/test-local-world.py b/scripts/test-local-world.py
+--- a/scripts/test-local-world.py
++++ b/scripts/test-local-world.py
+@@ -88,8 +88,17 @@
+  for f in ['App','PlayerSkins','LauncherAssistantInteraction','LauncherAssistantPlan','LauncherAssistantBatch','LauncherAssistantWire']:
+   run([SWIFT,'-frontend','-parse',HOST/'ios'/f'{f}.swift'])
+  app=load(HOST,'ios/App.swift'); bridge=load(HOST,'scripts/bridge/voxel.rs')
++
++ # The hint is either the original SwiftUI literal or the same key passed
++ # through the launcher localizer. Keep the actual warning semantics and ordering.
++ hint_field=seg(skins,'struct HPEGameNickField: View','private struct HPEGameNickEntry: UIViewRepresentable')
++ hint=re.search(r'if\s+hintID\s*!=\s*nil\s*\{\s*Text\(\s*(?:HPELocalize\.text\(\s*"Максимум 16 символов"\s*\)|"Максимум 16 символов")\s*\)\s*\.font\(\.footnote\.weight\(\.semibold\)\)\s*\.foregroundStyle\(Color\.red\)\s*\.fixedSize\(horizontal:false,vertical:true\)\s*\.accessibilityIdentifier\("game-nick-limit"\)',hint_field)
++ if hint and 'HPELocalize.text' in hint.group(0):
++  import json
++  locale=json.loads(load(HOST,'ios/Localization/en.lproj/HPEInterface.json'))
++  check(locale.get('Максимум 16 символов')=='Maximum 16 characters','localized nickname limit must still say 16 characters')
+  checks=[
+- ('red text below field',skins.index('HPEGameNickEntry(placeholder:')<skins.index('Text("Максимум 16 символов")') and 'foregroundStyle(Color.red)' in skins),
++ ('red text below field',bool(hint and hint_field.index('HPEGameNickEntry(placeholder:')<hint.start())),
+  ('repeat restarts 3 seconds', 'hintID = UUID()' in skins and '.task(id:hintID)' in skins and 'hintID == id else' in skins),
+  ('accessibility and lifecycle', 'accessibilityReduceMotion' in skins and '.transition(.opacity)' in skins and 'UIAccessibility.isVoiceOverRunning' in skins and '.onDisappear { hintID = nil }' in skins),
+  ('both attempted typing and paste/text services warn', skins.count('parent.overLimit()')==2),

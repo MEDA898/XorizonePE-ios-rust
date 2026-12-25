@@ -1,4 +1,4 @@
-name: Horizon PE 0.24.38 Compact Internal iPhone Test build67
+name: Horizon PE 0.24.38 Compact Internal iPhone Test build68
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: horizon-pe-build67-compact
+  group: horizon-pe-build68-compact
   cancel-in-progress: false
 jobs:
   ios-engine-bridge:
@@ -22,7 +22,7 @@ jobs:
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
       HPE_RELEASE_VERSION: '0.24.38'
-      HPE_RELEASE_BUILD: '67'
+      HPE_RELEASE_BUILD: '68'
       # Deliberate stop until reviewed source+lock+source/relink offer.
       # Internal-test authorization is NOT verified original JEI gameplay.
       HPE_RC60_JEI_GATE: 'integrated-source-lock-internal-test'
@@ -44,22 +44,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 12
+          fetch-depth: 13
       - name: Apply 21 verified existing layers plus assistant drag recovery
         run: |
           set -euo pipefail
           # Exact original integration, licence correction and tested build60 lineage.
-          test "$(git rev-parse HEAD^)" = 6e888707f7e301af66786d873ed24e368cb6e726
-          test "$(git rev-parse HEAD^^)" = 3a97b95d8fda354d6cdbf965b65d2cea20ec45d0
-          test "$(git rev-parse HEAD^^^)" = b7f19945f97d0e51d01b9fff1863e12613dcc22d
-          test "$(git rev-parse HEAD^^^^)" = 7cfe7bc0d8d47a0113dfadaf3e0c7b5cec2e3e38
-          test "$(git rev-parse HEAD^^^^^)" = dead80e09260194d822b9aa2fc9d7d5fa7d84062
-          test "$(git rev-parse HEAD^^^^^^)" = da37d1560b5535157493b0da63bc2bbe991ec391
-          test "$(git rev-parse HEAD^^^^^^^)" = 417c8db38e53dede30af50dd915d316c7996f9f7
-          test "$(git rev-parse HEAD^^^^^^^^)" = 339b555b63915a5567077d27fbd511eb7c5b229a
-          test "$(git rev-parse HEAD^^^^^^^^^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
-          test "$(git rev-parse HEAD^^^^^^^^^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
-          test "$(git rev-parse HEAD^^^^^^^^^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
+          test "$(git rev-parse HEAD^)" = a4c96cc7673ab917b71746169b526144b38899dd
+          test "$(git rev-parse HEAD^^)" = 6e888707f7e301af66786d873ed24e368cb6e726
+          test "$(git rev-parse HEAD^^^)" = 3a97b95d8fda354d6cdbf965b65d2cea20ec45d0
+          test "$(git rev-parse HEAD^^^^)" = b7f19945f97d0e51d01b9fff1863e12613dcc22d
+          test "$(git rev-parse HEAD^^^^^)" = 7cfe7bc0d8d47a0113dfadaf3e0c7b5cec2e3e38
+          test "$(git rev-parse HEAD^^^^^^)" = dead80e09260194d822b9aa2fc9d7d5fa7d84062
+          test "$(git rev-parse HEAD^^^^^^^)" = da37d1560b5535157493b0da63bc2bbe991ec391
+          test "$(git rev-parse HEAD^^^^^^^^)" = 417c8db38e53dede30af50dd915d316c7996f9f7
+          test "$(git rev-parse HEAD^^^^^^^^^)" = 339b555b63915a5567077d27fbd511eb7c5b229a
+          test "$(git rev-parse HEAD^^^^^^^^^^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
+          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
@@ -210,6 +211,20 @@ jobs:
           git apply --check "$patch"
           git apply "$patch"
           printf '%s  %s\n' "fa0bf44493498bdd7baf89f8a629fa8410e082718b192a9bbe9fb1d33d09773d" ios/LauncherChatAdminDesk.swift | shasum -a 256 -c -
+          printf '%s  %s\n' "287b1bf37fea0f3f5d3bdfe2247f3436469703106c9967d8123e414ca73d18e2" scripts/test-local-world.py | shasum -a 256 -c -
+          patch="patches/hpe-build68-locale-regression.patch"
+          printf '%s  %s\n' "25b859468696a23ae6d6f7b6dcc719a6b41c0896a68b531bc35892dd4bc43156" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          printf '%s  %s\n' "65c10384f3e79b87882aa5fb1b77ec1a34bc8dbf8d640787483a4d1730263ce1" scripts/test-local-world.py | shasum -a 256 -c -
+          patch="patches/hpe-build68-whats-new.patch"
+          printf '%s  %s\n' "d5be5f0c771c7dfacfb20d413aff67c07378379153851da3dfe092ba351b7723" "$patch" | shasum -a 256 -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          printf '%s  %s\n' "07d681e2f0d8d31af4c82659eab12d1f57720074341fefe861e2adccbdf25ac2" ios/Localization/en.lproj/HPEInterface.json | shasum -a 256 -c -
+          printf '%s  %s\n' "6103105585f061f185b60b85760896c5adfe7d9685ecb32d66f3ec5f3a954d25" ios/PanelDesign.swift | shasum -a 256 -c -
+          printf '%s  %s\n' "9e057a5732c9b1369953c0c374fd2189fcb61a8215d4dd1006b2a7761fb90798" scripts/launcher-localization-tests/Fixture.swift | shasum -a 256 -c -
+          printf '%s  %s\n' "0810a00fffd0bbfc91d9e7ea36dee58d5873d6c961dc4d0b7be61b173c47bf9d" scripts/launcher-localization-tests/test-post-overlay.py | shasum -a 256 -c -
           python3 scripts/launcher-localization-tests/test-post-overlay.py "$PWD"
           bash scripts/launcher-localization-tests/test-macos.sh "$PWD"
       - name: Type-check the iPhone host with the Release candidate flag
@@ -1949,7 +1964,7 @@ jobs:
               assert info["CADisableMinimumFrameDurationOnPhone"] is True, "Packaged IPA lost ProMotion opt-in"
               assert info["CFBundleIdentifier"]=="dev.horizonpe.ios.orbitalalpha"
               assert info["CFBundleDisplayName"]=="Horizon PE" and info["CFBundleExecutable"]=="HorizonPE"
-              assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="67"
+              assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="68"
               assert info["CFBundleShortVersionString"]==os.environ["HPE_RELEASE_VERSION"]=="0.24.38"
               assert info["HorizonReleaseChannel"]=="release" and info["HorizonReleaseTelemetryEnabled"] is True
               assert info["HorizonReleaseNotesApproved"] is True
@@ -1958,7 +1973,7 @@ jobs:
                   for leaf in ("HPEInterface.json","InfoPlist.strings"):
                       rel=f"{lang}.lproj/{leaf}"
                       assert z.read(app+rel)==Path("ios/Localization",rel).read_bytes(), "Packaged locale data differs"
-              assert len(json.loads(z.read(app+"en.lproj/HPEInterface.json")))==1623
+              assert len(json.loads(z.read(app+"en.lproj/HPEInterface.json")))==1628
               assert json.loads(z.read(app+"ru.lproj/HPEInterface.json"))=={}
               assert not any(n.startswith(app) and n.endswith("/HPEInterface.json") and n not in [app+"en.lproj/HPEInterface.json",app+"ru.lproj/HPEInterface.json"] for n in z.namelist())
               assert z.read(app+"HPEBedrockDiagnostic.html")==Path("ios/HPEBedrockDiagnostic.html").read_bytes()
@@ -1997,12 +2012,12 @@ jobs:
           print("Candidate package verified structurally; in-game verification is separate")
           PY
           python3 scripts/launcher-localization-tests/test-post-overlay.py "$PWD" --ipa "$PWD/dist/Horizon-PE.ipa"
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-build67.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-build68.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.38-build67-internal-test-iPhone
-          path: dist/Horizon-PE-0.24.38-build67.ipa
+          name: Horizon-PE-0.24.38-build68-internal-test-iPhone
+          path: dist/Horizon-PE-0.24.38-build68.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
