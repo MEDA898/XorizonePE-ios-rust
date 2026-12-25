@@ -1,0 +1,1210 @@
+diff --git a/crates/horizon-mod-package/src/manifest.rs b/crates/horizon-mod-package/src/manifest.rs
+--- a/crates/horizon-mod-package/src/manifest.rs
++++ b/crates/horizon-mod-package/src/manifest.rs
+@@ -26,6 +26,29 @@
+ pub const WASM: &str = "mod.wasm";
+ /// The largest uses table ([`USES_FILE`]) a package may carry: what the surface crate reads.
+ pub const MAX_USES: u64 = mod_surface::uses::MAX_USES_BYTES as u64;
++/// Authenticated absence certificate for obsolete clipboard *declarations*, never a permission.
++/// The ZipArchive, its executable and uses.json all come from the same immutable bytes; no
++/// paths are re-opened between evidence and use. Absent/malformed evidence fails closed.
++#[doc(hidden)]
++#[cfg(not(target_arch="wasm32"))]
++pub fn hpe_reviewed_legacy_uses(archive:&[u8],expected_pin:&str,module:&[u8])->bool {
++    use sha2::{Digest,Sha256};
++    if archive.is_empty() || archive.len()>32<<20 || module.is_empty() || module.len()>32<<20 ||
++       format!("{:x}",Sha256::digest(archive))!=expected_pin { return false; }
++    let checked = || -> Option<()> {
++        let mut z=zip::ZipArchive::new(std::io::Cursor::new(archive)).ok()?;
++        if z.len()>crate::content::MAX_FILES || z.has_duplicate_names() { return None; }
++        let table={ let f=z.by_name(USES_FILE).ok()?; if f.size()==0||f.size()>MAX_USES{return None;}
++            let mut u=Vec::new(); f.take(MAX_USES+1).read_to_end(&mut u).ok()?; mod_surface::uses::UsesTable::read(&u).ok()? };
++        if table.entries.len()!=548 || table.made_for!="11cd4438f756aa5ed1fb90802dfde0cf7a9e38be" ||
++              table.entries.iter().any(|e|e.id.to_ascii_lowercase().contains("clipboard") || e.paths.iter().any(|p|p.to_ascii_lowercase().contains("clipboard"))) {return None;}
++        // Bound both allocation and decompression. No dispatchable device capability is constructed.
++        let mut f=z.by_name(WASM).ok()?; if f.size()!=module.len() as u64{return None;}
++        let mut buf=[0u8;16384]; let mut at=0; loop {let n=f.read(&mut buf).ok()?;if n==0{break;}
++            if module.get(at..at+n)!=Some(&buf[..n]) {return None;} at+=n;}
++        (at==module.len()).then_some(())
++    }; checked().is_some()
++}
+ /// The content manifest API this build loads.
+ pub const API: &str = "0.2";
+ /// Namespaces no mod may claim: vanilla's, the convention tags' (mods add
+diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/lib.rs
+--- a/crates/horizon-mod-wasm/src/lib.rs
++++ b/crates/horizon-mod-wasm/src/lib.rs
+@@ -25,6 +25,7 @@
+ mod registration_capabilities;
+ #[cfg(not(feature="mobile-wasmi"))] mod runtime;
+ #[cfg(feature="mobile-wasmi")] #[path="mobile_runtime.rs"] mod runtime;
++#[cfg(feature="mobile-wasmi")] mod waila_legacy;
+ #[cfg(feature="mobile-wasmi")] #[path="mobile_budget.rs"] mod mobile_budget;
+ #[cfg(all(feature="mobile-wasmi",feature="desktop-wasmtime"))]
+ compile_error!("choose exactly one WebAssembly engine; mobile must disable desktop-wasmtime");
+@@ -646,6 +647,8 @@
+                     .map(std::sync::Arc::new),
+             })
+             .collect();
++    #[cfg(feature="mobile-wasmi")]
++    let mut legacy_receipts = BTreeMap::new();
+     let packages: Vec<WasmPackage> =
+         horizon_mod_package::selection::content_packages_with_snapshot(
+             game_dir,
+@@ -680,6 +683,18 @@
+                             return None;
+                         }
+                     }
++                    #[cfg(feature="mobile-wasmi")]
++                    if let Some(policy)=&mobile && runtime::hpe_has_legacy_clipboard(&module) {
++                        use sha2::{Digest,Sha256};use std::io::Read;
++                        let m=&selected.package.manifest;
++                        if let Some(pin)=policy.pins.get(&m.id) && matches!((m.id.as_str(),pin.sha256.as_str()),
++                            ("gearbox_waila","53b5b8fe0e52a6f57b424a4178cd8560ecc28eed7decd149b75403c3730774ad")) && let Ok(f)=std::fs::File::open(&selected.path) {
++                            let mut raw=Vec::new(); if f.take((32<<20)+1).read_to_end(&mut raw).is_ok() &&
++                                horizon_mod_package::manifest::hpe_reviewed_legacy_uses(&raw,&pin.sha256,&module) {
++                                legacy_receipts.insert(format!("lib{}.so",m.id), <[u8;32]>::from(Sha256::digest(&module)));
++                            }
++                        }
++                    }
+                     Some(WasmPackage{manifest:selected.package.manifest.clone(),module})
+                 },
+                 Err(why) => {
+@@ -707,8 +722,11 @@
+                     std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok())
+             } else { None };
+             if let Some(policy)=mobile.as_ref() {
++                let access=policy.access.clone();
++                #[cfg(feature="mobile-wasmi")]
++                let access=access.with_legacy_receipts(legacy_receipts);
+                 load_with_cache_hpe(policy.std_member,packages,None,memory_cap_mib,
+-                    launch.installation_side(),Some(policy.access.clone()))
++                    launch.installation_side(),Some(access))
+             } else {
+                 load_available_std(std.as_deref(),packages,cache.as_ref(),memory_cap_mib,
+                     launch.installation_side())
+@@ -932,6 +950,8 @@
+                                 }
+                             })
+                         })?;
++                    #[cfg(feature="mobile-wasmi")]
++                    if !module.validate_waila_subscriptions(&subscriptions){return Err(Refusal::Runtime("legacy Waila subscriptions differ from audited original".into()));}
+                     registration_capabilities::check(&subscriptions)?;
+                     module
+                         .check_prepared_hooks(
+diff --git a/crates/horizon-mod-wasm/src/mobile_runtime.rs b/crates/horizon-mod-wasm/src/mobile_runtime.rs
+--- a/crates/horizon-mod-wasm/src/mobile_runtime.rs
++++ b/crates/horizon-mod-wasm/src/mobile_runtime.rs
+@@ -124,6 +124,8 @@
+ /// capability and permission checks still run inside `host`.
+ #[derive(Clone, Debug)]
+ pub struct HpeHostAccess {
++    legacy_receipts: Arc<std::collections::BTreeMap<String,[u8;32]>>,
++    reviewed_waila_reads:bool,
+     allowed: Option<Arc<std::collections::BTreeSet<String>>>,
+     observed: Arc<Mutex<std::collections::BTreeMap<String, Arc<AtomicU64>>>>,
+ }
+@@ -131,7 +133,7 @@
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub enum HpeResourceScopeKind { BeforeWorldTick, BeforePlayerTick, ClientResources, LevelTransition }
+ #[derive(Clone,Copy)]
+-struct HpeResourceScope { kind:HpeResourceScopeKind, names:&'static [&'static str] }
++struct HpeResourceScope { kind:HpeResourceScopeKind, names:&'static [&'static str], reviewed_waila_log:bool }
+ thread_local! { static HPE_RESOURCE_SCOPE: Cell<Option<HpeResourceScope>>=const{Cell::new(None)}; }
+ /// Used by preparation admission only: a real title/no-level native tick,
+ /// not a guest argument, a default thread state, or an arbitrary world hook.
+@@ -146,40 +148,78 @@
+ struct HpeBoundImport {
+     name: Arc<str>,
+     allowed: bool,
++    reviewed_waila_group:bool,
+     calls: Arc<AtomicU64>,
+ }
+ impl HpeBoundImport {
+     fn check(&self) -> anyhow::Result<()> {
+         let _ = self.calls.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+             |n| Some(n.saturating_add(1)));
+-        if !self.allowed || !HPE_RESOURCE_SCOPE.with(|slot|slot.get().is_none_or(|s|s.names.contains(&self.name.as_ref()))) {
++        if !self.allowed || !HPE_RESOURCE_SCOPE.with(|slot|slot.get().is_none_or(|s|
++            crate::waila_legacy::mixed::scope_allowed(s.names.contains(&self.name.as_ref()),self.reviewed_waila_group,s.reviewed_waila_log,&self.name))) {
+             return Err(anyhow::Error::msg(format!("Horizon PE host service unavailable: {}", self.name)));
+         }
+         Ok(())
+     }
+ }
++/// Only the two historical SDK signatures (no key-prefix or type relaxation).
++const HPE_LEGACY_READ:&str="ClientHost::clipboard_text#bad9f96795f977f5";
++const HPE_LEGACY_WRITE:&str="ClientHost::set_clipboard_text#a093088ae4452b9e";
++pub(super) fn hpe_has_legacy_clipboard(bytes:&[u8])->bool {
++    for payload in wasmparser::Parser::new(0).parse_all(bytes) { match payload {
++        Ok(wasmparser::Payload::ImportSection(r)) => return r.into_imports().any(|i|i.is_ok_and(|i|i.module=="horizon"&&matches!(i.name,HPE_LEGACY_READ|HPE_LEGACY_WRITE))),
++        Err(_) =>return false,_=>{}
++    }} false
++}
++/// Same safety contract as upstream Horizon 0805b18a: never return a successful value or a
++/// pretend denial that old Cut widgets could ignore. No Caller, Store, RAM or device capability.
++fn hpe_retired_clipboard(_:u32,_:u32,_:u32,_:u32)->Result<u32,wasmi::Error> {
++    Err(wasmi::Error::new("legacy mod attempted a retired system clipboard operation; stopped"))
++}
+ impl HpeHostAccess {
++    pub(super) fn with_legacy_receipts(mut self, receipts:std::collections::BTreeMap<String,[u8;32]>)->Self {
++        self.legacy_receipts=Arc::new(receipts); self
++    }
++    /// A signed standalone mod links beside the standard library only. Multi-member dependency
++    /// groups remain rejected until evidence is carried for every (including nonlegacy) member.
++    fn legacy_closed_profile(&self,members:&[Member<'_>])->bool {
++        use sha2::{Digest,Sha256};
++        let [stdlib,guest]=members else {return false;}; if stdlib.name!="libstd.so" || guest.name!="libgearbox_waila.so" {return false;}
++        self.legacy_receipts.get(guest.name).is_some_and(|p|*p==<[u8;32]>::from(Sha256::digest(guest.module)))
++    }
+     /// Intersect the existing bound-name policy for a real native synchronous
+     /// resource or lifecycle callback. This never grants a new import and does
+     /// not change SDK phase checks, call class, budgets, or wire validation.
+     /// Returned guard is thread-affine; nested scopes may only narrow the same
+     /// kind, not relabel a running callback as pre-world or widen its access.
+     pub fn scope_only(kind:HpeResourceScopeKind,names:&'static [&'static str])->Result<impl Drop,&'static str> {
++        Self::scope_checked(kind,names,false)
++    }
++    /// Genuine lifecycle Waila log only. The additional write is bound to the
++    /// authenticated closed legacy group, never to the other selected mods.
++    pub fn scope_with_reviewed_waila_log(kind:HpeResourceScopeKind,names:&'static [&'static str])->Result<impl Drop,&'static str> {
++        if !matches!(kind,HpeResourceScopeKind::BeforeWorldTick|HpeResourceScopeKind::BeforePlayerTick|HpeResourceScopeKind::LevelTransition){return Err("Waila log scope invalid")}
++        Self::scope_checked(kind,names,true)
++    }
++    fn scope_checked(kind:HpeResourceScopeKind,names:&'static [&'static str],reviewed_waila_log:bool)->Result<HpeResourceGuard,&'static str> {
+         HPE_RESOURCE_SCOPE.with(|slot|{
+             let previous=slot.get();
+-            if previous.is_some_and(|p|p.kind!=kind||names.iter().any(|name|!p.names.contains(name))) {return Err("nested resource scope widening or relabel");}
+-            slot.set(Some(HpeResourceScope{kind,names}));Ok(HpeResourceGuard{previous,_thread:std::marker::PhantomData})
++            if previous.is_some_and(|p|p.kind!=kind||names.iter().any(|name|!p.names.contains(name))||(reviewed_waila_log&&!p.reviewed_waila_log)) {return Err("nested resource scope widening or relabel");}
++            slot.set(Some(HpeResourceScope{kind,names,reviewed_waila_log}));Ok(HpeResourceGuard{previous,_thread:std::marker::PhantomData})
+         })
+     }
++    /// This flag cannot admit a mod or an import by itself. Binding also requires
++    /// the preexisting actual reviewed archive + guest member + exact std group.
++    pub fn with_reviewed_waila_reads(mut self)->Self{self.reviewed_waila_reads=true;self}
+     /// For an adapter: deny every name not explicitly implemented.
+     pub fn only(implemented: impl IntoIterator<Item=String>) -> Self {
+-        Self { allowed:Some(Arc::new(implemented.into_iter().collect())),
++        Self { legacy_receipts:Default::default(),reviewed_waila_reads:false,allowed:Some(Arc::new(implemented.into_iter().collect())),
+             observed:Arc::new(Mutex::new(Default::default())) }
+     }
+     /// Isolated full official SDK host audit only, never a partial engine adapter.
+     #[cfg(any(test,feature="test-copy-probe"))]
+     pub fn complete_official_host_audit() -> Self {
+-        Self { allowed:None, observed:Arc::new(Mutex::new(Default::default())) }
++        Self { legacy_receipts:Default::default(),reviewed_waila_reads:false,allowed:None, observed:Arc::new(Mutex::new(Default::default())) }
+     }
+     pub fn observed(&self) -> std::collections::BTreeMap<String,u64> {
+         self.observed.lock().expect("probe access audit lock").iter().filter_map(|(key,count)| {
+@@ -187,17 +227,20 @@
+             (count!=0).then(|| (key.clone(),count))
+         }).collect()
+     }
+-    fn bind(&self,key:&str) -> anyhow::Result<HpeBoundImport> {
++    fn bind(&self,key:&str) -> anyhow::Result<HpeBoundImport> {self.bind_for(key,false)}
++    fn bind_for(&self,key:&str,closed_legacy:bool) -> anyhow::Result<HpeBoundImport> {
+         let calls=self.observed.lock().map_err(|_|anyhow::Error::msg("host access audit poisoned"))?
+             .entry(key.to_owned()).or_insert_with(||Arc::new(AtomicU64::new(0))).clone();
+-        let allowed=self.allowed.as_ref().is_none_or(|names|names.contains(key));
+-        Ok(HpeBoundImport{name:Arc::from(key),allowed,calls})
++        let base=self.allowed.as_ref().is_none_or(|names|names.contains(key));
++        let allowed=crate::waila_legacy::mixed::import_allowed(base,self.reviewed_waila_reads,closed_legacy,key);
++        Ok(HpeBoundImport{name:Arc::from(key),allowed,reviewed_waila_group:self.reviewed_waila_reads&&closed_legacy,calls})
+     }
+ }
+ 
+ pub(crate) struct State {
+     limits: Limits,
+     hpe_access: Option<HpeHostAccess>,
++    waila_legacy: Option<crate::waila_legacy::profile::Profile>,
+     initial_active: bool,
+     initial_reply: Option<(usize,usize)>,
+     cx: Box<Cx>,
+@@ -224,6 +267,7 @@
+         Self {
+             limits,
+             hpe_access:None,
++            waila_legacy:None,
+             initial_active:false,
+             initial_reply:None,
+             cx: Box::default(),
+@@ -928,6 +972,14 @@
+         .data(&caller)
+         .get(ptr as usize..end)
+         .ok_or_else(|| anyhow::Error::msg("input outside memory"))?;
++    let legacy=caller.data().waila_legacy.as_ref().and_then(|p|p.import(id));
++    // A changed wire contract is never interpreted by current native code directly.
++    // The existing HpeBoundImport::check has already denied unsupported names.
++    let converted=if let Some(shape)=legacy {
++        crate::waila_legacy::profile::host_request(shape,whole).map_err(|e|anyhow::Error::from(e))?
++    } else {None};
++    caller.data().budget.check()?;
++    let whole=converted.as_deref().unwrap_or(whole);
+     let truncated = id == mod_api::wire::HOST_LOG && whole.len() > MAX_LOG_INPUT;
+     input.extend_from_slice(if truncated {
+         &whole[..MAX_LOG_INPUT]
+@@ -997,6 +1049,12 @@
+     if let Some(error) = reply.error() {
+         return Err(error.into());
+     }
++    if let Some(shape)=legacy{
++        let bytes=crate::waila_legacy::profile::host_reply(shape,reply.bytes())?;
++        reply.clear();reply.limit(256*1024);reply.put_bytes(&bytes);
++        if let Some(error)=reply.error(){return Err(error.into());}
++        caller.data().budget.check()?;
++    }
+     let size = u32::try_from(reply.bytes().len())?;
+     if size != 0 && size <= cap {
+         memory.write(&mut caller, out as usize, reply.bytes())?;
+@@ -1072,6 +1130,10 @@
+     }
+     pub(crate) fn mod_id(&self) -> &str {
+         &self.id
++    }
++    pub(crate) fn validate_waila_subscriptions(&self,answer:&mod_api::wire::SubscribedAnswer)->bool{
++        let Ok(group)=self.running.group.lock()else{return false;};
++        group.store.data().waila_legacy.is_none()||crate::waila_legacy::profile::exact_subscriptions(answer)
+     }
+     pub(crate) fn is_stopped(&self) -> bool {
+         self.running.poisoned.load(Ordering::Relaxed)
+@@ -1118,6 +1180,7 @@
+         let limits = Limits::new(group.join("+").into(), memory_mib);
+         let mut state=State::new(limits);
+         state.hpe_access=access;
++        let closed_legacy=state.hpe_access.as_ref().is_some_and(|p|p.legacy_closed_profile(members));
+         let mut store = Store::new(engine,state);
+         store.limiter(|state| &mut state.limits);
+         store.data_mut().budget=mobile_budget(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
+@@ -1144,6 +1207,12 @@
+                         key,
+                         "ClientHost::clipboard_text" | "ClientHost::set_clipboard_text"
+                     ) {
++                        // Preserve exact generated import AND full call-table validation. Only the
++                        // authenticated, unused legacy declaration gets a non-returning sentinel.
++                        if closed_legacy && matches!(name,HPE_LEGACY_READ|HPE_LEGACY_WRITE) && crate::boundary::import_by_name(name).is_ok() {
++                            imported.insert(key.to_owned());
++                            return Some(Extern::Func(Func::wrap(store,hpe_retired_clipboard)));
++                        }
+                         // Refuse Wasm binaries that import the clipboard calls (older SDK widgets'
+                         // Cut ignores `set_clipboard_text`'s result and deletes the selection).
+                         // The current SDK has neither call on wasm, so a rebuild drops them.
+@@ -1156,7 +1225,7 @@
+                         Ok(id) => {
+                             imported.insert(key.to_owned());
+                             let gate=match store.data().hpe_access.as_ref() {
+-                                Some(policy)=>match policy.bind(key) {
++                                Some(policy)=>match policy.bind_for(key,closed_legacy) {
+                                     Ok(gate)=>Some(gate),
+                                     Err(_)=>{
+                                         unlinked.get_or_insert(Refusal::Runtime("mobile host policy refused import binding".into()));
+@@ -1188,6 +1257,7 @@
+         let mut exports = Vec::new();
+         // Every mod of a group shares its memory and std: they must agree exactly.
+         let mut first: Option<(String, crate::calls::Table)> = None;
++        let mut legacy=None;
+         for (name, instance) in group.members.clone() {
+             // The std member is a library, not a mod.
+             if instance
+@@ -1214,7 +1284,11 @@
+             let mut table = calls_of(&mut group.store, group.memory, &input, &hook)
+                 .map_err(|e| Refusal::Runtime(format!("{name}: its calls: {e:#}")))?;
+             table.sort();
+-            let missing = crate::calls::check(&table, &imported)?;
++            let missing=if closed_legacy {
++                if legacy.is_some(){return Err(Refusal::Runtime("more than one legacy module in closed group".into()));}
++                let (profile,missing)=crate::waila_legacy::profile::Profile::check(&name,&table,&imported)?;
++                legacy=Some(profile);missing
++            } else {crate::calls::check(&table,&imported)?};
+             match &first {
+                 Some((other, calls)) if *calls != table => {
+                     return Err(Refusal::MixedGroup {
+@@ -1235,6 +1309,10 @@
+             }
+             exports.push((name, input, hook, Arc::new(prepared_entries), missing));
+         }
++        // The profile becomes active only after every original import name, global
++        // transport layout, actual old record, exact routing and singleton check passed.
++        if closed_legacy&&legacy.is_none(){return Err(Refusal::Runtime("legacy package did not expose its reviewed ABI".into()));}
++        group.store.data_mut().waila_legacy=legacy;
+         let lending = group.store.data().lending.clone();
+         let running = Arc::new(Running {
+             lending,
+@@ -1523,7 +1601,22 @@
+                 w.put(&handler);
+             }
+             args(&mut w);
++            let route=store.data().waila_legacy.as_ref().and_then(|p|p.export(id));
++            let mut converted_reply=None;
++            if let Some(shape)=route{
++                if let Some(e)=w.error(){return Err(CallError::Fault(anyhow::Error::from(e)));}
++                let (converted,context)=crate::waila_legacy::profile::export_request(shape,w.bytes())
++                    .map_err(|e|CallError::Fault(anyhow::Error::from(e)))?;
++                converted_reply=Some(context);
++                if let Some(bytes)=converted{w.clear();w.limit(256*1024);w.put_bytes(&bytes);}
++                store.data().budget.check().map_err(|e|CallError::Fault(e.into()))?;
++            }
+             self.invoke(&mut store, id, &w, &mut output)?;
++            if let Some(context)=converted_reply{
++                output=crate::waila_legacy::profile::export_reply(context,&output)
++                    .map_err(|e|CallError::Fault(anyhow::Error::from(e)))?;
++                store.data().budget.check().map_err(|e|CallError::Fault(e.into()))?;
++            }
+             let mut r = Reader::new(&output);
+             let value = reply(&mut r).map_err(CallError::Undecodable)?;
+             if !r.rest().is_empty() {
+@@ -1671,6 +1764,19 @@
+ #[cfg(test)]
+ mod hpe_access_policy_tests {
+     use super::*;
++    #[test]fn reviewed_group_only_reads_and_lifecycle_log(){
++        let policy=HpeHostAccess::only(["ConfigFiles::write".to_owned()]).with_reviewed_waila_reads();
++        assert!(policy.bind_for("ClientHost::camera",true).unwrap().check().is_ok());
++        assert!(policy.bind_for("ClientHost::camera",false).unwrap().check().is_err());
++        for name in ["ClientHost::clipboard_text","ClientHost::set_clipboard_text","Registrar::declare_general_entity"]{
++            assert!(policy.bind_for(name,true).unwrap().check().is_err());}
++        let old=policy.bind_for("ConfigFiles::write",true).unwrap();let modern=policy.bind_for("ConfigFiles::write",false).unwrap();
++        let _scope=HpeHostAccess::scope_with_reviewed_waila_log(HpeResourceScopeKind::BeforeWorldTick,&[]).unwrap();
++        assert!(old.check().is_ok());assert!(modern.check().is_err());
++        assert!(HpeHostAccess::scope_with_reviewed_waila_log(HpeResourceScopeKind::BeforePlayerTick,&[]).is_err());
++        {let _narrow=HpeHostAccess::scope_only(HpeResourceScopeKind::BeforeWorldTick,&[]).unwrap();assert!(old.check().is_err());assert!(HpeHostAccess::scope_with_reviewed_waila_log(HpeResourceScopeKind::BeforeWorldTick,&[]).is_err());}
++        assert!(old.check().is_ok());
++    }
+     #[test]
+     fn denies_unimplemented_game_services_and_counts_attempts() {
+         let policy=HpeHostAccess::only(["Host::block_item".to_owned()]);
+@@ -1783,6 +1889,7 @@
+     deadline:Instant,
+     remaining:u64,
+     owners:usize,
++    mixed:Option<crate::waila_legacy::mixed::MixedTick>,
+     committed:bool,
+ }
+ impl HpeInitialTickPermit{
+@@ -1794,9 +1901,44 @@
+         if HPE_PRIOR_WORLD_OR_FAILED_POST.load(Ordering::Acquire)||HPE_PREWORLD_ACTIVE.load(Ordering::Acquire)!=0{return Err("prior world, unknown, failed or running ordinary ClientTickPost".into());}
+         HPE_INITIAL_PHASE.compare_exchange(HPE_INITIAL_IDLE,HPE_INITIAL_PRIVATE,Ordering::AcqRel,Ordering::Acquire)
+             .map_err(|_|"initial preparation is one-shot".to_owned())?;
+-        let permit=Self{cancelled,start:now,deadline,remaining:HPE_INITIAL_TOTAL_FUEL,owners:0,committed:false};
++        let permit=Self{cancelled,start:now,deadline,remaining:HPE_INITIAL_TOTAL_FUEL,owners:0,mixed:None,committed:false};
+         if HPE_PRIOR_WORLD_OR_FAILED_POST.load(Ordering::Acquire)||HPE_PREWORLD_ACTIVE.load(Ordering::Acquire)!=0{return Err("ordinary ClientTickPost raced initial preparation".into());}
+         Ok(permit)
++    }
++    /// Only actual two confirmed Post subscribers may use the mixed profile;
++    /// Waila must belong to the independently reviewed closed group. The
++    /// authoritative visitor supplies and later revalidates the dispatch order.
++    pub fn begin_mixed(cancelled:Arc<AtomicBool>,deadline:Instant)->Result<Self,String>{
++        let order=hpe_actual_post_order()?;
++        let mixed=crate::waila_legacy::mixed::MixedTick::new(&order)?;
++        hpe_actual_waila_owner()?.hpe_reviewed_waila_live()?;
++        let mut permit=Self::begin(cancelled,deadline)?;permit.mixed=Some(mixed);Ok(permit)
++    }
++    pub fn mixed_live_before(&self)->bool{self.mixed.as_ref().is_some_and(|m|m.before())}
++    pub fn mixed_live_after(&self)->bool{self.mixed.as_ref().is_some_and(|m|m.after())}
++    /// Exactly one sibling callback using the real owner-thread host in the
++    /// same native Post transaction. No arbitrary export/owner/host list or
++    /// ordinary-dispatch exemption; the worker's immutable ACL is unchanged.
++    pub fn run_mixed_live(&mut self,host:&mut dyn mod_api::ClientHost,after_worker:bool)->Result<(),String>{
++        use crate::waila_legacy::mixed::{Order,OWNER};
++        let result=(||->Result<(),String>{
++            let side=if after_worker{Order::After}else{Order::Before};
++            let phase=if after_worker{HPE_INITIAL_WORKER_DONE}else{HPE_INITIAL_PRIVATE};
++            self.check(phase)?;
++            let order=hpe_actual_post_order()?;
++            let m=self.mixed.as_ref().ok_or("mixed Post absent")?;
++            m.require_live(side)?;if !m.matches(&order){return Err("actual mixed subscriber order changed".into())}
++            let module=hpe_actual_waila_owner()?;module.hpe_reviewed_waila_live()?;
++            let id=(*HPE_INITIAL_POST_ID).ok_or("generated ClientTickPost export absent")?;
++            let mut seen=false;
++            mod_api::hpe_visit_initial_client_tick_post(|owner|{
++                if owner==OWNER{if seen{return Err("duplicate actual live Waila Post".into())}seen=true;module.hpe_first_tick(host,self,id,Some(side))?;}
++                Ok(())
++            })?;
++            if !seen{return Err("actual live Waila Post not visited".into())}
++            self.check(phase)?;self.mixed.as_mut().ok_or("mixed Post absent")?.live_done(side)
++        })();
++        if result.is_err(){hpe_initial_poison()}result
+     }
+     fn check(&self,expected:u8)->Result<(),String>{
+         if HPE_INITIAL_PHASE.load(Ordering::Acquire)!=expected||self.cancelled.load(Ordering::Acquire)||Instant::now()>=self.deadline{
+@@ -1806,6 +1948,7 @@
+     }
+     pub fn commit(mut self)->Result<(),String>{
+         self.check(HPE_INITIAL_WORKER_DONE)?;
++        if let Some(m)=&self.mixed{m.require_commit()?;}
+         HPE_INITIAL_PHASE.compare_exchange(HPE_INITIAL_WORKER_DONE,HPE_INITIAL_ADMITTED,Ordering::AcqRel,Ordering::Acquire)
+             .map_err(|_|"initial receipt was revoked".to_owned())?;
+         self.committed=true; Ok(())
+@@ -1834,8 +1977,28 @@
+         if !hpe_initial_state_empty(group.store.data()){return Err(format!("{} group not empty before/after worker handoff",self.id));}
+         Ok(())
+     }
++    fn hpe_reviewed_waila_live(&self)->Result<(),String>{
++        self.hpe_initial_preflight()?;
++        if self.mod_id()!="libgearbox_waila.so"{return Err("not the exact live Waila member".into())}
++        let group=self.running.group.try_lock().map_err(|_|"reviewed Waila group busy")?;
++        let data=group.store.data();
++        if data.waila_legacy.is_none()||!data.hpe_access.as_ref().is_some_and(|a|a.reviewed_waila_reads){return Err("reviewed Waila group/profile missing".into())}Ok(())
++    }
+     fn hpe_initial_tick(&self,host:&mut dyn mod_api::ClientHost,permit:&mut HpeInitialTickPermit,id:u32)->Result<(),String>{
+-        permit.check(HPE_INITIAL_PRIVATE)?;
++        self.hpe_first_tick(host,permit,id,None)
++    }
++    /// Shared verified actual event frame. Only the detached worker gets the
++    /// private 4-service staged budget. The live Waila sibling uses precisely
++    /// the normal bounded SDK budget, owner-thread actual host and gated imports.
++    fn hpe_first_tick(&self,host:&mut dyn mod_api::ClientHost,permit:&mut HpeInitialTickPermit,id:u32,live:Option<crate::waila_legacy::mixed::Order>)->Result<(),String>{
++        use crate::waila_legacy::mixed::{Order,OWNER};
++        let phase=if live==Some(Order::After){HPE_INITIAL_WORKER_DONE}else{HPE_INITIAL_PRIVATE};
++        permit.check(phase)?;
++        if let Some(side)=live {
++            permit.mixed.as_ref().ok_or("mixed live permit absent")?.require_live(side)?;
++            if mod_api::content::crash::current_native_mod()!=Some(OWNER){return Err("live Waila owner scope absent".into())}
++            self.hpe_reviewed_waila_live()?;
++        }
+         if Some(id)!=*HPE_INITIAL_POST_ID||self.missing.binary_search(&id).is_ok()
+             ||!self.subscribed.iter().flatten().any(|hook|*hook as usize==HookId::ClientTickPost as usize){
+             return Err(format!("{} is not an actual matching ClientTickPost owner/export",self.id));
+@@ -1845,8 +2008,11 @@
+         if !hpe_initial_state_empty(group.store.data()){return Err("dirty group".into());}
+         let mut store=group.store.as_context_mut();
+         let data=store.data_mut();
+-        data.budget=crate::mobile_budget::Budget::initial(permit.deadline,permit.remaining,permit.cancelled.clone(),hpe_initial_valid);
+-        data.initial_active=true;
++        if live.is_some(){
++            let budget=match CALL_BUDGET.load(Ordering::Relaxed){0=>100,value=>value};
++            data.budget=mobile_budget(budget);data.epoch_budget=budget;
++        }else{data.budget=crate::mobile_budget::Budget::initial(permit.deadline,permit.remaining,permit.cancelled.clone(),hpe_initial_valid);}
++        data.initial_active=live.is_none();
+         data.depth=1;
+         if data.replies.len()<=1{
+             data.replies.resize_with(2,Writer::new);
+@@ -1873,9 +2039,9 @@
+             if !out.is_empty()||store.data().initial_reply.is_some()||store.data().cx.held.hpe_has_live_values(){
+                 return Err("initial Post returned trailing wire data, pending reply or held native resource".into());
+             }
+-            let live=store.get_fuel().map_err(|e|e.to_string())?;
+-            permit.remaining=store.data().budget.initial_left(live).map_err(|e|e.to_string())?;
+-            permit.check(HPE_INITIAL_PRIVATE)?;
++            if live.is_none(){let fuel=store.get_fuel().map_err(|e|e.to_string())?;
++                permit.remaining=store.data().budget.initial_left(fuel).map_err(|e|e.to_string())?;}
++            permit.check(phase)?;
+             Ok(())
+         })();
+         if result.is_err(){self.running.poisoned.store(true,Ordering::Release);hpe_initial_poison();}
+@@ -1886,8 +2052,8 @@
+         store.data_mut().budget=mobile_budget(100);
+         result?;
+         if !hpe_initial_state_empty(store.data())||!LENT.get().is_null()||!crate::boundary::hpe_current_cx_empty(){return Err("worker-left context/resource/loan not empty".into());}
+-        permit.check(HPE_INITIAL_PRIVATE)?;
+-        permit.owners=permit.owners.checked_add(1).ok_or("owner count overflow")?;
++        permit.check(phase)?;
++        if live.is_none(){permit.owners=permit.owners.checked_add(1).ok_or("owner count overflow")?;}
+         Ok(())
+     }
+ }
+@@ -1896,6 +2062,15 @@
+ // produced by load_with_cache_hpe, never alias/guess the owner's identity.
+ fn hpe_initial_exact_member(owner:&str, manifest:&str, member:&str)->bool{
+  !owner.is_empty() && owner==manifest && member==format!("lib{manifest}.so")
++}
++fn hpe_actual_post_order()->Result<Vec<String>,String>{
++    let mut order=Vec::new();mod_api::hpe_visit_initial_client_tick_post(|owner|{order.push(owner.to_owned());Ok(())})?;Ok(order)
++}
++fn hpe_actual_waila_owner()->Result<&'static WasmMod,String>{
++    let modules=crate::MODULES.get().ok_or("installed SDK module groups absent")?;
++    let mut entries=modules.iter().filter(|(manifest,module)|hpe_initial_exact_member(crate::waila_legacy::mixed::OWNER,&manifest.id,module.mod_id()));
++    let (_,module)=entries.next().ok_or("actual Waila owner not installed")?;
++    if entries.next().is_some(){return Err("duplicate actual Waila owner".into())}Ok(module)
+ }
+ pub(crate) fn hpe_prepare_initial_client_tick_post(
+     host:&mut dyn mod_api::ClientHost,permit:&mut HpeInitialTickPermit
+@@ -1903,6 +2078,7 @@
+     let result=(||->Result<HpeInitialTickMetrics,String>{
+         permit.check(HPE_INITIAL_PRIVATE)?;
+         if !LENT.get().is_null()||HPE_INITIAL_IMPORTS.is_none(){return Err("worker contains loan or generated imports absent".into());}
++        if let Some(m)=&permit.mixed{m.require_worker()?;if !m.matches(&hpe_actual_post_order()?){return Err("actual mixed Post order changed before worker".into())}hpe_actual_waila_owner()?.hpe_reviewed_waila_live()?;}
+         let id=(*HPE_INITIAL_POST_ID).ok_or("generated ClientTickPost export absent")?;
+         let modules=crate::MODULES.get().ok_or("installed SDK module groups absent")?;
+         let mut declared=std::collections::BTreeSet::new();
+@@ -1920,6 +2096,9 @@
+             let mut matching=modules.iter().filter(|(manifest,module)|hpe_initial_exact_member(owner,&manifest.id,module.mod_id()));
+             let (_,module)=matching.next().ok_or("actual subscriber not in exact installed Wasm group")?;
+             if matching.next().is_some(){return Err("ambiguous actual subscriber".into());}
++            // Exact actual 2-owner plan only. The live Waila sibling is
++            // accounted by its separate linear, same-Post owner-thread slice.
++            if permit.mixed.is_some() && owner==crate::waila_legacy::mixed::OWNER {return Ok(())}
+             module.hpe_initial_tick(host,permit,id)
+         })?;
+         // Enabled listeners are official source of order; verify no extra
+@@ -1933,6 +2112,7 @@
+         }
+         if !LENT.get().is_null(){return Err("worker left a loan".into());}
+         permit.check(HPE_INITIAL_PRIVATE)?;
++        if let Some(m)=&mut permit.mixed{if permit.owners!=1{return Err("mixed Post worker must execute exactly one actual owner".into())}m.worker_done()?;}
+         HPE_INITIAL_PHASE.compare_exchange(HPE_INITIAL_PRIVATE,HPE_INITIAL_WORKER_DONE,Ordering::AcqRel,Ordering::Acquire)
+             .map_err(|_|"private transaction revoked".to_owned())?;
+         Ok(HpeInitialTickMetrics{owners:permit.owners,actual_fuel:HPE_INITIAL_TOTAL_FUEL-permit.remaining,elapsed_micros:permit.start.elapsed().as_micros(),earlier_preworld_owner_posts:HPE_PREWORLD_SUCCEEDED.load(Ordering::Acquire)})
+diff --git a/crates/horizon-mod-wasm/src/waila_legacy/blocks.rs b/crates/horizon-mod-wasm/src/waila_legacy/blocks.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/waila_legacy/blocks.rs
+@@ -0,0 +1,58 @@
++use super::{old,new,Error};
++fn err()->Error{Error::Invalid("new-only scaffolding behavior cannot be passed into a legacy event")}
++pub fn up(b:old::Block)->new::Block{
++ let mut n=new::Block::new(b.id,b.template);
++ n.properties=b.properties;
++ n.state_light=b.state_light;
++ n.shapes=b.shapes;
++ n.collision_shapes=b.collision_shapes;
++ n.outline_context_shapes=b.outline_context_shapes;
++ n.collision_context_shapes=b.collision_context_shapes;
++ n.interaction_shapes=b.interaction_shapes;
++ n.state_properties=b.state_properties;
++ n.default_state=b.default_state;
++ n.item=b.item;
++ n.open_sound=b.open_sound;
++ n.close_sound=b.close_sound;
++ n.block_item=b.block_item;
++ n.pick_item=b.pick_item;
++ n.components=b.components;
++ n.connects_to=b.connects_to;
++ n.thickness=b.thickness;
++ n.wood_type=b.wood_type;
++ n.wall_block=b.wall_block;
++ n.attachment_direction=b.attachment_direction;
++ n.sign_text_color=b.sign_text_color;
++ n.sign_text_glow=b.sign_text_glow;
++ n.base_block=b.base_block;
++ n.scaffolding_collision=false; n
++}
++pub fn down(n:new::Block)->Result<old::Block,Error>{if n.scaffolding_collision{return Err(err())}
++ Ok(old::Block{
++  id:n.id,
++  template:n.template,
++  properties:n.properties,
++  state_light:n.state_light,
++  shapes:n.shapes,
++  collision_shapes:n.collision_shapes,
++  outline_context_shapes:n.outline_context_shapes,
++  collision_context_shapes:n.collision_context_shapes,
++  interaction_shapes:n.interaction_shapes,
++  state_properties:n.state_properties,
++  default_state:n.default_state,
++  item:n.item,
++  open_sound:n.open_sound,
++  close_sound:n.close_sound,
++  block_item:n.block_item,
++  pick_item:n.pick_item,
++  components:n.components,
++  connects_to:n.connects_to,
++  thickness:n.thickness,
++  wood_type:n.wood_type,
++  wall_block:n.wall_block,
++  attachment_direction:n.attachment_direction,
++  sign_text_color:n.sign_text_color,
++  sign_text_glow:n.sign_text_glow,
++  base_block:n.base_block,
++ })
++}
+diff --git a/crates/horizon-mod-wasm/src/waila_legacy/contracts.rs b/crates/horizon-mod-wasm/src/waila_legacy/contracts.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/waila_legacy/contracts.rs
+@@ -0,0 +1,29 @@
++//! Exact observed wire pairs for the signed 0.1.1 guest; not a new layout ID.
++//! This catalog is a codec selector for isolated tests, not an authorization or host policy.
++#[derive(Clone,Copy,Debug,Eq,PartialEq)]
++pub enum Shape{Scene,SceneOverlay,SceneQuad,SceneSection,EntityRegistration,OfflineSave,HeldRenderer,Blocks,Breathe,Ping,Renderer}
++#[derive(Clone,Copy,Debug,Eq,PartialEq)]
++pub struct Contract{pub key:&'static str,pub source:u64,pub target:u64,pub export:bool,pub shape:Shape}
++pub const CONTRACTS:[Contract;11]=[
++ Contract{key:"DrawContext::draw_scene",source:14302742466702367357,target:3487249382096160610,export:false,shape:Shape::Scene},
++ Contract{key:"DrawContext::draw_scene_with_overlays",source:12808791764236113782,target:13523105546992194205,export:false,shape:Shape::SceneOverlay},
++ Contract{key:"DrawContext::draw_scene_with_quads",source:1849358170721405388,target:6855824853017620299,export:false,shape:Shape::SceneQuad},
++ Contract{key:"DrawContext::draw_scene_with_sections",source:13170728707814749188,target:16321334992438142975,export:false,shape:Shape::SceneSection},
++ Contract{key:"Registrar::declare_general_entity",source:3105872365564901218,target:3258404886322734917,export:false,shape:Shape::EntityRegistration},
++ Contract{key:"ServerHost::set_offline_player_data",source:1788115408540913187,target:5881184214639598104,export:false,shape:Shape::OfflineSave},
++ Contract{key:"held-SpecialModelRenderer::extract",source:4100434871660934952,target:5275035813171252655,export:false,shape:Shape::HeldRenderer},
++ Contract{key:"Hooks::blocks",source:10605637829642902614,target:562771141603238373,export:true,shape:Shape::Blocks},
++ Contract{key:"Hooks::living_breathe",source:5047533512022995274,target:6886788143555998953,export:true,shape:Shape::Breathe},
++ Contract{key:"Hooks::server_list_ping",source:6292306381636566452,target:16795614239109754889,export:true,shape:Shape::Ping},
++ Contract{key:"SpecialModelRenderer::extract",source:12779578845471274007,target:8716026844752638788,export:true,shape:Shape::Renderer},
++];
++pub fn exact(key:&str,source:u64,target:u64,export:bool)->Option<Contract>{
++ CONTRACTS.iter().copied().find(|r|(r.key,r.source,r.target,r.export)==(key,source,target,export))
++}
++#[derive(Clone,Copy,Debug,Eq,PartialEq)]pub enum State{CodecOnly,NativeSideEffectsDenied}
++impl Contract{
++ pub fn state(self)->State{match self.shape{
++ Shape::EntityRegistration|Shape::OfflineSave=>State::NativeSideEffectsDenied,
++ _=>State::CodecOnly,
++ }}
++}
+diff --git a/crates/horizon-mod-wasm/src/waila_legacy/fingerprints.rs b/crates/horizon-mod-wasm/src/waila_legacy/fingerprints.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/waila_legacy/fingerprints.rs
+@@ -0,0 +1,23 @@
++// Independently selected from generated current call_layouts() and exact old struct declarations.
++use super::{old,new,contracts};
++use new::wire::Wire;
++fn check(key:&str,old:u64,curr:u64){ let row=contracts::CONTRACTS.iter().find(|r|r.key==key).unwrap();assert_eq!(curr,row.target,"current-{key}");assert_eq!(old,row.source,"old-{key}");eprintln!("{key}: old={old}, current={curr}");}
++#[test]
++fn recomputed_shape_fingerprints(){
++ check("ServerHost::set_offline_player_data",[<horizon_core::nbt::JavaString as Wire>::layout(&mut vec![]),<old::OfflinePlayerDataRefusal as Wire>::layout(&mut vec![]),<new::Tag as Wire>::layout(&mut vec![])].into_iter().fold(0xbbde99d601d8ba98,new::wire::layout_mix), [<horizon_core::nbt::JavaString as Wire>::layout(&mut vec![]),<new::OfflinePlayerDataRefusal as Wire>::layout(&mut vec![]),<new::Tag as Wire>::layout(&mut vec![])].into_iter().fold(0xbbde99d601d8ba98,new::wire::layout_mix));
++ check("DrawContext::draw_scene",[<old::Scene as Wire>::layout(&mut vec![]),<new::SceneError as Wire>::layout(&mut vec![]),<new::SceneView as Wire>::layout(&mut vec![])].into_iter().fold(0xd170a2c8218062c8,new::wire::layout_mix), [<new::Scene as Wire>::layout(&mut vec![]),<new::SceneError as Wire>::layout(&mut vec![]),<new::SceneView as Wire>::layout(&mut vec![])].into_iter().fold(0xd170a2c8218062c8,new::wire::layout_mix));
++ check("DrawContext::draw_scene_with_overlays",[<old::Scene as Wire>::layout(&mut vec![]),<new::SceneOverlay as Wire>::layout(&mut vec![]),<new::SceneOverlayError as Wire>::layout(&mut vec![]),<new::SceneView as Wire>::layout(&mut vec![])].into_iter().fold(0xc8e2438becbea307,new::wire::layout_mix), [<new::Scene as Wire>::layout(&mut vec![]),<new::SceneOverlay as Wire>::layout(&mut vec![]),<new::SceneOverlayError as Wire>::layout(&mut vec![]),<new::SceneView as Wire>::layout(&mut vec![])].into_iter().fold(0xc8e2438becbea307,new::wire::layout_mix));
++ check("DrawContext::draw_scene_with_quads",[<old::Scene as Wire>::layout(&mut vec![]),<new::SceneTexturedQuad as Wire>::layout(&mut vec![]),<new::SceneView as Wire>::layout(&mut vec![]),<new::SceneWithQuadsError as Wire>::layout(&mut vec![])].into_iter().fold(0x2a659c2d0d35791d,new::wire::layout_mix), [<new::Scene as Wire>::layout(&mut vec![]),<new::SceneTexturedQuad as Wire>::layout(&mut vec![]),<new::SceneView as Wire>::layout(&mut vec![]),<new::SceneWithQuadsError as Wire>::layout(&mut vec![])].into_iter().fold(0x2a659c2d0d35791d,new::wire::layout_mix));
++ check("DrawContext::draw_scene_with_sections",[<old::Scene as Wire>::layout(&mut vec![]),<new::SceneSection as Wire>::layout(&mut vec![]),<new::SceneSectionError as Wire>::layout(&mut vec![]),<new::SceneView as Wire>::layout(&mut vec![])].into_iter().fold(0xf6a2509f8df7bab9,new::wire::layout_mix), [<new::Scene as Wire>::layout(&mut vec![]),<new::SceneSection as Wire>::layout(&mut vec![]),<new::SceneSectionError as Wire>::layout(&mut vec![]),<new::SceneView as Wire>::layout(&mut vec![])].into_iter().fold(0xf6a2509f8df7bab9,new::wire::layout_mix));
++ check("Registrar::declare_general_entity",[<old::GeneralEntityCategory as Wire>::layout(&mut vec![]),<new::GeneralEntityRegistrationError as Wire>::layout(&mut vec![]),<new::GeneralSavePolicy as Wire>::layout(&mut vec![])].into_iter().fold(0x4b9c2b26b7864fce,new::wire::layout_mix), [<new::GeneralEntityCategory as Wire>::layout(&mut vec![]),<new::GeneralEntityRegistrationError as Wire>::layout(&mut vec![]),<new::GeneralSavePolicy as Wire>::layout(&mut vec![])].into_iter().fold(0x4b9c2b26b7864fce,new::wire::layout_mix));
++ check("held-SpecialModelRenderer::extract",[<new::ItemStack as Wire>::layout(&mut vec![]),<old::SpecialModelPart as Wire>::layout(&mut vec![]),<new::Tag as Wire>::layout(&mut vec![])].into_iter().fold(0x2c86d85a5ebc9a16,new::wire::layout_mix), [<new::ItemStack as Wire>::layout(&mut vec![]),<new::SpecialModelPart as Wire>::layout(&mut vec![]),<new::Tag as Wire>::layout(&mut vec![])].into_iter().fold(0x2c86d85a5ebc9a16,new::wire::layout_mix));
++ check("Hooks::blocks",[<old::Block as Wire>::layout(&mut vec![]),<new::RegistrationContext as Wire>::layout(&mut vec![])].into_iter().fold(0xc4cea7dfc02b70b7,new::wire::layout_mix), [<new::Block as Wire>::layout(&mut vec![]),<new::RegistrationContext as Wire>::layout(&mut vec![])].into_iter().fold(0xc4cea7dfc02b70b7,new::wire::layout_mix));
++ check("SpecialModelRenderer::extract",[<new::ItemStack as Wire>::layout(&mut vec![]),<old::SpecialModelPart as Wire>::layout(&mut vec![]),<new::Tag as Wire>::layout(&mut vec![])].into_iter().fold(0x12d86d180a83bdc1,new::wire::layout_mix), [<new::ItemStack as Wire>::layout(&mut vec![]),<new::SpecialModelPart as Wire>::layout(&mut vec![]),<new::Tag as Wire>::layout(&mut vec![])].into_iter().fold(0x12d86d180a83bdc1,new::wire::layout_mix));
++}
++// Old callback signatures from exact generated current grammar and the single added field
++// confirmed in the pinned 11cd4438f... hook definitions. All remaining fields unchanged.
++#[test]
++fn recomputed_changed_callback_fingerprints(){
++ check("Hooks::living_breathe", 0x460c70fc7802b14a, 0x5f92c9542c06f4e9);
++ check("Hooks::server_list_ping", [<new::Flow as Wire>::layout(&mut vec![]),<new::Text as Wire>::layout(&mut vec![])].into_iter().fold(0xf1297af424cc2c11,new::wire::layout_mix), [<new::Flow as Wire>::layout(&mut vec![]),<new::Text as Wire>::layout(&mut vec![])].into_iter().fold(0x28b0bfda53095324,new::wire::layout_mix));
++}
+diff --git a/crates/horizon-mod-wasm/src/waila_legacy/mixed.rs b/crates/horizon-mod-wasm/src/waila_legacy/mixed.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/waila_legacy/mixed.rs
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! Native-only capability and one actual Post ordering policy for the reviewed
++//! legacy Waila member. No guest changes, scheduler or broad budget adjustment.
++use std::thread::{self, ThreadId};
++pub(crate) const OWNER:&str="gearbox_waila";
++const HEAVY:&str="jei_horizon";
++pub(crate) const READS:&[&str]=&["Host::setting","ClientHost::camera","ClientHost::text_width",
++ "Backend::entity_position","Backend::entity_bounding_box","Backend::entity_kind","Backend::entity_type_key_id",
++ "Backend::player_level","Backend::level_entities_in","Backend::player_is_creative","Backend::player_block_breaking",
++ "Backend::block_state_destroy_speed","Host::block_in_tag","Host::entity","Host::item_entity","DrawContext::quad"];
++pub(crate) fn import_allowed(base:bool,reviewed:bool,closed_group:bool,key:&str)->bool{
++ base||(reviewed&&closed_group&&READS.contains(&key))
++}
++pub(crate) fn scope_allowed(base:bool,reviewed_group:bool,legacy_log:bool,key:&str)->bool{
++ base||(reviewed_group&&legacy_log&&key=="ConfigFiles::write")
++}
++#[derive(Clone,Copy,Debug,Eq,PartialEq)]pub(crate) enum Order{Before,After}
++#[derive(Clone,Copy,Debug,Eq,PartialEq)]enum Step{Start,LiveDone,WorkerDone,BothDone}
++#[derive(Debug)]pub(crate) struct MixedTick{order:Order,step:Step,owner:ThreadId}
++impl MixedTick{
++ pub(crate) fn new(owners:&[String])->Result<Self,String>{
++  let order=Self::order(owners).ok_or("unsupported actual mixed Post subscriber order")?;
++  Ok(Self{order,step:Step::Start,owner:thread::current().id()})
++ }
++ fn order(owners:&[String])->Option<Order>{
++  match owners { [a,b] if a==OWNER&&b==HEAVY=>Some(Order::Before), [a,b] if a==HEAVY&&b==OWNER=>Some(Order::After), _=>None }
++ }
++ pub(crate) fn matches(&self,owners:&[String])->bool{Self::order(owners)==Some(self.order)}
++ pub(crate) fn before(&self)->bool{self.order==Order::Before}
++ pub(crate) fn after(&self)->bool{self.order==Order::After}
++ pub(crate) fn require_live(&self,order:Order)->Result<(),String>{
++  if thread::current().id()!=self.owner||order!=self.order||!matches!((self.order,self.step),(Order::Before,Step::Start)|(Order::After,Step::WorkerDone)){return Err("mixed Post live owner/thread/order already used or invalid".into())}Ok(())
++ }
++ pub(crate) fn live_done(&mut self,order:Order)->Result<(),String>{self.require_live(order)?;self.step=if order==Order::Before{Step::LiveDone}else{Step::BothDone};Ok(())}
++ pub(crate) fn require_worker(&self)->Result<(),String>{
++  if thread::current().id()==self.owner||!matches!((self.order,self.step),(Order::Before,Step::LiveDone)|(Order::After,Step::Start)){return Err("mixed Post worker thread or order invalid".into())}Ok(())
++ }
++ pub(crate) fn worker_done(&mut self)->Result<(),String>{self.require_worker()?;self.step=if self.before(){Step::BothDone}else{Step::WorkerDone};Ok(())}
++ pub(crate) fn require_commit(&self)->Result<(),String>{if thread::current().id()!=self.owner||self.step!=Step::BothDone{return Err("mixed Post incomplete or wrong commit owner".into())}Ok(())}
++}
++#[cfg(test)]mod tests{
++ use super::*;
++ fn owners(a:&[&str])->Vec<String>{a.iter().map(|s|s.to_string()).collect()}
++ #[test]fn legacy_names_require_exact_closed_reviewed_group(){for name in READS{for reviewed in [false,true]{for closed in [false,true]{assert_eq!(import_allowed(false,reviewed,closed,name),reviewed&&closed);assert!(import_allowed(true,reviewed,closed,name));}}}for forbidden in ["ClientHost::clipboard_text","ClientHost::set_clipboard_text","Backend::set_offline_player_data","Registrar::declare_general_entity","unknown"]{assert!(!import_allowed(false,true,true,forbidden));}}
++ #[test]fn log_scope_never_added_to_other_groups(){for g in [false,true]{for l in [false,true]{assert_eq!(scope_allowed(false,g,l,"ConfigFiles::write"),g&&l);assert!(!scope_allowed(false,g,l,"ConfigFiles::delete"));}}}
++ #[test]fn exact_actual_owner_order_no_duplicate_or_other_listener(){for row in [&[][..],&[OWNER],&[HEAVY],&[OWNER,OWNER],&[HEAVY,HEAVY],&[OWNER,HEAVY,"jade_horizon"],&["forged",HEAVY]]{assert!(MixedTick::new(&owners(row)).is_err())}for row in [[OWNER,HEAVY],[HEAVY,OWNER]]{let m=MixedTick::new(&owners(&row)).unwrap();assert!(m.matches(&owners(&row)));assert!(!m.matches(&owners(&[row[1],row[0]])));}}
++ #[test]fn prefix_exactly_once_and_real_worker_thread(){let mut m=MixedTick::new(&owners(&[OWNER,HEAVY])).unwrap();assert!(m.require_commit().is_err());assert!(m.require_worker().is_err());assert!(m.require_live(Order::After).is_err());m.live_done(Order::Before).unwrap();assert!(m.live_done(Order::Before).is_err());let m=thread::spawn(move||{let mut m=m;assert!(m.require_live(Order::Before).is_err());m.worker_done().unwrap();assert!(m.worker_done().is_err());assert!(m.require_commit().is_err());m}).join().unwrap();m.require_commit().unwrap();}
++ #[test]fn suffix_no_owner_before_worker_or_duplicate(){let m=MixedTick::new(&owners(&[HEAVY,OWNER])).unwrap();assert!(m.require_live(Order::After).is_err());let mut m=thread::spawn(move||{let mut m=m;m.worker_done().unwrap();assert!(m.require_live(Order::After).is_err());m}).join().unwrap();assert!(m.require_commit().is_err());m.live_done(Order::After).unwrap();assert!(m.live_done(Order::After).is_err());m.require_commit().unwrap();}
++}
+diff --git a/crates/horizon-mod-wasm/src/waila_legacy/mod.rs b/crates/horizon-mod-wasm/src/waila_legacy/mod.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/waila_legacy/mod.rs
+@@ -0,0 +1,160 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! Isolated typed wire conversions. They never dispatch a native operation and never
++//! modify guest imports/exports or reported hashes. Current host authorization must
++//! remain in front of every operation, and held resources stay in one frame.
++pub use mod_api as new;
++pub use mod_api::Tag;
++mod old;
++mod blocks;
++pub(crate) mod mixed;
++pub mod contracts;
++use new::wire::{Reader,Writer,Wire,WireError as Error};
++use contracts::Shape;
++const MAX_WIRE:usize=256*1024;
++const MAX_BLOCK_DRAFTS:usize=512;
++type R<T>=Result<T,Error>;
++fn bad()->Error{Error::Invalid("not representable in versioned ABI")}
++fn bounded(bytes:&[u8])->R<Reader<'_>>{if bytes.len()>MAX_WIRE{return Err(Error::Length)}Ok(Reader::new(bytes))}
++fn done(r:&Reader<'_>)->R<()>{if r.rest().len()==0{Ok(())}else{Err(Error::Tag(u32::MAX))}}
++fn writer()->Writer{let mut w=Writer::new();w.limit(MAX_WIRE);w}
++fn finish(w:Writer)->R<Vec<u8>>{if let Some(e)=w.error(){Err(e)}else{Ok(w.into_bytes())}}
++fn encode<T:Wire>(v:&T)->R<Vec<u8>>{let mut w=writer();w.put(v);finish(w)}
++fn decode<T:Wire>(b:&[u8])->R<T>{let mut r=bounded(b)?;let v=r.take()?;done(&r)?;Ok(v)}
++fn finite(a:&[f32])->R<()>{if a.iter().all(|x|x.is_finite()){Ok(())}else{Err(bad())}}
++fn list<T:Wire>(r:&mut Reader<'_>,n:usize)->R<Vec<T>>{r.list_with(n,Reader::take)}
++// The SDK's real current receiver still validates the scene and all ranges; this codec
++// uses its own tighter byte budget and preserves actual object/value domains.
++fn scene_up(s:old::Scene)->R<new::Scene>{
++ if s.blocks.len()>new::SCENE_MAX_BLOCKS||s.entities.len()>new::SCENE_MAX_ENTITIES||s.particles.len()>new::SCENE_MAX_PARTICLES{return Err(Error::Length)}
++ let mut out=new::Scene::new(s.blocks.into_iter().map(|b|new::SceneBlock::new(b.pos,b.state,b.entity)).collect()).with_entities(s.entities).with_particles(s.particles);
++ if let Some(clock)=s.clock{out=out.with_clock(clock)} Ok(out)
++}
++// All four legacy DrawContext operations use exactly the same old scene encoding;
++// their remaining arguments are independently decoded using their current proven
++// equivalent types. SceneBlock::new explicitly gives old full-bright semantics.
++pub fn scene_request(shape:Shape,b:&[u8])->R<Vec<u8>>{
++ let mut r=bounded(b)?;let rect:[f32;4]=r.take()?;
++ let s=old::Scene{blocks:list(&mut r,new::SCENE_MAX_BLOCKS)?,entities:list(&mut r,new::SCENE_MAX_ENTITIES)?,particles:list(&mut r,new::SCENE_MAX_PARTICLES)?,clock:r.take()?};let scene=scene_up(s)?;
++ let view:new::SceneView=r.take()?;
++ finite(&rect)?;finite(&view.center)?;finite(&[view.yaw,view.pitch,view.scale])?;
++ let mut w=writer();w.put(&rect);w.put(&scene);w.put(&view);
++ match shape{
++ Shape::Scene=>{},
++ Shape::SceneOverlay=>w.put(&list::<new::SceneOverlay>(&mut r,new::SCENE_MAX_OVERLAYS)?),
++ Shape::SceneQuad=>w.put(&list::<new::SceneTexturedQuad>(&mut r,new::SCENE_MAX_TEXTURED_QUADS)?),
++ Shape::SceneSection=>w.put(&list::<new::SceneSection>(&mut r,new::SCENE_MAX_BLOCKS)?),
++ _=>return Err(bad()),
++ }
++ done(&r)?;finish(w)
++}
++// These replies differ in no leaf schema. Decode/re-encode the actual result.
++pub fn scene_reply(shape:Shape,b:&[u8])->R<Vec<u8>>{match shape{
++ Shape::Scene=>encode(&decode::<Result<(),new::SceneError>>(b)?),
++ Shape::SceneOverlay=>encode(&decode::<Result<(),new::SceneOverlayError>>(b)?),
++ Shape::SceneQuad=>encode(&decode::<Result<(),new::SceneWithQuadsError>>(b)?),
++ Shape::SceneSection=>encode(&decode::<Result<(),new::SceneSectionError>>(b)?),
++ _=>Err(bad()),
++}}
++// Test-only registration bytes. This does not grant registration or reserve content.
++// Exact old Misc category maps to Misc, never to a spawning category.
++pub fn entity_request(b:&[u8])->R<Vec<u8>>{
++ let mut r=bounded(b)?;let path:String=r.take()?;
++ let old::GeneralEntityCategory::Misc=r.take()?;
++ let width:f64=r.take()?;let height:f64=r.take()?;
++ let save:new::GeneralSavePolicy=r.take()?;
++ let summonable:bool=r.take()?;let tracking:i32=r.take()?;let interval:i32=r.take()?;let payload:u16=r.take()?;
++ let features=list::<String>(&mut r,256)?;done(&r)?;
++ if !width.is_finite()||!height.is_finite(){return Err(bad())}
++ let mut w=writer();w.put(&path);w.put(&new::GeneralEntityCategory::Misc);w.put(&width);w.put(&height);w.put(&save);w.put(&summonable);w.put(&tracking);w.put(&interval);w.put(&payload);w.put(&features);finish(w)
++}
++pub fn entity_reply(b:&[u8])->R<Vec<u8>>{encode(&decode::<Result<(),new::GeneralEntityRegistrationError>>(b)?)}
++// This is an analysis of the reply format, NOT a callable offline-player write.
++// Current Exists has no old equivalent; a failed conversion AFTER performing the
++// write would violate atomicity. Thus this call must remain denied before dispatch.
++pub fn offline_reply(b:&[u8])->R<Vec<u8>>{
++ use old::OfflinePlayerDataRefusal as O;use new::OfflinePlayerDataRefusal as N;
++ let ans:Result<(),N>=decode(b)?;
++ let mapped:Result<(),O>=match ans{Ok(())=>Ok(()),Err(N::NoServer)=>Err(O::NoServer),Err(N::Online)=>Err(O::Online),Err(N::Write)=>Err(O::Write),Err(_)=>return Err(bad())};
++ encode(&mapped)
++}
++// Same-frame special renderer arguments/receiver follow the stock generated decoder,
++// including held id and ItemStack/Tag. Never pass a raw held handle across frames.
++// Only the return needs translation in either direction.
++const MAX_PARTS:usize=new::MAX_SPECIAL_MODEL_PARTS;
++fn part_up(p:old::SpecialModelPart)->R<new::SpecialModelPart>{
++ finite(&p.transform)?;Ok(new::SpecialModelPart::new(p.model).with_transform(p.transform).with_tints(p.tints))
++}
++fn part_down(p:new::SpecialModelPart)->R<old::SpecialModelPart>{
++ finite(&p.transform)?;if p.item_transform.is_some(){return Err(bad())}Ok(old::SpecialModelPart{model:p.model,transform:p.transform,tints:p.tints})
++}
++pub fn renderer_up(b:&[u8])->R<Vec<u8>>{
++ let old:Result<Vec<old::SpecialModelPart>,String>=decode(b)?;
++ let value:Result<Vec<new::SpecialModelPart>,String>=match old{Ok(v)=>{if v.len()>MAX_PARTS{return Err(Error::Length)}Ok(v.into_iter().map(part_up).collect::<R<_>>()?)},Err(e)=>Err(e)};
++ encode(&value)
++}
++pub fn renderer_down(b:&[u8])->R<Vec<u8>>{
++ let current:Result<Vec<new::SpecialModelPart>,String>=decode(b)?;
++ let value:Result<Vec<old::SpecialModelPart>,String>=match current{Ok(v)=>{if v.len()>MAX_PARTS{return Err(Error::Length)}Ok(v.into_iter().map(part_down).collect::<R<_>>()?)},Err(e)=>Err(e)};
++ encode(&value)
++}
++// Hooks::blocks input begins with a real RegistrationContext owned by this
++// invocation; borrow it directly. Never decode/reissue its StartupScreen token.
++// No block is admitted here, only translated; the existing Content::declare still
++// verifies namespace, registration phase, actual assets & block state constraints.
++fn down_blocks(bs:Vec<new::Block>)->R<Vec<old::Block>>{
++ if bs.len()>MAX_BLOCK_DRAFTS{return Err(Error::Length)}bs.into_iter().map(blocks::down).collect()
++}
++fn up_blocks(bs:Vec<old::Block>)->R<Vec<new::Block>>{
++ if bs.len()>MAX_BLOCK_DRAFTS{return Err(Error::Length)}Ok(bs.into_iter().map(blocks::up).collect())
++}
++pub fn block_request(w:&mut Writer,c:&new::RegistrationContext,drafts:Vec<new::Block>)->R<()>{
++ let old=down_blocks(drafts)?; // validate all before emitting anything
++ let bytes=encode(&old)?; // reject oversized drafts BEFORE lending the real context.
++ // Existing native writer is already bounded; deliberately never increase its limit.
++ w.put(c);w.put_bytes(&bytes);if w.bytes().len()>MAX_WIRE{return Err(Error::Length)}if let Some(e)=w.error(){Err(e)}else{Ok(())}
++}
++pub fn block_reply(b:&[u8])->R<Vec<new::Block>>{
++ let mut r=bounded(b)?;let _:()=r.take()?;let v=list::<old::Block>(&mut r,MAX_BLOCK_DRAFTS)?;done(&r)?;up_blocks(v)
++}
++// Old LivingBreathe has no air property. The new read-only current/max pair
++// comes from the same authoritative event; never replace it with a guest value.
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++struct OldBreathIn{entity:u32,kind:String,can_breathe:bool,consume:i32,refill:i32}
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++struct NewBreathIn{entity:u32,kind:String,air:[i32;2],can_breathe:bool,consume:i32,refill:i32}
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++struct OldBreathOut{entity:u32,can_breathe:bool,consume:i32,refill:i32}
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++struct NewBreathOut{entity:u32,air:[i32;2],can_breathe:bool,consume:i32,refill:i32}
++pub fn breathe_request(b:&[u8])->R<(Vec<u8>,[i32;2],u32)>{
++ let NewBreathIn{entity,kind,air,can_breathe,consume,refill}=decode(b)?;
++ Ok((encode(&OldBreathIn{entity,kind,can_breathe,consume,refill})?,air,entity))
++}
++pub fn breathe_reply(b:&[u8],air:[i32;2],entity:u32)->R<Vec<u8>>{
++ let OldBreathOut{entity:asked,can_breathe,consume,refill}=decode(b)?;
++ if asked!=entity{return Err(bad())}
++ encode(&NewBreathOut{entity,air,can_breathe,consume,refill})
++}
++// The new requester's address is absent in old server_list_ping. Never copy
++// the address into a message, reply, log or more general legacy service.
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++struct OldPingIn{protocol:i32,virtual_host:String,motd:new::Text,favicon:Option<Vec<u8>>,online:i32,max_players:i32,sample:Vec<(String,u128)>,hide_players:bool,cancelled:bool}
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++struct NewPingIn{protocol:i32,virtual_host:String,address:String,motd:new::Text,favicon:Option<Vec<u8>>,online:i32,max_players:i32,sample:Vec<(String,u128)>,hide_players:bool,cancelled:bool}
++// The native generator packs copyable outputs first, then borrowed mutable ones.
++// The same order in both SDKs; no old address field, and no new copied address.
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++struct PingOut{flow:new::Flow,protocol:i32,online:i32,max_players:i32,hide_players:bool,cancelled:bool,motd:new::Text,favicon:Option<Vec<u8>>,sample:Vec<(String,u128)>}
++pub fn ping_request(b:&[u8])->R<(Vec<u8>,i32)>{
++ let NewPingIn{protocol,virtual_host,address:_,motd,favicon,online,max_players,sample,hide_players,cancelled}=decode(b)?;
++ if sample.len()>64{return Err(Error::Length)}
++ Ok((encode(&OldPingIn{protocol,virtual_host,motd,favicon,online,max_players,sample,hide_players,cancelled})?,protocol))
++}
++pub fn ping_reply(b:&[u8],protocol:i32)->R<Vec<u8>>{
++ let p:PingOut=decode(b)?;if p.protocol!=protocol||p.sample.len()>64{return Err(bad())}encode(&p)
++}
++#[cfg(test)] mod fingerprints;
++
++#[cfg(test)] mod tests;
++
++pub(crate) mod profile;
+diff --git a/crates/horizon-mod-wasm/src/waila_legacy/old.rs b/crates/horizon-mod-wasm/src/waila_legacy/old.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/waila_legacy/old.rs
+@@ -0,0 +1,122 @@
++use mod_api::*;
++use std::collections::BTreeMap;
++pub use mod_api::Tag;
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++pub struct SceneBlock {
++    /// Position in the scene, independent of the world's blocks.
++    pub pos: [i32; 3],
++    /// Owned block state, including properties, whose baked model is drawn.
++    /// An invalid or unavailable state refuses the entire scene before drawing.
++    pub state: BlockState,
++    /// Optional owned block entity drawing data.
++    pub entity: Option<SceneBlockEntity>,
++}
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++pub struct Scene {
++    /// The blocks.
++    pub blocks: Vec<SceneBlock>,
++    /// Entities standing in the scene; they need a clock.
++    pub entities: Vec<SceneEntity>,
++    /// Particles to add at the clock's next tick; they need a clock.
++    pub particles: Vec<SceneParticle>,
++    /// The scene's clock, for a scene that lives.
++    pub clock: Option<SceneClock>,
++}
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++pub enum GeneralEntityCategory {
++    /// Neither monster nor creature: no natural-spawn policy of its own.
++    Misc,
++}
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++pub struct SpecialModelPart {
++    /// The model's id (`mymod:item/skillet_pan`), a model file of the packs.
++    pub model: String,
++    /// Where it is drawn: a row-major 3×4 affine transform in the special model's space, in
++    /// blocks with the origin at the model's corner (a model element's coordinates over 16).
++    pub transform: [f32; 12],
++    /// ARGB per tint index, as an item model's `tints`: a quad with a tint index past them, or
++    /// none, draws white.
++    pub tints: Vec<u32>,
++}
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++pub enum OfflinePlayerDataRefusal {
++    /// No authoritative server is open, or this is a client or a remote world.
++    NoServer,
++    /// The player is online: their live state is written with the player writes
++    /// (`player_set_inventory_slot` and the others), not with their file.
++    Online,
++    /// The file could not be written; the saved file stays as it was.
++    Write,
++}
++#[derive(Clone,Debug,PartialEq,mod_api::Wire)]
++pub struct Block {
++    /// `<mod id>:<path>`.
++    pub id: String,
++    /// The vanilla block it copies, `minecraft:<path>`.
++    pub template: String,
++    /// properties.
++    pub properties: BlockProperties,
++    /// Per-state emission, taking precedence over `properties.light`.
++    /// Defaults to `None`, leaving uniform or template light unchanged.
++    pub state_light: Option<StateLight>,
++    /// shapes.
++    pub shapes: Option<BlockShapes>,
++    /// collision shapes.
++    pub collision_shapes: Option<BlockShapes>,
++    /// Outline overrides for actual entity queries; omitted kinds use the default.
++    pub outline_context_shapes: BTreeMap<ShapeEntityKind, BlockShapes>,
++    /// Collision overrides for actual entity queries; omitted kinds use the default.
++    pub collision_context_shapes: BTreeMap<ShapeEntityKind, BlockShapes>,
++    /// Ray-face override, without replacing the outline hit point or creating a hit.
++    pub interaction_shapes: Option<BlockShapes>,
++    /// State properties of its own, which its template does not have.
++    pub state_properties: BTreeMap<String, BlockStateProperty>,
++    /// State properties overlaid on the template default.
++    pub default_state: BTreeMap<String, String>,
++    /// Also add a block item with the same id; true unless set false, as in a file.
++    pub item: bool,
++    /// The sound event a fence gate plays opening, instead of its wood's
++    /// (`WoodType.fenceGateOpen`); needs a `*_fence_gate` template.
++    pub open_sound: Option<String>,
++    /// The sound event a fence gate plays closing (`WoodType.fenceGateClose`).
++    pub close_sound: Option<String>,
++    /// The item this block is, for pick-block and `Block.asItem`, when
++    /// it is not a block item of its own: an item of this mod (a bare name is
++    /// this mod's) or a vanilla one (`minecraft:<path>`), checked to exist when
++    /// the content loads. Needs `item` false.
++    pub block_item: Option<String>,
++    /// The item pick-block takes from this block (`getCloneItemStack`), when it is not
++    /// the block's item: a mature crop picks its seed. An item of this mod (a bare name is
++    /// this mod's) or a vanilla one (`minecraft:<path>`), checked to exist when the content
++    /// loads. Absent is the block's item.
++    pub pick_item: Option<String>,
++    /// Its item's component patch: `Some(tag)` sets a component, `None` removes it.
++    /// Component names do not include the removal prefix `!`; repeated IDs are refused.
++    pub components: Vec<(String, Option<mod_api::Tag>)>,
++    /// A connecting block (template `minecraft:chorus_plant`, a `PipeBlock`
++    /// without the chorus plant's rules): the block tag, without `#`, whose
++    /// blocks it joins besides itself (a cable's machines).
++    pub connects_to: Option<String>,
++    /// A connecting block's width in pixels (2 to 14): its shapes, the
++    /// chorus plant's (10) when unset.
++    pub thickness: Option<f32>,
++    /// A sign's `WoodType` (template a vanilla sign), which names its editor's
++    /// background: `<namespace>:<path>` a mod's texture, a bare name vanilla's.
++    /// The template's when unset.
++    pub wood_type: Option<String>,
++    /// The block this item's wall placement uses (`StandingAndWallBlockItem.wallBlock`):
++    /// a distinct block of this mod with `item` false and no item overrides. A bare name
++    /// is this mod's. Signs need their matching wall form and inherit the template's if unset.
++    pub wall_block: Option<String>,
++    /// Direction from the primary block to its support: `"down"` for a floor (default),
++    /// `"up"` for a ceiling. Requires `wall_block`; signs use their template's direction.
++    pub attachment_direction: Option<String>,
++    /// A sign's new text colour (`SignBlockEntity.createDefaultSignText`): a `DyeColor` name,
++    /// black when unset. Applies to a sign when it is placed, front and back.
++    pub sign_text_color: Option<String>,
++    /// Whether a new sign's text glows, false when unset.
++    pub sign_text_glow: Option<bool>,
++    /// The block farmland turns into: one of this mod's (a bare name is this mod's) or a
++    /// vanilla one (`minecraft:<path>`); the template's base when unset.
++    pub base_block: Option<String>,
++}
+diff --git a/crates/horizon-mod-wasm/src/waila_legacy/profile.rs b/crates/horizon-mod-wasm/src/waila_legacy/profile.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/waila_legacy/profile.rs
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! This profile is only constructed by the exact verified original 0.1.1 group
++//! loader, after its normal link-name and global transport-layout validation.
++use super::{contracts::{self,Shape},*};
++use crate::Refusal;
++use std::collections::{BTreeMap,BTreeSet};
++#[derive(Clone,Debug)]
++pub(crate) struct Profile {
++    imports:BTreeMap<u32,Shape>,
++    exports:BTreeMap<u32,Shape>,
++}
++const OWNER:&str="gearbox_waila";
++pub(crate) const SUBSCRIPTIONS:[&str;8]=["setting_changed","register_debug_entries","debug_entry_lines","input_key","client_player_logging_in","client_player_logging_out","client_tick_post","gui_render_post"];
++pub(crate) fn exact_subscriptions(answer:&mod_api::wire::SubscribedAnswer)->bool{
++ if answer.len()!=SUBSCRIPTIONS.len(){return false}
++ let mut s=BTreeSet::new();
++ answer.iter().all(|(name,priority,cancelled)|SUBSCRIPTIONS.contains(&name.as_str())&&*priority==0&&!*cancelled&&s.insert(name.as_str()))
++}
++fn refusal(k:&str,changed:bool)->Refusal{Refusal::Call{call:k.to_owned(),changed}}
++impl Profile {
++ pub(crate) fn check(name:&str,table:&crate::calls::Table,imported:&BTreeSet<String>)->Result<(Self,Vec<u32>),Refusal>{
++  if name!=format!("lib{OWNER}.so") || table.len()!=2547 || imported.len()!=1628 || table.iter().filter(|(..,export)|*export).count()!=904{return Err(Refusal::Runtime("unreviewed Waila 0.1.1 group or table shape".into()))}
++  let mut mine=BTreeMap::new();for (k,h,e) in table{if mine.insert(k.as_str(),(*h,*e)).is_some(){return Err(refusal(k,true))}}
++  let current:BTreeMap<_,_>=mod_api::call_layouts().into_iter().map(|(k,h,e)|(k,(h,e))).collect();
++  let mut p=Profile{imports:BTreeMap::new(),exports:BTreeMap::new()};
++  let mut seen=BTreeSet::new();
++  for key in imported{
++   let Some(&(src,is_export))=mine.get(key.as_str())else{return Err(refusal(key,true))};
++   let Some(&(dst,expected_export))=current.get(key.as_str())else{return Err(refusal(key,false))};
++   if is_export||expected_export{return Err(refusal(key,true))}
++   if src==dst{continue}
++   let c=contracts::exact(key,src,dst,false).ok_or_else(||refusal(key,true))?;
++   let (owner,method)=key.split_once("::").ok_or_else(||refusal(key,true))?;
++   let named=crate::boundary::import_name(owner,method).ok_or_else(||refusal(key,true))?;
++   let id=crate::boundary::import_by_name(named).map_err(|_|refusal(key,true))?;
++   if !seen.insert(c.key)||p.imports.insert(id,c.shape).is_some(){return Err(refusal(key,true))}
++  }
++  for (key,src,is_export) in table{
++   if !*is_export{continue}
++   let Some(&(dst,expected_export))=current.get(key.as_str())else{return Err(refusal(key,false))};
++   if !expected_export{return Err(refusal(key,true))}
++   if *src==dst{continue}
++   let c=contracts::exact(key,*src,dst,true).ok_or_else(||refusal(key,true))?;
++   let (owner,method)=key.split_once("::").ok_or_else(||refusal(key,true))?;
++   let id=crate::boundary::export_id(owner,method).ok_or_else(||refusal(key,true))?;
++   // Prepared exports use a different argument and side-effect protocol, never reinterpret them.
++   if crate::boundary::PREPARED_EXPORTS.iter().any(|(hook,entries)|(*hook==method&&owner=="Hooks")||entries.iter().any(|(_,entry)|*entry==id)){return Err(refusal(key,true))}
++   if !seen.insert(c.key)||p.exports.insert(id,c.shape).is_some(){return Err(refusal(key,true))}
++  }
++  if seen.len()!=contracts::CONTRACTS.len()||contracts::CONTRACTS.iter().any(|row|!seen.contains(row.key)){return Err(Refusal::Runtime("legacy contract set changed, refusing mod".into()))}
++  let mut missing:Vec<_>=crate::boundary::EXPORT_NAMES.iter().filter(|(_,name)|current.get(name).is_some_and(|(_,e)|*e)).filter(|(_,name)|!mine.contains_key(name)).map(|(id,_)|*id).collect();
++  missing.sort_unstable();missing.dedup();Ok((p,missing))
++ }
++ pub(crate) fn import(&self,id:u32)->Option<Shape>{self.imports.get(&id).copied()}
++ pub(crate) fn export(&self,id:u32)->Option<Shape>{self.exports.get(&id).copied()}
++}
++pub(crate) fn host_request(shape:Shape,b:&[u8])->R<Option<Vec<u8>>>{match shape{
++ Shape::Scene|Shape::SceneOverlay|Shape::SceneQuad|Shape::SceneSection=>Ok(Some(scene_request(shape,b)?)),
++ // Host gate and SAME actual generated held receiver validate token/type/thread; do not
++ // deserialize or relend the handle in a new slot. Its input fields are unchanged.
++ Shape::HeldRenderer=>{let _=bounded(b)?;Ok(None)},
++ // No grants: incompatible side effects are ALWAYS denied BEFORE native dispatch.
++ Shape::OfflineSave|Shape::EntityRegistration=>Err(Error::Invalid("legacy write/registration not supported by this host")),
++ _=>Err(bad()),
++}}
++pub(crate) fn host_reply(shape:Shape,b:&[u8])->R<Vec<u8>>{match shape{
++ Shape::Scene|Shape::SceneOverlay|Shape::SceneQuad|Shape::SceneSection=>scene_reply(shape,b),
++ Shape::HeldRenderer=>renderer_down(b),
++ _=>Err(bad()),
++}}
++#[derive(Clone,Copy,Debug)]pub(crate) enum ExportReply{Blocks,Breathe([i32;2],u32),Ping(i32),Renderer}
++pub(crate) fn export_request(shape:Shape,b:&[u8])->R<(Option<Vec<u8>>,ExportReply)>{match shape{
++ Shape::Blocks=>{
++  let mut r=bounded(b)?;
++  // RegistrationContext::Wire uses fields in precisely this order. The startup
++  // Arc handler serializes to an eight-byte resource token. Parse ONLY the same
++  // representation, reuse its byte prefix, do not resolve/re-emit a resource.
++  let _:Option<new::InstanceDirectory>=r.take()?;
++  let _:Option<new::RuntimeEnvironment>=r.take()?;
++  let _:Option<new::wire::Id>=r.take()?;
++  let prefix_len=b.len()-r.rest().len();
++  let drafts=list::<new::Block>(&mut r,MAX_BLOCK_DRAFTS)?;done(&r)?;
++  let old=down_blocks(drafts)?;let mut w=writer();w.put_bytes(&b[..prefix_len]);w.put(&old);
++  Ok((Some(finish(w)?),ExportReply::Blocks))
++ },
++ Shape::Breathe=>{let (b,air,entity)=breathe_request(b)?;Ok((Some(b),ExportReply::Breathe(air,entity)))},
++ Shape::Ping=>{let (b,protocol)=ping_request(b)?;Ok((Some(b),ExportReply::Ping(protocol)))},
++ Shape::Renderer=>{let _=bounded(b)?;Ok((None,ExportReply::Renderer))},
++ _=>Err(bad()),
++}}
++pub(crate) fn export_reply(context:ExportReply,b:&[u8])->R<Vec<u8>>{match context{
++ ExportReply::Blocks=>encode(&block_reply(b)?),
++ ExportReply::Breathe(air,entity)=>breathe_reply(b,air,entity),
++ ExportReply::Ping(protocol)=>ping_reply(b,protocol),
++ ExportReply::Renderer=>renderer_up(b),
++}}
+diff --git a/crates/horizon-mod-wasm/src/waila_legacy/tests.rs b/crates/horizon-mod-wasm/src/waila_legacy/tests.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/waila_legacy/tests.rs
+@@ -0,0 +1,86 @@
++use super::*;
++fn cut_and_tail(b:&[u8],f:impl Fn(&[u8])->bool){for len in 0..b.len(){assert!(f(&b[..len]),"truncated {len}/{}",b.len())}let mut x=b.to_vec();x.push(0);assert!(f(&x),"trailing data accepted")}
++#[test] fn exact_current_and_pinned_old_table_pairs(){
++ let tab=new::call_layouts();assert_eq!(contracts::CONTRACTS.len(),11);
++ for c in contracts::CONTRACTS{
++ assert_eq!(tab.iter().filter(|(k,h,e)|(*k,*h,*e)==(c.key,c.target,c.export)).count(),1);
++ assert_eq!(contracts::exact(c.key,c.source,c.target,c.export),Some(c));
++ assert_eq!(contracts::exact(c.key,c.source^1,c.target,c.export),None);
++ assert_eq!(contracts::exact(c.key,c.source,c.target^1,c.export),None);
++ assert_eq!(contracts::exact(c.key,c.source,c.target,!c.export),None);
++ assert_ne!(c.source,c.target);
++ }
++ for denied in ["ClientHost::clipboard_text","ClientHost::set_clipboard_text","unknown","Backend::player_level"]{assert_eq!(contracts::exact(denied,0,0,false),None)}
++ assert_eq!(contracts::CONTRACTS.iter().filter(|r| r.state()==contracts::State::NativeSideEffectsDenied).count(),2);
++}
++#[test] fn four_draw_requests_and_results(){
++ new::__private::resolve_block_keys(["minecraft:stone"], |_| horizon_mod_runtime::block_definitions::BlockDefinition::new(&[&Default::default()],0).map_err(|e|format!("{e:?}"))).unwrap();
++ let key=new::__private::block_key("minecraft:stone").unwrap();
++ let state=new::BlockState::from(new::BlockStateRecord::new(key,0));let pos=[12,-5,13];
++ let scene=old::Scene{blocks:vec![old::SceneBlock{pos,state,entity:None}],entities:vec![],particles:vec![],clock:Some(new::SceneClock::new(381,701,0.2).animate_blocks(false))};
++ let ov=vec![new::SceneOverlay::line([1.,2.,3.],[2.,3.,5.],3.,0xff1200ff,new::SceneDepth::Tested)];
++ let quads=vec![new::SceneTexturedQuad::new("minecraft:block/stone",[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],[[0.,0.],[1.,0.],[1.,1.],[0.,1.]],0xffaaccee)];
++ let sections=vec![new::SceneSection::new(0,1,[1.,0.,0.],[0.,12.,0.],[0.5,0.5,0.5])];
++ let rect=[1.,2.,410.,250.];let view=new::SceneView::new([1.,-2.,3.],91.,24.,16.);
++ for shape in [Shape::Scene,Shape::SceneOverlay,Shape::SceneQuad,Shape::SceneSection]{
++  let mut w=writer();w.put(&rect);w.put(&scene);w.put(&view);
++  match shape{Shape::Scene=>{},Shape::SceneOverlay=>w.put(&ov),Shape::SceneQuad=>w.put(&quads),Shape::SceneSection=>w.put(&sections),_=>unreachable!()};
++  let old=finish(w).unwrap();let curr=scene_request(shape,&old).unwrap();assert_ne!(old,curr);
++  let mut r=bounded(&curr).unwrap();assert_eq!(r.take::<[f32;4]>().unwrap(),rect);
++  let b:new::Scene=r.take().unwrap();assert_eq!(b.blocks.len(),1);assert_eq!((b.blocks[0].pos,b.blocks[0].state,b.blocks[0].light),(pos,state,None));
++  assert_eq!(b.clock,scene.clock);assert_eq!(r.take::<new::SceneView>().unwrap(),view);
++  match shape{Shape::Scene=>{},Shape::SceneOverlay=>assert_eq!(r.take::<Vec<new::SceneOverlay>>().unwrap(),ov),Shape::SceneQuad=>assert_eq!(r.take::<Vec<new::SceneTexturedQuad>>().unwrap(),quads),Shape::SceneSection=>assert_eq!(r.take::<Vec<new::SceneSection>>().unwrap(),sections),_=>unreachable!()};
++  done(&r).unwrap();cut_and_tail(&old,|b|scene_request(shape,b).is_err());
++  let error=match shape{Shape::Scene=>encode(&Result::<(),new::SceneError>::Err(new::SceneError::Unavailable)).unwrap(),Shape::SceneOverlay=>encode(&Result::<(),new::SceneOverlayError>::Err(new::SceneError::Unavailable.into())).unwrap(),Shape::SceneQuad=>encode(&Result::<(),new::SceneWithQuadsError>::Err(new::SceneWithQuadsError::Scene(new::SceneError::Unavailable))).unwrap(),Shape::SceneSection=>encode(&Result::<(),new::SceneSectionError>::Err(new::SceneError::Unavailable.into())).unwrap(),_=>unreachable!()};
++  assert_eq!(scene_reply(shape,&error).unwrap(),error);cut_and_tail(&error,|b|scene_reply(shape,b).is_err());eprintln!("closed frame roundtrip: {shape:?}");
++ }
++ let mut w=writer();w.put(&[0f32;4]);w.put(&(new::SCENE_MAX_BLOCKS as u32+1));let b=finish(w).unwrap();assert!(scene_request(Shape::Scene,&b).is_err());
++ assert!(scene_request(Shape::Scene,&vec![0;MAX_WIRE+1]).is_err());
++}
++#[test] fn exact_entity_registration_and_refusal(){
++ let mut w=writer();w.put(&"foo".to_string());w.put(&old::GeneralEntityCategory::Misc);w.put(&1.375f64);w.put(&0.75f64);w.put(&new::GeneralSavePolicy::Save);w.put(&true);w.put(&14i32);w.put(&7i32);w.put(&23u16);w.put(&vec!["feature:one".to_owned()]);let b=finish(w).unwrap();let out=entity_request(&b).unwrap();
++ let mut r=bounded(&out).unwrap();assert_eq!(r.take::<String>().unwrap(),"foo");assert_eq!(r.take::<new::GeneralEntityCategory>().unwrap(),new::GeneralEntityCategory::Misc);assert_eq!(r.take::<f64>().unwrap(),1.375);assert_eq!(r.take::<f64>().unwrap(),0.75);assert!(matches!(r.take::<new::GeneralSavePolicy>().unwrap(),new::GeneralSavePolicy::Save));assert!(r.take::<bool>().unwrap());assert_eq!(r.take::<i32>().unwrap(),14);assert_eq!(r.take::<i32>().unwrap(),7);assert_eq!(r.take::<u16>().unwrap(),23);assert_eq!(r.take::<Vec<String>>().unwrap(),["feature:one"]);done(&r).unwrap();
++ cut_and_tail(&b,|b|entity_request(b).is_err());
++ let mut b=b;b[7..11].copy_from_slice(&u32::MAX.to_le_bytes());assert!(entity_request(&b).is_err());
++ let ans=encode(&Result::<(),new::GeneralEntityRegistrationError>::Ok(())).unwrap();assert_eq!(entity_reply(&ans).unwrap(),ans);cut_and_tail(&ans,|b|entity_reply(b).is_err());
++}
++#[test] fn offline_replies_not_side_effect_capability(){
++ use new::OfflinePlayerDataRefusal as N;use old::OfflinePlayerDataRefusal as O;
++ let ok=encode(&Result::<(),N>::Ok(())).unwrap();assert_eq!(decode::<Result<(),O>>(&offline_reply(&ok).unwrap()).unwrap(),Ok(()));
++ for (n,o) in [(N::NoServer,O::NoServer),(N::Online,O::Online),(N::Write,O::Write)]{let b=encode(&Err::<(),N>(n)).unwrap();assert_eq!(decode::<Result<(),O>>(&offline_reply(&b).unwrap()).unwrap(),Err(o));cut_and_tail(&b,|b|offline_reply(b).is_err());}
++ assert!(offline_reply(&encode(&Err::<(),N>(N::Exists)).unwrap()).is_err());
++ assert_eq!(contracts::CONTRACTS.iter().find(|r|r.shape==Shape::OfflineSave).unwrap().state(),contracts::State::NativeSideEffectsDenied);
++}
++#[test] fn special_model_both_directions(){
++ let part=old::SpecialModelPart{model:"gear:casing".into(),transform:new::SpecialModelPart::IDENTITY,tints:vec![0x8800bbff,0xffffffff]};
++ let b=encode(&Ok::<Vec<_>,String>(vec![part.clone()])).unwrap();
++ let curr=renderer_up(&b).unwrap();assert_ne!(curr,b);assert_eq!(renderer_down(&curr).unwrap(),b);
++ assert_eq!(decode::<Result<Vec<new::SpecialModelPart>,String>>(&curr).unwrap().unwrap()[0].item_transform,None);
++ let e=encode(&Err::<Vec<new::SpecialModelPart>,String>("unknown model".into())).unwrap();assert_eq!(renderer_up(&renderer_down(&e).unwrap()).unwrap(),e);
++ cut_and_tail(&b,|b|renderer_up(b).is_err());cut_and_tail(&curr,|b|renderer_down(b).is_err());
++ assert!(renderer_down(&encode(&Ok::<Vec<_>,String>(vec![new::SpecialModelPart::new("gear:casing").with_item_transform(new::ItemModelTransform::IDENTITY)])).unwrap()).is_err());
++ let mut bad=part.clone();bad.transform[0]=f32::NAN;assert!(renderer_up(&encode(&Ok::<Vec<_>,String>(vec![bad])).unwrap()).is_err());
++ assert!(renderer_up(&encode(&Ok::<Vec<_>,String>(vec![part;MAX_PARTS+1])).unwrap()).is_err());
++}
++#[test] fn block_declarations_preserve_every_old_field(){
++ let mut b=new::Block::new("gear:old","minecraft:stone");
++ b.item=false;b.default_state.insert("variant".into(),"blue".into());b.block_item=Some("gear:item".into());b.pick_item=Some("gear:pick".into());b.thickness=Some(8.);b.wood_type=Some("gear:oak".into());b.wall_block=Some("gear:wall".into());b.components.push(("gear:custom".into(),None));b.sign_text_glow=Some(true);b.base_block=Some("minecraft:dirt".into());
++ let old=down_blocks(vec![b.clone()]).unwrap();let payload=encode(&old).unwrap();assert_ne!(payload,encode(&vec![b.clone()]).unwrap());assert_eq!(block_reply(&payload).unwrap(),[b.clone()]);
++ cut_and_tail(&payload,|b|block_reply(b).is_err());
++ let mut newer=b.clone();newer.scaffolding_collision=true;assert!(down_blocks(vec![b,newer]).is_err());
++ let mut w=writer();w.put(&((MAX_BLOCK_DRAFTS+1) as u32));assert!(block_reply(&finish(w).unwrap()).is_err());
++}
++#[test] fn breathing_preserves_authoritative_air_and_identity(){
++ let request=NewBreathIn{entity:173,kind:"minecraft:dolphin".into(),air:[-8,4800],can_breathe:false,consume:1,refill:0};
++ let (b,air,entity)=breathe_request(&encode(&request).unwrap()).unwrap();assert_eq!(decode::<OldBreathIn>(&b).unwrap(),OldBreathIn{entity:173,kind:request.kind.clone(),can_breathe:false,consume:1,refill:0});assert_eq!((air,entity),(request.air,request.entity));
++ let mut answer=OldBreathOut{entity,can_breathe:true,consume:0,refill:4800};let ans=encode(&answer).unwrap();
++ let out=decode::<NewBreathOut>(&breathe_reply(&ans,air,entity).unwrap()).unwrap();assert_eq!(out,NewBreathOut{entity,air,can_breathe:true,consume:0,refill:4800});
++ cut_and_tail(&ans,|b|breathe_reply(b,air,entity).is_err());answer.entity+=1;assert!(breathe_reply(&encode(&answer).unwrap(),air,entity).is_err());
++}
++#[test] fn ping_does_not_expose_new_network_field(){
++ let request=NewPingIn{protocol:765,virtual_host:"my-server.test".into(),address:"[fd00::712]:19299".into(),motd:new::Text::literal("old motd"),favicon:None,online:3,max_players:8,sample:vec![("name".into(),90031)],hide_players:false,cancelled:false};
++ let (b,protocol)=ping_request(&encode(&request).unwrap()).unwrap();assert_eq!(protocol,765);assert!(!b.windows(request.address.len()).any(|x|x==request.address.as_bytes()));let r=decode::<OldPingIn>(&b).unwrap();assert_eq!(r.virtual_host,request.virtual_host);assert_eq!(r.motd,request.motd);assert_eq!(r.sample,request.sample);
++ let mut ans=PingOut{flow:new::Flow::Continue,protocol,online:2,max_players:8,hide_players:false,cancelled:false,motd:new::Text::literal("changed"),favicon:Some(vec![12,34,56]),sample:vec![("user".into(),943)]};
++ let b=encode(&ans).unwrap();assert_eq!(ping_reply(&b,protocol).unwrap(),b);cut_and_tail(&b,|b|ping_reply(b,protocol).is_err());
++ ans.protocol+=1;assert!(ping_reply(&encode(&ans).unwrap(),protocol).is_err());
++}

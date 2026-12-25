@@ -9,9 +9,12 @@ PINS=json.loads((HERE/'pins.json').read_text())
 MODULES={'mobile_budget.rs','mobile_compile_child.rs','mobile_link.rs','mobile_module_cache.rs','mobile_runtime.rs'}
 BASE_TRACKED={'crates/horizon-mod-api-gen/src/host.rs','crates/horizon-mod-api-gen/src/wire/host.rs','crates/horizon-mod-wasm/Cargo.toml','crates/horizon-mod-wasm/src/lib.rs','crates/horizon-mod-wasm/src/runtime.rs'}
 NATIVE_VOCAB={'crates/horizon-mod-vocab/src/lib.rs','crates/horizon-mod-vocab/src/wire/wire_slots.rs'}
-TRACKED=BASE_TRACKED|NATIVE_VOCAB|{'crates/horizon-mod-wasm/src/prepared.rs'}
+WAILA_TRACKED={'crates/horizon-mod-package/src/manifest.rs'}
+WAILA_MODIFIED=WAILA_TRACKED|{'crates/horizon-mod-wasm/src/lib.rs','crates/horizon-mod-wasm/src/mobile_runtime.rs'}
+WAILA_ADDED={'crates/horizon-mod-wasm/src/waila_legacy/'+n for n in ('blocks.rs','contracts.rs','fingerprints.rs','mixed.rs','mod.rs','old.rs','profile.rs','tests.rs')}
+TRACKED=BASE_TRACKED|NATIVE_VOCAB|{'crates/horizon-mod-wasm/src/prepared.rs'}|WAILA_TRACKED
 NATIVE_ADDED={'crates/horizon-mod-vocab/src/hpe_native_slot_inspection.rs'}
-ADDED={'crates/horizon-mod-wasm/src/'+m for m in MODULES}|NATIVE_ADDED
+ADDED={'crates/horizon-mod-wasm/src/'+m for m in MODULES}|NATIVE_ADDED|WAILA_ADDED
 MERGED_PRE=NATIVE_VOCAB|{'crates/horizon-mod-api-gen/src/wire/host.rs','crates/horizon-mod-wasm/src/lib.rs','crates/horizon-mod-wasm/src/mobile_budget.rs','crates/horizon-mod-wasm/src/mobile_runtime.rs','crates/horizon-mod-wasm/src/prepared.rs'}
 MERGED_POST=MERGED_PRE|NATIVE_ADDED
 AUDIO={'.ogg','.mp3','.wav','.mid','.midi','.m4a','.opus','.flac','.aac','.aiff'}
@@ -30,13 +33,40 @@ def hashes(path):
 def verify_hashes(root,receipt):
  for n,d in receipt.items():require((root/n).is_file() and not (root/n).is_symlink() and sha(root/n)==d,'exact R7 hash drift '+n)
 def verify_source_bundle():
- p=HERE/'sdk-source';wanted={'sdk-tracked.patch','hpe-native-initial-sdk-merged-r7.patch','sdk-exact-preimages.txt','sdk-exact-merged.txt','initial-member-owner.patch'}|{'modules/'+m for m in MODULES};require(set(PINS['files'])==wanted,'unexpected bundle entries')
+ p=HERE/'sdk-source';wanted={'sdk-tracked.patch','hpe-native-initial-sdk-merged-r7.patch','sdk-exact-preimages.txt','sdk-exact-merged.txt','initial-member-owner.patch','waila-mixed-native-sdk.patch','waila-mixed-native-sdk-files.json'}|{'modules/'+m for m in MODULES};require(set(PINS['files'])==wanted,'unexpected bundle entries')
  actual={str(f.relative_to(p)) for f in p.rglob('*') if f.is_file()};require(actual==wanted,'unexpected source file')
  for name,digest in PINS['files'].items():
   f=p/name;require(not f.is_symlink() and f.is_file() and sha(f)==digest,'source digest mismatch '+name)
  require(sha(HERE/'r6-reference.Cargo.lock')==PINS['r6_lock_sha256'],'reference lock drift')
+ waila_receipt(p)
  hashes(p/'sdk-exact-preimages.txt');hashes(p/'sdk-exact-merged.txt')
  return p
+def waila_receipt(p):
+ review=PINS['waila_legacy_review'];patch=p/'waila-mixed-native-sdk.patch';manifest=p/'waila-mixed-native-sdk-files.json'
+ require(sha(patch)==review['patch_sha256'] and sha(manifest)==review['file_receipt_sha256'],'reviewed Waila overlay digest differs')
+ rows=json.loads(manifest.read_text());require(set(rows)==WAILA_MODIFIED|WAILA_ADDED,'reviewed Waila overlay path set differs')
+ for name,row in rows.items():
+  require(set(row)=={'before','after'} and re.fullmatch('[a-f0-9]{64}',row['after']) is not None,'Waila source receipt invalid')
+  require((name in WAILA_ADDED and row['before'] is None) or (name in WAILA_MODIFIED and isinstance(row['before'],str) and re.fullmatch('[a-f0-9]{64}',row['before']) is not None),'Waila source preimage invalid')
+ return rows
+
+def verify_apply_waila(root,p):
+ rows=waila_receipt(p);patch=p/'waila-mixed-native-sdk.patch'
+ actual=set()
+ for line in git(root,'apply','--numstat',str(patch)).splitlines():
+  a,b,name=line.split('\t',2);require(a.isdecimal() and b.isdecimal() and name in rows,'unexpected Waila patch path/binary');actual.add(name)
+ require(actual==set(rows),'Waila patch path set drift')
+ for n,row in rows.items():
+  f=root/n
+  if row['before'] is None:require(not f.exists() and not f.is_symlink(),'Waila new source overlaps '+n)
+  else:require(f.is_file() and not f.is_symlink() and sha(f)==row['before'],'Waila exact native source preimage drift '+n)
+ apply(root,patch)
+ verify_hashes(root,{n:row['after'] for n,row in rows.items()})
+ # Native-only exact changed-file set above excludes all codec/Cargo inputs.
+ r=(root/'crates/horizon-mod-wasm/src/mobile_runtime.rs').read_text()
+ require('if layout != *mod_api::wire::LAYOUT {' in r and 'built: layout,' in r and 'game: *mod_api::wire::LAYOUT,' in r,'current guest global transport equality lost')
+ require('if closed_legacy && matches!(name,HPE_LEGACY_READ|HPE_LEGACY_WRITE)' in r and 'legacy mod attempted a retired system clipboard operation; stopped' in r and 'Profile::check(&name,&table,&imported)' in r,'reviewed legacy strict linked profile/trap absent')
+
 def verify_checkout(root,pristine):
  require(root.name=='hpe-sdk','SDK must be sibling hpe-sdk')
  require(git(root,'rev-parse','HEAD')==PINS['sdk_commit'],'SDK commit mismatch')
@@ -88,11 +118,12 @@ def apply_exact(root,p):
  require(sha(p/'initial-member-owner.patch')==repair['patch_sha256'],'initial member owner repair patch drift')
  apply(root,p/'initial-member-owner.patch')
  require(sha(member)==repair['post_sha256'],'initial member owner repair postimage drift')
+ verify_apply_waila(root,p)
  return {n:sha(root/n) for n in sorted(TRACKED|ADDED)}
 def expected_bytes(root,p):
  # Replay exact patches independently on the tracked source bytes from the
  # pinned git commit, never trust an editable staged receipt by itself. Only
- # 8 tracked files copied, all other SDK source stays at the checked commit.
+ # Exact tracked-file set only; the remainder stays at the checked commit.
  with tempfile.TemporaryDirectory(prefix='hpe-sdk-exact-replay-') as td:
   copy=Path(td);subprocess.run(['git','-C',str(copy),'init','-q'],check=True)
   for n in TRACKED:
@@ -107,7 +138,7 @@ def stage(root,receipt):
  result={'schema':1,'sdk_commit':PINS['sdk_commit'],'pins_sha256':sha(HERE/'pins.json'),'files':expected}
  with receipt.open('x') as out:out.write(json.dumps(result,sort_keys=True,indent=2)+'\n')
  verify_staged(root,receipt)
- print('SDK SOURCE STAGED exact R7 pre/post hashes; native-only vocab additions; production diagnostic APIs gated; no guest changes')
+ print('SDK SOURCE STAGED exact R7 + Build65 + reviewed mixed Waila hashes; native-only owner isolation; no guest/codec changes')
 def verify_staged(root,receipt):
  p=verify_source_bundle();verify_checkout(root,False);verify_feature_pin(root)
  result=json.loads(receipt.read_text());require(result['schema']==1 and result['sdk_commit']==PINS['sdk_commit'] and result['pins_sha256']==sha(HERE/'pins.json'),'staged source receipt mismatch')

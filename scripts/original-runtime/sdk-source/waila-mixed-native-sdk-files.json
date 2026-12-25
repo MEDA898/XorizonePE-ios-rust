@@ -1,0 +1,46 @@
+{
+  "crates/horizon-mod-package/src/manifest.rs": {
+    "before": "d355fd3022b6cf8a218e3188be05c4d921b7cbd23a68dbacc1de25888c5d95ab",
+    "after": "e3b53348d2fcb615ef189e1ae9417ff2650ae4cad61d698c5a041a6e19489f83"
+  },
+  "crates/horizon-mod-wasm/src/lib.rs": {
+    "before": "cc31890ef6efb53a42935713edc9248c448ec3f6ba7d3bbefcee8a7bdf97d08a",
+    "after": "c6b352d3b689583a6cf1d74daafa3ab1f8cfe89f1184f64ef7d443ee914c184f"
+  },
+  "crates/horizon-mod-wasm/src/mobile_runtime.rs": {
+    "before": "debe3bb143b5c93e84d00784683360b6c4f17a2420873c82e810399c830c8175",
+    "after": "2dd6568f68b8fdab7edf6f276cbd2353b82114a0cee36878baa9b9d6de1fe613"
+  },
+  "crates/horizon-mod-wasm/src/waila_legacy/blocks.rs": {
+    "before": null,
+    "after": "e03e99c39ac8b04e2334dcf3c4ad6d6dab29475b505a5417ba1f626f63e63222"
+  },
+  "crates/horizon-mod-wasm/src/waila_legacy/contracts.rs": {
+    "before": null,
+    "after": "170f395c78083558421d644e5c117df7c12846d67a0f3489cb70ea8f08b2bb3a"
+  },
+  "crates/horizon-mod-wasm/src/waila_legacy/fingerprints.rs": {
+    "before": null,
+    "after": "b1e5ba91ba169cec4758fe0d41950e451a74e467b99178ad1fa4f08187063ad1"
+  },
+  "crates/horizon-mod-wasm/src/waila_legacy/mixed.rs": {
+    "before": null,
+    "after": "3d7fdd0dc1ef965510f094748abc7cc298c8168b0b795eed2545fe33a9de00ec"
+  },
+  "crates/horizon-mod-wasm/src/waila_legacy/mod.rs": {
+    "before": null,
+    "after": "768e6b9ebe1b7bfad41e8daa4393b859322cb169510a8bc76146fffc4ca23e9c"
+  },
+  "crates/horizon-mod-wasm/src/waila_legacy/old.rs": {
+    "before": null,
+    "after": "5ee023e59c1c88533570728ba4509d3f865dceda504105a9414d687ed9c19287"
+  },
+  "crates/horizon-mod-wasm/src/waila_legacy/profile.rs": {
+    "before": null,
+    "after": "0906201d48fa82501e598515ed5ed87187658cd7b0b0aa3bee79e649b366df2a"
+  },
+  "crates/horizon-mod-wasm/src/waila_legacy/tests.rs": {
+    "before": null,
+    "after": "02c9bb5b72108a18fb0407b63f0da29b77d47c10365816324188773b090166d8"
+  }
+}

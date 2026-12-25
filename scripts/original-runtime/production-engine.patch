@@ -1,3 +1,82 @@
+diff --git a/crates/horizon-client-render/src/mod_list.rs b/crates/horizon-client-render/src/mod_list.rs
+--- a/crates/horizon-client-render/src/mod_list.rs
++++ b/crates/horizon-client-render/src/mod_list.rs
+@@ -30,6 +30,8 @@
+     pub keys: BTreeMap<String, BTreeMap<String, String>>,
+     /// What the Mods page shows, filled by the game from the mods it found.
+     pub installed: Vec<Installed>,
++    /// A snapshot of actual running SDK members, not editable enable-on-next-launch preferences.
++    pub original_rows: BTreeMap<usize, bool>,
+ }
+ 
+ /// One installed mod as the Mods page shows it.
+@@ -90,6 +92,7 @@
+             disabled,
+             keys,
+             installed: Vec::new(),
++            original_rows: BTreeMap::new(),
+         }
+     }
+     pub fn serialize(&self) -> String {
+@@ -119,6 +122,7 @@
+         let _ = fs::write(path, self.serialize());
+     }
+     pub fn is_on(&self, i: usize) -> bool {
++        if let Some(on)=self.original_rows.get(&i){return *on;}
+         self.installed.get(i).is_some_and(|m| {
+             m.dev
+                 || if m.native.is_some() {
+@@ -142,6 +146,7 @@
+         self.enabled.insert(m.id.clone());
+     }
+     pub fn toggle(&mut self, i: usize) {
++        if self.original_rows.contains_key(&i){return;}
+         let Some(m) = self.installed.get(i).filter(|m| !m.dev) else {
+             return;
+         };
+@@ -162,6 +167,23 @@
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn original_rows_follow_runtime_not_preferences_and_are_read_only() {
++        let mut list=ModList::parse("mod.jade_horizon:true\n");
++        list.installed.push(Installed{id:"jade_horizon".into(),title:"Jade".into(),description:String::new(),problem:None,dev:false,native:None});
++        let prefs=list.serialize();
++        list.original_rows.insert(0,false);
++        assert!(!list.is_on(0));
++        list.toggle(0);
++        assert_eq!(list.serialize(),prefs);
++        list.original_rows.insert(0,true);
++        list.enabled.clear();
++        assert!(list.is_on(0));
++        list.toggle(0);
++        assert!(list.serialize().is_empty());
++        list.original_rows.clear();
++        assert!(!list.is_on(0));
++    }
+     #[test]
+     fn round_trips_and_ignores_the_rest() {
+         let list = ModList::parse("mod.coords_hud:true\nmod.other:false\nzoom:true\n");
+diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-client-render/src/options_ui.rs
+--- a/crates/horizon-client-render/src/options_ui.rs
++++ b/crates/horizon-client-render/src/options_ui.rs
+@@ -2881,12 +2881,13 @@
+                         // mid-world remaps their ids (Forge/Fabric freeze the
+                         // registry before a world opens). A native mod toggles
+                         // live through `native_on`, so it stays available.
+-                        let content = installed.native.is_none();
++                        let original=s.mods.original_rows.contains_key(&i);
++                        let content = installed.native.is_none() && !original;
+                         if self.in_world && content {
+                             label = label.append(tr("horizon.mods.in_world"));
+                         }
+                         let dead =
+-                            installed.dev || installed.id.is_empty() || self.in_world && content;
++                            original || installed.dev || installed.id.is_empty() || self.in_world && content;
+                         // Only native mods with actual settings need a second button.
+                         if installed
+                             .native
 diff --git a/crates/horizon-client-render/src/providers.rs b/crates/horizon-client-render/src/providers.rs
 --- a/crates/horizon-client-render/src/providers.rs
 +++ b/crates/horizon-client-render/src/providers.rs
@@ -141,7 +220,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
  mod initial_spawn;
  mod input_trace;
  mod integrated;
-@@ -2568,6 +2584,12 @@
+@@ -2568,6 +2584,14 @@
      /// Whether the window currently accepts input method events.
      #[cfg(target_os = "ios")]
      pe_soft_keyboard: pe_soft_keyboard::Gate,
@@ -151,10 +230,12 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
 +    pe_original_state: std::cell::RefCell<pe_original_lifecycle::OriginalGameState>,
 +    #[cfg(feature="pe-original-code-runtime")]
 +    pe_original_events: std::cell::RefCell<pe_original_events::OriginalEvents>,
++    #[cfg(feature="pe-original-code-runtime")]
++    pe_waila_camera_stamp: Option<crate::pe_original_runtime::session::WorldToken>,
      ime_allowed: bool,
      /// The candidate window's area last given to the window, in pixels.
      ime_area: Option<[i32; 4]>,
-@@ -8858,6 +8880,8 @@
+@@ -8858,6 +8882,8 @@
          let spectator = self.spectator();
          let (wi, hi) = (w as i32, h as i32);
          let show_hud = !self.ui.hide_gui;
@@ -163,7 +244,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          // max(Hud.leftHeight, Hud.rightHeight) after the bars: the item name and
          // the action bar sit above it.
          let mut bar_height = 39;
-@@ -9124,6 +9148,8 @@
+@@ -9124,6 +9150,8 @@
              self.draw_chat(&mut batch);
              self.draw_tab_list(&mut batch);
          }
@@ -172,7 +253,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          // Screen.extractBlurredBackground blurs the world and HUD, while the
          // screen's background, widgets, toasts and debug overlay stay sharp.
          batch.blur_at = batch.vertices.len() as u32;
-@@ -9752,6 +9778,8 @@
+@@ -9752,6 +9780,8 @@
          } else {
              None
          };
@@ -181,7 +262,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          self.draw_carried(batch);
          self.draw_slot_tooltip(batch);
          self.draw_native_screen_tooltip(batch);
-@@ -15531,6 +15559,8 @@
+@@ -15531,6 +15561,8 @@
          }
          let effect_tip = self.draw_inventory_effects(batch, (ox, oy), Creative::WIDTH as i32);
          self.draw_creative_pages(batch, ox, oy);
@@ -190,7 +271,19 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          for t in tabs.iter().filter(|t| self.creative_screen.on_page(t)) {
              let (tx, ty) = Creative::tab_position(t);
              if self.cursor.0 >= ox + tx
-@@ -17843,6 +17873,8 @@
+@@ -16419,6 +16451,11 @@
+             horizon_client::camera::depth_far(terrain_distance, self.settings.cloud_range);
+         // Only native mods read it: no matrices or allocation per frame without one.
+         let mods_read_camera = !horizon_client::mod_api::mods().is_empty();
++        #[cfg(feature="pe-original-code-runtime")]
++        let mods_read_camera = {
++            self.pe_waila_camera_stamp = (!title).then(||self.pe_waila_render_stamp()).flatten();
++            mods_read_camera || self.pe_waila_camera_stamp.is_some()
++        };
+         self.native_camera_frame = (mods_read_camera && !title).then(|| {
+             let partial = camera_alpha as f32;
+             horizon_client::mod_api::NativeCamera {
+@@ -17843,6 +17880,8 @@
          if let WindowEvent::Focused(false) = &event {
              self.pe_finish_live_editor();
              self.pe_release_keys(true);
@@ -199,7 +292,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
              self.physical_keys.clear();
              self.physical_buttons.clear();
              self.drag_button = None;
-@@ -19061,6 +19093,8 @@
+@@ -19061,6 +19100,8 @@
                          horizon_client::spans::time("update_world", || self.update_world());
                          horizon_client::spans::time("spawn_player", || self.spawn_player())?;
                      }
@@ -208,7 +301,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
                      let updated = Instant::now();
                      self.track_toggle_screens();
                      self.heal_hold_latches();
-@@ -19068,8 +19102,12 @@
+@@ -19068,8 +19109,12 @@
                      horizon_client::heartbeat::set_lan(self.is_published());
                      self.update_discord_presence();
                      let steps = self.clock.advance(elapsed);
@@ -222,7 +315,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
                          if self.title.is_none() && !self.pause {
                              horizon_client::spans::time("tick", || self.tick())?;
                              // Cave mood (a shader pack's playerMood) samples on a random
-@@ -19089,11 +19127,17 @@
+@@ -19089,11 +19134,17 @@
                          self.tick_chat_queue();
                          self.tick_music();
                          self.tick_sound_engine();
@@ -240,7 +333,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
                      self.extras_frame(elapsed);
                      self.extras_retry()?;
                      self.apply_mouse_look();
-@@ -19562,6 +19606,12 @@
+@@ -19562,6 +19613,14 @@
              focused: true,
              #[cfg(target_os = "ios")]
              pe_soft_keyboard: Default::default(),
@@ -250,10 +343,12 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
 +            pe_original_state: Default::default(),
 +            #[cfg(feature="pe-original-code-runtime")]
 +            pe_original_events: Default::default(),
++            #[cfg(feature="pe-original-code-runtime")]
++            pe_waila_camera_stamp: None,
              ime_allowed: false,
              ime_area: None,
              focus_lost: None,
-@@ -20070,6 +20120,8 @@
+@@ -20070,6 +20129,8 @@
  
  /// The data the background loader produces for `Game::new`.
  struct Loaded {
@@ -262,7 +357,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
      game_cpu: Option<GameCpuResources>,
      renderer_cpu: Option<horizon_client::gfx::PreparedTextures>,
      root: PathBuf,
-@@ -21088,6 +21140,8 @@
+@@ -21088,6 +21149,8 @@
          (None, None)
      };
      Ok(Loaded {
@@ -271,7 +366,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          game_cpu,
          renderer_cpu,
          root,
-@@ -21763,6 +21817,8 @@
+@@ -21763,6 +21826,8 @@
  
  /// The loading screen's state while the worker loads the resources.
  struct Loading {
@@ -280,7 +375,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
      window: Option<Arc<Window>>,
      renderer: Option<Renderer>,
      /// The boot screen's atlas, until the pack's GUI atlas replaces it.
-@@ -21795,10 +21851,22 @@
+@@ -21795,10 +21860,22 @@
  /// world renderer anyway (a hidden window may never be asked to redraw).
  const TITLE_FRAME_WAIT: Duration = Duration::from_secs(1);
  impl Loading {
@@ -303,7 +398,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          self.title_drawn
              || self.menu.pending.is_some()
              || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
-@@ -21900,6 +21968,7 @@
+@@ -21900,6 +21977,7 @@
          if self.window.as_ref().is_none_or(|w| w.id() != id) {
              return;
          }
@@ -311,7 +406,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          follow_keymap(&mut event);
          if let Err(error) = self.menu_event(event_loop, event) {
              self.error = Some(error);
-@@ -21982,7 +22051,7 @@
+@@ -21982,7 +22060,7 @@
          };
          let mut batch = HudBatch::new(size);
          self.draw_menu(&mut batch);
@@ -320,7 +415,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          let mut frame = loading_frame(&batch);
          frame.yaw = self.panorama_rotation.update(
              self.started.elapsed().as_secs_f32(),
-@@ -21990,7 +22059,7 @@
+@@ -21990,7 +22068,7 @@
          );
          if let Some(renderer) = &mut self.renderer {
              match renderer.render(&frame) {
@@ -329,7 +424,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
                      self.title_drawn = true;
                      self.menu.perf.title_shown()
                  }
-@@ -22007,7 +22076,16 @@
+@@ -22007,7 +22085,16 @@
              );
          }
      }
@@ -347,7 +442,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          let handoff_at = Instant::now();
          let mut options = self.options.take().ok_or("loading already finished")?;
          options.resources = loaded.root.clone();
-@@ -22077,6 +22155,15 @@
+@@ -22077,6 +22164,15 @@
              game.world_renderer_ready = true;
              game.fullscreen = self.fullscreen;
              game.panorama_rotation = self.panorama_rotation;
@@ -363,7 +458,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
              self.menu.handoff(&mut game);
              game.apply_settings();
              game.previous = Instant::now();
-@@ -22323,12 +22410,16 @@
+@@ -22323,12 +22419,16 @@
      vanilla_root: PathBuf,
      pack_error: Option<String>,
      started: Instant,
@@ -381,7 +476,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          window: None,
          renderer: None,
          boot: horizon_client::hud::HudAtlas::boot(),
-@@ -22361,7 +22452,7 @@
+@@ -22361,7 +22461,7 @@
      pack_error: Option<String>,
      started: Instant,
  ) -> Result<()> {
@@ -390,6 +485,18 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
      let result = EventLoop::new()?.run_app(&mut BigStack(&mut app));
      narrator::stop();
      match &mut app {
+diff --git a/crates/horizon-client/src/game/debug_keys.rs b/crates/horizon-client/src/game/debug_keys.rs
+--- a/crates/horizon-client/src/game/debug_keys.rs
++++ b/crates/horizon-client/src/game/debug_keys.rs
+@@ -312,6 +312,8 @@
+         );
+         let mut d = debug_overlay::Displayer::default();
+         self.debug_entry_lines(&mut d, framebuffer);
++        #[cfg(feature="pe-original-code-runtime")]
++        if self.debug{self.pe_waila_actual_debug();}
+         // The chart keys and the charts only while the overlay is open.
+         let footer = if self.debug {
+             self.debug_chart_lines().to_vec()
 diff --git a/crates/horizon-client/src/game/ime.rs b/crates/horizon-client/src/game/ime.rs
 --- a/crates/horizon-client/src/game/ime.rs
 +++ b/crates/horizon-client/src/game/ime.rs
@@ -432,6 +539,18 @@ diff --git a/crates/horizon-client/src/game/ime.rs b/crates/horizon-client/src/g
          preedit::set_preedit(
              self.text_field_focused()
                  .then(|| PreeditEvent::from_winit(text, cursor))
+diff --git a/crates/horizon-client/src/game/integrated.rs b/crates/horizon-client/src/game/integrated.rs
+--- a/crates/horizon-client/src/game/integrated.rs
++++ b/crates/horizon-client/src/game/integrated.rs
+@@ -597,6 +597,8 @@
+             last_attempt: None,
+         });
+         self.integrated = Some(handle);
++        #[cfg(feature="pe-original-code-runtime")]
++        self.pe_original_mark_manual_local_preparation();
+         Ok(())
+     }
+ 
 diff --git a/crates/horizon-client/src/game/mods.rs b/crates/horizon-client/src/game/mods.rs
 --- a/crates/horizon-client/src/game/mods.rs
 +++ b/crates/horizon-client/src/game/mods.rs
@@ -586,7 +705,16 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
          mod_api::dispatch_recipes_received(self, mod_api::mods(), recipe_types);
      }
      /// The server's data tables are built (NeoForge's `TagsUpdatedEvent`
-@@ -3435,11 +3457,15 @@
+@@ -2524,6 +2546,8 @@
+         focused: bool,
+     ) {
+         mod_api::dispatch_gui_render_post(self, mod_api::mods(), batch, gui_hidden, focused);
++        #[cfg(feature="pe-original-code-runtime")]
++        self.pe_original_frame_post(batch,gui_hidden,focused);
+     }
+     /// Before one of vanilla's HUD layers is drawn (`RenderGuiLayerEvent.Pre`):
+     /// draw here to put something below the layer, or set `canceled` to hide
+@@ -3435,11 +3459,15 @@
      /// A screen was observed opening or changing rectangle, at most once per frame.
      pub(super) fn native_screen_init_post(&self, screen: &NativeScreenView<'_>) {
          mod_api::dispatch_screen_init_post(self, mod_api::mods(), screen);
@@ -602,7 +730,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
      }
      /// The open screen has drawn itself and its tooltips (`Screen.render`,
      /// the point of `ScreenEvent.Render.Post`): draw over it with
-@@ -3465,6 +3491,8 @@
+@@ -3465,6 +3493,8 @@
          screen: &NativeScreenView<'_>,
      ) {
          mod_api::dispatch_screen_render_post(self, mod_api::mods(), batch, screen);
@@ -611,7 +739,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
      }
      /// A mouse button went down over the open screen
      /// (`ScreenEvent.MouseButtonPressed.Pre`, vanilla's
-@@ -3502,6 +3530,8 @@
+@@ -3502,6 +3532,8 @@
              modifiers,
              canceled,
          );
@@ -620,7 +748,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
      }
      /// A mouse button went up over the open screen
      /// (`ScreenEvent.MouseButtonReleased.Pre`, vanilla's
-@@ -3531,6 +3561,8 @@
+@@ -3531,6 +3563,8 @@
              modifiers,
              canceled,
          );
@@ -629,7 +757,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
      }
      /// Before a real held-button movement reaches screen drag handlers.
      /// `screen.mouse` is the current GUI position; `delta` is its GUI-space movement.
-@@ -3552,6 +3584,8 @@
+@@ -3552,6 +3586,8 @@
              modifiers,
              canceled,
          );
@@ -638,7 +766,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
      }
      /// The wheel turned over the open screen (`ScreenEvent.MouseScrolled.Pre`,
      /// vanilla's `Screen.mouseScrolled`): `screen` is the screen it is,
-@@ -3593,6 +3627,8 @@
+@@ -3593,6 +3629,8 @@
              modifiers,
              canceled,
          );
@@ -647,7 +775,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
      }
      /// A key went down over the open screen (`ScreenEvent.KeyPressed.Pre`,
      /// vanilla's `Screen.keyPressed`): `screen` is the screen it is, `key`
-@@ -3635,6 +3671,8 @@
+@@ -3635,6 +3673,8 @@
              modifiers,
              canceled,
          );
@@ -656,7 +784,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
      }
      /// Before an open screen handles a named key's release (same screen gate as key presses).
      /// Cancel bypasses screen handling; physical keys and mapped keyboard hold/toggle state release.
-@@ -3653,6 +3691,8 @@
+@@ -3653,6 +3693,8 @@
              modifiers,
              canceled,
          );
@@ -665,7 +793,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
      }
      /// A character was typed at the open screen
      /// (`ScreenEvent.CharacterTyped.Pre`, vanilla's `Screen.charTyped`):
-@@ -3692,6 +3732,8 @@
+@@ -3692,6 +3734,8 @@
              modifiers,
              canceled,
          );
@@ -674,7 +802,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
      }
      /// The open screen as a native mod sees it (`NativeScreenView`): its id,
      /// the open menu's type and title, its slot count, and its panel's
-@@ -8907,9 +8949,15 @@
+@@ -8907,9 +8951,15 @@
          draw: impl FnOnce(&mut Self, &mut HudBatch) -> R,
      ) -> Option<R> {
          let mut canceled = false;
@@ -690,7 +818,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
          drawn
      }
      /// Whether a box in `corner` shows: F3's debug screen takes both top
-@@ -10224,6 +10272,8 @@
+@@ -10224,6 +10274,8 @@
              return;
          }
          if let Some(name) = keybinds::key_name(key) {
@@ -699,7 +827,7 @@ diff --git a/crates/horizon-client/src/game/native_hooks.rs b/crates/horizon-cli
              if pressed {
                  self.native_panel_key(name);
              }
-@@ -10250,6 +10300,8 @@
+@@ -10250,6 +10302,8 @@
      /// A mouse button while playing, for `native_key`.
      pub(super) fn native_mouse_event(&mut self, button: MouseButton, pressed: bool) {
          let name = keybinds::mouse_name(button);
@@ -820,7 +948,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_draw.rs b/crates/horizon
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_draw.rs
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,145 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Native bounded DrawContext, using actual old Game HudBatch and atlas.
 +//! No fixture IDs, synthesized geometry, remote resources, or guest changes.
@@ -920,6 +1048,10 @@ new file mode 100644
 +   s.sprite(src,dst,ok && self.batch.vertices.len()>mark && self.clips.is_empty(),[self.batch.width,self.batch.height,self.batch.scale]);
 +  }
 +  ok
++ }
++ fn quad(&mut self,points:[[f32;2];4],argb:u32){
++  if api::content::crash::current_native_mod()!=Some(crate::pe_original_runtime::waila_read::OWNER)||!self.admit(1,0)||!points.into_iter().flatten().all(bounded){return}
++  let mark=self.batch.vertices.len();self.game.native_quad(self.batch,points,argb);self.clip_new(mark);
 + }
 + fn text(&mut self,t:&str,at:[f32;2],argb:u32,shadow:bool){
 +  if !self.admit(1,t.len())||t.len()>4096||!at.into_iter().all(bounded){return;}let mark=self.batch.vertices.len();self.batch.text_styled(&self.game.gui.atlas,&OldText::literal(t),at[0],at[1],abgr(argb),shadow);self.clip_new(mark);
@@ -1051,7 +1183,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_events.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_events.rs
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,243 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Native owner-thread lifecycle and a strictly resource/identity-only host.
 +//! All real foreground events keep ordinary SDK export classification/deadline.
@@ -1167,7 +1299,15 @@ new file mode 100644
 + fn setting_f64(&self,k:&str)->Option<f64>{match self.own_setting(k)?{SettingValue::Range(x)=>Some(x),_=>None}}
 + fn setting_color(&self,k:&str)->Option<u32>{match self.own_setting(k)?{SettingValue::Color(x)=>Some(x),_=>None}}
 +}
-+sdk_api::impl_host_areas!(ClientResourceHost<'_,'_>,except(items,keys,resources,recipes));
++impl ConfigHost for ClientResourceHost<'_,'_>{
++ fn data_files(&self)->&'static dyn api::ConfigFiles{
++  if self.resources.preparation.exact_waila_reads&&self.settings&&api::content::crash::current_native_mod()==Some(runtime::waila_read::OWNER){
++   runtime::host::owner_data_files()
++  }else{runtime::host::denied_config_files()}
++ }
++ fn config_files(&self)->&'static dyn api::ConfigFiles{runtime::host::denied_config_files()}
++}
++sdk_api::impl_host_areas!(ClientResourceHost<'_,'_>,except(items,keys,resources,recipes,config));
 +sdk_api::impl_backend_areas!(ClientResourceHost<'_,'_>,except(keys));
 +sdk_api::impl_client_host_areas!(ClientResourceHost<'_,'_>,except(items,client_input,menus,client_text,config,client_view));
 +impl api::Backend for ClientResourceHost<'_,'_>{}
@@ -1176,6 +1316,7 @@ new file mode 100644
 +impl Game<'_>{
 + fn pe_original_resources(&self)->Result<Option<Resources>,String>{let e=self.pe_original_events.try_borrow().map_err(|_|"original events reentry")?;e.state.valid().map_err(str::to_owned)?;Ok(e.resources.clone())}
 + pub(crate) fn pe_original_resource_mount(&self)->Option<Arc<OriginalResourceMount>>{self.pe_original_events.try_borrow().ok()?.resources.as_ref().map(|r|r.mount.clone())}
++ pub(super) fn pe_waila_registered_debug_probe(&self)->Option<String>{self.pe_original_events.try_borrow().ok()?.resources.as_ref()?.registered.waila_debug_probe.clone()}
 + pub(super) fn pe_original_reload_preparation(&self)->Option<ClientPreparation>{self.pe_original_events.try_borrow().ok()?.resources.as_ref().map(|r|r.preparation.clone())}
 + fn pe_original_resource_hook(&self,phase:api::__private::ModPhase,kind:sdk_wasm::HpeResourceScopeKind,allow_player:bool,f:impl FnOnce(&mut dyn ClientHost))->Result<(),String>{
 +  if self.pe_original_runtime_faulted(){return Err("original runtime already stopped".into());}
@@ -1184,8 +1325,13 @@ new file mode 100644
 +  if self.renderer.is_none()||self.res.rest.get().is_none()||!resources.mount.matches(&self.options.resources,&resources.preparation){return Err("stale actual client resources for lifecycle hook".into());}
 +  let early_tick=early_tick_scope(kind);
 +  if early_tick && (allow_player||self.player.is_some()){return Err("early tick unexpectedly owns a native player".into());}
++  let with_waila_log=resources.preparation.exact_waila_reads&&matches!(phase,api::__private::ModPhase::World)&&
++    (early_tick||matches!(kind,sdk_wasm::HpeResourceScopeKind::LevelTransition));
 +  let imports=if early_tick{EARLY_TICK_IMPORTS}else{RESOURCE_IMPORTS};
-+  let _scope=sdk_wasm::HpeHostAccess::scope_only(kind,imports).map_err(|e|e.to_string())?;
++  let _data=if with_waila_log{Some(runtime::host::DataScope::enter(&resources.preparation.data)?)}else{None};
++  // No expansion of another owner's early/transition host-service table.
++  let _waila_scope=if with_waila_log{Some(sdk_wasm::HpeHostAccess::scope_with_reviewed_waila_log(kind,imports).map_err(|e|e.to_string())?)}else{None};
++  let _scope=if !with_waila_log{Some(sdk_wasm::HpeHostAccess::scope_only(kind,imports).map_err(|e|e.to_string())?)}else{None};
 +  let _phase=api::__private::PhaseOwner::scope(phase);
 +  let mut host=ClientResourceHost{game:self,resources:&resources,allow_player,early_tick,settings:matches!(phase,api::__private::ModPhase::World),unsupported:Cell::new(false)};
 +  f(&mut host);
@@ -1599,7 +1745,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_lifecycle.rs b/crates/ho
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_lifecycle.rs
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,550 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Real old Game lifecycle and native read projections for the original-code
 +//! process owner. No lab offscreen/fixture/input automation or guest edits.
@@ -1758,6 +1904,56 @@ new file mode 100644
 +  let (uuid,_)=r.level_player(r.entity_id)?;
 +  Some(api::__private::game::player_ref(e,uuid))
 + }
++ fn pe_waila_level(&self)->Option<api::LevelRef>{
++  let e=self.pe_original_epoch()?;let remote=self.remote.as_ref()?;
++  if remote.pe_original_heard_level()!=Some(self.dim.id()){return None}
++  Some(api::LevelRef::new(e,api::__private::dimension_key(self.dim.id())))
++ }
++ fn pe_waila_entity(&self,id:u32)->Option<EntityRef>{
++  let r=self.remote.as_ref()?;
++  let i=i32::try_from(id).ok()?;if i!=r.entity_id&&r.tracked_entity(i).is_none()&&r.level_player(i).is_none(){return None}
++  self.native_entity(id).map(to_sdk_entity)
++ }
++ fn pe_waila_entities_in(&self,l:api::LevelRef,lo:[f64;3],hi:[f64;3])->Option<Vec<EntityRef>>{
++  use super::entity::{Entity as _,for_each_entity};
++  if self.pe_waila_level()?!=l{return None}let cam=self.native_camera()?;
++  if !(0..3).all(|a|lo[a].is_finite()&&hi[a].is_finite()&&lo[a]<=hi[a]&&
++      (lo[a]-cam.position[a]).abs()<=7.&&(hi[a]-cam.position[a]).abs()<=7.){return None}
++  let track=self.remote.as_ref()?.pe_waila_tracked_ids()?;
++  // Actual engine list walk, same real AABBs and registered visible IDs, no
++  // fabricated entities or server-only NBT. Displays and players are processed
++  // afterwards. Unknown off-walk bounding semantics fail closed.
++  let inside=|[a,b]:[[f64;3];2]|(0..3).all(|i|a[i].is_finite()&&b[i].is_finite()&&a[i]<hi[i]&&b[i]>lo[i]);
++  let mut seen=std::collections::BTreeSet::new();let mut result=Vec::new();
++  for_each_entity!(super::entity::entity_lists_of!(self), entity=>{
++   let id=entity.id();if seen.insert(id){
++    if seen.len()>8192{return None}else if let Some(e)=self.pe_waila_entity(id){
++     if let Some(corners)=self.native_entity_bounding_box(self.pe_original_old_entity(e)?){
++      if inside(corners){result.push(e);}
++     }
++    }
++   }
++  });
++  if result.len()>256{return None}
++  for (id,kind,at) in track {
++   if seen.contains(&id){continue}
++   // SDK level entity-list walk excludes frames, paintings and tridents.
++   if kind=="minecraft:player" {
++    let e=self.pe_waila_entity(id)?;let bounds=self.native_entity_bounding_box(self.pe_original_old_entity(e)?)?;
++    if inside(bounds){result.push(e);}
++   }else if matches!(kind.as_str(),"minecraft:block_display"|"minecraft:item_display"|"minecraft:text_display"){
++    let at=at?;if (0..3).all(|i|at[i].is_finite()&&at[i]>lo[i]&&at[i]<hi[i]){result.push(self.pe_waila_entity(id)?);}
++   }else if kind=="minecraft:ender_dragon"{
++    // Old engine lacks the current eight-part exact query.
++    return None
++   }else if !matches!(kind.as_str(),"minecraft:item_frame"|"minecraft:glow_item_frame"|"minecraft:painting"|"minecraft:trident"|"minecraft:marker"|"minecraft:interaction"|"minecraft:leash_knot"){
++    // Unknown render-only kinds are not invented as absent in the query.
++    if at.is_some_and(|p|(0..3).all(|i|p[i]>=lo[i]-2.&&p[i]<=hi[i]+2.)){return None}
++   }
++   if result.len()>256{return None}
++  }
++  Some(result)
++ }
 + fn pe_original_old_entity(&self,e:EntityRef)->Option<old_api::EntityRef>{
 +  let exact=self.native_entity(e.id())?;(to_sdk_entity(exact)==e).then_some(exact)
 + }
@@ -1835,7 +2031,28 @@ new file mode 100644
 +   MountedResource::Unprojected=>{resource_unavailable.set(true);None}
 +  };
 +  let setting=|owner:&str,key:&str|{let spec=api::__private::setting(owner,key)?;Some(spec.read(prep.settings.get(owner).and_then(|v|v.get(key)).map(String::as_str)))};
-+  let original=OriginalLive{epoch,player,inventory:&self.inventory,binding:&binding,key_down:&key_down,
++  // Same immutable, private owner snapshot as the other SDK settings readers.
++  // An absent raw value is None; the guest applies its registered default itself.
++  let waila_raw_setting=|o:&str,k:&str|prep.settings.get(o)?.get(k).cloned();
++  let waila_width=|t:&Text|runtime::waila_read::measured_literal(t,|s|self.gui.atlas.font.width_text(&OldText::literal(s)));
++  let waila_camera=||runtime::waila_read::camera(prep.exact_waila_reads,self.pe_waila_camera_stamp,p.stamp(),||self.native_camera());
++  let waila_entity=|id|self.pe_waila_entity(id);
++  // Check membership on every read, not only when the handle is issued.
++  // Valid epoch/id alone must never expose an untracked entity to the guest.
++  let waila_verified=|e:EntityRef|{(self.pe_waila_entity(e.id())?==e).then_some(self.pe_original_old_entity(e)?)};
++  let waila_pos=|e|self.native_entity_position(waila_verified(e)?);
++  let waila_bounds=|e|self.native_entity_bounding_box(waila_verified(e)?);
++  let waila_kind=|e|api::__private::resolved_entity_type_key(&self.native_entity_kind(waila_verified(e)?)?);
++  let waila_level=||self.pe_waila_level();let waila_entities=|l,lo,hi|self.pe_waila_entities_in(l,lo,hi);
++  let waila_creative=||self.player.as_ref().map(|_|self.creative);
++  let waila_breaking=||{self.player.as_ref()?;Some(match self.mining.as_ref(){
++   Some(m)=>api::BlockBreakingState::Breaking{position:api::BlockPos::new(m.pos[0],m.pos[1],m.pos[2]),progress:m.progress,stage:(m.progress>0.).then_some(((m.progress*10.) as u8).min(9))},
++   None=>api::BlockBreakingState::Idle})};
++  let waila_hardness=|state|Some(self.res.facts().get(state).hardness).filter(|x|x.is_finite());
++  let waila_tag=|block:&str,tag:&str|self.items().block_tags.get(tag).map(|s|s.contains(block));
++  let original=OriginalLive{waila_entity:&waila_entity,waila_pos:&waila_pos,waila_bounds:&waila_bounds,waila_kind:&waila_kind,
++   waila_level:&waila_level,waila_entities:&waila_entities,waila_creative:&waila_creative,waila_breaking:&waila_breaking,waila_hardness:&waila_hardness,waila_tag:&waila_tag,
++   exact_waila_reads:prep.exact_waila_reads,waila_raw_setting:&waila_raw_setting,waila_width:&waila_width,waila_camera:&waila_camera,epoch,player,inventory:&self.inventory,binding:&binding,key_down:&key_down,
 +    modifiers:ClientModifiers::new(super::glfw_modifiers(self.modifiers)),exclusions:&exclusions,hovered,
 +    tooltip:&tooltip,text_string:&literal_string,default_component:&default_component,burn_time:&burn_time,compost_chance:&compost_chance};
 +  let live=LiveServices{items:self.items(),original,playing:self.screen==Screen::Playing&&self.title.is_none()&&self.player.is_some()&&!self.remote_loading(),target,
@@ -1933,6 +2150,10 @@ new file mode 100644
 +  Some(s.registered.as_ref()?.display.clone())
 + }
 + pub(super) fn pe_original_take_failure(&self)->Option<&'static str>{self.pe_original_state.try_borrow().ok()?.fault}
++ pub(super) fn pe_waila_render_stamp(&self)->Option<WorldToken>{
++  let s=self.pe_original_state.try_borrow().ok()?;
++  if !s.prep.as_ref()?.exact_waila_reads{return None}drop(s);self.pe_original_world_stamp()
++ }
 + pub(crate) fn pe_original_world_stamp(&self)->Option<WorldToken>{
 +  let s=self.pe_original_state.try_borrow().ok()?;let w=s.world.as_ref()?;
 +  (w.ready&&s.prelive.world_visible()&&!s.suspended&&w.native.current(self)).then_some(w.stamp)
@@ -2051,14 +2272,20 @@ new file mode 100644
 +  // Original UI layers activate only after actual first world Post.
 +  Ok(true)
 + }
-+ pub(crate) fn pe_original_with_host<R>(&self,f:impl FnOnce(&mut TypedHost<'_>)->Result<R,String>)->Result<Option<R>,String>{
++ pub(crate) fn pe_original_with_host<R>(&self,f:impl FnOnce(&mut TypedHost<'_>)->Result<R,String>)->Result<Option<R>,String>{self.pe_original_host_inner(None,f)}
++ /// Same actual live host and generation/frame authority, but this is the
++ /// owner-thread slice of one already-reserved Post, not another event.
++ pub(super) fn pe_original_with_mixed_live_post<R>(&self,serial:u64,f:impl FnOnce(&mut TypedHost<'_>)->Result<R,String>)->Result<Option<R>,String>{self.pe_original_host_inner(Some(serial),f)}
++ fn pe_original_host_inner<R>(&self,post_slice:Option<u64>,f:impl FnOnce(&mut TypedHost<'_>)->Result<R,String>)->Result<Option<R>,String>{
 +  let mut cell=self.pe_original_state.try_borrow_mut().map_err(|_|"original Game state reentry")?;
 +  let s=&mut *cell;
 +  if s.suspended||s.fault.is_some(){return Ok(None);}
 +  if s.prelive.worker_pending(){s.prelive.cancel();return Err("original SDK event overtook actual preparation".into());}
 +  let Some(prep)=s.prep.clone()else{return Ok(None);};let Some(w)=s.world.as_mut()else{return Ok(None);};
 +  if !w.ready{return Ok(None);}if !w.native.current(self){return Err("stale actual world publication".into());}
-+  s.prelive.dispatch_serial()?;
++  if let Some(serial)=post_slice{
++   if !prep.mixed_waila_jei||!s.prelive.mixed_live_slice_allowed(serial){return Err("actual mixed live Post slice is not reserved".into())}
++  }else{s.prelive.dispatch_serial()?;}
 +  let result=runtime::frame(w.stamp,w.native.epoch.get(),w.native.digest,|permit|self.pe_original_live(&w.publication,&prep,|live|{
 +   let _phase=api::__private::PhaseOwner::scope(api::__private::ModPhase::World);
 +   let mut host=TypedHost::acquire(&w.publication,live,&permit,&mut w.input)?;
@@ -2073,7 +2300,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_prelive.rs b/crates/hori
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_prelive.rs
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,339 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Native first-real-world-Post preparation. Child of pe_original_lifecycle,
 +//! the only Game-thread owner of actual world/resource publications. This is
@@ -2096,6 +2323,9 @@ new file mode 100644
 +impl PreLive{
 + pub(super) fn pending(&self)->bool{self.native_wait||self.worker.is_some()}
 + pub(super) fn worker_pending(&self)->bool{self.worker.is_some()}
++ pub(super) fn mixed_live_slice_allowed(&self,serial:u64)->bool{
++  self.stage_started&&!self.native_wait&&!self.first_world_post_done&&self.worker.is_none()&&self.real_pre.is_none()&&self.serial==serial&&self.gate.permits_live_slice(serial)
++ }
 + pub(super) fn world_visible(&self)->bool{self.first_world_post_done}
 + pub(super) fn cancel(&mut self)->bool{
 +  let started=self.stage_started&&!self.gate.admitted();
@@ -2254,7 +2484,9 @@ new file mode 100644
 +  }
 +  // No global budget change. Only the first accepted actual local publication,
 +  // no interactive prior world exposure, genuinely immutable complete tables.
-+  let eligible=eligible_local_post(direct,manual,already,self.clock.sprinting(),
++  let(needs_live_waila,mixed_waila_jei)={let s=self.pe_original_state.try_borrow().map_err(|_|"legacy Post profile scope reentry")?;
++   (s.prep.as_ref().is_some_and(|p|p.exact_waila_reads),s.prep.as_ref().is_some_and(|p|p.mixed_waila_jei))};
++  let eligible=(!needs_live_waila||mixed_waila_jei)&&eligible_local_post(direct,manual,already,self.clock.sprinting(),
 +   self.title.is_none(),self.screen==Screen::Playing,self.integrated.is_some(),
 +   PROCESS_USED_PRELIVE.with(Cell::get),PROCESS_WORLD_POST_SEEN.with(Cell::get));
 +  if !already{log::info!("Horizon PE first local original Post: direct={direct} manual={manual} prelive={eligible}");}
@@ -2286,7 +2518,17 @@ new file mode 100644
 +  let work=s.prelive.gate.reserve(actual,bounds).map_err(fmt)?;
 +  s.prelive.stage_started=true;
 +  PROCESS_USED_PRELIVE.with(|used|used.set(true));
-+  let mut sdk=sdk_wasm::HpeInitialTickPermit::begin(work.cancel_flag(),work.deadline())?;
++  let mut sdk=if mixed_waila_jei{sdk_wasm::HpeInitialTickPermit::begin_mixed(work.cancel_flag(),work.deadline())?}
++   else{sdk_wasm::HpeInitialTickPermit::begin(work.cancel_flag(),work.deadline())?};
++  drop(s);
++  // Actual integrated-server pause and owner-thread first Post slice share
++  // one native reservation. No subsequent real event can occur on this stack.
++  self.pe_original_hold_native_progression()?;
++  if sdk.mixed_live_before(){
++   work.check().map_err(fmt)?;
++   if self.pe_original_with_mixed_live_post(actual_pre,|host|sdk.run_mixed_live(host,false))?.is_none(){return Err("actual mixed Waila prefix host absent".into());}
++   work.check().map_err(fmt)?;
++  }
 +  let (send,recv)=mpsc::sync_channel(1);
 +  let worker=std::thread::Builder::new().name("hpe-initial-real-post".into()).spawn(move||{
 +   let result=(||->Result<WorkerResult,String>{
@@ -2302,9 +2544,10 @@ new file mode 100644
 +   // If main canceled/closed, dropping a completion SDK permit poisons group.
 +   let _=send.send(result);
 +  });
++  let mut s=self.pe_original_state.try_borrow_mut().map_err(|_|"actual initial Post worker publication reentry")?;
 +  if worker.is_err(){s.prelive.gate.cancel();return Err("unable to start actual initial Post worker".into());}
++  if s.prelive.serial!=actual_pre||!s.prelive.gate.permits_live_slice(actual_pre){s.prelive.gate.cancel();return Err("native Post reservation changed before worker publication".into());}
 +  s.prelive.worker=Some(recv);drop(s);
-+  self.pe_original_hold_native_progression()?;
 +  Ok(true)
 + }
 + /// Preserve scheduled native steps not executed when first Post suspends
@@ -2342,7 +2585,7 @@ new file mode 100644
 +    Ok(x)=>{s.prelive.worker=None;x}
 +   }
 +  };
-+  let WorkerResult{done,sdk}=result?;
++  let WorkerResult{done,mut sdk}=result?;
 +  if !self.pe_original_lifecycle_ready_for_first_post()?{return Err("actual lifecycle invalidated before Post commit".into());}
 +  let player=self.pe_original_player().ok_or("actual player absent before Post commit")?;
 +  let remote=self.remote.as_ref().ok_or("actual connection absent before Post commit")?;
@@ -2361,6 +2604,17 @@ new file mode 100644
 +   player_entity:entity,player_uuid:uuid,completed_pre_serial:s.prelive.serial,
 +   post_serial:s.prelive.serial.checked_add(1).ok_or("actual Post serial overflow")?};
 +  runtime::frame(world.stamp,world.native.epoch.get(),world.native.digest,|permit|world.publication.validate(&permit,world.native.epoch,self.items()))??;
++  let mut s=if sdk.mixed_live_after(){
++   s.prelive.gate.verify_completion(&done,current).map_err(fmt)?;
++   drop(s);
++   if self.pe_original_with_mixed_live_post(current.completed_pre_serial,|host|sdk.run_mixed_live(host,true))?.is_none(){return Err("actual mixed Waila suffix host absent".into());}
++   // Recheck the still-paused native actual world after the live owner slice;
++   // no caller-specified event or fake generation is substituted.
++   let s=self.pe_original_state.try_borrow_mut().map_err(|_|"mixed Post commit reentry")?;
++   let w=s.world.as_ref().ok_or("actual mixed world lost")?;
++   if !w.native.current(self)||w.stamp.generation()!=current.world_generation||s.prep.as_ref().is_none_or(|p|p.package.digest()!=current.group)||self.pe_original_player()!=Some(player){return Err("actual mixed Post authority changed".into());}
++   runtime::frame(w.stamp,w.native.epoch.get(),w.native.digest,|permit|w.publication.validate(&permit,w.native.epoch,self.items()))??;s
++  }else{s};
 +  s.prelive.gate.publish_with(done,current,||sdk.commit().map_err(|_|())).map_err(fmt)?;
 +  PROCESS_WORLD_POST_SEEN.with(|seen|seen.set(true));
 +  s.prelive.serial=current.post_serial;s.prelive.first_world_post_done=true;
@@ -2534,11 +2788,213 @@ new file mode 100644
 +  else{MountedResource::Unprojected}
 + }
 +}
+diff --git a/crates/horizon-client/src/game/pe_original_search_ime.rs b/crates/horizon-client/src/game/pe_original_search_ime.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/game/pe_original_search_ime.rs
+@@ -0,0 +1,197 @@
++// SPDX-License-Identifier: MIT
++//! Native editor focus for the original JEI search. We never keep a copy of
++//! either draft. The real widget still receives real presses, keys and text.
++pub(crate) const SPRITE: &str = "jei_horizon:gui/sprites/search_background";
++pub(crate) const OWNER: &str = "jei_horizon";
++type Rect = [f32;4];
++type Metrics = [f32;3]; // logical width/height and pixel scale of the actual draw
++pub(crate) fn inside([x,y,w,h]: Rect,[px,py]:[f32;2])->bool{
++ px>=x && px<x+w && py>=y && py<y+h
++}
++fn visible([x,y,w,h]:Rect,[vw,vh,_]:Metrics)->bool {
++ [x,y,w,h,x+w,y+h,vw,vh].into_iter().all(f32::is_finite)
++ && w>0. && h>0. && x>=0. && y>=0. && x+w<=vw && y+h<=vh
++}
++#[derive(Default)]
++pub(crate) struct Capture { calls:u8, slices:[Rect;9], bad:bool, edges:u8 }
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub(crate) struct Widget { pub rect:Rect, pub focused:bool }
++impl Capture {
++ // Only named sprite operations from the verified guest, actually drawn
++ // without clipping, count. The source grid is the guest's published
++ // 20x20 sprite data; never guess GUI coordinates, scale or aspect ratio.
++ pub fn sprite(&mut self,src:Rect,dst:Rect,ok:bool,metrics:Metrics){
++  let i=self.calls as usize;
++  self.calls=self.calls.saturating_add(1);
++  if i>=9 {self.bad=true;return;}
++  let x=[0.,6.,14.,20.]; let (c,r)=(i%3,i/3);
++  if !ok||!visible(dst,metrics)||src!=[x[c],x[r],x[c+1]-x[c],x[r+1]-x[r]]{self.bad=true;}
++  self.slices[i]=dst;
++ }
++ fn rect(&self)->Option<Rect>{
++  if self.calls!=9||self.bad{return None;}
++  let [x,y,_,_]=self.slices[0];
++  for (i,&[a,b,w,h]) in self.slices.iter().enumerate(){
++   let (c,r)=(i%3,i/3);
++   let col=self.slices[c];let row=self.slices[r*3];
++   if a!=col[0]||w!=col[2]||b!=row[1]||h!=row[3]{return None;}
++   if c!=0 {let p=self.slices[i-1];if a!=p[0]+p[2]{return None;}}
++   if r!=0 {let p=self.slices[i-3];if b!=p[1]+p[3]{return None;}}
++  }
++  let [a,b,w,h]=self.slices[8];Some([x,y,a+w-x,b+h-y])
++ }
++ pub fn may_have_edges(&self)->bool{self.calls==9&&!self.bad&&self.edges<4}
++ pub fn white_fill(&mut self,r:Rect){
++  if let Some([x,y,w,h])=self.rect() {
++    let order=[[x,y,w,1.],[x,y+h-1.,w,1.],[x,y,1.,h],[x+w-1.,y,1.,h]];
++    if self.edges<4 && order[self.edges as usize]==r {self.edges+=1;}
++  }
++ }
++ pub fn result(&self)->Option<Widget>{Some(Widget{rect:self.rect()?,focused:self.edges==4})}
++}
++#[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
++pub(crate) enum Owner{ #[default] Quiet, Pending, Guest, Stock }
++#[derive(Debug)]
++pub(crate) struct Focus<K>{
++ staged:Option<(K,Metrics,Widget)>,panel:Option<(K,Metrics,Widget)>,owner:Owner,reopen:bool,was_visible:bool,
++}
++impl<K> Default for Focus<K>{fn default()->Self{Self{staged:None,panel:None,owner:Owner::Quiet,reopen:false,was_visible:false}}}
++impl<K:PartialEq> Focus<K>{
++ pub fn owner(&self,key:&K,m:Metrics)->Option<Owner>{
++  self.panel.as_ref().and_then(|(k,metrics,_)|(k==key && *metrics==m).then_some(self.owner))
++ }
++ pub fn frame_begin(&mut self){self.staged=None;}
++ // Original JEI renders the same list in Foreground for plain inventory and
++ // in Post for recipes and drag. Publish once, at the end of the actual pair.
++ pub fn stage(&mut self,foreground:bool,key:K,m:Metrics,w:Option<Widget>){
++  if foreground{self.staged=w.map(|w|(key,m,w));return;}
++  let first=self.staged.take().and_then(|(k,f,w)|(k==key && f==m).then_some(w));
++  let one=match (first,w){(Some(w),None)|(None,Some(w))=>Some(w),_=>None};
++  self.commit(key,m,one);
++ }
++ fn commit(&mut self,key:K,m:Metrics,widget:Option<Widget>){
++  let Some(w)=widget else{*self=Self::default();return;};
++  if self.owner(&key,m).is_none(){*self=Self::default();}
++  match self.owner {
++   Owner::Pending|Owner::Guest => {self.owner=if w.focused {Owner::Guest} else {Owner::Quiet};},
++   _=>{}
++  }
++  self.panel=Some((key,m,w));
++ }
++ pub fn press(&mut self,key:&K,m:Metrics,pos:[f32;2],claimed:bool,stock_hit:bool){
++  if self.owner(key,m).is_none(){return;}
++  self.owner=if claimed && self.panel.as_ref().is_some_and(|(_,_,w)|inside(w.rect,pos)){
++              if self.owner==Owner::Guest && self.was_visible {Owner::Quiet} else {Owner::Pending}
++             }
++             else if !claimed && stock_hit {Owner::Stock}
++             else {Owner::Quiet};
++  self.reopen=matches!(self.owner,Owner::Pending|Owner::Stock);
++  if self.reopen{self.was_visible=false;}
++ }
++ // Hide when UIKit itself dismissed the keyboard; don't reopen on each tick.
++ // Another explicit tap can reopen it even when our old responder flag is true.
++ pub fn ime(&mut self,key:&K,m:Metrics,stock:bool,visible:bool)->Option<(bool,bool)> {
++  let owner=self.owner(key,m)?;
++  if owner==Owner::Pending{return Some((visible,false));}
++  let requested=std::mem::take(&mut self.reopen);
++  if !requested && self.was_visible && !visible{self.owner=Owner::Quiet;}
++  let want=self.owner==Owner::Guest || (self.owner==Owner::Stock && stock);
++  self.was_visible=want && visible;
++  Some((want,requested && want && !visible))
++ }
++ pub fn blank(&mut self){*self=Self::default();}
++}
++
++#[cfg(test)] mod tests {
++ use super::*;
++ const M:Metrics=[427.,240.,3.];
++ fn field(x:f32,y:f32,w:f32,h:f32)->[([f32;4],[f32;4]);9]{
++  let u=[0.,6.,14.,20.];let xs=[x,x+6.,x+w-6.,x+w];let ys=[y,y+6.,y+h-6.,y+h];
++  std::array::from_fn(|i|{let(c,r)=(i%3,i/3);
++   ([u[c],u[r],u[c+1]-u[c],u[r+1]-u[r]],[xs[c],ys[r],xs[c+1]-xs[c],ys[r+1]-ys[r]])
++  })
++ }
++ fn draw(rect:Rect,focused:bool)->Capture{
++  let [x,y,w,h]=rect;let mut c=Capture::default();
++  for(s,d)in field(x,y,w,h){c.sprite(s,d,true,M);}
++  if focused{for edge in [[x,y,w,1.],[x,y+h-1.,w,1.],[x,y,1.,h],[x+w-1.,y,1.,h]]{c.white_fill(edge);}}
++  c
++ }
++ const BOX:Rect=[289.,209.,81.,18.];
++ const CLICK:[f32;2]=[323.,213.];
++ #[test]fn foreground_or_modal_post_not_a_duplicate_or_stale_fragment(){
++  let mut f=Focus::default();let w=draw(BOX,false).result();
++  f.stage(true,1,M,w);assert_eq!(f.owner(&1,M),None);
++  f.stage(false,1,M,None);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
++  f.stage(true,1,M,None);f.stage(false,1,M,w);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
++  f.stage(true,1,M,w);f.stage(false,1,M,w);assert_eq!(f.owner(&1,M),None);
++  f.stage(true,1,M,w);f.frame_begin();f.stage(false,1,M,None);assert_eq!(f.owner(&1,M),None);
++  f.stage(true,1,M,w);f.stage(false,2,M,None);assert_eq!(f.owner(&2,M),None);
++ }
++ #[test]fn capture_uses_actual_geometry_complete_grid_and_white_edges(){
++  for rect in [BOX,[15.,33.,72.,16.],[229.5,145.5,94.,18.]]{
++   let c=draw(rect,false);assert_eq!(c.result(),Some(Widget{rect,focused:false}));
++   let c=draw(rect,true);assert_eq!(c.result(),Some(Widget{rect,focused:true}));
++  }
++ }
++ #[test]fn incomplete_double_clipped_corrupt_or_gapped_never_certify(){
++  let mut c=Capture::default();for(s,d)in field(5.,6.,30.,18.).into_iter().take(8){c.sprite(s,d,true,M);}assert_eq!(c.result(),None);
++  let mut c=draw(BOX,true);c.sprite([0.,0.,6.,6.],BOX,true,M);assert_eq!(c.result(),None);
++  for perturb in 0..5{
++   let mut c=Capture::default();for(i,(mut s,mut d))in field(5.,6.,30.,18.).into_iter().enumerate(){
++    if i==4{match perturb{0=>{d[0]+=1.;},1=>{s[0]=0.;},2=>{d[1]=f32::NAN;},3=>{d[2]=600.;},_=>{}}}
++    c.sprite(s,d,!(i==4&&perturb==4),M);
++   } assert_eq!(c.result(),None);
++  }
++  let mut c=draw(BOX,false);c.white_fill([BOX[0],BOX[1],BOX[2],1.]);assert!(!c.result().unwrap().focused);
++ }
++ #[test]fn absence_is_pass_through_even_if_stock_wants_keyboard(){
++  let mut f:Focus<u64>=Default::default();
++  f.press(&1,M,CLICK,true,true);assert_eq!(f.owner(&1,M),None);assert_eq!(f.ime(&1,M,true,true),None);
++  f.commit(1,M,None);assert_eq!(f.ime(&1,M,false,false),None);
++ }
++ #[test]fn no_keyboard_until_a_real_claimed_tap_and_focused_committed_draw(){
++  let mut f=Focus::default();f.commit(1,M,draw(BOX,true).result());assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
++  f.press(&1,M,CLICK,false,false);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
++  f.press(&1,M,[100.,50.],true,false);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
++  f.press(&1,M,CLICK,true,false);assert_eq!(f.ime(&1,M,true,false),Some((false,false)));
++  f.commit(1,M,draw(BOX,false).result());assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
++ }
++ #[test]fn direct_switches_use_one_keyboard_and_two_distinct_drafts(){
++  let mut f=Focus::default();let(mut stock,mut guest)=(String::from("sto"),String::from("jei"));
++  let edit=|f:&Focus<i32>,stock:&mut String,guest:&mut String,ch:Option<char>|{
++   let to=match f.owner(&1,M){Some(Owner::Stock)=>stock,Some(Owner::Guest)=>guest,_=>return};
++   if let Some(ch)=ch{to.push(ch)}else{to.pop();}
++  };
++  f.commit(1,M,draw(BOX,false).result());
++  f.press(&1,M,[101.,42.],false,true);
++  assert_eq!(f.ime(&1,M,true,false),Some((true,true)));
++  edit(&f,&mut stock,&mut guest,Some('c'));
++  f.press(&1,M,CLICK,true,false);
++  assert_eq!(f.ime(&1,M,true,true),Some((true,false))); // hold existing native responder
++  f.commit(1,M,draw(BOX,true).result());
++  assert_eq!(f.ime(&1,M,true,true),Some((true,false)));
++  edit(&f,&mut stock,&mut guest,Some('я'));edit(&f,&mut stock,&mut guest,None);
++  f.press(&1,M,[101.,42.],false,true);
++  edit(&f,&mut stock,&mut guest,None);
++  assert_eq!((stock.as_str(),guest.as_str()),("sto","jei"));
++  assert_eq!(f.ime(&1,M,true,true),Some((true,false)));
++ }
++ #[test]fn retap_hide_reopen_and_external_dismiss_do_not_erase_the_draft(){
++  let mut f=Focus::default();f.commit(1,M,draw(BOX,false).result());f.press(&1,M,CLICK,true,false);
++  f.commit(1,M,draw(BOX,true).result());assert_eq!(f.ime(&1,M,true,false),Some((true,true)));
++  assert_eq!(f.ime(&1,M,true,true),Some((true,false)));
++  f.press(&1,M,CLICK,true,false);assert_eq!(f.ime(&1,M,true,true),Some((false,false)));
++  f.press(&1,M,CLICK,true,false);f.commit(1,M,draw(BOX,true).result());
++  assert_eq!(f.ime(&1,M,true,false),Some((true,true)));
++  f.ime(&1,M,true,true);assert_eq!(f.ime(&1,M,true,false),Some((false,false)));
++  f.commit(1,M,draw(BOX,true).result());assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
++ }
++ #[test]fn stale_screen_viewport_tab_or_world_cannot_reopen_old_editor(){
++  let mut f=Focus::default();f.commit(1,M,draw(BOX,false).result());f.press(&1,M,CLICK,true,false);
++  f.commit(1,M,draw(BOX,true).result());assert_eq!(f.owner(&2,M),None);
++  let r=[M[1],M[0],2.];assert_eq!(f.owner(&1,r),None);f.commit(1,r,None);
++  assert_eq!(f.owner(&1,M),None);f.commit(2,M,draw(BOX,true).result());
++  assert_eq!(f.owner(&2,M),Some(Owner::Quiet));f.blank();assert_eq!(f.owner(&2,M),None);
++ }
++}
 diff --git a/crates/horizon-client/src/game/pe_original_ui.rs b/crates/horizon-client/src/game/pe_original_ui.rs
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_ui.rs
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,277 @@
 +// SPDX-License-Identifier: MIT
 +//! Actual production original-code UI callbacks. Each call obtains the one
 +//! generation-scoped native host permit; no separate global mod session,
@@ -2727,6 +3183,24 @@ new file mode 100644
 + /// order, F1 remains authoritative; no calls on inactive worlds.
 + pub(super) fn pe_original_hud_begin(&self,show_hud:bool){
 +  if let Some(stamp)=self.pe_original_world_stamp(){self.pe_original_ui.borrow_mut().frame_begin(stamp,show_hud);}
++ }
++ /// Deliver the real final GUI pass to original SDK guests, with the same
++ /// userdata, owner / time bounds and commit-on-success semantics as other overlays.
++ /// No callback with a synthetic player or a stale world generation.
++ pub(super) fn pe_waila_actual_debug(&self){
++  if !self.pe_original_ui_active(){return}
++  let Some(id)=self.pe_waila_registered_debug_probe()else{return};
++  if self.pe_original_with_host(|host|{
++   let mut lines=Vec::new();api::dispatch_debug_entry_lines(host,&id,&mut lines);
++   if !lines.is_empty(){return Err("unexpected Waila probe lines".into())}Ok(())
++  }).is_err(){self.pe_original_fault_ui("WAILA_DEBUG");}
++ }
++ pub(super) fn pe_original_frame_post(&self,batch:&mut HudBatch,hidden:bool,focused:bool){
++  if !self.pe_original_ui_active()||self.pe_waila_registered_debug_probe().is_none(){return;}
++  let mut draw=OriginalDraw::new(self,batch);
++  match self.pe_original_with_host(|host|{api::dispatch_gui_render_post(host,&mut draw,hidden,focused);draw.validate()}){
++   Ok(Some(()))=>draw.commit(),Ok(None)=>{},Err(_)=>{drop(draw);self.pe_original_fault_ui("GUI_RENDER_POST");}
++  }
 + }
 + pub(super) fn pe_original_gui_pre(&self,batch:&mut HudBatch,layer:&str,canceled:&mut bool){
 +  if !self.pe_original_ui_active()||self.ui.hide_gui{return;}
@@ -3002,7 +3476,7 @@ diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/sr
                  self.remote_chat_login();
              }
              C::Respawn(p) => {
-@@ -10747,6 +10757,8 @@
+@@ -10747,8 +10757,26 @@
      pub(super) fn native_epoch(&self) -> Option<horizon_client::mod_api::NativeWorldEpoch> {
          self.native_epoch
      }
@@ -3010,7 +3484,25 @@ diff --git a/crates/horizon-client/src/game/remote.rs b/crates/horizon-client/sr
 +    pub(super) fn pe_original_heard_level(&self)->Option<&str>{self.heard_level.as_deref()}
      /// An entity the server added to this client level: its type
      /// (`minecraft:text_display`) and its position as last sent.
++    #[cfg(feature="pe-original-code-runtime")]
++    pub(super) fn pe_waila_tracked_ids(&self)->Option<Vec<(u32,String,Option<[f64;3]>)>>{
++        if self.entities.len()>8192||self.level_players.len()>256{return None}
++        let mut ids=Vec::new();
++        for (&id,t) in &self.entities{ids.push((u32::try_from(id).ok()?,t.kind.clone(),Some(t.position)));}
++        // A connected player ID can be present without an entity map entry.
++        // Leave its position absent here: the actual native player AABB/position
++        // is resolved by Game, never fabricate a tracked location.
++        let mut present:std::collections::BTreeSet<_>=ids.iter().map(|(id,_,_)|*id).collect();
++        for id in self.level_players.keys().copied().chain(std::iter::once(self.entity_id)){
++            let id=u32::try_from(id).ok()?;
++            if present.insert(id){ids.push((id,"minecraft:player".into(),None));}
++        }
++        // Display order follows the actual client SDK query contract.
++        ids.sort_by_key(|(id,_,_)|*id);Some(ids)
++    }
      pub(super) fn tracked_entity(&self, id: i32) -> Option<(&str, [f64; 3])> {
+         self.entities
+             .get(&id)
 diff --git a/crates/horizon-client/src/game/startup_menu.rs b/crates/horizon-client/src/game/startup_menu.rs
 --- a/crates/horizon-client/src/game/startup_menu.rs
 +++ b/crates/horizon-client/src/game/startup_menu.rs
@@ -3748,7 +4240,7 @@ diff --git a/crates/horizon-client/src/pe_original_runtime/host.rs b/crates/hori
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/pe_original_runtime/host.rs
-@@ -0,0 +1,534 @@
+@@ -0,0 +1,577 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Unified native typed provider. No guest loading or SDK installation here.
 +//! The sole actual Game Runtime owns the publication, revokes its FramePermit
@@ -3764,6 +4256,18 @@ new file mode 100644
 +pub type Tables=BTreeMap<String,Vec<String>>;
 +
 +pub struct OriginalLive<'a>{
++ pub waila_entity:&'a dyn Fn(u32)->Option<EntityRef>,
++ pub waila_pos:&'a dyn Fn(EntityRef)->Option<[f64;3]>,
++ pub waila_bounds:&'a dyn Fn(EntityRef)->Option<[[f64;3];2]>,
++ pub waila_kind:&'a dyn Fn(EntityRef)->Option<api::EntityTypeKey>,
++ pub waila_level:&'a dyn Fn()->Option<api::LevelRef>,
++ pub waila_entities:&'a dyn Fn(api::LevelRef,[f64;3],[f64;3])->Option<Vec<EntityRef>>,
++ pub waila_creative:&'a dyn Fn()->Option<bool>,
++ pub waila_breaking:&'a dyn Fn()->Option<BlockBreakingState>,
++ pub waila_hardness:&'a dyn Fn(horizon_world::registry::BlockStateId)->Option<f32>,
++ pub waila_tag:&'a dyn Fn(&str,&str)->Option<bool>,
++ pub exact_waila_reads:bool,pub waila_raw_setting:&'a dyn Fn(&str,&str)->Option<String>,
++ pub waila_width:&'a dyn Fn(&Text)->Result<i32,TextFormError>, pub waila_camera:&'a dyn Fn()->Option<api::Camera>,
 + pub epoch:WorldEpoch,pub player:Option<PlayerRef>,pub inventory:&'a [Option<OldStack>],
 + pub binding:&'a dyn Fn(&str,&str)->Option<(String,ClientModifiers)>,pub key_down:&'a dyn Fn(&str)->bool,pub modifiers:ClientModifiers,
 + pub exclusions:&'a [[f32;4]],pub hovered:Option<&'a str>,
@@ -3934,13 +4438,15 @@ new file mode 100644
 +// SDK requires &'static dyn ConfigFiles; a scoped proxy owns only the Arc
 +// for the active call. No global session or pointer to Game, never nested.
 +thread_local!{static ACTIVE_DATA:RefCell<Option<Arc<OwnerData>>>=const{RefCell::new(None)};}
-+struct DataScope;
++pub(crate) struct DataScope;
 +impl DataScope{
-+ fn enter(data:&Arc<OwnerData>)->Result<Self,String>{ACTIVE_DATA.with(|slot|{let mut b=slot.borrow_mut();if b.is_some(){return Err("nested native data scope".into());}*b=Some(data.clone());Ok(Self)})}
++ pub(crate) fn enter(data:&Arc<OwnerData>)->Result<Self,String>{ACTIVE_DATA.with(|slot|{let mut b=slot.borrow_mut();if b.is_some(){return Err("nested native data scope".into());}*b=Some(data.clone());Ok(Self)})}
 +}
 +impl Drop for DataScope{fn drop(&mut self){ACTIVE_DATA.with(|slot|*slot.borrow_mut()=None);}}
 +struct DataFiles(bool);
 +static DATA:DataFiles=DataFiles(true);static CONFIG_DENIED:DataFiles=DataFiles(false);
++pub(crate) fn owner_data_files()->&'static dyn ConfigFiles{&DATA}
++pub(crate) fn denied_config_files()->&'static dyn ConfigFiles{&CONFIG_DENIED}
 +impl ConfigFiles for DataFiles{
 + fn read(&self,p:&ConfigPath)->Result<Vec<u8>,ConfigFileError>{
 +  if !self.0{return Err(ConfigFileError::NotOwned);}
@@ -3975,6 +4481,9 @@ new file mode 100644
 + fn own_setting(&self,key:&str)->Option<SettingValue>{
 +  let owner=api::content::crash::current_native_mod()?;if !self.publication.owners.contains(owner){return None;}
 +  api::__private::setting(owner,key)?;(self.live.setting)(owner,key)
++ }
++ fn waila(&self)->Option<&OriginalLive<'_>>{let o=self.original()?;
++  (o.exact_waila_reads&&api::content::crash::current_native_mod()==Some(super::waila_read::OWNER)).then_some(o)
 + }
 + fn player_valid(&self,p:PlayerRef)->bool{self.live.original.player==Some(p)&&self.live_entity(p.entity())}
 + fn live_entity(&self,e:EntityRef)->bool{e.epoch()==self.publication.epoch}
@@ -4082,6 +4591,7 @@ new file mode 100644
 + fn registry_entries(&self,registry:&str)->Option<Vec<Identifier>>{self.publication.registries.get(registry)?.clone()}
 +}
 +impl KeysBackend for TypedHost<'_>{
++ fn entity_type_key_id(&self,k:api::EntityTypeKey)->String{api::__private::entity_type_key_id(k).expect("SDK validated current entity key")}
 + fn block_key_id(&self,k:BlockKey)->String{self.publication.blocks.name(k).expect("validated current SDK key").to_owned()}
 + fn item_key_id(&self,k:ItemKey)->String{self.publication.item_index.by_key.get(&k).expect("SDK validated item key").id.clone()}
 +}
@@ -4092,6 +4602,8 @@ new file mode 100644
 + }
 +}
 +impl PlayersBackend for TypedHost<'_>{
++ fn player_level(&self,p:PlayerRef)->Option<api::LevelRef>{if !self.player_valid(p){return None}(self.waila()?.waila_level)()}
++ fn player_is_creative(&self,p:PlayerRef)->Option<bool>{if !self.player_valid(p){return None}(self.waila()?.waila_creative)()}
 + fn player_inventory(&self,p:PlayerRef)->Option<Vec<ItemStack>>{
 +  if !self.player_valid(p){return None;}
 +  self.original()?.inventory.iter().flatten().map(|old|from_old_stack(self,old)).collect()
@@ -4103,10 +4615,10 @@ new file mode 100644
 +// old Game does not expose their exact typed negotiated state in this bridge.
 +impl PlayersClientBackend for TypedHost<'_>{
 + fn player_synced_recipe_book_settings(&self,_:PlayerRef,_:&RecipeBookTypeKey)->Option<RecipeBookSettings>{None}
-+ fn player_block_breaking(&self,_:PlayerRef)->Option<BlockBreakingState>{None}
++ fn player_block_breaking(&self,p:PlayerRef)->Option<BlockBreakingState>{if !self.player_valid(p){return None}(self.waila()?.waila_breaking)()}
 + fn player_ambient_mood(&self,_:PlayerRef)->Option<f32>{None}
 +}
-+sdk_api::impl_backend_areas!(TypedHost<'_>,except(keys,items,players,block_states,entities,living));
++sdk_api::impl_backend_areas!(TypedHost<'_>,except(keys,items,players,block_states,entities,living,levels));
 +impl sdk_api::Backend for TypedHost<'_>{
 + fn hpe_cached_item_id_wire(&self,k:ItemKey)->Option<&[u8]>{
 +  let bytes=self.publication.item_index.by_key.get(&k)?.id_wire.as_ref()?;
@@ -4142,13 +4654,17 @@ new file mode 100644
 + fn modifiers(&self)->ClientModifiers{self.live.original.modifiers}
 +}
 +impl MenusClientHost for TypedHost<'_>{fn local_player(&self)->Option<PlayerRef>{self.original()?.player.filter(|p|p.entity().epoch()==self.original().unwrap().epoch)}}
-+impl ConfigHost for TypedHost<'_>{fn data_files(&self)->&'static dyn ConfigFiles{&DATA}fn config_files(&self)->&'static dyn ConfigFiles{&CONFIG_DENIED}}
++impl ConfigHost for TypedHost<'_>{
++ fn setting(&self,own:&str,key:&str)->Option<String>{let o=self.original()?;super::waila_read::owner_setting(o.exact_waila_reads,api::content::crash::current_native_mod(),own,key,|o,k|api::__private::setting(o,k).is_some(),o.waila_raw_setting)}
++ fn data_files(&self)->&'static dyn ConfigFiles{&DATA}fn config_files(&self)->&'static dyn ConfigFiles{&CONFIG_DENIED}}
 +impl ScreensClientHost for TypedHost<'_>{
 + fn screen_exclusion(&self)->Vec<[f32;4]>{self.live.original.exclusions.to_vec()}
 + fn screen_hovered_item(&self)->Option<ItemKey>{let id=self.original()?.hovered?;self.item_key(&Identifier::parse(id).ok()?)}
 + fn is_key_down(&self,key:&str)->bool{self.original().is_some_and(|l|(l.key_down)(key))}
 +}
-+impl ClientTextClientHost for TypedHost<'_>{fn text_string(&self,text:&Text)->Result<String,TextFormError>{(self.original().ok_or(TextFormError::Unavailable)?.text_string)(text)}}
++impl ClientTextClientHost for TypedHost<'_>{
++ fn text_width(&self,t:&Text)->Result<i32,TextFormError>{let o=self.original().ok_or(TextFormError::Unavailable)?;if !o.exact_waila_reads||api::content::crash::current_native_mod()!=Some(super::waila_read::OWNER){return Err(TextFormError::Unavailable)}(o.waila_width)(t)}
++ fn text_string(&self,text:&Text)->Result<String,TextFormError>{(self.original().ok_or(TextFormError::Unavailable)?.text_string)(text)}}
 +// SDK optional sound handle: no audio backend used, and None means unavailable.
 +impl EffectsClientHost for TypedHost<'_>{fn play_local_sound(&self,_:&SoundPlay,_:u32)->Option<SoundRef>{None}}
 +impl ConfigClientHost for TypedHost<'_>{
@@ -4158,7 +4674,7 @@ new file mode 100644
 + fn setting_f64(&self,k:&str)->Option<f64>{match self.own_setting(k)?{SettingValue::Range(x)=>Some(x),_=>None}}
 + fn setting_color(&self,k:&str)->Option<u32>{match self.own_setting(k)?{SettingValue::Color(x)=>Some(x),_=>None}}
 +}
-+sdk_api::impl_host_areas!(TypedHost<'_>,except(items,keys,resources,recipes,config,block_states,living,payload_tokens));
++sdk_api::impl_host_areas!(TypedHost<'_>,except(items,keys,resources,recipes,config,block_states,living,payload_tokens,entities,tags,item_entities));
 +sdk_api::impl_client_host_areas!(TypedHost<'_>,except(items,client_input,config,menus,screens,client_text,client_view,payloads,effects));
 +impl Host for TypedHost<'_>{
 + fn backend(&self)->Option<sdk_api::BackendRef<'_>>{Some(sdk_api::__private::backend_ref(self))}
@@ -4190,10 +4706,27 @@ new file mode 100644
 + fn block_metadata_of(&self,k:BlockKey,p:&[StateConstraint])->Result<BlockStateRecord,BlockStateError>{self.publication.blocks.of(k,p)}
 + fn block_state_definition(&self,k:BlockKey)->Option<Vec<StateProperty>>{self.publication.blocks.state_definition(k)}
 + fn block_state_has_block_entity(&self,s:BlockState)->Option<bool>{self.publication.blocks.has_block_entity(s)}
++ fn block_state_destroy_speed(&self,s:BlockState)->Option<f32>{(self.waila()?.waila_hardness)(self.publication.blocks.old_state(s)?)}
 + fn block_state_requires_correct_tool(&self,s:BlockState)->Option<bool>{self.publication.blocks.requires_correct_tool(s)}
 + fn block_state_correct_tool_for_drops(&self,s:BlockState,stack:&ItemStack)->Option<bool>{if api::__private::item_key_id(stack.item())?=="minecraft:air"{return self.publication.blocks.correct_tool_for_drops(s,self.live.items,None);}let old=old_draw_stack(self.live.items,stack)?;self.publication.blocks.correct_tool_for_drops(s,self.live.items,Some(&old))}
 +}
-+impl EntitiesBackend for TypedHost<'_>{fn entity_name(&self,e:EntityRef)->Option<String>{if !self.live_entity(e){return None;}(self.live.entity_name)(e)}}
++impl EntitiesHost for TypedHost<'_>{fn entity(&self,id:u32)->Option<EntityRef>{let e=(self.waila()?.waila_entity)(id)?;self.live_entity(e).then_some(e)}}
++impl TagsHost for TypedHost<'_>{fn block_in_tag(&self,k:BlockKey,tag:&str)->Option<bool>{(self.waila()?.waila_tag)(self.publication.blocks.name(k).ok()?,tag)}}
++impl ItemEntitiesHost for TypedHost<'_>{
++ // Official SDK's ItemEntitiesHost explicitly returns None on a client. Waila
++ // uses the tracked real entity kind as a fallback; server-only stacks remain denied.
++ fn item_entity(&self,_:EntityRef)->Option<api::ItemEntityRef>{None}
++}
++impl LevelsBackend for TypedHost<'_>{
++ fn level_entities_in(&self,l:api::LevelRef,lo:[f64;3],hi:[f64;3])->Option<Vec<EntityRef>>{
++  if l.epoch()!=self.publication.epoch{return None}(self.waila()?.waila_entities)(l,lo,hi)
++ }
++}
++impl EntitiesBackend for TypedHost<'_>{
++ fn entity_position(&self,e:EntityRef)->Option<[f64;3]>{if !self.live_entity(e){return None}(self.waila()?.waila_pos)(e)}
++ fn entity_bounding_box(&self,e:EntityRef)->Option<[[f64;3];2]>{if !self.live_entity(e){return None}(self.waila()?.waila_bounds)(e)}
++ fn entity_kind(&self,e:EntityRef)->Option<api::EntityTypeKey>{if !self.live_entity(e){return None}(self.waila()?.waila_kind)(e)}
++ fn entity_name(&self,e:EntityRef)->Option<String>{if !self.live_entity(e){return None;}(self.live.entity_name)(e)}}
 +impl LivingHost for TypedHost<'_>{fn living(&self,e:EntityRef)->Option<LivingRef>{if !self.live_entity(e){return None;}(self.live.living)(e).filter(|l|l.entity()==e)}}
 +impl LivingBackend for TypedHost<'_>{fn living_hand_item(&self,l:LivingRef,h:Hand)->Option<ItemStack>{if !self.live_entity(l.entity()){return None;}from_old_stack(self,&(self.live.hand)(l,h)?)}}
 +// The pinned macro's `except(living)` omits BOTH LivingBackend and
@@ -4204,7 +4737,9 @@ new file mode 100644
 +impl LivingClientBackend for TypedHost<'_>{
 + fn living_effect_blend_factor(&self,_living:LivingRef,_effect:EffectKey,_partial:f32)->Option<f32>{None}
 +}
-+impl ClientViewClientHost for TypedHost<'_>{fn crosshair_target(&self)->Option<CrosshairTarget>{self.live.target}}
++impl ClientViewClientHost for TypedHost<'_>{
++ fn camera(&self)->Option<api::Camera>{let o=self.original()?;if !o.exact_waila_reads||api::content::crash::current_native_mod()!=Some(super::waila_read::OWNER){return None}(o.waila_camera)()}
++ fn crosshair_target(&self)->Option<CrosshairTarget>{self.live.target}}
 +impl PayloadTokensHost for TypedHost<'_>{fn check_payload_token(&self,t:&PayloadToken)->Result<(),PayloadSendError>{api::__private::game::check_payload_token(t)}}
 +impl PayloadsClientHost for TypedHost<'_>{
 + // Controlled old local server has no negotiated modern SDK payload peer.
@@ -4355,7 +4890,7 @@ diff --git a/crates/horizon-client/src/pe_original_runtime/initial_tick_gate.rs 
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/pe_original_runtime/initial_tick_gate.rs
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,189 @@
 +// SPDX-License-Identifier: MIT
 +//! Native admission fence for NEW separate initial read-only preparation.
 +//! Portable source proof ONLY, no SDK/Game/interpreter linkage. Not a change
@@ -4436,17 +4971,29 @@ new file mode 100644
 + /// or ordinary dispatch is admitted until both checks succeed.
 + pub(crate) fn publish_with(&mut self,done:Complete,current:ActualTick,commit_sdk:impl FnOnce()->Result<(),()>)->Result<(),Stop>{
 +
++  self.verify_completion(&done,current)?;
++  if commit_sdk().is_err(){self.poison();return Err(Stop::FrameNotEmpty);}
++  // SDK commit performed its own final deadline/cancellation check under
++  // the same native admission transition. No fallible operation afterwards.
++  self.last_serial=current.post_serial;self.status=Status::Ready;Ok(())
++ }
++ /// The live sibling may run only synchronously while the same first-Post
++ /// transaction is pending at exactly its actual completed Pre serial.
++ pub(crate) fn permits_live_slice(&self,serial:u64)->bool{
++  self.status==Status::Pending&&self.actual.is_some_and(|a|a.completed_pre_serial==serial)&&self.last_serial==serial&&
++   self.cancel.as_ref().is_some_and(|c|!c.load(Ordering::Acquire))&&self.deadline.is_some_and(|d|Instant::now()<d)
++ }
++ /// Before owner-thread suffix and again at actual publication, independently
++ /// validate original completion and current native authority. No side effect
++ /// or scope is opened by this read/poison check.
++ pub(crate) fn verify_completion(&mut self,done:&Complete,current:ActualTick)->Result<(),Stop>{
 +  if self.status!=Status::Pending{self.poison();return Err(Stop::NotAdmitted);}
 +  let valid=self.actual==Some(done.actual)&&done.actual==current
 +   && self.cancel.as_ref().is_some_and(|c|Arc::ptr_eq(c,&done.cancel))
 +   && self.deadline==Some(done.deadline)&&self.last_serial==current.completed_pre_serial;
 +  if !valid{self.poison();return Err(Stop::WrongReceipt);}
 +  if done.cancel.load(Ordering::Acquire){self.poison();return Err(Stop::Cancelled);}
-+  if Instant::now()>=done.deadline{self.poison();return Err(Stop::Deadline);}
-+  if commit_sdk().is_err(){self.poison();return Err(Stop::FrameNotEmpty);}
-+  // SDK commit performed its own final deadline/cancellation check under
-+  // the same native admission transition. No fallible operation afterwards.
-+  self.last_serial=current.post_serial;self.status=Status::Ready;Ok(())
++  if Instant::now()>=done.deadline{self.poison();return Err(Stop::Deadline);}Ok(())
 + }
 + pub fn admitted(&self)->bool{self.status==Status::Ready}
 +}
@@ -4487,6 +5034,14 @@ new file mode 100644
 + use super::*;
 + fn a()->ActualTick{ActualTick{group:[1;32],immutable_publication:[2;32],world_generation:1,player_entity:17,player_uuid:4,post_serial:9,completed_pre_serial:8}}
 + fn b()->Bounds{Bounds{total:Duration::from_millis(800),slice:Duration::from_millis(4),fuel:300_000_000}}
++ #[test]fn mixed_live_slice_requires_same_pending_actual_pre_serial(){
++  let mut g=Gate::default();assert!(!g.permits_live_slice(8));let w=g.reserve(a(),b()).unwrap();assert!(g.permits_live_slice(8));assert!(!g.permits_live_slice(7));assert!(!g.permits_live_slice(9));
++  let done=w.finish(true,true).unwrap();g.verify_completion(&done,a()).unwrap();assert!(g.permits_live_slice(8));g.publish(done,a()).unwrap();assert!(!g.permits_live_slice(8));
++ }
++ #[test]fn mixed_suffix_rejects_stale_receipt_before_live(){
++  let mut g=Gate::default();let done=g.reserve(a(),b()).unwrap().finish(true,true).unwrap();let mut wrong=a();wrong.player_uuid=9;assert_eq!(g.verify_completion(&done,wrong),Err(Stop::WrongReceipt));assert!(!g.permits_live_slice(8));assert!(!g.admitted());
++  let mut g=Gate::default();let w=g.reserve(a(),b()).unwrap();g.cancel();assert!(!g.permits_live_slice(8));assert_eq!(w.check(),Err(Stop::Cancelled));
++ }
 + #[test]fn no_live_before_reservation(){let mut g=Gate::default();assert_eq!(g.next_live_event(9),Err(Stop::NotAdmitted));assert!(!g.admitted());}
 + #[test]fn exact_initial_then_ordinarily_ordered(){
 +  let mut g=Gate::default();let w=g.reserve(a(),b()).unwrap();
@@ -4695,7 +5250,7 @@ diff --git a/crates/horizon-client/src/pe_original_runtime/loading.rs b/crates/h
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/pe_original_runtime/loading.rs
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,329 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Source draft: actual SDK7ec3f5b original-package admission worker. Not
 +//! wired/enabled until production typed host and iOS are verified. No lab
@@ -4865,6 +5420,11 @@ new file mode 100644
 + if !base_root.is_dir(){return Err("actual client base resource root absent".into());}
 + Ok(Some(VerifiedSelection{snapshot,pins,identity,identity_material,packages,stage,std_bytes,base_root,data,settings,_staging:staging}))
 +}
++fn waila_profile(pins:&BTreeMap<String,HpeRegistryPin>)->Option<super::waila_selection::Selection>{
++ super::waila_selection::profile(pins.iter().map(|(id,p)|(id.as_str(),p.version.as_str(),p.sha256.as_str())))
++}
++pub(super) fn exact_waila_reads(pins:&BTreeMap<String,HpeRegistryPin>)->bool{waila_profile(pins).is_some()}
++pub(super) fn mixed_waila_jei(pins:&BTreeMap<String,HpeRegistryPin>)->bool{waila_profile(pins).is_some_and(|p|p.jei)}
 +/// Actual SDK load only after the main Game-thread actor issued its linear
 +/// permit. The original signed snapshot is checked again; module loading
 +/// may populate SDK process globals even if it later reports failure.
@@ -4875,13 +5435,22 @@ new file mode 100644
 +  if services.is_empty()||services.iter().any(|n|!n.contains("::")||n.contains('*')){return Err("no real typed production service table".into());}
 +  let allowed:BTreeSet<_>=services.iter().copied().collect();if allowed.len()!=services.len(){return Err("duplicate production service".into());}
 +  let VerifiedSelection{snapshot,pins,identity,identity_material,packages,stage,std_bytes,base_root,data,settings,_staging}=selection;
++  // Refuse unknown companion sets before entering process-global SDK state.
++  // Current known independent packages and exact signed legacy pin only.
++  if pins.get(super::waila_selection::OWNER).is_some_and(|p|p.version=="0.1.1"&&p.sha256==super::waila_selection::PIN)&&!exact_waila_reads(&pins){
++   return Err("unsupported original companion package set for reviewed Waila 0.1.1".into());
++  }
 +  // Exact mod visual bytes staged before actual old pack/atlas construction.
 +  // Immutable asset identity is package+owner snapshot; per-world host still
 +  // checks its independent actual native resource publication generation.
 +  let assets=Arc::new(ClientResources::load(&base_root,&packages,identity.digest())?);
 +  let asset_pack=assets.stage_pack(identity.digest(),&stage)?;
 +  let launch=LaunchArguments{context:ModSelectionContext{game_dir:stage.clone(),home:stage.clone(),dev_mods:vec![]},rest:vec![]};
++  // Baseline names remain exactly unchanged for all modern groups. The SDK
++  // separately confirms the reviewed archive/member/stdlib group before
++  // binding any Waila-only name, even in a multiset.
 +  let access=HpeHostAccess::only(allowed.into_iter().map(str::to_owned));
++  let access=if exact_waila_reads(&pins){access.with_reviewed_waila_reads()}else{access};
 +  let (loaded,startup)=snapshot.with_install_snapshot(|raw|{
 +   for package_path in &packages{
 +    let package=Package::read(package_path).map_err(err)?;let m=&package.manifest;
@@ -5015,7 +5584,7 @@ diff --git a/crates/horizon-client/src/pe_original_runtime/mod.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/pe_original_runtime/mod.rs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,213 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Single original-code process owner. No lab sessions or per-mod SDK Parts.
 +//! The real old Game supplies completed tables and frame-borrowed values.
@@ -5027,6 +5596,8 @@ new file mode 100644
 +pub(crate) mod host_assets;
 +pub(crate) mod owner_data;
 +pub(crate) mod host;
++pub(crate) mod waila_read;
++mod waila_selection;
 +pub(crate) mod initial_tick_gate;
 +pub(crate) mod initial_tick_host;
 +mod actual_blocks;
@@ -5053,6 +5624,7 @@ new file mode 100644
 + pub(crate) process_id:ProcessIdentity,
 + pub(crate) owners:BTreeSet<String>,
 + pub(crate) layers:LayerPlan,
++ pub(crate) waila_debug_probe:Option<String>,
 + pub(crate) display:Arc<Vec<RegisteredDisplay>>,
 +}
 +/// Immutable display-only metadata of the exact authorized SDK members.
@@ -5111,6 +5683,8 @@ new file mode 100644
 +#[derive(Clone)]
 +pub(crate) struct ClientPreparation{
 + pub(crate) package:PackageSetIdentity,
++ pub(crate) exact_waila_reads:bool,
++ pub(crate) mixed_waila_jei:bool,
 + pub(crate) asset_pack:PathBuf,
 + pub(crate) assets:Arc<ClientResources>,
 + pub(crate) data:Arc<OwnerData>,
@@ -5120,7 +5694,7 @@ new file mode 100644
 + PROCESS.with(|slot|{
 +  let p=slot.try_borrow().map_err(|_|"original-code lifecycle reentry")?;
 +  let loaded=p.loaded_or_ready(id).ok_or("verified original packages not loaded")?;
-+  Ok(ClientPreparation{package:id,asset_pack:loaded.asset_pack.clone(),assets:loaded.assets.clone(),data:loaded.data.clone(),settings:Arc::new(loaded.settings.clone())})
++  Ok(ClientPreparation{package:id,exact_waila_reads:loading::exact_waila_reads(&loaded.pins),mixed_waila_jei:loading::mixed_waila_jei(&loaded.pins),asset_pack:loaded.asset_pack.clone(),assets:loaded.assets.clone(),data:loaded.data.clone(),settings:Arc::new(loaded.settings.clone())})
 + })
 +}
 +/// Mount exact verified original visual assets using the OLD actual client
@@ -5200,10 +5774,16 @@ new file mode 100644
 +     let _phase=api::__private::PhaseOwner::scope(api::__private::ModPhase::Registration);
 +     api::hpe_collect_owned_gui_layers(&RegistrationContext::new())?
 +    };
++    let waila_debug_probe=if loading::exact_waila_reads(&loaded.pins){
++     let _phase=api::__private::PhaseOwner::scope(api::__private::ModPhase::Registration);
++     let mut entries=Vec::new();api::dispatch_register_debug_entries(&RegistrationContext::new(),&mut entries);
++     if entries.len()!=1||entries[0].id!="gearbox_waila:panel_probe"||entries[0].group!=api::DebugGroup::Position{return Err("original Waila debug registration differs".into());}
++     Some(entries.remove(0).id)
++    }else{None};
 +    if layers.iter().any(|(owner,_)|!owners.contains(owner))||owners.iter().any(|owner|sdk_wasm::refusal(owner).is_some()){
 +     return Err("original registration stopped or foreign owner".into());
 +    }
-+    Ok(Registered{process_id,owners,display:Arc::new(display),layers:LayerPlan::new(layers)?})
++    Ok(Registered{process_id,owners,display:Arc::new(display),layers:LayerPlan::new(layers)?,waila_debug_probe})
 +   })();
 +   result.map_err(|e|{why=Some(e);()})
 +  }).map_err(|e|why.unwrap_or_else(||reason(e)))?;
@@ -5218,6 +5798,251 @@ new file mode 100644
 +pub(crate) fn end_launch(launch:LaunchToken)->Result<(),String>{PROCESS.with(|s|s.try_borrow_mut().map_err(|_|"original-code lifecycle reentry".to_owned())?.lifecycle.end_launch(launch).map_err(reason))}
 +pub(crate) fn suspend(launch:LaunchToken)->Result<(),String>{PROCESS.with(|s|s.try_borrow_mut().map_err(|_|"original-code lifecycle reentry".to_owned())?.lifecycle.suspend(launch).map_err(reason))}
 +pub(crate) fn resume(launch:LaunchToken)->Result<(),String>{PROCESS.with(|s|s.try_borrow_mut().map_err(|_|"original-code lifecycle reentry".to_owned())?.lifecycle.resume(launch).map_err(reason))}
+diff --git a/crates/horizon-client/src/pe_original_runtime/owner_data.rs b/crates/horizon-client/src/pe_original_runtime/owner_data.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/pe_original_runtime/owner_data.rs
+@@ -0,0 +1,240 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! Owner-scoped mutable bulk-data files for a verified native guest session.
++//! Config files, arbitrary filesystem paths, and other owners stay denied.
++use sdk_api::{ConfigPath,ConfigFileError as E};
++use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},io::{Read,Write},path::PathBuf,sync::{Mutex,atomic::{AtomicU64,Ordering}}};
++#[cfg(unix)]use std::{ffi::{CStr,CString},os::unix::fs::{MetadataExt,OpenOptionsExt}};
++
++#[cfg(unix)]use rustix::fs::{self as fd_fs,AtFlags,FileType,Mode,OFlags,Stat};
++const OWNER_BYTES:usize=4<<20;
++const TOTAL_BYTES:usize=16<<20;
++const OWNER_ENTRIES:usize=1024;
++const TOTAL_ENTRIES:usize=4096;
++// Mobile interactive write bound. A rejected larger or nested write is an
++// ordinary typed refusal, not a trap or an unbounded Render-thread write.
++pub(crate) const WRITE_LIMIT:usize=256<<10;
++const TEMP_PREFIX:&str=".hpe-data-write-";
++static WRITES:AtomicU64=AtomicU64::new(0);
++fn ioe(e:impl std::fmt::Display)->E{E::Io(e.to_string())}
++pub(crate) fn internal_temp(name:&str)->bool{
++ let Some(t)=name.strip_prefix(TEMP_PREFIX)else{return false;};
++ let Some((a,b))=t.split_once('-')else{return false;};
++ !a.is_empty()&&!b.is_empty()&&a.bytes().all(|c|c.is_ascii_digit())&&b.bytes().all(|c|c.is_ascii_digit())
++}
++fn valid_read(name:&str)->bool{
++ !name.is_empty()&&name.len()<=1024&&name.split('/').count()<=17
++  &&name.split('/').all(ConfigPath::is_valid_name)
++  &&!name.split('/').next().is_some_and(|p|p.starts_with(TEMP_PREFIX))
++}
++fn valid_write(name:&str)->bool{
++ valid_read(name)&&name.len()<=255&&!name.contains('/')
++  &&name.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b"_.-".contains(&c))
++}
++
++struct Root{path:PathBuf,fd:File}
++impl Root{
++ fn open(path:PathBuf)->Result<Self,String>{
++  if path.canonicalize().ok().as_deref()!=Some(path.as_path()){return Err("unsafe owner data root".into());}
++  let meta=path.symlink_metadata().map_err(|e|e.to_string())?;
++  if !meta.is_dir(){return Err("owner root not directory".into());}
++  #[cfg(unix)]let fd=OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(&path).map_err(|e|e.to_string())?;
++  #[cfg(not(unix))]return Err("native owner data directory handles unavailable".into());
++  #[cfg(unix)]{
++   let opened=fd.metadata().map_err(|e|e.to_string())?;
++   if !opened.is_dir()||opened.dev()!=meta.dev()||opened.ino()!=meta.ino(){return Err("owner root replaced".into());}
++   Ok(Self{path,fd})
++  }
++ }
++ fn current(&self)->bool{
++  #[cfg(unix)]{
++   self.path.canonicalize().ok().as_deref()==Some(self.path.as_path())
++    &&self.path.symlink_metadata().ok().zip(self.fd.metadata().ok()).is_some_and(|(a,b)|a.is_dir()&&a.dev()==b.dev()&&a.ino()==b.ino())
++  }
++  #[cfg(not(unix))]false
++ }
++ fn same(&self,other:&Self)->bool{
++  #[cfg(unix)]{
++   self.path==other.path&&self.current()&&other.current()
++    &&self.fd.metadata().ok().zip(other.fd.metadata().ok()).is_some_and(|(a,b)|a.dev()==b.dev()&&a.ino()==b.ino())
++  }
++  #[cfg(not(unix))]false
++ }
++}
++
++struct Owner{root:Root,files:BTreeMap<String,Vec<u8>>,entries:usize,bytes:usize,reserved:usize}
++pub(crate) struct OwnerData{owners:Mutex<BTreeMap<String,Owner>>}
++impl OwnerData{
++ pub(crate) fn new(data:BTreeMap<String,(PathBuf,usize,usize,BTreeMap<String,Vec<u8>>)>) -> Result<Self,String>{
++  if data.len()>8{return Err("owner data owner bound".into());}
++  let mut owners=BTreeMap::new();let(mut total,mut count)=(0usize,0usize);
++  for(name,(root,entries,disk_bytes,files)) in data{
++   if !sdk_package::index::valid_id(&name)||entries<files.len()||entries>OWNER_ENTRIES{return Err("owner data identity/count".into());}
++   let mut seen=BTreeSet::new();let mut bytes=0usize;
++   for(path,value) in &files{
++    if !valid_read(path)||value.len()>OWNER_BYTES||!seen.insert(path.to_ascii_lowercase()){return Err("owner data path/alias/size".into());}
++    let mut parent=path.as_str();while let Some((prefix,_))=parent.rsplit_once('/') {if files.contains_key(prefix){return Err("conflicting owner file/directory".into());}parent=prefix;}
++    bytes=bytes.checked_add(value.len()).ok_or("owner data overflow")?;
++   }
++   let reserved=disk_bytes.checked_sub(bytes).ok_or("owner disk accounting mismatch")?;
++   total=total.checked_add(disk_bytes).ok_or("data overflow")?;count=count.checked_add(entries).ok_or("entry overflow")?;
++   if disk_bytes>OWNER_BYTES||total>TOTAL_BYTES||count>TOTAL_ENTRIES{return Err("owner data bounds".into());}
++   owners.insert(name,Owner{root:Root::open(root)?,files,entries,bytes,reserved});
++  }
++  Ok(Self{owners:Mutex::new(owners)})
++ }
++ pub(crate) fn owners_match(&self,expected:&BTreeSet<String>)->bool{
++  self.owners.try_lock().is_ok_and(|owners|owners.len()==expected.len()&&owners.keys().all(|id|expected.contains(id)))
++ }
++ /// Authenticate the new on-disk snapshot before reusing the process's
++ /// mutable world data. A normal host-owned write is reflected on both sides;
++ /// an external edit, root replacement or package/owner change is not.
++ pub(crate) fn same_snapshot(&self,other:&Self)->bool{
++  if std::ptr::eq(self,other){return true;}
++  let(Ok(a),Ok(b))=(self.owners.try_lock(),other.owners.try_lock())else{return false;};
++  a.len()==b.len()&&a.iter().all(|(id,old)|b.get(id).is_some_and(|new|
++   old.files==new.files&&old.entries==new.entries&&old.bytes==new.bytes&&old.reserved==new.reserved&&old.root.same(&new.root)))
++ }
++ pub(crate) fn read(&self,owner:&str,path:&ConfigPath)->Result<Vec<u8>,E>{
++  let path=path.as_str();if path.is_empty(){return Err(E::NotAFile);}
++  if !valid_read(path){return Err(E::InvalidPath);}
++  let owners=self.owners.try_lock().map_err(|_|ioe("owner data busy"))?;
++  let table=owners.get(owner).ok_or(E::NotOwned)?;
++  if let Some(b)=table.files.get(path){return Ok(b.clone());}
++  if table.files.keys().any(|k|k.strip_prefix(path).is_some_and(|x|x.starts_with('/'))){return Err(E::NotAFile);}
++  Err(E::NotFound)
++ }
++ pub(crate) fn write(&self,owner:&str,path:&ConfigPath,bytes:&[u8])->Result<(),E>{
++  let path=path.as_str();if path.is_empty(){return Err(E::NotAFile);}
++  if !valid_write(path){return Err(E::InvalidPath);}
++  if bytes.len()>WRITE_LIMIT{return Err(E::TooLarge);}
++  let mut owners=self.owners.try_lock().map_err(|_|ioe("owner data busy"))?;
++  let total=owners.values().map(|o|o.bytes+o.reserved).sum::<usize>();
++  let count=owners.values().map(|o|o.entries).sum::<usize>();
++  let table=owners.get_mut(owner).ok_or(E::NotOwned)?;
++  if table.files.keys().any(|k|k!=path&&(k.eq_ignore_ascii_case(path)||k.strip_prefix(path).is_some_and(|x|x.starts_with('/')))){return Err(E::NotAFile);}
++  let previous=table.files.get(path);let old_len=previous.map_or(0,Vec::len);
++  let next_bytes=table.bytes.checked_sub(old_len).and_then(|n|n.checked_add(bytes.len())).ok_or(E::TooLarge)?;
++  let all_bytes=total.checked_sub(old_len).and_then(|n|n.checked_add(bytes.len())).ok_or(E::TooLarge)?;
++  let new_entry=usize::from(previous.is_none());
++  if old_len>WRITE_LIMIT||next_bytes+table.reserved>OWNER_BYTES||all_bytes>TOTAL_BYTES
++    ||table.entries+new_entry>OWNER_ENTRIES||count+new_entry>TOTAL_ENTRIES{return Err(E::TooLarge);}
++  // Prepare the bounded payload before the atomic on-disk publication.
++  let key=path.to_owned();let value=bytes.to_vec();
++  replace(&table.root,path,previous.map(Vec::as_slice),bytes)?;
++  table.bytes=next_bytes;table.entries+=new_entry;table.files.insert(key,value);
++  Ok(())
++ }
++}
++#[cfg(unix)]
++fn checked_entry(root:&Root,name:&CStr)->Result<Option<Stat>,E>{
++ let st=match fd_fs::statat(&root.fd,name,AtFlags::SYMLINK_NOFOLLOW){
++  Ok(st)=>st,
++  Err(e) if e==rustix::io::Errno::NOENT=>return Ok(None),
++  Err(e)=>return Err(ioe(e)),
++ };
++ let kind=FileType::from_raw_mode(st.st_mode);
++ if kind==FileType::Symlink{return Err(E::Symlink);}
++ if kind!=FileType::RegularFile{return Err(E::NotAFile);}
++ if st.st_nlink!=1{return Err(E::NotOwned);}
++ Ok(Some(st))
++}
++#[cfg(unix)]
++fn replace(root:&Root,name:&str,old:Option<&[u8]>,bytes:&[u8])->Result<(),E>{
++ if !root.current(){return Err(E::NotOwned);}
++ let name=CString::new(name).map_err(ioe)?;
++ let before=checked_entry(root,&name)?;
++ match (before.as_ref(),old){
++  (Some(m),Some(expected)) => {
++   let fd=fd_fs::openat(&root.fd,name.as_c_str(),OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::CLOEXEC|OFlags::NONBLOCK,Mode::empty()).map_err(ioe)?;
++   let file=File::from(fd);let meta=file.metadata().map_err(ioe)?;
++   if !meta.is_file()||meta.nlink()!=1||meta.dev()!=m.st_dev as u64||meta.ino()!=m.st_ino as u64||meta.len()!=expected.len() as u64{return Err(ioe("owner data changed before write"));}
++   let mut actual=Vec::new();file.take(WRITE_LIMIT as u64+1).read_to_end(&mut actual).map_err(ioe)?;
++   if actual!=expected{return Err(ioe("owner data changed before write"));}
++  }
++  (None,None)=>{},
++  _=>return Err(ioe("owner data changed before write")),
++ }
++ let serial=WRITES.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|n.checked_add(1)).map_err(|_|ioe("data write serial exhausted"))?;
++ let temp=CString::new(format!("{TEMP_PREFIX}{}-{serial}",std::process::id())).map_err(ioe)?;
++ let fd=fd_fs::openat(&root.fd,temp.as_c_str(),OFlags::WRONLY|OFlags::CREATE|OFlags::EXCL|OFlags::NOFOLLOW|OFlags::CLOEXEC,Mode::RUSR|Mode::WUSR).map_err(ioe)?;
++ struct Temporary<'a>{root:&'a Root,name:&'a CStr,committed:bool}
++ impl Drop for Temporary<'_>{fn drop(&mut self){if !self.committed{let _=fd_fs::unlinkat(&self.root.fd,self.name,AtFlags::empty());}}}
++ let mut tmp=Temporary{root,name:&temp,committed:false};
++ let mut file=File::from(fd);
++ file.write_all(bytes).and_then(|_|file.sync_all()).map_err(ioe)?;drop(file);
++ let after=checked_entry(root,&name)?;
++ let same=match (before,after){(None,None)=>true,(Some(a),Some(b))=>a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_size==b.st_size,_=>false};
++ if !same||!root.current(){return Err(ioe("owner data target changed during write"));}
++ // Descriptor-relative atomic replacement; never follows a target symlink
++ // even in the event of a concurrent filesystem name replacement.
++ fd_fs::renameat(&root.fd,temp.as_c_str(),&root.fd,name.as_c_str()).map_err(ioe)?;
++ tmp.committed=true;Ok(())
++}
++#[cfg(not(unix))]
++fn replace(_: &Root,_:&str,_:Option<&[u8]>,_:&[u8])->Result<(),E>{Err(E::NotOwned)}
++#[cfg(test)]
++mod tests{
++ use super::*;
++ use std::fs;
++ fn root()->PathBuf{
++  let dir=std::env::temp_dir().join(format!("owner-data-probe-{}-{}",std::process::id(),WRITES.fetch_add(1,Ordering::Relaxed)));
++  fs::create_dir(&dir).unwrap();dir.canonicalize().unwrap()
++ }
++ fn owner(dir:&PathBuf,id:&str)->OwnerData{
++  OwnerData::new(BTreeMap::from([(id.into(),(dir.clone(),0,0,BTreeMap::new()))])).unwrap()
++ }
++ fn file(name:&str)->ConfigPath{ConfigPath::new(name).unwrap()}
++ #[test]fn authentic_save_atomic_reopen_and_external_change(){
++  let d=root();let a=owner(&d,"jei_horizon");let f=file("bookmarks.txt");
++  assert!(a.owners_match(&BTreeSet::from(["jei_horizon".to_owned()])));
++  assert!(!a.owners_match(&BTreeSet::from(["jade_horizon".to_owned()])));
++  assert_eq!(a.read("jei_horizon",&f),Err(E::NotFound));
++  a.write("jei_horizon",&f,b"minecraft:stick\n").unwrap();
++  assert_eq!(fs::read(d.join("bookmarks.txt")).unwrap(),b"minecraft:stick\n");
++  assert_eq!(a.read("jei_horizon",&f).unwrap(),b"minecraft:stick\n");
++  a.write("jei_horizon",&f,b"minecraft:oak_planks\n").unwrap();
++  let bytes=fs::read(d.join("bookmarks.txt")).unwrap();
++  let b=OwnerData::new(BTreeMap::from([("jei_horizon".into(),(d.clone(),1,bytes.len(),BTreeMap::from([("bookmarks.txt".into(),bytes.clone())])))] )).unwrap();
++  assert!(a.same_snapshot(&b));
++  fs::write(d.join("bookmarks.txt"),b"external").unwrap();
++  assert!(a.write("jei_horizon",&f,b"overwrite").is_err());
++  assert_eq!(fs::read(d.join("bookmarks.txt")).unwrap(),b"external");
++  let c=OwnerData::new(BTreeMap::from([("jei_horizon".into(),(d.clone(),1,8,BTreeMap::from([("bookmarks.txt".into(),b"external".to_vec())])))] )).unwrap();
++  assert!(!a.same_snapshot(&c));
++  fs::remove_dir_all(d).unwrap();
++ }
++ #[test]fn owner_paths_bound_and_no_other_owner(){
++  let d=root();let a=owner(&d,"jei_horizon");
++  assert_eq!(a.write("jade_horizon",&file("bookmarks.txt"),b"bad"),Err(E::NotOwned));
++  assert_eq!(a.write("jei_horizon",&ConfigPath::root(),b"bad"),Err(E::NotAFile));
++  for n in ["folder/a.txt","BOOKMARKS.TXT",".hpe-data-write-1-2"]{
++   assert_eq!(a.write("jei_horizon",&file(n),b"bad"),Err(E::InvalidPath));
++  }
++  assert!(ConfigPath::new("../escape").is_err());
++  assert_eq!(a.write("jei_horizon",&file("x.txt"),&vec![0;WRITE_LIMIT+1]),Err(E::TooLarge));
++  assert_eq!(fs::read_dir(&d).unwrap().count(),0);
++  fs::remove_dir_all(d).unwrap();
++ }
++ #[test]fn alias_symlink_hardlink_and_replaced_root_never_follow(){
++  use std::os::unix::fs::symlink;
++  let d=root();let foreign=root();let a=owner(&d,"jei_horizon");
++  fs::write(foreign.join("outside"),b"protected").unwrap();
++  symlink(foreign.join("outside"),d.join("x.txt")).unwrap();
++  assert_eq!(a.write("jei_horizon",&file("x.txt"),b"bad"),Err(E::Symlink));
++  fs::remove_file(d.join("x.txt")).unwrap();
++  fs::hard_link(foreign.join("outside"),d.join("x.txt")).unwrap();
++  assert_eq!(a.write("jei_horizon",&file("x.txt"),b"bad"),Err(E::NotOwned));
++  assert_eq!(fs::read(foreign.join("outside")).unwrap(),b"protected");
++  let moved=d.with_extension("old");fs::rename(&d,&moved).unwrap();symlink(&foreign,&d).unwrap();
++  assert_eq!(a.write("jei_horizon",&file("new.txt"),b"bad"),Err(E::NotOwned));
++  assert!(!foreign.join("new.txt").exists());
++  fs::remove_file(d).unwrap();fs::remove_dir_all(moved).unwrap();fs::remove_dir_all(foreign).unwrap();
++ }
++ #[test]fn quota_includes_reserved_crash_scratch_and_existing_entries(){
++  let d=root();let a=OwnerData::new(BTreeMap::from([("jei_horizon".into(),(d.clone(),OWNER_ENTRIES,OWNER_BYTES,BTreeMap::new()))])).unwrap();
++  assert_eq!(a.write("jei_horizon",&file("more.txt"),b"bad"),Err(E::TooLarge));
++  assert_eq!(fs::read_dir(&d).unwrap().count(),0);
++  assert!(internal_temp(".hpe-data-write-123-45"));assert!(!internal_temp(".hpe-data-write-x"));
++  fs::remove_dir_all(d).unwrap();
++ }
++}
 diff --git a/crates/horizon-client/src/pe_original_runtime/recipe_equal.rs b/crates/horizon-client/src/pe_original_runtime/recipe_equal.rs
 new file mode 100644
 --- /dev/null
@@ -5788,6 +6613,68 @@ new file mode 100644
 +        let huge=Tag::List(vec![Tag::Byte(1);MAX_NODES+1]);assert!(tag_charge(&huge).is_none());
 +    }
 +}
+diff --git a/crates/horizon-client/src/pe_original_runtime/waila_read.rs b/crates/horizon-client/src/pe_original_runtime/waila_read.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/pe_original_runtime/waila_read.rs
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! Read-only old-game live projections; none of these change mod ABI admission.
++pub(crate) use super::waila_selection::OWNER;
++pub(crate) fn owner_setting(accepted:bool,current:Option<&str>,requested:&str,key:&str,
++ registered:impl FnOnce(&str,&str)->bool, raw:impl FnOnce(&str,&str)->Option<String>)->Option<String>{
++ if !accepted || current!=Some(OWNER) || requested!=OWNER || key.is_empty() || key.len()>128 ||
++ !registered(requested,key){return None} raw(requested,key)
++}
++pub(crate) fn measured_literal(t:&sdk_api::Text, measure:impl FnOnce(&str)->f32)->Result<i32,sdk_api::TextFormError>{
++ use sdk_api::{Text,TextFormError};use sdk_api::text::TextContent;
++ // Do not collapse a styled, translated or nested component into plain text. Waila's
++ // measure() actually supplies a single Text::literal. Other inputs fail explicitly.
++ let TextContent::Literal(s)=&t.content else{return Err(TextFormError::Unavailable)};
++ if s.len()>4096 || !t.children.is_empty(){return Err(TextFormError::Unavailable)}
++ if t!=&Text::literal(s.clone()){return Err(TextFormError::Unavailable)}
++ let width=measure(s);
++ if !(width.is_finite()&&(0.0..=1_000_000.0).contains(&width)){return Err(TextFormError::Malformed)}
++ Ok(width as i32) // same GUI unit & rounding as upstream Game::text_width.
++}
++/// Exact current-world frame only; never opens or reads an iPhone sensor.
++pub(crate) fn camera<T:Eq>(permitted:bool,frame_id:Option<T>,expected:T,frame:impl FnOnce()->Option<horizon_client::mod_api::NativeCamera>)->Option<sdk_api::Camera>{
++ if !permitted || frame_id.as_ref()!=Some(&expected){return None}
++ let c=frame()?;
++ if !c.position.iter().all(|n|n.is_finite()) || !c.view.iter().chain(c.projection.iter()).all(|n|n.is_finite()) ||
++ ![c.eye_height,c.partial_tick,c.yaw,c.pitch,c.fov_degrees,c.near,c.far].iter().all(|n|n.is_finite()) ||
++ c.partial_tick<0. || c.partial_tick>1. || c.near<=0. || c.far<=c.near || c.dimension.len()>256 || sdk_api::Identifier::parse(&c.dimension).is_err(){return None}
++ Some(sdk_api::Camera{position:c.position,eye_height:c.eye_height,partial_tick:c.partial_tick,yaw:c.yaw,pitch:c.pitch,
++ fov_degrees:c.fov_degrees,near:c.near,far:c.far,view:c.view,projection:c.projection,dimension:c.dimension})
++}
+diff --git a/crates/horizon-client/src/pe_original_runtime/waila_selection.rs b/crates/horizon-client/src/pe_original_runtime/waila_selection.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/pe_original_runtime/waila_selection.rs
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! Exact reviewed catalogue sets only. Selection is already signed and freshly
++//! re-pinned by the normal loader; no name-only or broad legacy approval.
++pub(crate) const OWNER:&str="gearbox_waila";
++pub(crate) const PIN:&str="53b5b8fe0e52a6f57b424a4178cd8560ecc28eed7decd149b75403c3730774ad";
++const JEI:&str="30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f";
++const JADE_13:&str="5f845a73d672479d703c5b042b153403b8f97bff01c5afa103ad25c4db508fe0";
++const JADE_14:&str="d6b2738f4410564941aff263f8f552b2fa22805f3bb45051a0bb5a5da84520ad";
++#[derive(Clone,Copy,Debug,Eq,PartialEq)]pub(crate) struct Selection{pub jei:bool,pub jade:bool}
++pub(crate) fn profile<'a>(rows:impl Iterator<Item=(&'a str,&'a str,&'a str)>)->Option<Selection>{
++ let(mut w,mut j,mut d)=(false,false,false);
++ for row in rows {match row{
++  (OWNER,"0.1.1",PIN) if !w=>w=true,
++  ("jei_horizon","0.4.9",JEI) if !j=>j=true,
++  ("jade_horizon","0.1.3",JADE_13)|("jade_horizon","0.1.4",JADE_14) if !d=>d=true,
++  _=>return None}}
++ w.then_some(Selection{jei:j,jade:d})
++}
++#[cfg(test)]mod tests{use super::*;
++ #[test]fn exact_compatible_sets(){let w=(OWNER,"0.1.1",PIN);let j=("jei_horizon","0.4.9",JEI);let d=("jade_horizon","0.1.4",JADE_14);let old=("jade_horizon","0.1.3",JADE_13);
++ for rows in [vec![w],vec![w,j],vec![j,w,d],vec![d,w],vec![w,j,old],vec![old,w]]{let s=profile(rows.iter().copied()).unwrap();assert_eq!(s.jei,rows.contains(&j));assert_eq!(s.jade,rows.contains(&d)||rows.contains(&old));}
++ for rows in [vec![],vec![j],vec![w,w],vec![w,j,j],vec![d,w,d],vec![d,w,old],vec![(OWNER,"0.1.0",PIN)],vec![(OWNER,"0.1.1",JEI)],vec![w,("jei_horizon","0.4.8",JEI)],vec![w,("unknown","0.1.1",PIN)],vec![w,("jade_horizon","0.1.3",JADE_14)]]{assert_eq!(profile(rows.into_iter()),None);}}
++}
 diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-client/src/pe_registry_install.rs
 --- a/crates/horizon-client/src/pe_registry_install.rs
 +++ b/crates/horizon-client/src/pe_registry_install.rs
@@ -6122,650 +7009,6 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
          }
          if install && cards.len()!=1 { return Err("Проверенная версия больше недоступна.".into()); }
          if !install && consumed==0 && request.offset<count {
-diff --git a/crates/horizon-items/src/lib.rs b/crates/horizon-items/src/lib.rs
---- a/crates/horizon-items/src/lib.rs
-+++ b/crates/horizon-items/src/lib.rs
-@@ -17,5 +17,6 @@
- pub mod items;
- pub mod random_sequences;
- pub mod recipe_filters;
-+pub mod recipe_sources;
- pub mod use_animation;
- pub use horizon_client_core::Result;
-diff --git a/crates/horizon-items/src/recipe_sources.rs b/crates/horizon-items/src/recipe_sources.rs
-new file mode 100644
---- /dev/null
-+++ b/crates/horizon-items/src/recipe_sources.rs
-@@ -0,0 +1,91 @@
-+// SPDX-License-Identifier: MIT
-+// Copyright (c) 2026 Ludovic Marie and Horizon contributors
-+// Extracted from the exact pinned Horizon engine crafting.rs; see full MIT notice.
-+
-+//! Canonical recipe file discovery/merge, extracted without semantic changes from
-+//! pinned client `crafting::Recipes::sources`; both old Game and isolated probe
-+//! call the same implementation. No game state, recipe execution or network.
-+use crate::Result;
-+use horizon_world::loot::PackOverlay;
-+use serde_json::Value;
-+use std::path::Path;
-+
-+pub fn recipe_id(name: &str) -> String {
-+    if name.contains(':') {
-+        name.to_owned()
-+    } else {
-+        format!("minecraft:{name}")
-+    }
-+}
-+
-+pub fn sources(root: &Path, overlay: &PackOverlay) -> Result<Vec<(String, Value)>> {
-+    // Vanilla's recipes by bare name, then content mods' as `<ns>:<name>`.
-+    let mut sources: Vec<(String, Vec<u8>)> = Vec::new();
-+    // NeoForge's load conditions: `mod_loaded` asks which mods' data is
-+    // in this root (`minecraft`, always, and the content mods').
-+    // `mod_loaded` asks which mods are loaded, not which namespaces
-+    // they own: a mod that also owns a namespace doesn't make that
-+    // namespace another mod.
-+    let mods: Vec<String> = {
-+        let mut mods = crate::content_namespaces::mod_ids(root);
-+        if !mods.iter().any(|m| m == "minecraft") {
-+            mods.push("minecraft".to_owned());
-+        }
-+        mods
-+    };
-+    for file in &horizon_world::json_folder::read(&root.join("data/minecraft/recipe"))?.files {
-+        sources.push((file.name.clone(), file.bytes()?.to_vec()));
-+    }
-+    for namespace in crate::content_namespaces::namespaces(root) {
-+        let dir = root.join(format!("data/{namespace}/recipe"));
-+        if dir.is_dir() {
-+            for file in &horizon_world::json_folder::read(&dir)?.files {
-+                sources.push((format!("{namespace}:{}", file.name), file.bytes()?.to_vec()));
-+            }
-+        }
-+    }
-+    // The world's packs' recipes over the game's own: the top pack's
-+    // file for each id replaces it (`SimpleJsonResourceReloadListener`
-+    // sees one resource per id, the resource stack's top).
-+    for (id, files) in overlay.kind("recipe") {
-+        let Some((ns, path)) = id.split_once(':') else {
-+            continue;
-+        };
-+        let name = if ns == "minecraft" {
-+            path.to_owned()
-+        } else {
-+            id.to_owned()
-+        };
-+        let bytes = PackOverlay::top(files).to_vec();
-+        match sources.iter_mut().find(|(n, _)| *n == name) {
-+            Some(slot) => slot.1 = bytes,
-+            None => sources.push((name, bytes)),
-+        }
-+    }
-+    let filters = crate::recipe_filters::RecipeFilters::load(root, overlay);
-+    let mut parsed = Vec::with_capacity(sources.len());
-+    for (name, bytes) in sources {
-+        // Vanilla's RecipeManager logs a file that does not parse and
-+        // goes on ("Couldn't parse data file").
-+        let mut v: Value = match serde_json::from_slice(&bytes) {
-+            Ok(v) => v,
-+            Err(e) => {
-+                log::warn!("Horizon: recipe {name} not loaded: {e}");
-+                continue;
-+            }
-+        };
-+        // A file whose load conditions don't hold is silently absent,
-+        // as NeoForge's ICondition leaves it out of the manager.
-+        if !horizon_world::conditions::conditions_hold(&v, &|id: &str| {
-+            mods.iter().any(|m| m == id)
-+        }) {
-+            continue;
-+        }
-+        // The data's recipe filters, over the final set.
-+        if !filters.apply(&recipe_id(&name), &mut v) {
-+            continue;
-+        }
-+        parsed.push((name, v));
-+    }
-+    Ok(parsed)
-+}
-diff --git a/crates/horizon-client/src/game/integrated.rs b/crates/horizon-client/src/game/integrated.rs
---- a/crates/horizon-client/src/game/integrated.rs
-+++ b/crates/horizon-client/src/game/integrated.rs
-@@ -597,6 +597,8 @@
-             last_attempt: None,
-         });
-         self.integrated = Some(handle);
-+        #[cfg(feature="pe-original-code-runtime")]
-+        self.pe_original_mark_manual_local_preparation();
-         Ok(())
-     }
- 
-diff --git a/crates/horizon-client-render/src/mod_list.rs b/crates/horizon-client-render/src/mod_list.rs
---- a/crates/horizon-client-render/src/mod_list.rs
-+++ b/crates/horizon-client-render/src/mod_list.rs
-@@ -30,6 +30,8 @@
-     pub keys: BTreeMap<String, BTreeMap<String, String>>,
-     /// What the Mods page shows, filled by the game from the mods it found.
-     pub installed: Vec<Installed>,
-+    /// A snapshot of actual running SDK members, not editable enable-on-next-launch preferences.
-+    pub original_rows: BTreeMap<usize, bool>,
- }
- 
- /// One installed mod as the Mods page shows it.
-@@ -90,6 +92,7 @@
-             disabled,
-             keys,
-             installed: Vec::new(),
-+            original_rows: BTreeMap::new(),
-         }
-     }
-     pub fn serialize(&self) -> String {
-@@ -119,6 +122,7 @@
-         let _ = fs::write(path, self.serialize());
-     }
-     pub fn is_on(&self, i: usize) -> bool {
-+        if let Some(on)=self.original_rows.get(&i){return *on;}
-         self.installed.get(i).is_some_and(|m| {
-             m.dev
-                 || if m.native.is_some() {
-@@ -142,6 +146,7 @@
-         self.enabled.insert(m.id.clone());
-     }
-     pub fn toggle(&mut self, i: usize) {
-+        if self.original_rows.contains_key(&i){return;}
-         let Some(m) = self.installed.get(i).filter(|m| !m.dev) else {
-             return;
-         };
-@@ -162,6 +167,23 @@
- mod tests {
-     use super::*;
- 
-+    #[test]
-+    fn original_rows_follow_runtime_not_preferences_and_are_read_only() {
-+        let mut list=ModList::parse("mod.jade_horizon:true\n");
-+        list.installed.push(Installed{id:"jade_horizon".into(),title:"Jade".into(),description:String::new(),problem:None,dev:false,native:None});
-+        let prefs=list.serialize();
-+        list.original_rows.insert(0,false);
-+        assert!(!list.is_on(0));
-+        list.toggle(0);
-+        assert_eq!(list.serialize(),prefs);
-+        list.original_rows.insert(0,true);
-+        list.enabled.clear();
-+        assert!(list.is_on(0));
-+        list.toggle(0);
-+        assert!(list.serialize().is_empty());
-+        list.original_rows.clear();
-+        assert!(!list.is_on(0));
-+    }
-     #[test]
-     fn round_trips_and_ignores_the_rest() {
-         let list = ModList::parse("mod.coords_hud:true\nmod.other:false\nzoom:true\n");
-diff --git a/crates/horizon-client-render/src/options_ui.rs b/crates/horizon-client-render/src/options_ui.rs
---- a/crates/horizon-client-render/src/options_ui.rs
-+++ b/crates/horizon-client-render/src/options_ui.rs
-@@ -2881,12 +2881,13 @@
-                         // mid-world remaps their ids (Forge/Fabric freeze the
-                         // registry before a world opens). A native mod toggles
-                         // live through `native_on`, so it stays available.
--                        let content = installed.native.is_none();
-+                        let original=s.mods.original_rows.contains_key(&i);
-+                        let content = installed.native.is_none() && !original;
-                         if self.in_world && content {
-                             label = label.append(tr("horizon.mods.in_world"));
-                         }
-                         let dead =
--                            installed.dev || installed.id.is_empty() || self.in_world && content;
-+                            original || installed.dev || installed.id.is_empty() || self.in_world && content;
-                         // Only native mods with actual settings need a second button.
-                         if installed
-                             .native
-diff --git a/crates/horizon-client/src/game/pe_original_search_ime.rs b/crates/horizon-client/src/game/pe_original_search_ime.rs
-new file mode 100644
---- /dev/null
-+++ b/crates/horizon-client/src/game/pe_original_search_ime.rs
-@@ -0,0 +1,197 @@
-+// SPDX-License-Identifier: MIT
-+//! Native editor focus for the original JEI search. We never keep a copy of
-+//! either draft. The real widget still receives real presses, keys and text.
-+pub(crate) const SPRITE: &str = "jei_horizon:gui/sprites/search_background";
-+pub(crate) const OWNER: &str = "jei_horizon";
-+type Rect = [f32;4];
-+type Metrics = [f32;3]; // logical width/height and pixel scale of the actual draw
-+pub(crate) fn inside([x,y,w,h]: Rect,[px,py]:[f32;2])->bool{
-+ px>=x && px<x+w && py>=y && py<y+h
-+}
-+fn visible([x,y,w,h]:Rect,[vw,vh,_]:Metrics)->bool {
-+ [x,y,w,h,x+w,y+h,vw,vh].into_iter().all(f32::is_finite)
-+ && w>0. && h>0. && x>=0. && y>=0. && x+w<=vw && y+h<=vh
-+}
-+#[derive(Default)]
-+pub(crate) struct Capture { calls:u8, slices:[Rect;9], bad:bool, edges:u8 }
-+#[derive(Clone, Copy, PartialEq, Debug)]
-+pub(crate) struct Widget { pub rect:Rect, pub focused:bool }
-+impl Capture {
-+ // Only named sprite operations from the verified guest, actually drawn
-+ // without clipping, count. The source grid is the guest's published
-+ // 20x20 sprite data; never guess GUI coordinates, scale or aspect ratio.
-+ pub fn sprite(&mut self,src:Rect,dst:Rect,ok:bool,metrics:Metrics){
-+  let i=self.calls as usize;
-+  self.calls=self.calls.saturating_add(1);
-+  if i>=9 {self.bad=true;return;}
-+  let x=[0.,6.,14.,20.]; let (c,r)=(i%3,i/3);
-+  if !ok||!visible(dst,metrics)||src!=[x[c],x[r],x[c+1]-x[c],x[r+1]-x[r]]{self.bad=true;}
-+  self.slices[i]=dst;
-+ }
-+ fn rect(&self)->Option<Rect>{
-+  if self.calls!=9||self.bad{return None;}
-+  let [x,y,_,_]=self.slices[0];
-+  for (i,&[a,b,w,h]) in self.slices.iter().enumerate(){
-+   let (c,r)=(i%3,i/3);
-+   let col=self.slices[c];let row=self.slices[r*3];
-+   if a!=col[0]||w!=col[2]||b!=row[1]||h!=row[3]{return None;}
-+   if c!=0 {let p=self.slices[i-1];if a!=p[0]+p[2]{return None;}}
-+   if r!=0 {let p=self.slices[i-3];if b!=p[1]+p[3]{return None;}}
-+  }
-+  let [a,b,w,h]=self.slices[8];Some([x,y,a+w-x,b+h-y])
-+ }
-+ pub fn may_have_edges(&self)->bool{self.calls==9&&!self.bad&&self.edges<4}
-+ pub fn white_fill(&mut self,r:Rect){
-+  if let Some([x,y,w,h])=self.rect() {
-+    let order=[[x,y,w,1.],[x,y+h-1.,w,1.],[x,y,1.,h],[x+w-1.,y,1.,h]];
-+    if self.edges<4 && order[self.edges as usize]==r {self.edges+=1;}
-+  }
-+ }
-+ pub fn result(&self)->Option<Widget>{Some(Widget{rect:self.rect()?,focused:self.edges==4})}
-+}
-+#[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
-+pub(crate) enum Owner{ #[default] Quiet, Pending, Guest, Stock }
-+#[derive(Debug)]
-+pub(crate) struct Focus<K>{
-+ staged:Option<(K,Metrics,Widget)>,panel:Option<(K,Metrics,Widget)>,owner:Owner,reopen:bool,was_visible:bool,
-+}
-+impl<K> Default for Focus<K>{fn default()->Self{Self{staged:None,panel:None,owner:Owner::Quiet,reopen:false,was_visible:false}}}
-+impl<K:PartialEq> Focus<K>{
-+ pub fn owner(&self,key:&K,m:Metrics)->Option<Owner>{
-+  self.panel.as_ref().and_then(|(k,metrics,_)|(k==key && *metrics==m).then_some(self.owner))
-+ }
-+ pub fn frame_begin(&mut self){self.staged=None;}
-+ // Original JEI renders the same list in Foreground for plain inventory and
-+ // in Post for recipes and drag. Publish once, at the end of the actual pair.
-+ pub fn stage(&mut self,foreground:bool,key:K,m:Metrics,w:Option<Widget>){
-+  if foreground{self.staged=w.map(|w|(key,m,w));return;}
-+  let first=self.staged.take().and_then(|(k,f,w)|(k==key && f==m).then_some(w));
-+  let one=match (first,w){(Some(w),None)|(None,Some(w))=>Some(w),_=>None};
-+  self.commit(key,m,one);
-+ }
-+ fn commit(&mut self,key:K,m:Metrics,widget:Option<Widget>){
-+  let Some(w)=widget else{*self=Self::default();return;};
-+  if self.owner(&key,m).is_none(){*self=Self::default();}
-+  match self.owner {
-+   Owner::Pending|Owner::Guest => {self.owner=if w.focused {Owner::Guest} else {Owner::Quiet};},
-+   _=>{}
-+  }
-+  self.panel=Some((key,m,w));
-+ }
-+ pub fn press(&mut self,key:&K,m:Metrics,pos:[f32;2],claimed:bool,stock_hit:bool){
-+  if self.owner(key,m).is_none(){return;}
-+  self.owner=if claimed && self.panel.as_ref().is_some_and(|(_,_,w)|inside(w.rect,pos)){
-+              if self.owner==Owner::Guest && self.was_visible {Owner::Quiet} else {Owner::Pending}
-+             }
-+             else if !claimed && stock_hit {Owner::Stock}
-+             else {Owner::Quiet};
-+  self.reopen=matches!(self.owner,Owner::Pending|Owner::Stock);
-+  if self.reopen{self.was_visible=false;}
-+ }
-+ // Hide when UIKit itself dismissed the keyboard; don't reopen on each tick.
-+ // Another explicit tap can reopen it even when our old responder flag is true.
-+ pub fn ime(&mut self,key:&K,m:Metrics,stock:bool,visible:bool)->Option<(bool,bool)> {
-+  let owner=self.owner(key,m)?;
-+  if owner==Owner::Pending{return Some((visible,false));}
-+  let requested=std::mem::take(&mut self.reopen);
-+  if !requested && self.was_visible && !visible{self.owner=Owner::Quiet;}
-+  let want=self.owner==Owner::Guest || (self.owner==Owner::Stock && stock);
-+  self.was_visible=want && visible;
-+  Some((want,requested && want && !visible))
-+ }
-+ pub fn blank(&mut self){*self=Self::default();}
-+}
-+
-+#[cfg(test)] mod tests {
-+ use super::*;
-+ const M:Metrics=[427.,240.,3.];
-+ fn field(x:f32,y:f32,w:f32,h:f32)->[([f32;4],[f32;4]);9]{
-+  let u=[0.,6.,14.,20.];let xs=[x,x+6.,x+w-6.,x+w];let ys=[y,y+6.,y+h-6.,y+h];
-+  std::array::from_fn(|i|{let(c,r)=(i%3,i/3);
-+   ([u[c],u[r],u[c+1]-u[c],u[r+1]-u[r]],[xs[c],ys[r],xs[c+1]-xs[c],ys[r+1]-ys[r]])
-+  })
-+ }
-+ fn draw(rect:Rect,focused:bool)->Capture{
-+  let [x,y,w,h]=rect;let mut c=Capture::default();
-+  for(s,d)in field(x,y,w,h){c.sprite(s,d,true,M);}
-+  if focused{for edge in [[x,y,w,1.],[x,y+h-1.,w,1.],[x,y,1.,h],[x+w-1.,y,1.,h]]{c.white_fill(edge);}}
-+  c
-+ }
-+ const BOX:Rect=[289.,209.,81.,18.];
-+ const CLICK:[f32;2]=[323.,213.];
-+ #[test]fn foreground_or_modal_post_not_a_duplicate_or_stale_fragment(){
-+  let mut f=Focus::default();let w=draw(BOX,false).result();
-+  f.stage(true,1,M,w);assert_eq!(f.owner(&1,M),None);
-+  f.stage(false,1,M,None);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
-+  f.stage(true,1,M,None);f.stage(false,1,M,w);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
-+  f.stage(true,1,M,w);f.stage(false,1,M,w);assert_eq!(f.owner(&1,M),None);
-+  f.stage(true,1,M,w);f.frame_begin();f.stage(false,1,M,None);assert_eq!(f.owner(&1,M),None);
-+  f.stage(true,1,M,w);f.stage(false,2,M,None);assert_eq!(f.owner(&2,M),None);
-+ }
-+ #[test]fn capture_uses_actual_geometry_complete_grid_and_white_edges(){
-+  for rect in [BOX,[15.,33.,72.,16.],[229.5,145.5,94.,18.]]{
-+   let c=draw(rect,false);assert_eq!(c.result(),Some(Widget{rect,focused:false}));
-+   let c=draw(rect,true);assert_eq!(c.result(),Some(Widget{rect,focused:true}));
-+  }
-+ }
-+ #[test]fn incomplete_double_clipped_corrupt_or_gapped_never_certify(){
-+  let mut c=Capture::default();for(s,d)in field(5.,6.,30.,18.).into_iter().take(8){c.sprite(s,d,true,M);}assert_eq!(c.result(),None);
-+  let mut c=draw(BOX,true);c.sprite([0.,0.,6.,6.],BOX,true,M);assert_eq!(c.result(),None);
-+  for perturb in 0..5{
-+   let mut c=Capture::default();for(i,(mut s,mut d))in field(5.,6.,30.,18.).into_iter().enumerate(){
-+    if i==4{match perturb{0=>{d[0]+=1.;},1=>{s[0]=0.;},2=>{d[1]=f32::NAN;},3=>{d[2]=600.;},_=>{}}}
-+    c.sprite(s,d,!(i==4&&perturb==4),M);
-+   } assert_eq!(c.result(),None);
-+  }
-+  let mut c=draw(BOX,false);c.white_fill([BOX[0],BOX[1],BOX[2],1.]);assert!(!c.result().unwrap().focused);
-+ }
-+ #[test]fn absence_is_pass_through_even_if_stock_wants_keyboard(){
-+  let mut f:Focus<u64>=Default::default();
-+  f.press(&1,M,CLICK,true,true);assert_eq!(f.owner(&1,M),None);assert_eq!(f.ime(&1,M,true,true),None);
-+  f.commit(1,M,None);assert_eq!(f.ime(&1,M,false,false),None);
-+ }
-+ #[test]fn no_keyboard_until_a_real_claimed_tap_and_focused_committed_draw(){
-+  let mut f=Focus::default();f.commit(1,M,draw(BOX,true).result());assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
-+  f.press(&1,M,CLICK,false,false);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
-+  f.press(&1,M,[100.,50.],true,false);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
-+  f.press(&1,M,CLICK,true,false);assert_eq!(f.ime(&1,M,true,false),Some((false,false)));
-+  f.commit(1,M,draw(BOX,false).result());assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
-+ }
-+ #[test]fn direct_switches_use_one_keyboard_and_two_distinct_drafts(){
-+  let mut f=Focus::default();let(mut stock,mut guest)=(String::from("sto"),String::from("jei"));
-+  let edit=|f:&Focus<i32>,stock:&mut String,guest:&mut String,ch:Option<char>|{
-+   let to=match f.owner(&1,M){Some(Owner::Stock)=>stock,Some(Owner::Guest)=>guest,_=>return};
-+   if let Some(ch)=ch{to.push(ch)}else{to.pop();}
-+  };
-+  f.commit(1,M,draw(BOX,false).result());
-+  f.press(&1,M,[101.,42.],false,true);
-+  assert_eq!(f.ime(&1,M,true,false),Some((true,true)));
-+  edit(&f,&mut stock,&mut guest,Some('c'));
-+  f.press(&1,M,CLICK,true,false);
-+  assert_eq!(f.ime(&1,M,true,true),Some((true,false))); // hold existing native responder
-+  f.commit(1,M,draw(BOX,true).result());
-+  assert_eq!(f.ime(&1,M,true,true),Some((true,false)));
-+  edit(&f,&mut stock,&mut guest,Some('я'));edit(&f,&mut stock,&mut guest,None);
-+  f.press(&1,M,[101.,42.],false,true);
-+  edit(&f,&mut stock,&mut guest,None);
-+  assert_eq!((stock.as_str(),guest.as_str()),("sto","jei"));
-+  assert_eq!(f.ime(&1,M,true,true),Some((true,false)));
-+ }
-+ #[test]fn retap_hide_reopen_and_external_dismiss_do_not_erase_the_draft(){
-+  let mut f=Focus::default();f.commit(1,M,draw(BOX,false).result());f.press(&1,M,CLICK,true,false);
-+  f.commit(1,M,draw(BOX,true).result());assert_eq!(f.ime(&1,M,true,false),Some((true,true)));
-+  assert_eq!(f.ime(&1,M,true,true),Some((true,false)));
-+  f.press(&1,M,CLICK,true,false);assert_eq!(f.ime(&1,M,true,true),Some((false,false)));
-+  f.press(&1,M,CLICK,true,false);f.commit(1,M,draw(BOX,true).result());
-+  assert_eq!(f.ime(&1,M,true,false),Some((true,true)));
-+  f.ime(&1,M,true,true);assert_eq!(f.ime(&1,M,true,false),Some((false,false)));
-+  f.commit(1,M,draw(BOX,true).result());assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
-+ }
-+ #[test]fn stale_screen_viewport_tab_or_world_cannot_reopen_old_editor(){
-+  let mut f=Focus::default();f.commit(1,M,draw(BOX,false).result());f.press(&1,M,CLICK,true,false);
-+  f.commit(1,M,draw(BOX,true).result());assert_eq!(f.owner(&2,M),None);
-+  let r=[M[1],M[0],2.];assert_eq!(f.owner(&1,r),None);f.commit(1,r,None);
-+  assert_eq!(f.owner(&1,M),None);f.commit(2,M,draw(BOX,true).result());
-+  assert_eq!(f.owner(&2,M),Some(Owner::Quiet));f.blank();assert_eq!(f.owner(&2,M),None);
-+ }
-+}
-diff --git a/crates/horizon-client/src/pe_original_runtime/owner_data.rs b/crates/horizon-client/src/pe_original_runtime/owner_data.rs
-new file mode 100644
---- /dev/null
-+++ b/crates/horizon-client/src/pe_original_runtime/owner_data.rs
-@@ -0,0 +1,240 @@
-+// SPDX-License-Identifier: LGPL-3.0-or-later
-+//! Owner-scoped mutable bulk-data files for a verified native guest session.
-+//! Config files, arbitrary filesystem paths, and other owners stay denied.
-+use sdk_api::{ConfigPath,ConfigFileError as E};
-+use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},io::{Read,Write},path::PathBuf,sync::{Mutex,atomic::{AtomicU64,Ordering}}};
-+#[cfg(unix)]use std::{ffi::{CStr,CString},os::unix::fs::{MetadataExt,OpenOptionsExt}};
-+
-+#[cfg(unix)]use rustix::fs::{self as fd_fs,AtFlags,FileType,Mode,OFlags,Stat};
-+const OWNER_BYTES:usize=4<<20;
-+const TOTAL_BYTES:usize=16<<20;
-+const OWNER_ENTRIES:usize=1024;
-+const TOTAL_ENTRIES:usize=4096;
-+// Mobile interactive write bound. A rejected larger or nested write is an
-+// ordinary typed refusal, not a trap or an unbounded Render-thread write.
-+pub(crate) const WRITE_LIMIT:usize=256<<10;
-+const TEMP_PREFIX:&str=".hpe-data-write-";
-+static WRITES:AtomicU64=AtomicU64::new(0);
-+fn ioe(e:impl std::fmt::Display)->E{E::Io(e.to_string())}
-+pub(crate) fn internal_temp(name:&str)->bool{
-+ let Some(t)=name.strip_prefix(TEMP_PREFIX)else{return false;};
-+ let Some((a,b))=t.split_once('-')else{return false;};
-+ !a.is_empty()&&!b.is_empty()&&a.bytes().all(|c|c.is_ascii_digit())&&b.bytes().all(|c|c.is_ascii_digit())
-+}
-+fn valid_read(name:&str)->bool{
-+ !name.is_empty()&&name.len()<=1024&&name.split('/').count()<=17
-+  &&name.split('/').all(ConfigPath::is_valid_name)
-+  &&!name.split('/').next().is_some_and(|p|p.starts_with(TEMP_PREFIX))
-+}
-+fn valid_write(name:&str)->bool{
-+ valid_read(name)&&name.len()<=255&&!name.contains('/')
-+  &&name.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b"_.-".contains(&c))
-+}
-+
-+struct Root{path:PathBuf,fd:File}
-+impl Root{
-+ fn open(path:PathBuf)->Result<Self,String>{
-+  if path.canonicalize().ok().as_deref()!=Some(path.as_path()){return Err("unsafe owner data root".into());}
-+  let meta=path.symlink_metadata().map_err(|e|e.to_string())?;
-+  if !meta.is_dir(){return Err("owner root not directory".into());}
-+  #[cfg(unix)]let fd=OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(&path).map_err(|e|e.to_string())?;
-+  #[cfg(not(unix))]return Err("native owner data directory handles unavailable".into());
-+  #[cfg(unix)]{
-+   let opened=fd.metadata().map_err(|e|e.to_string())?;
-+   if !opened.is_dir()||opened.dev()!=meta.dev()||opened.ino()!=meta.ino(){return Err("owner root replaced".into());}
-+   Ok(Self{path,fd})
-+  }
-+ }
-+ fn current(&self)->bool{
-+  #[cfg(unix)]{
-+   self.path.canonicalize().ok().as_deref()==Some(self.path.as_path())
-+    &&self.path.symlink_metadata().ok().zip(self.fd.metadata().ok()).is_some_and(|(a,b)|a.is_dir()&&a.dev()==b.dev()&&a.ino()==b.ino())
-+  }
-+  #[cfg(not(unix))]false
-+ }
-+ fn same(&self,other:&Self)->bool{
-+  #[cfg(unix)]{
-+   self.path==other.path&&self.current()&&other.current()
-+    &&self.fd.metadata().ok().zip(other.fd.metadata().ok()).is_some_and(|(a,b)|a.dev()==b.dev()&&a.ino()==b.ino())
-+  }
-+  #[cfg(not(unix))]false
-+ }
-+}
-+
-+struct Owner{root:Root,files:BTreeMap<String,Vec<u8>>,entries:usize,bytes:usize,reserved:usize}
-+pub(crate) struct OwnerData{owners:Mutex<BTreeMap<String,Owner>>}
-+impl OwnerData{
-+ pub(crate) fn new(data:BTreeMap<String,(PathBuf,usize,usize,BTreeMap<String,Vec<u8>>)>) -> Result<Self,String>{
-+  if data.len()>8{return Err("owner data owner bound".into());}
-+  let mut owners=BTreeMap::new();let(mut total,mut count)=(0usize,0usize);
-+  for(name,(root,entries,disk_bytes,files)) in data{
-+   if !sdk_package::index::valid_id(&name)||entries<files.len()||entries>OWNER_ENTRIES{return Err("owner data identity/count".into());}
-+   let mut seen=BTreeSet::new();let mut bytes=0usize;
-+   for(path,value) in &files{
-+    if !valid_read(path)||value.len()>OWNER_BYTES||!seen.insert(path.to_ascii_lowercase()){return Err("owner data path/alias/size".into());}
-+    let mut parent=path.as_str();while let Some((prefix,_))=parent.rsplit_once('/') {if files.contains_key(prefix){return Err("conflicting owner file/directory".into());}parent=prefix;}
-+    bytes=bytes.checked_add(value.len()).ok_or("owner data overflow")?;
-+   }
-+   let reserved=disk_bytes.checked_sub(bytes).ok_or("owner disk accounting mismatch")?;
-+   total=total.checked_add(disk_bytes).ok_or("data overflow")?;count=count.checked_add(entries).ok_or("entry overflow")?;
-+   if disk_bytes>OWNER_BYTES||total>TOTAL_BYTES||count>TOTAL_ENTRIES{return Err("owner data bounds".into());}
-+   owners.insert(name,Owner{root:Root::open(root)?,files,entries,bytes,reserved});
-+  }
-+  Ok(Self{owners:Mutex::new(owners)})
-+ }
-+ pub(crate) fn owners_match(&self,expected:&BTreeSet<String>)->bool{
-+  self.owners.try_lock().is_ok_and(|owners|owners.len()==expected.len()&&owners.keys().all(|id|expected.contains(id)))
-+ }
-+ /// Authenticate the new on-disk snapshot before reusing the process's
-+ /// mutable world data. A normal host-owned write is reflected on both sides;
-+ /// an external edit, root replacement or package/owner change is not.
-+ pub(crate) fn same_snapshot(&self,other:&Self)->bool{
-+  if std::ptr::eq(self,other){return true;}
-+  let(Ok(a),Ok(b))=(self.owners.try_lock(),other.owners.try_lock())else{return false;};
-+  a.len()==b.len()&&a.iter().all(|(id,old)|b.get(id).is_some_and(|new|
-+   old.files==new.files&&old.entries==new.entries&&old.bytes==new.bytes&&old.reserved==new.reserved&&old.root.same(&new.root)))
-+ }
-+ pub(crate) fn read(&self,owner:&str,path:&ConfigPath)->Result<Vec<u8>,E>{
-+  let path=path.as_str();if path.is_empty(){return Err(E::NotAFile);}
-+  if !valid_read(path){return Err(E::InvalidPath);}
-+  let owners=self.owners.try_lock().map_err(|_|ioe("owner data busy"))?;
-+  let table=owners.get(owner).ok_or(E::NotOwned)?;
-+  if let Some(b)=table.files.get(path){return Ok(b.clone());}
-+  if table.files.keys().any(|k|k.strip_prefix(path).is_some_and(|x|x.starts_with('/'))){return Err(E::NotAFile);}
-+  Err(E::NotFound)
-+ }
-+ pub(crate) fn write(&self,owner:&str,path:&ConfigPath,bytes:&[u8])->Result<(),E>{
-+  let path=path.as_str();if path.is_empty(){return Err(E::NotAFile);}
-+  if !valid_write(path){return Err(E::InvalidPath);}
-+  if bytes.len()>WRITE_LIMIT{return Err(E::TooLarge);}
-+  let mut owners=self.owners.try_lock().map_err(|_|ioe("owner data busy"))?;
-+  let total=owners.values().map(|o|o.bytes+o.reserved).sum::<usize>();
-+  let count=owners.values().map(|o|o.entries).sum::<usize>();
-+  let table=owners.get_mut(owner).ok_or(E::NotOwned)?;
-+  if table.files.keys().any(|k|k!=path&&(k.eq_ignore_ascii_case(path)||k.strip_prefix(path).is_some_and(|x|x.starts_with('/')))){return Err(E::NotAFile);}
-+  let previous=table.files.get(path);let old_len=previous.map_or(0,Vec::len);
-+  let next_bytes=table.bytes.checked_sub(old_len).and_then(|n|n.checked_add(bytes.len())).ok_or(E::TooLarge)?;
-+  let all_bytes=total.checked_sub(old_len).and_then(|n|n.checked_add(bytes.len())).ok_or(E::TooLarge)?;
-+  let new_entry=usize::from(previous.is_none());
-+  if old_len>WRITE_LIMIT||next_bytes+table.reserved>OWNER_BYTES||all_bytes>TOTAL_BYTES
-+    ||table.entries+new_entry>OWNER_ENTRIES||count+new_entry>TOTAL_ENTRIES{return Err(E::TooLarge);}
-+  // Prepare the bounded payload before the atomic on-disk publication.
-+  let key=path.to_owned();let value=bytes.to_vec();
-+  replace(&table.root,path,previous.map(Vec::as_slice),bytes)?;
-+  table.bytes=next_bytes;table.entries+=new_entry;table.files.insert(key,value);
-+  Ok(())
-+ }
-+}
-+#[cfg(unix)]
-+fn checked_entry(root:&Root,name:&CStr)->Result<Option<Stat>,E>{
-+ let st=match fd_fs::statat(&root.fd,name,AtFlags::SYMLINK_NOFOLLOW){
-+  Ok(st)=>st,
-+  Err(e) if e==rustix::io::Errno::NOENT=>return Ok(None),
-+  Err(e)=>return Err(ioe(e)),
-+ };
-+ let kind=FileType::from_raw_mode(st.st_mode);
-+ if kind==FileType::Symlink{return Err(E::Symlink);}
-+ if kind!=FileType::RegularFile{return Err(E::NotAFile);}
-+ if st.st_nlink!=1{return Err(E::NotOwned);}
-+ Ok(Some(st))
-+}
-+#[cfg(unix)]
-+fn replace(root:&Root,name:&str,old:Option<&[u8]>,bytes:&[u8])->Result<(),E>{
-+ if !root.current(){return Err(E::NotOwned);}
-+ let name=CString::new(name).map_err(ioe)?;
-+ let before=checked_entry(root,&name)?;
-+ match (before.as_ref(),old){
-+  (Some(m),Some(expected)) => {
-+   let fd=fd_fs::openat(&root.fd,name.as_c_str(),OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::CLOEXEC|OFlags::NONBLOCK,Mode::empty()).map_err(ioe)?;
-+   let file=File::from(fd);let meta=file.metadata().map_err(ioe)?;
-+   if !meta.is_file()||meta.nlink()!=1||meta.dev()!=m.st_dev as u64||meta.ino()!=m.st_ino as u64||meta.len()!=expected.len() as u64{return Err(ioe("owner data changed before write"));}
-+   let mut actual=Vec::new();file.take(WRITE_LIMIT as u64+1).read_to_end(&mut actual).map_err(ioe)?;
-+   if actual!=expected{return Err(ioe("owner data changed before write"));}
-+  }
-+  (None,None)=>{},
-+  _=>return Err(ioe("owner data changed before write")),
-+ }
-+ let serial=WRITES.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|n.checked_add(1)).map_err(|_|ioe("data write serial exhausted"))?;
-+ let temp=CString::new(format!("{TEMP_PREFIX}{}-{serial}",std::process::id())).map_err(ioe)?;
-+ let fd=fd_fs::openat(&root.fd,temp.as_c_str(),OFlags::WRONLY|OFlags::CREATE|OFlags::EXCL|OFlags::NOFOLLOW|OFlags::CLOEXEC,Mode::RUSR|Mode::WUSR).map_err(ioe)?;
-+ struct Temporary<'a>{root:&'a Root,name:&'a CStr,committed:bool}
-+ impl Drop for Temporary<'_>{fn drop(&mut self){if !self.committed{let _=fd_fs::unlinkat(&self.root.fd,self.name,AtFlags::empty());}}}
-+ let mut tmp=Temporary{root,name:&temp,committed:false};
-+ let mut file=File::from(fd);
-+ file.write_all(bytes).and_then(|_|file.sync_all()).map_err(ioe)?;drop(file);
-+ let after=checked_entry(root,&name)?;
-+ let same=match (before,after){(None,None)=>true,(Some(a),Some(b))=>a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_size==b.st_size,_=>false};
-+ if !same||!root.current(){return Err(ioe("owner data target changed during write"));}
-+ // Descriptor-relative atomic replacement; never follows a target symlink
-+ // even in the event of a concurrent filesystem name replacement.
-+ fd_fs::renameat(&root.fd,temp.as_c_str(),&root.fd,name.as_c_str()).map_err(ioe)?;
-+ tmp.committed=true;Ok(())
-+}
-+#[cfg(not(unix))]
-+fn replace(_: &Root,_:&str,_:Option<&[u8]>,_:&[u8])->Result<(),E>{Err(E::NotOwned)}
-+#[cfg(test)]
-+mod tests{
-+ use super::*;
-+ use std::fs;
-+ fn root()->PathBuf{
-+  let dir=std::env::temp_dir().join(format!("owner-data-probe-{}-{}",std::process::id(),WRITES.fetch_add(1,Ordering::Relaxed)));
-+  fs::create_dir(&dir).unwrap();dir.canonicalize().unwrap()
-+ }
-+ fn owner(dir:&PathBuf,id:&str)->OwnerData{
-+  OwnerData::new(BTreeMap::from([(id.into(),(dir.clone(),0,0,BTreeMap::new()))])).unwrap()
-+ }
-+ fn file(name:&str)->ConfigPath{ConfigPath::new(name).unwrap()}
-+ #[test]fn authentic_save_atomic_reopen_and_external_change(){
-+  let d=root();let a=owner(&d,"jei_horizon");let f=file("bookmarks.txt");
-+  assert!(a.owners_match(&BTreeSet::from(["jei_horizon".to_owned()])));
-+  assert!(!a.owners_match(&BTreeSet::from(["jade_horizon".to_owned()])));
-+  assert_eq!(a.read("jei_horizon",&f),Err(E::NotFound));
-+  a.write("jei_horizon",&f,b"minecraft:stick\n").unwrap();
-+  assert_eq!(fs::read(d.join("bookmarks.txt")).unwrap(),b"minecraft:stick\n");
-+  assert_eq!(a.read("jei_horizon",&f).unwrap(),b"minecraft:stick\n");
-+  a.write("jei_horizon",&f,b"minecraft:oak_planks\n").unwrap();
-+  let bytes=fs::read(d.join("bookmarks.txt")).unwrap();
-+  let b=OwnerData::new(BTreeMap::from([("jei_horizon".into(),(d.clone(),1,bytes.len(),BTreeMap::from([("bookmarks.txt".into(),bytes.clone())])))] )).unwrap();
-+  assert!(a.same_snapshot(&b));
-+  fs::write(d.join("bookmarks.txt"),b"external").unwrap();
-+  assert!(a.write("jei_horizon",&f,b"overwrite").is_err());
-+  assert_eq!(fs::read(d.join("bookmarks.txt")).unwrap(),b"external");
-+  let c=OwnerData::new(BTreeMap::from([("jei_horizon".into(),(d.clone(),1,8,BTreeMap::from([("bookmarks.txt".into(),b"external".to_vec())])))] )).unwrap();
-+  assert!(!a.same_snapshot(&c));
-+  fs::remove_dir_all(d).unwrap();
-+ }
-+ #[test]fn owner_paths_bound_and_no_other_owner(){
-+  let d=root();let a=owner(&d,"jei_horizon");
-+  assert_eq!(a.write("jade_horizon",&file("bookmarks.txt"),b"bad"),Err(E::NotOwned));
-+  assert_eq!(a.write("jei_horizon",&ConfigPath::root(),b"bad"),Err(E::NotAFile));
-+  for n in ["folder/a.txt","BOOKMARKS.TXT",".hpe-data-write-1-2"]{
-+   assert_eq!(a.write("jei_horizon",&file(n),b"bad"),Err(E::InvalidPath));
-+  }
-+  assert!(ConfigPath::new("../escape").is_err());
-+  assert_eq!(a.write("jei_horizon",&file("x.txt"),&vec![0;WRITE_LIMIT+1]),Err(E::TooLarge));
-+  assert_eq!(fs::read_dir(&d).unwrap().count(),0);
-+  fs::remove_dir_all(d).unwrap();
-+ }
-+ #[test]fn alias_symlink_hardlink_and_replaced_root_never_follow(){
-+  use std::os::unix::fs::symlink;
-+  let d=root();let foreign=root();let a=owner(&d,"jei_horizon");
-+  fs::write(foreign.join("outside"),b"protected").unwrap();
-+  symlink(foreign.join("outside"),d.join("x.txt")).unwrap();
-+  assert_eq!(a.write("jei_horizon",&file("x.txt"),b"bad"),Err(E::Symlink));
-+  fs::remove_file(d.join("x.txt")).unwrap();
-+  fs::hard_link(foreign.join("outside"),d.join("x.txt")).unwrap();
-+  assert_eq!(a.write("jei_horizon",&file("x.txt"),b"bad"),Err(E::NotOwned));
-+  assert_eq!(fs::read(foreign.join("outside")).unwrap(),b"protected");
-+  let moved=d.with_extension("old");fs::rename(&d,&moved).unwrap();symlink(&foreign,&d).unwrap();
-+  assert_eq!(a.write("jei_horizon",&file("new.txt"),b"bad"),Err(E::NotOwned));
-+  assert!(!foreign.join("new.txt").exists());
-+  fs::remove_file(d).unwrap();fs::remove_dir_all(moved).unwrap();fs::remove_dir_all(foreign).unwrap();
-+ }
-+ #[test]fn quota_includes_reserved_crash_scratch_and_existing_entries(){
-+  let d=root();let a=OwnerData::new(BTreeMap::from([("jei_horizon".into(),(d.clone(),OWNER_ENTRIES,OWNER_BYTES,BTreeMap::new()))])).unwrap();
-+  assert_eq!(a.write("jei_horizon",&file("more.txt"),b"bad"),Err(E::TooLarge));
-+  assert_eq!(fs::read_dir(&d).unwrap().count(),0);
-+  assert!(internal_temp(".hpe-data-write-123-45"));assert!(!internal_temp(".hpe-data-write-x"));
-+  fs::remove_dir_all(d).unwrap();
-+ }
-+}
 diff --git a/crates/horizon-core/src/prepared_files.rs b/crates/horizon-core/src/prepared_files.rs
 --- a/crates/horizon-core/src/prepared_files.rs
 +++ b/crates/horizon-core/src/prepared_files.rs
@@ -6892,6 +7135,112 @@ diff --git a/crates/horizon-core/src/prepared_files.rs b/crates/horizon-core/src
      /// Every file of its folders reads back as the folder has it; the sounds
      /// and the top-level tables are left to the folder.
      #[test]
+diff --git a/crates/horizon-items/src/lib.rs b/crates/horizon-items/src/lib.rs
+--- a/crates/horizon-items/src/lib.rs
++++ b/crates/horizon-items/src/lib.rs
+@@ -17,5 +17,6 @@
+ pub mod items;
+ pub mod random_sequences;
+ pub mod recipe_filters;
++pub mod recipe_sources;
+ pub mod use_animation;
+ pub use horizon_client_core::Result;
+diff --git a/crates/horizon-items/src/recipe_sources.rs b/crates/horizon-items/src/recipe_sources.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-items/src/recipe_sources.rs
+@@ -0,0 +1,91 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 Ludovic Marie and Horizon contributors
++// Extracted from the exact pinned Horizon engine crafting.rs; see full MIT notice.
++
++//! Canonical recipe file discovery/merge, extracted without semantic changes from
++//! pinned client `crafting::Recipes::sources`; both old Game and isolated probe
++//! call the same implementation. No game state, recipe execution or network.
++use crate::Result;
++use horizon_world::loot::PackOverlay;
++use serde_json::Value;
++use std::path::Path;
++
++pub fn recipe_id(name: &str) -> String {
++    if name.contains(':') {
++        name.to_owned()
++    } else {
++        format!("minecraft:{name}")
++    }
++}
++
++pub fn sources(root: &Path, overlay: &PackOverlay) -> Result<Vec<(String, Value)>> {
++    // Vanilla's recipes by bare name, then content mods' as `<ns>:<name>`.
++    let mut sources: Vec<(String, Vec<u8>)> = Vec::new();
++    // NeoForge's load conditions: `mod_loaded` asks which mods' data is
++    // in this root (`minecraft`, always, and the content mods').
++    // `mod_loaded` asks which mods are loaded, not which namespaces
++    // they own: a mod that also owns a namespace doesn't make that
++    // namespace another mod.
++    let mods: Vec<String> = {
++        let mut mods = crate::content_namespaces::mod_ids(root);
++        if !mods.iter().any(|m| m == "minecraft") {
++            mods.push("minecraft".to_owned());
++        }
++        mods
++    };
++    for file in &horizon_world::json_folder::read(&root.join("data/minecraft/recipe"))?.files {
++        sources.push((file.name.clone(), file.bytes()?.to_vec()));
++    }
++    for namespace in crate::content_namespaces::namespaces(root) {
++        let dir = root.join(format!("data/{namespace}/recipe"));
++        if dir.is_dir() {
++            for file in &horizon_world::json_folder::read(&dir)?.files {
++                sources.push((format!("{namespace}:{}", file.name), file.bytes()?.to_vec()));
++            }
++        }
++    }
++    // The world's packs' recipes over the game's own: the top pack's
++    // file for each id replaces it (`SimpleJsonResourceReloadListener`
++    // sees one resource per id, the resource stack's top).
++    for (id, files) in overlay.kind("recipe") {
++        let Some((ns, path)) = id.split_once(':') else {
++            continue;
++        };
++        let name = if ns == "minecraft" {
++            path.to_owned()
++        } else {
++            id.to_owned()
++        };
++        let bytes = PackOverlay::top(files).to_vec();
++        match sources.iter_mut().find(|(n, _)| *n == name) {
++            Some(slot) => slot.1 = bytes,
++            None => sources.push((name, bytes)),
++        }
++    }
++    let filters = crate::recipe_filters::RecipeFilters::load(root, overlay);
++    let mut parsed = Vec::with_capacity(sources.len());
++    for (name, bytes) in sources {
++        // Vanilla's RecipeManager logs a file that does not parse and
++        // goes on ("Couldn't parse data file").
++        let mut v: Value = match serde_json::from_slice(&bytes) {
++            Ok(v) => v,
++            Err(e) => {
++                log::warn!("Horizon: recipe {name} not loaded: {e}");
++                continue;
++            }
++        };
++        // A file whose load conditions don't hold is silently absent,
++        // as NeoForge's ICondition leaves it out of the manager.
++        if !horizon_world::conditions::conditions_hold(&v, &|id: &str| {
++            mods.iter().any(|m| m == id)
++        }) {
++            continue;
++        }
++        // The data's recipe filters, over the final set.
++        if !filters.apply(&recipe_id(&name), &mut v) {
++            continue;
++        }
++        parsed.push((name, v));
++    }
++    Ok(parsed)
++}
 diff --git a/crates/horizon-mods/src/manifest.rs b/crates/horizon-mods/src/manifest.rs
 --- a/crates/horizon-mods/src/manifest.rs
 +++ b/crates/horizon-mods/src/manifest.rs
