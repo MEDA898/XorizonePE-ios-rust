@@ -1,0 +1,12 @@
+diff --git a/ios/LauncherChatAdminDesk.swift b/ios/LauncherChatAdminDesk.swift
+--- a/ios/LauncherChatAdminDesk.swift
++++ b/ios/LauncherChatAdminDesk.swift
+@@ -242,7 +242,7 @@
+     private func metric(_ title:String,_ symbol:String,_ value:Int) -> some View {
+         VStack(alignment:.leading,spacing:4) {
+             Image(systemName:symbol).foregroundStyle(Lagoon.ice).accessibilityHidden(true)
+-            Text(HPELocalize.text(value),format:.number).font(.title.bold().monospacedDigit()).minimumScaleFactor(0.75)
++            Text(value,format:.number).font(.title.bold().monospacedDigit()).minimumScaleFactor(0.75)
+             Text(HPELocalize.text(title)).font(.footnote)
+         }.adminCard().accessibilityElement(children:.combine)
+     }
