@@ -1,0 +1,198 @@
+diff --git a/ios/LauncherAssistantInteraction.swift b/ios/LauncherAssistantInteraction.swift
+--- a/ios/LauncherAssistantInteraction.swift
++++ b/ios/LauncherAssistantInteraction.swift
+@@ -151,14 +151,23 @@
+     mutating func track(_ translation: CGSize, in viewport: CGRect) {
+         invalidate(in:viewport)
+         guard !invalidated else { return }
+-        area = viewport
++        if area == nil { area = viewport }
+         guard translation.width.isFinite, translation.height.isFinite else { return }
+         update(translation)
+-        if moved { offset = translation }
++        // The tap threshold only classifies the gesture. Position follows
++        // every valid sample so there is no 9-point jump at drag activation.
++        offset = translation
+     }
+ 
+     mutating func invalidate(in viewport: CGRect) {
+-        guard let area, area != viewport else { return }
++        guard let area else { return }
++        // Ignore fractional layout noise; true orientation/viewport changes
++        // still cancel an old drag rather than applying stale coordinates.
++        let epsilon: CGFloat = 0.75
++        guard abs(area.minX - viewport.minX) > epsilon ||
++              abs(area.minY - viewport.minY) > epsilon ||
++              abs(area.width - viewport.width) > epsilon ||
++              abs(area.height - viewport.height) > epsilon else { return }
+         invalidated = true
+         offset = .zero
+     }
+diff --git a/ios/LauncherAssistantAppearance.swift b/ios/LauncherAssistantAppearance.swift
+--- a/ios/LauncherAssistantAppearance.swift
++++ b/ios/LauncherAssistantAppearance.swift
+@@ -16,16 +16,23 @@
+     @AppStorage("launcherAssistant.circleY") private var y = 0.77
+     @GestureState private var tracking = false
+     @State private var drag = AssistantDrag()
++    @State private var dragSession: UUID?
++    // Keep both axes in one in-memory value for an atomic visual commit.
++    // The existing persisted axes remain compatible with installed versions.
++    @State private var settledPosition: CGPoint?
++    private var anchor: CGPoint {
++        settledPosition ?? CGPoint(x: CGFloat(x), y: CGFloat(y))
++    }
+ 
+     var body: some View {
+         GeometryReader { geo in
+             let area = CGRect(origin: .zero, size: geo.size)
+-            let point = AssistantDrag.center(in: area, x: x, y: y, offset: drag.offset)
++            let point = AssistantDrag.center(in: area, x: Double(anchor.x), y: Double(anchor.y), offset: drag.offset)
+             let bubble = AssistantBubbleLayout(size:area.size,center:point)
+             if expanded { speechBubble(bubble) }
+             ZStack {
+                 Circle().fill(Color.clear)
+-                AssistantIcon(style: style, mood: tracking && mood == .idle ? .pressed : mood, size: 56)
++                AssistantIcon(style: style, mood: mood, size: 56)
+                     .background {
+                         Circle().stroke(.white.opacity(0.68),lineWidth:3)
+                             .blur(radius:4).shadow(color:.white.opacity(0.7),radius:7)
+@@ -52,13 +59,33 @@
+                                    (inPlace ? "Слушает на месте" : "Открывает текстовый чат"))
+                 .accessibilityAction { activate() }
+                 .accessibilityAction(named: Text("Переместить в другой угол")) {
+-                    x = x > 0.5 ? 0.1 : 0.9
+-                    y = y > 0.5 ? 0.18 : 0.82
++                    withoutDragAnimation {
++                        commitPosition(CGPoint(x: anchor.x > 0.5 ? 0.1 : 0.9,
++                                               y: anchor.y > 0.5 ? 0.18 : 0.82))
++                    }
+                 }
+                 .accessibilityIdentifier("assistant.circle")
+                 .position(point)
++                .transaction { transaction in
++                    // Do not interpolate a finger-tracked position through
++                    // an unrelated inherited view/assistant animation.
++                    if tracking || dragSession != nil {
++                        transaction.animation = nil
++                        transaction.disablesAnimations = true
++                    }
++                }
+                 .onChange(of: tracking) { _, value in
+-                    if !value { setDrag(AssistantDrag()) }
++                    guard !value, let session = dragSession else { return }
++                    // GestureState can reset before onEnded. Give the
++                    // normal release callback its turn; only truly canceled
++                    // gestures clear the offset here. A new drag is untouched.
++                    DispatchQueue.main.async {
++                        guard dragSession == session, !tracking else { return }
++                        withoutDragAnimation {
++                            drag = AssistantDrag()
++                            dragSession = nil
++                        }
++                    }
+                 }
+                 .onChange(of: area) { _, area in
+                     var next = drag
+@@ -94,6 +121,19 @@
+         withTransaction(transaction,changes)
+     }
+ 
++    private func commitPosition(_ value: CGPoint) {
++        settledPosition = value
++        x = Double(value.x)
++        y = Double(value.y)
++    }
++
++    private func finishDrag() {
++        withoutDragAnimation {
++            drag = AssistantDrag()
++            dragSession = nil
++        }
++    }
++
+     private func setDrag(_ value: AssistantDrag) {
+         guard drag != value else { return }
+         withoutDragAnimation { drag = value }
+@@ -107,19 +147,24 @@
+             .onChanged { value in
+                 var next = drag
+                 next.track(value.translation,in:area)
+-                setDrag(next)
++                withoutDragAnimation {
++                    if dragSession == nil { dragSession = UUID() }
++                    drag = next
++                }
+             }
+             .onEnded { value in
+                 var end = drag
+                 end.track(value.translation,in:area)
+-                guard !end.invalidated else { setDrag(AssistantDrag()); return }
+-                guard end.moved else { setDrag(AssistantDrag()); activate(); return }
+-                guard area.width > 0, area.height > 0 else { setDrag(AssistantDrag()); return }
+-                let point = AssistantDrag.center(in:area,x:x,y:y,offset:end.offset)
++                guard !end.invalidated else { finishDrag(); return }
++                guard end.moved else { finishDrag(); activate(); return }
++                guard area.width > 0, area.height > 0 else { finishDrag(); return }
++                let point = AssistantDrag.center(in:area,x:Double(anchor.x),y:Double(anchor.y),offset:end.offset)
++                let normalized = CGPoint(x: (point.x - area.minX) / area.width,
++                                         y: (point.y - area.minY) / area.height)
+                 withoutDragAnimation {
+-                    x = Double((point.x - area.minX) / area.width)
+-                    y = Double((point.y - area.minY) / area.height)
++                    commitPosition(normalized)
+                     drag = AssistantDrag()
++                    dragSession = nil
+                 }
+             }
+     }
+diff --git a/tests/ios/LauncherAssistantTests.swift b/tests/ios/LauncherAssistantTests.swift
+--- a/tests/ios/LauncherAssistantTests.swift
++++ b/tests/ios/LauncherAssistantTests.swift
+@@ -237,8 +237,15 @@
+         let fixed = AssistantDrag.center(in:tiny,x:0.99,y:0.01,offset:inward)
+         precondition(fixed.x == tiny.midX && fixed.y == tiny.midY)
+         var session = AssistantDrag()
+-        session.track(CGSize(width:3,height:4),in:narrow)
+-        precondition(!session.moved && session.offset == .zero)
++        // Visual offset must follow gradual samples before the tap threshold.
++        for dx in 1...8 {
++            let sample = CGSize(width:CGFloat(dx),height:0)
++            session.track(sample,in:narrow)
++            precondition(!session.moved && session.offset == sample)
++        }
++        let noise = CGRect(x:narrow.minX,y:narrow.minY,width:narrow.width+0.2,height:narrow.height-0.2)
++        session.track(CGSize(width:8.5,height:0),in:noise)
++        precondition(!session.invalidated && !session.moved && session.offset.width == 8.5)
+         session.track(inward,in:narrow)
+         precondition(session.moved && session.offset == inward)
+         session.track(.zero,in:narrow)
+@@ -247,7 +254,7 @@
+         session.invalidate(in:tiny)
+         session.track(inward,in:narrow) // Even a late callback from the old layout is ignored.
+         precondition(session.invalidated && session.offset == .zero)
+-        print("PASS entries, appearance styles, migration, orb drag threshold, reflow, cancellation, release and viewport")
++        print("PASS entries, appearance styles, migration, continuous subthreshold drag, layout noise, reflow, cancellation, release and viewport")
+         var speech = AssistantCapture()
+         precondition(speech.begin(active:false) == nil)
+         let first = speech.id
+diff --git a/scripts/test-assistant-display-refresh.py b/scripts/test-assistant-display-refresh.py
+--- a/scripts/test-assistant-display-refresh.py
++++ b/scripts/test-assistant-display-refresh.py
+@@ -27,3 +27,16 @@
+ assert "uiView.setEnabled(false)" in ambient and "uiView.onFrame = nil" in ambient
+ assert plistlib.loads((root / "ios/Info.plist").read_bytes())["CADisableMinimumFrameDurationOnPhone"] is True
+ print("PASS: floating/chat/preview assistant uses adaptive native timeline without a shared-driver dependency or fixed interval; Reduce Motion and ProMotion opt-in retained.")
++
++# Source integration checks for visually continuous floating-button movement.
++floating=appearance.split("struct AssistantIcon: View {",1)[0]
++assert "settledPosition = value" in floating and "commitPosition(normalized)" in floating
++assert "transaction.disablesAnimations = true" in floating
++assert "dragSession == session, !tracking" in floating
++assert "DispatchQueue.main.async" in floating
++assert "mood: tracking && mood == .idle" not in floating
++interaction=read("ios/LauncherAssistantInteraction.swift")
++drag=interaction.split("struct AssistantDrag: Equatable {",1)[1].split("struct AssistantConversation",1)[0]
++assert "offset = translation" in drag and "if moved { offset = translation }" not in drag
++assert "epsilon: CGFloat = 0.75" in drag
++print("PASS: direct subthreshold drag, atomic position commit, deferred cancellation and no press-size jump.")
