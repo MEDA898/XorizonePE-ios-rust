@@ -1,0 +1,11 @@
+{
+  "after": {
+    "crates/horizon-client/src/main.rs": "982a3e08629ad8d0a3ee79a61437137caf1649cd6555997ec4fcd1cead47fe12",
+    "crates/horizon-client/src/pe_registry_install.rs": "5d091d4bedbf106862be6358903879929cb5e8d0f5cb4d95d5117d3ae13d74fc"
+  },
+  "before": {
+    "crates/horizon-client/src/main.rs": "55e6c8ca05beb7db5566b29d724cdb6d5c6e76af3f01f00b6676eda1c4a05b46",
+    "crates/horizon-client/src/pe_registry_install.rs": "8b4373f1ce4015390a9f90a5fdd8b1145f7032f1280a3c952e252f2725e3b019"
+  },
+  "patch_sha256": "5dd06e7d87b99bf6eab525354cc21f3553ba91981bc21af777b874c1372d7541"
+}

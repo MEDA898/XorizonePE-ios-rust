@@ -1,0 +1,114 @@
+--- a/crates/horizon-client/src/pe_registry_install.rs
++++ b/crates/horizon-client/src/pe_registry_install.rs
+@@ -120,13 +120,22 @@
+             let name=match url.as_str(){
+              "https://dl.playhorizon.dev/dist/releases.json"=>"releases.json",
+              "https://dl.playhorizon.dev/dist/registry.json"=>"registry.json",
+-             "https://dl.playhorizon.dev/mods/objects/a4e606d4991edda1d28bfd34f5820df20aa047b97455be54eca5f088ff5de73f"=>"a4e606d4991edda1d28bfd34f5820df20aa047b97455be54eca5f088ff5de73f",
+              "https://github.com/horizon-rust/horizon-mods/releases/download/jei_horizon-0.4.9/jei_horizon-0.4.9.hmod"=>"jei.hmod",
+              "https://github.com/horizon-rust/horizon-mods/releases/download/jade_horizon-0.1.3/jade_horizon-0.1.3.hmod"=>"jade.hmod",
+              "https://github.com/horizon-rust/horizon-mods/releases/download/jade_horizon-0.1.4/jade_horizon-0.1.4.hmod"=>"jade-0.1.4.hmod",
+              "https://github.com/horizon-rust/horizon-mods/releases/download/gearbox_waila-0.1.0/gearbox_waila-0.1.0.hmod"=>"waila-0.1.0.hmod",
+              "https://github.com/horizon-rust/horizon-mods/releases/download/gearbox_waila-0.1.1/gearbox_waila-0.1.1.hmod"=>"waila-0.1.1.hmod",
+-             _=>{eprintln!("HPE_REPLAY_UNMATCHED {}",url.path());return Err("unexpected test transport request".into())}
++             _ if url.host_str()==Some("dl.playhorizon.dev")&&url.query().is_none() => {
++                if let Some(digest)=url.path().strip_prefix("/mods/objects/"){
++                    if digest.len()!=64||!digest.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')){return Err("unexpected signed index object path".into());}
++                    digest // Actual download_checked_index independently checks the signed hash AND size.
++                } else if let Some(name)=url.path().strip_prefix("/dist/"){
++                    let epoch=name.strip_prefix("roles-").and_then(|s|s.strip_suffix(".json")).and_then(|x|x.parse::<u64>().ok());
++                    if !epoch.is_some_and(|e|(2..=64).contains(&e)&&name==format!("roles-{e}.json")){return Err("unreviewed signed role request".into());}
++                    name // Actual dist::walk checks each epoch's root signature.
++                } else {return Err("unexpected test metadata request".into());}
++             },
++             _=>return Err("unexpected sealed original test request".into())
+             };
+             let mut f=std::fs::File::open(std::path::Path::new(&dir).join(name)).map_err(|e|e.to_string())?;
+             let mut b=Vec::new();std::io::Read::read_to_end(&mut std::io::Read::take(&mut f,cap as u64+1),&mut b).map_err(|e|e.to_string())?;
+@@ -662,3 +671,70 @@
+         assert!(candidates(&data,&selected).unwrap().is_empty());
+     }
+ }
++
++#[cfg(all(feature="pe-original-proof",target_os="linux"))]
++/// Diagnostic preflight. The real production snapshot is the only authority;
++/// neither unsigned capture metadata nor the Python selector can admit a mod.
++pub fn b14_verify_fresh_catalog(documents:&Path)->Result<(),String>{
++    let fail=||"unverified live catalog capture".to_owned();
++    let dir=std::env::var_os("HPE_SIGNED_REPLAY_ROOT").ok_or_else(fail)?;
++    let p=Path::new(&dir).join("capture.json");
++    let mut raw=Vec::new();std::fs::File::open(&p).map_err(|_|fail())?.take(4097).read_to_end(&mut raw).map_err(|_|fail())?;
++    if raw.len()>4096{return Err(fail());}
++    let hint:Value=serde_json::from_slice(&raw).map_err(|_|fail())?;
++    let capture=hint["captured_unix"].as_i64().ok_or_else(fail)?;
++    let now=chrono::Utc::now().timestamp();
++    if !(0..=120).contains(&now.saturating_sub(capture)){return Err("live capture stale before first Play".into());}
++    let fresh=fresh_runtime_registry(documents)?;
++    let anchor=dist_store::Anchor::built_in();
++    let (epoch,seq,object,issued)=dist_store::with_snapshot(fresh.state_dir(),&anchor,|state|->Result<_,String>{
++        let state=state?;
++        let accepted=state.list(Kind::Registry)?;
++        let _releases=state.list(Kind::Releases)?;
++        let pointer=state.registry()?;
++        if hint["epoch"].as_u64()!=Some(accepted.epoch)||hint["seq"].as_u64()!=Some(accepted.seq)
++            ||hint["index_sha256"].as_str()!=Some(pointer.index.sha256.as_str())
++            ||hint["registry_sha256"].as_str()!=Some(accepted.digest.as_str()){
++            return Err("untrusted capture disagrees with official verified snapshot".into());
++        }
++        let issued=accepted.issued_at.as_deref().ok_or("verified publisher timestamp absent")?;
++        let stamp=chrono::DateTime::parse_from_rfc3339(issued).map_err(|_|"verified publisher timestamp invalid")?.timestamp();
++        if !(-60..=86400).contains(&now.saturating_sub(stamp)){return Err("verified publisher pointer too old or in future".into());}
++        // Optional explicit expiration, when published, is read only after
++        // actual dist::check_list established the envelope's signature.
++        let env=dist::Envelope::parse(&accepted.bytes)?;
++        let payload:Value=serde_json::from_slice(&env.payload()?).map_err(|_|"verified publisher body invalid")?;
++        if let Some(v)=payload.get("expires_at"){
++            let stamp=chrono::DateTime::parse_from_rfc3339(v.as_str().ok_or("verified expiration invalid")?).map_err(|_|"verified expiration invalid")?.timestamp();
++            if stamp<=now{return Err("verified publisher pointer expired".into());}
++        }
++        Ok((accepted.epoch,accepted.seq,pointer.index.sha256.clone(),stamp))
++    })?;
++    const EXACT:[(&str,&str,u64,&str);3]=[
++        ("jade_horizon","0.1.4",3394322,"d6b2738f4410564941aff263f8f552b2fa22805f3bb45051a0bb5a5da84520ad"),
++        ("jei_horizon","0.4.9",3866586,"30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f"),
++        ("gearbox_waila","0.1.1",3210168,"53b5b8fe0e52a6f57b424a4178cd8560ecc28eed7decd149b75403c3730774ad"),
++    ];
++    fresh.with_install_snapshot(|bytes|{
++        let index:Value=serde_json::from_slice(bytes).map_err(|_|"verified index JSON invalid")?;
++        for (id,version,size,hash) in EXACT {
++            let req:Request=serde_json::from_value(serde_json::json!({"tab":2,"id":id})).map_err(|_|fail())?;
++            let projects=candidates(&index,&req)?;
++            if projects.len()!=1{return Err(format!("approved original missing/revoked: {id}"));}
++            let project=projects[0].project(id).ok_or("verified project identity absent")?;
++            let [item]=project.versions.as_slice()else{return Err("verified current version ambiguity".into());};
++            let name=format!("{id}-{version}.hmod");
++            let url=format!("https://github.com/horizon-rust/horizon-mods/releases/download/{id}-{version}/{name}");
++            if item.version!=version||item.file.size!=size||item.file.sha256!=hash||item.file.name!=name||item.file.url!=url{
++                return Err(format!("approved original current version/bytes changed: {id}"));
++            }
++            // candidates() has already refused revoked records, incompatible API/game and wrong kinds.
++            // Re-evaluate the exact approved selection as the actual install path requires.
++            let req:Request=serde_json::from_value(serde_json::json!({"tab":2,"id":id,"version":version,"hash":hash})).map_err(|_|fail())?;
++            if candidates(&index,&req)?.len()!=1{return Err(format!("approved exact selection not authorized: {id}"));}
++        }
++        Ok(())
++    })?;
++    println!("B14_VERIFIED_CATALOG epoch={epoch} seq={seq} index_sha256={object} issued_unix={issued} capture_unix={capture} exact=jade_horizon@0.1.4,jei_horizon@0.4.9,gearbox_waila@0.1.1");
++    Ok(())
++}
+--- a/crates/horizon-client/src/main.rs
++++ b/crates/horizon-client/src/main.rs
+@@ -26,6 +26,13 @@
+         if let Err(e)=ios_ffi::hpe_proof_install(){println!("HPE_PROOF_SIGNED_INSTALL_FAILED");horizon_client::game::pe_original_proof::failure(&e);std::process::exit(4);}
+         return;
+     }
++    #[cfg(all(feature="pe-original-proof",target_os="linux"))]
++    if std::env::args().nth(1).as_deref()==Some("--hpe-production-proof"){
++        let doc=std::env::current_dir().expect("private native test directory");
++        if let Err(e)=horizon_client::pe_registry_install::b14_verify_fresh_catalog(&doc){
++            horizon_client::game::pe_original_proof::failure(&e);println!("B14_CATALOG_REFUSED");std::process::exit(4);
++        }
++    }
+     std::hint::black_box(&MOD_API_LEVEL);
+     ios_ffi::install();
+     horizon_client::entry::main();

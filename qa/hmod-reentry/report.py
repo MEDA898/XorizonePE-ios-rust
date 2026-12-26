@@ -7,9 +7,13 @@ SCENES=[('vanilla',[],None),('jade',[J],J),('jei',[E],E),('mixed',[W,J,E],W),('r
 def check(ok,label):
  if not ok:raise ValueError(label)
 def verify(raw):
- lines=[x.rstrip() for x in raw if x.startswith(('B9_','B11_','HPE_PROOF_SIGNED_INSTALL_','HPE_PROOF_GAME_REFUSED'))]
+ lines=[x.rstrip() for x in raw if x.startswith(('B9_','B11_','B14_','HPE_PROOF_SIGNED_INSTALL_','HPE_PROOF_GAME_REFUSED'))]
  def take(pattern):
   check(bool(lines),'expected '+pattern);m=re.fullmatch(pattern,lines.pop(0));check(bool(m),'unexpected event, wanted '+pattern);return m
+ cat=take(r'B14_VERIFIED_CATALOG epoch=([1-9][0-9]*) seq=([0-9]+) index_sha256=([0-9a-f]{64}) issued_unix=([0-9]+) capture_unix=([0-9]+) exact=jade_horizon@0\.1\.4,jei_horizon@0\.4\.9,gearbox_waila@0\.1\.1')
+ epoch,seq,issued,capture=int(cat[1]),int(cat[2]),int(cat[4]),int(cat[5])
+ check(1<=epoch<=64 and -60<=capture-issued<=86520,'native signed catalog age or epoch invalid')
+ catalog={'epoch':epoch,'seq':seq,'index_sha256':cat[3],'issued_unix':issued,'capture_unix':capture,'verified_originals':[{'id':k,'size':n,'sha256':h} for k,(n,h) in ARCH.items()],'native_signature_and_selection_verified':True}
  scenes=[];pid=None
  for i,(name,owners,install) in enumerate(SCENES,1):
   if i==5:
@@ -29,7 +33,7 @@ def verify(raw):
   check((posts>=3 and (private==1 if E in owners else private in (0,1))) if owners else (posts,private)==(0,0),'invalid actual Post count')
   take(rf'B9_ACTUAL_APP_DROPPED step={i}');scenes.append(dict(scene=name,registered=owners,posts=posts,private_commits=private,actual_player=True,actual_drop=True))
  take(rf'B9_COMPLETE actual_Play=6 same_pid={pid}');check(not lines,'unexpected trailing lifecycle event')
- return {'platform':'Linux: actual Rust Game, test presenter','base':'49af54e1509336fb5d1b164261fa2b548943307c','result':'pass','one_game_pid':pid,'scenes':scenes,'official_installs':[J,E,W,J],'removed':[W,E,J],'iphone_verified':False}
+ return {'platform':'Linux: actual Rust Game, test presenter','base':'49af54e1509336fb5d1b164261fa2b548943307c','result':'pass','one_game_pid':pid,'scenes':scenes,'official_installs':[J,E,W,J],'removed':[W,E,J],'iphone_verified':False,'verified_catalog':catalog}
 if __name__=='__main__':
  with Path(sys.argv[1]).open(errors='replace') as f: r=verify(f)
  Path(sys.argv[2]).write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')

@@ -1,0 +1,12 @@
+{
+  ".github/workflows/hpe-original-mod-reentry-linux.yml": "4bf384179eeff6abaf3969a96c4d8c1c39d9534194985795f2ba131a0b1191f9",
+  "qa/hmod-reentry/FRESH-CATALOG.md": "5aa95139f0819e5c976940db307045e28a18476e22d483294285cdfe5863ae9e",
+  "qa/hmod-reentry/RUN": "39d21e74525d20d0340e4f356671fc0a486040a75994caa8ca04902d8edd148a",
+  "qa/hmod-reentry/apply-fresh.py": "85743902a3f317b2ea150513ba3bcb5fdf0bf3e732819158bb7ab65632c9fbdf",
+  "qa/hmod-reentry/fetch.py": "31b63ceb3dd1a39f9da7d0bf669c745bed9fe08a8473015d46f484cf0029a8d4",
+  "qa/hmod-reentry/fresh-transport-files.json": "e485c38e60ac90a21d679a79ed9055fa1f87e1e6ad29aa515b4bcdec75fe3d99",
+  "qa/hmod-reentry/fresh-transport.patch": "5dd06e7d87b99bf6eab525354cc21f3553ba91981bc21af777b874c1372d7541",
+  "qa/hmod-reentry/qa.sh": "fc1d6e46bb50c633f0b94e8ea1c6c9286821ece0403ba9f3fc886f99bd3166c6",
+  "qa/hmod-reentry/report.py": "ddc864d278206fd3eb6b89a3c6aed2d41bc830a3823d703120729b17344945dc",
+  "qa/hmod-reentry/verify.py": "646d183436c3a8110aac55b4d81b1d5881206bcd41106330b3f67010e51883dc"
+}
