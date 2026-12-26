@@ -1,4 +1,4 @@
-name: Horizon PE 0.24.38 Compact Internal iPhone Test build73
+name: Horizon PE 0.24.38 Compact Internal iPhone Test build74
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: horizon-pe-build73-compact
+  group: horizon-pe-build74-compact
   cancel-in-progress: false
 jobs:
   ios-engine-bridge:
@@ -22,7 +22,7 @@ jobs:
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
       HPE_RELEASE_VERSION: '0.24.38'
-      HPE_RELEASE_BUILD: '73'
+      HPE_RELEASE_BUILD: '74'
       # Deliberate stop until reviewed source+lock+source/relink offer.
       # Internal-test authorization is NOT verified original JEI gameplay.
       HPE_RC60_JEI_GATE: 'integrated-source-lock-internal-test'
@@ -61,21 +61,23 @@ jobs:
       - name: Apply 21 verified existing layers plus assistant drag recovery
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD~1)" = e0f72cb0a08a59eb5a3ef818a20733b66cc66470
+          test "$(git rev-parse HEAD~1)" = ee68146ba52a2c16a8f4a24b0e112cebb8819e5e
+          test "$(git rev-parse HEAD~2)" = e0f72cb0a08a59eb5a3ef818a20733b66cc66470
           test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
           test "$(git rev-list --parents -n 1 HEAD~1 | awk '{print NF}')" = 2
-          test "$(git rev-parse HEAD~2)" = 49291daa00f628c16bb94edf7861c4d74d9b2255
-          test "$(git rev-parse HEAD~3)" = 9f66cb3e93d2a8d08ea01cf8a92d08deaaca5b68
-          test "$(git rev-parse HEAD~4)" = ac5467c16694773f86b51d9b52ba4dfcb95ee559
-          test "$(git rev-parse HEAD~5)" = 7703ac7aca392dc55462a26d2f6330dcd71569ee
-          test "$(git rev-parse HEAD~6)" = 49af54e1509336fb5d1b164261fa2b548943307c
+          test "$(git rev-list --parents -n 1 HEAD~2 | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD~3)" = 49291daa00f628c16bb94edf7861c4d74d9b2255
+          test "$(git rev-parse HEAD~4)" = 9f66cb3e93d2a8d08ea01cf8a92d08deaaca5b68
+          test "$(git rev-parse HEAD~5)" = ac5467c16694773f86b51d9b52ba4dfcb95ee559
+          test "$(git rev-parse HEAD~6)" = 7703ac7aca392dc55462a26d2f6330dcd71569ee
+          test "$(git rev-parse HEAD~7)" = 49af54e1509336fb5d1b164261fa2b548943307c
           printf '%s  %s\n' "d3a2fb85d43c0913ccdeee4916a3d7da7241d2b90709e97249b6e4976a5bea1b" scripts/build72-qa-lineage.json | shasum -a 256 -c -
           python3 - <<'QA72'
           import json,subprocess
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           rows=json.loads(Path('scripts/build72-qa-lineage.json').read_text())
-          assert set(rows)=={git('rev-parse',f'HEAD~{n}') for n in range(2,6)}
+          assert set(rows)=={git('rev-parse',f'HEAD~{n}') for n in range(3,7)}
           for commit,files in rows.items():
               assert len(git('rev-list','--parents','-n','1',commit).split())==2
               assert set(git('diff','--name-only',commit+'^',commit).splitlines())==set(files)
@@ -83,18 +85,39 @@ jobs:
                   assert path.startswith('qa/hmod-reentry/') or path=='.github/workflows/hpe-original-mod-reentry-linux.yml'
                   assert git('rev-parse',commit+':'+path)==blob
           QA72
-          # Exact single atomic Build73 revision; no unrelated project or QA edits.
+          # Exact historical single atomic Build73 revision; preserve its verified source bytes.
           printf '%s  %s\n' "0d173a97de20d756a39ac1d5b1f479fa48c77b12e394bb047e34fe2aff884100" scripts/build73-reentry-files.json | shasum -a 256 -c -
           python3 - <<'REENTRY73'
-          import hashlib,json,os,subprocess
+          import hashlib,json,subprocess
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build73-reentry-files.json').read_text())
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^')=='e0f72cb0a08a59eb5a3ef818a20733b66cc66470'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD~2')=='e0f72cb0a08a59eb5a3ef818a20733b66cc66470'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['internal_test_build']==73 and doc['version']=='0.24.38'
-          assert os.environ['HPE_RELEASE_BUILD']=='73' and os.environ['HPE_RELEASE_VERSION']=='0.24.38'
+          assert git('rev-parse','HEAD~1')=='ee68146ba52a2c16a8f4a24b0e112cebb8819e5e'
           rows=doc['files'];assert len(rows)==11
-          assert set(git('diff','--name-only','HEAD^','HEAD').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build73-reentry-files.json'}
+          assert set(git('diff','--name-only','HEAD~2','HEAD~1').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build73-reentry-files.json'}
+          for n,row in rows.items():
+              assert n.startswith('scripts/original-runtime/')
+              v=subprocess.check_output(['git','show','HEAD~1:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD~1:'+n)==row['after_blob']
+              old=subprocess.run(['git','rev-parse','--verify','HEAD~2:'+n],capture_output=True,text=True)
+              if row['before_blob'] is None:assert old.returncode!=0
+              else:assert old.returncode==0 and old.stdout.strip()==row['before_blob']
+          print('HPE_BUILD73_EXACT_HISTORICAL_ATOMIC_SOURCE_GATE_PASS')
+          REENTRY73
+          # Exact single atomic Build74 verification-only correction.
+          printf '%s  %s\n' "e2480a7b367ce3acff652a704685d83592befbcb259d41e4b851d1d5939a59eb" scripts/build74-scoped-abi-files.json | shasum -a 256 -c -
+          python3 - <<'SCOPED74'
+          import hashlib,json,os,subprocess
+          from pathlib import Path
+          def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
+          doc=json.loads(Path('scripts/build74-scoped-abi-files.json').read_text())
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^')=='ee68146ba52a2c16a8f4a24b0e112cebb8819e5e'
+          assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['internal_test_build']==74 and doc['version']=='0.24.38'
+          assert os.environ['HPE_RELEASE_BUILD']=='74' and os.environ['HPE_RELEASE_VERSION']=='0.24.38'
+          rows=doc['files'];assert len(rows)==9
+          assert set(git('diff','--name-only','HEAD^','HEAD').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build74-scoped-abi-files.json'}
           for n,row in rows.items():
               assert n.startswith('scripts/original-runtime/')
               p=Path(n);assert p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(Path.cwd().resolve())
@@ -103,24 +126,24 @@ jobs:
               old=subprocess.run(['git','rev-parse','--verify','HEAD^:'+n],capture_output=True,text=True)
               if row['before_blob'] is None:assert old.returncode!=0
               else:assert old.returncode==0 and old.stdout.strip()==row['before_blob']
-          print('HPE_BUILD73_EXACT_ATOMIC_SOURCE_GATE_PASS')
-          REENTRY73
+          print('HPE_BUILD74_EXACT_ATOMIC_SOURCE_GATE_PASS')
+          SCOPED74
           # Exact original integration, licence correction and tested build60 lineage.
-          test "$(git rev-parse HEAD^^^^^^^)" = e6fba665dddbbdc658c42a4475497617fbe6e8fc
-          test "$(git rev-parse HEAD^^^^^^^^)" = bbb385b3f3dce7d58a1eee836091f14663b5cff6
-          test "$(git rev-parse HEAD^^^^^^^^^)" = c966d8669ce4690770016add8fbf5703089ea998
-          test "$(git rev-parse HEAD^^^^^^^^^^)" = a4c96cc7673ab917b71746169b526144b38899dd
-          test "$(git rev-parse HEAD^^^^^^^^^^^)" = 6e888707f7e301af66786d873ed24e368cb6e726
-          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = 3a97b95d8fda354d6cdbf965b65d2cea20ec45d0
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = b7f19945f97d0e51d01b9fff1863e12613dcc22d
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^)" = 7cfe7bc0d8d47a0113dfadaf3e0c7b5cec2e3e38
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^)" = dead80e09260194d822b9aa2fc9d7d5fa7d84062
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^)" = da37d1560b5535157493b0da63bc2bbe991ec391
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^)" = 417c8db38e53dede30af50dd915d316c7996f9f7
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^)" = 339b555b63915a5567077d27fbd511eb7c5b229a
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
+          test "$(git rev-parse HEAD^^^^^^^^)" = e6fba665dddbbdc658c42a4475497617fbe6e8fc
+          test "$(git rev-parse HEAD^^^^^^^^^)" = bbb385b3f3dce7d58a1eee836091f14663b5cff6
+          test "$(git rev-parse HEAD^^^^^^^^^^)" = c966d8669ce4690770016add8fbf5703089ea998
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = a4c96cc7673ab917b71746169b526144b38899dd
+          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = 6e888707f7e301af66786d873ed24e368cb6e726
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = 3a97b95d8fda354d6cdbf965b65d2cea20ec45d0
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^)" = b7f19945f97d0e51d01b9fff1863e12613dcc22d
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^)" = 7cfe7bc0d8d47a0113dfadaf3e0c7b5cec2e3e38
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^)" = dead80e09260194d822b9aa2fc9d7d5fa7d84062
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^)" = da37d1560b5535157493b0da63bc2bbe991ec391
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^)" = 417c8db38e53dede30af50dd915d316c7996f9f7
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^)" = 339b555b63915a5567077d27fbd511eb7c5b229a
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
@@ -2097,26 +2120,8 @@ jobs:
           JEI72
           export HPE_REENTRY_STAGE_RECEIPT="$RUNNER_TEMP/hpe-original-reentry-stage.json"
           python3 scripts/original-runtime/stage_reentry.py apply "$PWD/engine" "$HPE_SDK_STAGE_RECEIPT" "$HPE_REENTRY_STAGE_RECEIPT"
-          # Actual reviewed scoped host vocabulary layout after all native layers.
-          (
-            set -euo pipefail
-            export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
-            scoped_sdk="$PWD/hpe-sdk"
-            scoped_probe="$scoped_sdk/crates/horizon-mod-vocab/src/bin/hpe_reentry_layout_only.rs"
-            test ! -e "$scoped_probe"
-            scoped_target="$(mktemp -d "$RUNNER_TEMP/hpe-original-scoped-layout.XXXXXX")"
-            trap 'rm -f -- "$scoped_probe"; rm -rf -- "$scoped_target"' EXIT
-            mkdir -p "$(dirname "$scoped_probe")"
-            lock_sha="$(shasum -a 256 "$scoped_sdk/Cargo.lock")"
-            cat > "$scoped_probe" <<'SCOPED_LAYOUT'
-          fn main() {
-              println!("HPE_ACTUAL_SCOPED_NATIVE_LAYOUT {:016x}", *mod_vocab::wire::LAYOUT);
-          }
-          SCOPED_LAYOUT
-            CARGO_TARGET_DIR="$scoped_target" cargo run --locked --quiet --manifest-path "$scoped_sdk/Cargo.toml" -p horizon-mod-vocab --features hpe-scoped-original --bin hpe_reentry_layout_only | tee "$scoped_target/layout.txt"
-            grep -Fx 'HPE_ACTUAL_SCOPED_NATIVE_LAYOUT ffd44b2f4c3ef9db' "$scoped_target/layout.txt"
-            test "$(shasum -a 256 "$scoped_sdk/Cargo.lock")" = "$lock_sha"
-          )
+          # Actual scoped native vocabulary proof; separate exact reviewed lock.
+          python3 scripts/original-runtime/verify_scoped_abi.py "$PWD/engine"
           python3 scripts/original-runtime/stage_reentry.py verify "$PWD/engine" "$HPE_SDK_STAGE_RECEIPT" "$HPE_REENTRY_STAGE_RECEIPT"
           # Exact generation gates and no-stale-frame/worker regressions.
           python3 - "$PWD/engine/crates/horizon-client/src/pe_original_runtime" "$RUNNER_TEMP/hpe-reentry-activation.rs" <<'GENERATION_TEST'
@@ -2182,7 +2187,7 @@ jobs:
               assert info["CADisableMinimumFrameDurationOnPhone"] is True, "Packaged IPA lost ProMotion opt-in"
               assert info["CFBundleIdentifier"]=="dev.horizonpe.ios.orbitalalpha"
               assert info["CFBundleDisplayName"]=="Horizon PE" and info["CFBundleExecutable"]=="HorizonPE"
-              assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="73"
+              assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="74"
               assert info["CFBundleShortVersionString"]==os.environ["HPE_RELEASE_VERSION"]=="0.24.38"
               assert info["HorizonReleaseChannel"]=="release" and info["HorizonReleaseTelemetryEnabled"] is True
               assert info["HorizonReleaseNotesApproved"] is True
@@ -2230,12 +2235,12 @@ jobs:
           print("Candidate package verified structurally; in-game verification is separate")
           PY
           python3 scripts/launcher-localization-tests/test-post-overlay.py "$PWD" --ipa "$PWD/dist/Horizon-PE.ipa"
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-build73.ipa
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-build74.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.38-build73-internal-test-iPhone
-          path: dist/Horizon-PE-0.24.38-build73.ipa
+          name: Horizon-PE-0.24.38-build74-internal-test-iPhone
+          path: dist/Horizon-PE-0.24.38-build74.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

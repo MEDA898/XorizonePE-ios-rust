@@ -1,0 +1,63 @@
+{
+  "base_commit": "ee68146ba52a2c16a8f4a24b0e112cebb8819e5e",
+  "branch": "horizon-pe-02437-build59-account-default",
+  "files": {
+    "scripts/original-runtime/REVIEWED-BUILD-AND-RELINK.md": {
+      "after_blob": "b1a73f8ccad364acde9c3a39133b329f0a26216d",
+      "before_blob": "fb6492aaa37fc8ae2c2b2099da803d0555d8c845",
+      "bytes": 16043,
+      "sha256": "c1073954b2b7c9c215793add90a6fea0a7cb9578a63e128adddf46238005e528"
+    },
+    "scripts/original-runtime/check_ready.py": {
+      "after_blob": "c835f4678dfbe4e78c54fd42fdeb30c392390108",
+      "before_blob": "84857255841b71549ae80edb61c59aa1e0cf8ab4",
+      "bytes": 5055,
+      "sha256": "ef824278e734bae0ccd59b9a6cf107bec0229ad99b4e1d70c0762f58e864f416"
+    },
+    "scripts/original-runtime/production-lock.json": {
+      "after_blob": "ffa8921d2354ef63fcd3fa943702a31c8b39cac8",
+      "before_blob": "45b228cc5a5ec042ccced056e0075da1d66471f9",
+      "bytes": 4862,
+      "sha256": "607a3d90a7d5aca9188162ab9d6538ab4de86e0698d1d4b1a096c64442cf4761"
+    },
+    "scripts/original-runtime/scoped-abi/Cargo.lock": {
+      "after_blob": "3e517df0688a3747b7cea44770ab1ad8c7ea2508",
+      "before_blob": null,
+      "bytes": 16385,
+      "sha256": "fbead2cd58582d2b92b9c4b9096eb58e4f7a9b2a219f759e915d4fd650431eeb"
+    },
+    "scripts/original-runtime/scoped-abi/Cargo.toml": {
+      "after_blob": "bfd4a6a911480fa3cf93b2d1af6f216269d3214e",
+      "before_blob": null,
+      "bytes": 289,
+      "sha256": "69bd5d7e318d8a339c3e50aa3ccb119b2f58135c095088cf364dd11b9b3802f6"
+    },
+    "scripts/original-runtime/scoped-abi/receipt.json": {
+      "after_blob": "8dbdd5a2a60116d2f97016c6690e7dd3476abbaf",
+      "before_blob": null,
+      "bytes": 995,
+      "sha256": "636dfa8fd74d1120d20906cce9b5805c115d096b1027fe1271f2fd5cba671b63"
+    },
+    "scripts/original-runtime/scoped-abi/src/main.rs": {
+      "after_blob": "2103712a2159362723a82cbff83ea15b3a01966f",
+      "before_blob": null,
+      "bytes": 97,
+      "sha256": "6d60483d5a03bd7adc4a40cef26330c126908985e9e08623a7f304d2e206352b"
+    },
+    "scripts/original-runtime/source-offer.txt": {
+      "after_blob": "8278a42283d3b5a936689522d3d371e1aa3d2570",
+      "before_blob": "1e7a8bd19726ac198df5dbd730dc017c0f901f11",
+      "bytes": 22324,
+      "sha256": "6a0f41c29d5dab6c1310162131cb1b1c05688569c527220139184f27f69a6d27"
+    },
+    "scripts/original-runtime/verify_scoped_abi.py": {
+      "after_blob": "973c5f7ff99abdbbfd42c90d4eea4baa7725a75f",
+      "before_blob": null,
+      "bytes": 7534,
+      "sha256": "559ca52d07a2a3735bc4f9f920d9dee67f7eb36807be7fa47247a24d3c90396c"
+    }
+  },
+  "internal_test_build": 74,
+  "schema": 1,
+  "version": "0.24.38"
+}

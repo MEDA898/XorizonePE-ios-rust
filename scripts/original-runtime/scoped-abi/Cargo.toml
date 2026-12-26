@@ -1,0 +1,11 @@
+[package]
+name = "hpe-scoped-abi-proof"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[dependencies]
+mod_vocab = { package = "horizon-mod-vocab", path = "../hpe-sdk/crates/horizon-mod-vocab", default-features = false, features = ["hpe-scoped-original"] }

@@ -1,0 +1,19 @@
+{
+  "actual_cargo_run_locked_offline": true,
+  "actual_exact_packages": 74,
+  "actual_selected_nodes": 71,
+  "apple_host_metadata_cargo_locked_offline": true,
+  "engine_lock_sha256_unchanged": "7b309ee4f9cb8486b8f6fdc5dc481a1aea9d71126ed264f7dcca60d319d2b36c",
+  "layout": "ffd44b2f4c3ef9db",
+  "main_sha256": "6d60483d5a03bd7adc4a40cef26330c126908985e9e08623a7f304d2e206352b",
+  "manifest_sha256": "69bd5d7e318d8a339c3e50aa3ccb119b2f58135c095088cf364dd11b9b3802f6",
+  "metadata_cargo_locked_offline": true,
+  "min_mem_available_kib": 1404380,
+  "new_package_root_only": true,
+  "runtime_source_manifest_sha256": "63efad4435aff07b315f2b227d22a8f4edb8bab166ccfef8fa6571aadb449d7b",
+  "schema": 1,
+  "scoped_abi_proof_lock_sha256": "fbead2cd58582d2b92b9c4b9096eb58e4f7a9b2a219f759e915d4fd650431eeb",
+  "sdk_commit": "7ec3f5b46c2cd06bff377e8080bffef3e7edff19",
+  "sdk_lock_sha256_unchanged": "efc3e83c3d84d39caf18c1426f438490268915e3bbae548b99ec17807a8e1927",
+  "tree_cargo_locked_offline": true
+}
