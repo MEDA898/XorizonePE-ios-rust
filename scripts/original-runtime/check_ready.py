@@ -28,7 +28,7 @@ def verify_ready(mode):
  require((l.get('selected_policy')=='PASS' and l.get('actual_selected_policy')=='PASS' and l.get('reviewed_registry_delta_count')==0 and l.get('registry_delta_sha256') is None) or (l.get('selected_policy')=='REGISTRY_DELTA_REVIEWED' and l.get('actual_selected_policy')=='REGISTRY_DELTA' and isinstance(l.get('reviewed_registry_delta_count'),int) and 0<l['reviewed_registry_delta_count']<=100 and l.get('registry_delta_sha256') is not None),'reviewed registry delta policy missing')
  import re
  require(re.fullmatch('[0-9]+',l.get('actual_graph_run_id','')) is not None and all(re.fullmatch('[a-f0-9]{64}',l.get(k,'')) for k in ('actual_graph_metadata_sha256','actual_selected_tree_sha256')),'actual selected graph receipt digest absent')
- require(l.get('wire_layout_native_preflight_required') is True and l.get('wire_layout_expected')==PINS['wire_layout_repair']['expected_pristine_and_original_guest'] and l.get('internal_test_build')==77,'native SDK layout preflight/build77 identity absent')
+ require(l.get('wire_layout_native_preflight_required') is True and l.get('wire_layout_expected')==PINS['wire_layout_repair']['expected_pristine_and_original_guest'] and l.get('internal_test_build')==78,'native SDK layout preflight/build78 identity absent')
  root=HERE.parents[1]
  for k,n in [('viewport72_patch_sha256','patches/hpe-build72-game-viewport.patch'),('viewport72_file_receipt_sha256','scripts/build72-viewport-files.json'),('viewport72_swift_sha256','ios/HPEGameViewport.swift'),('jei72_focus_patch_sha256','patches/hpe-build72-jei-typed-focus.patch'),('jei72_field_receipt_sha256','scripts/build72-jei-files.json')]:
   f=root/n;require(f.is_file() and not f.is_symlink() and sha(f)==l[k],'Build72 viewport source receipt differs: '+n)
@@ -44,6 +44,9 @@ def verify_ready(mode):
  source76=atom.bundle();receipt76=atom.receipt(source76,build75_expected(new,p0))
  require(l.get('build75_parent_commit')==atom.BASE and l.get('build76_source_manifest_sha256')==atom.MANIFEST_SHA and l.get('build76_stage_receipt_sha256')==atom.digest(atom.old.enc(receipt76)),'Build76 combined source/receipt mismatch')
  require(l.get('build76_parent_commit')=='b973f09ab4e88e2748b6fa3b9dc4c93b506fd56b' and l.get('build77_host_toolchain_sha256')==sha(read('storage76/host_toolchain.py')) and l.get('build77_storage_test_sha256')==sha(read('storage76/test_storage.py')),'Build77 native host-only QA identity')
+ import stage_build78 as recover
+ m78,_,_,_,_,r76=recover.bundle()
+ require(l.get('build77_parent_commit')==recover.BASE and l.get('build78_source_manifest_sha256')==recover.MANIFEST_SHA and l.get('build78_stage_receipt_sha256')==atom.digest(atom.old.enc(recover.receipt(m78,r76))) and l.get('build78_storage_test_sha256')==sha(read('storage78/test_legacy_cache.py')),'Build78 recovery source/receipt mismatch')
  require(offer.stat().st_size>0,'empty source/relink offer')
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--mode',choices=['source-only','release'],required=True);a=p.parse_args();verify_ready(a.mode);print('HPE_REVIEWED_SOURCE_READY '+a.mode)

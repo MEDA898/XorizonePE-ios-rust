@@ -51,7 +51,7 @@ def projection(engine,proof):
  return p
 def verify_bundle():
  lock=json.loads((HERE/'production-lock.json').read_text())
- need(lock['internal_test_build']==77 and lock.get('build74_parent_commit')=='5a9ada870d8ee0e184d960a05620b01eddc97a62' and lock.get('scoped_abi_lock_sha256')==PROOF and lock.get('scoped_abi_manifest_sha256')==M and lock.get('scoped_abi_main_sha256')==SOURCE,'reviewed Build74 ABI-only lock identity')
+ need(lock['internal_test_build']==78 and lock.get('build74_parent_commit')=='5a9ada870d8ee0e184d960a05620b01eddc97a62' and lock.get('scoped_abi_lock_sha256')==PROOF and lock.get('scoped_abi_manifest_sha256')==M and lock.get('scoped_abi_main_sha256')==SOURCE,'reviewed Build74 ABI-only lock identity')
  need(lock.get('engine_lock_sha256')==ENG and lock.get('reentry_source_manifest_sha256')==STAGED and lock.get('scoped_abi_original_sdk_lock_sha256')==SDK,'original engine/SDK identity changed')
  for f,d in ((DIRECTORY/'Cargo.lock',PROOF),(DIRECTORY/'Cargo.toml',M),(DIRECTORY/'src/main.rs',SOURCE),(HERE/'engine.Cargo.lock',ENG),(HERE/'reentry-source.json',STAGED)):
   regular(f,d)

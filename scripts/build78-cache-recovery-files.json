@@ -1,0 +1,69 @@
+{
+  "base_commit": "99d279f50127da4836da35f3eb2452b34378b0dd",
+  "branch": "horizon-pe-02437-build59-account-default",
+  "files": {
+    "scripts/original-runtime/REVIEWED-BUILD-AND-RELINK.md": {
+      "after_blob": "1a5d2fb78031ee168e39ddf30858078a6a9c5e60",
+      "before_blob": "a3e76c4a4b4ad7df9886908c30a909b0841a92d0",
+      "bytes": 21608,
+      "sha256": "2983a3908ec1ea65996385366636bb101f27c1a2fbd6b0a72cb5d843ba3ed10b"
+    },
+    "scripts/original-runtime/check_ready.py": {
+      "after_blob": "f05e95e96add8c429f87263d225971e5aa941ac4",
+      "before_blob": "2f4696f2f0813201982b586804ec710b213c97e9",
+      "bytes": 6593,
+      "sha256": "8b750691a52bd504dbd31ee139485af54e26fb5c2420977f85c79f9dd0a6a7bb"
+    },
+    "scripts/original-runtime/production-lock.json": {
+      "after_blob": "f4f4952cca2e7f214eee1726baaf3e288a925dfe",
+      "before_blob": "796a7cb9ea83d81e388c01fe710892dba8b4f503",
+      "bytes": 6069,
+      "sha256": "29dee4d29cc3b788f2971450bc2b757c223e8d0e37aa1b7299b5a2f951a7ea36"
+    },
+    "scripts/original-runtime/source-offer.txt": {
+      "after_blob": "6c118cd0a6b0002be87f64c41fdfc117e5af030f",
+      "before_blob": "1eab07cfa8009a8320aa074d1757695ea92fafce",
+      "bytes": 26678,
+      "sha256": "6c2d7536ea6f750cb8a634b5a4f02ce8fe3974874c401ca7b573d2f22fe9d8ad"
+    },
+    "scripts/original-runtime/stage_build78.py": {
+      "after_blob": "0fc83502d02a2f77bc1b3de1da881e1b1b2082f1",
+      "before_blob": null,
+      "bytes": 4367,
+      "sha256": "6514e70876ec8759ba374b0688c1a1650043497c716f2ec95f229f30d22608d4"
+    },
+    "scripts/original-runtime/storage78/legacy-cache-recovery.patch": {
+      "after_blob": "16e342be7a5dd4510e81fda903c08e293d4ebc1b",
+      "before_blob": null,
+      "bytes": 3746,
+      "sha256": "42fa4ac328f498d63cf2b92bf22877b7dd302458131938468457bf4f2f43c37f"
+    },
+    "scripts/original-runtime/storage78/legacy-cache-source.json": {
+      "after_blob": "23d9bee37c20f4d84fe3031ab5f622415ae18fca",
+      "before_blob": null,
+      "bytes": 555,
+      "sha256": "8c13c0af190086cacb17e8e8df6b8b40d7180a1d0328b57fa239d29e2aa3241e"
+    },
+    "scripts/original-runtime/storage78/test_legacy_cache.py": {
+      "after_blob": "717c3eb6c6756084765e3d4f92bcbeede310839d",
+      "before_blob": null,
+      "bytes": 5873,
+      "sha256": "2ac45472ddbb011cd912fca393b3d251286ab786f80df4a1b10d74d109e7209b"
+    },
+    "scripts/original-runtime/verify_release_graph.sh": {
+      "after_blob": "3b08359de85af0189bdf6ce0209f9349b07bfc04",
+      "before_blob": "f54fa903e245f8e8ef58f26c3cb37c4ca7d0d453",
+      "bytes": 1639,
+      "sha256": "48317bce341eca03e4f570475feaac49e860bdb99068376ffba1e4d43f70b61c"
+    },
+    "scripts/original-runtime/verify_scoped_abi.py": {
+      "after_blob": "b08d8cc12ce6092be9ea2455aee1f18aaf2544d7",
+      "before_blob": "e4534c86bfb57be4c0b048333e4c12cc397de2c3",
+      "bytes": 7616,
+      "sha256": "e88c59df6068f58d12e2e2d205f78b715350f8d9d87551ef812fa49448b44270"
+    }
+  },
+  "internal_test_build": 78,
+  "schema": 1,
+  "version": "0.24.38"
+}

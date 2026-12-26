@@ -1,0 +1,60 @@
+diff --git a/ios/hpe_storage_v1.c b/ios/hpe_storage_v1.c
+--- a/ios/hpe_storage_v1.c
++++ b/ios/hpe_storage_v1.c
+@@ -77,6 +77,30 @@
+  if(dir_sync(dest)<0||dir_sync(src)<0)return -1;
+  return 0;
+ }
++/* The pre-private-layout engine derived .horizon-cache/mod-content and
++ * resource-pack overlays with symlinks to its old Documents resource root.
++ * The old cache is derived, not a source of installed mods, packs or worlds.
++ * Do NOT recursively inspect, open, rewrite or activate any of its children:
++ * some are known legitimate links, others may be stale or foreign. Move the
++ * real directory as one opaque inode into an inert sibling recovery folder.
++ * A fresh active cache is populated by the existing engine from local inputs.
++ * No removal, no remapping external paths, no overwrite of existing recovery.
++ */
++static int legacy_cache_archive(int docs,int active,int recovery,int phase){
++ const char *name=".horizon-cache",*archived="legacy-horizon-cache-v1";
++ struct stat old,a,r,moved;
++ int legacy=info(docs,name,&old);if(legacy<0)return -1;
++ int existing=info(active,name,&a);if(existing<0)return -1;
++ int saved=info(recovery,archived,&r);if(saved<0)return -1;
++ if((legacy&&!S_ISDIR(old.st_mode))||(existing&&!S_ISDIR(a.st_mode))||(saved&&!S_ISDIR(r.st_mode))){errno=ELOOP;return -1;}
++ if(!legacy)return 0; /* A previous successful rename is already durable. */
++ if(existing||saved){errno=EEXIST;return -1;}
++ if(!phase)return 0;
++ if(excl(docs,name,recovery,archived)<0)return -1;
++ if(info(recovery,archived,&moved)!=1||!S_ISDIR(moved.st_mode)||moved.st_dev!=old.st_dev||moved.st_ino!=old.st_ino){errno=ESTALE;return -1;}
++ if(dir_sync(recovery)<0||dir_sync(docs)<0)return -1;
++ return 0;
++}
+ static int alias(int root,const char *n,const char *target,int phase) {
+  struct stat s;int k=info(root,n,&s);if(k<0)return -1;
+  if(k){char b[256];ssize_t z=readlinkat(root,n,b,sizeof b);
+@@ -126,6 +150,10 @@
+  if(flock(lock,LOCK_EX|LOCK_NB)<0)goto bad;
+  step=".layout-v1-complete";struct stat marker;int complete=info(f[4],step,&marker);if(complete<0)goto bad;
+  if(complete&&!S_ISDIR(marker.st_mode)){errno=EINVAL;goto bad;}
++ if(!complete){
++   step="HorizonStorageRecovery-v1";
++   f[7]=dirat_fd(f[3],step,1);if(f[7]<0)goto bad;
++ }
+  /* First pass: ALL detectible collisions are discovered before changing any legacy data. */
+  for(int phase=0;phase<=1;phase++){
+    for(int i=0;pubs[i];i++){step=pubs[i];struct stat p;int present=info(f[1],step,&p);if(present<0)goto bad;
+@@ -136,7 +164,13 @@
+    }
+    step="Skins/custom.png";int sd=dirat_fd(f[1],"Skins",1);if(sd<0)goto bad;
+    int skin=complete?0:transfer(f[1],"horizon-pe-user-skin.png",sd,"custom.png",phase);int saved=errno;close(sd);errno=saved;if(skin<0)goto bad;
+-   for(int i=0;caches[i];i++){step=caches[i];struct stat old;int prior=complete?0:info(f[1],step,&old);if(prior<0)goto bad;if(prior&&!S_ISDIR(old.st_mode)){errno=ENOTDIR;goto bad;}if(!complete&&transfer(f[1],step,f[6],step,phase)<0)goto bad;
++   for(int i=0;caches[i];i++){step=caches[i];struct stat old;int prior=complete?0:info(f[1],step,&old);if(prior<0)goto bad;if(prior&&!S_ISDIR(old.st_mode)){errno=ENOTDIR;goto bad;}if(!complete){
++       if(i==0){ /* legacy .horizon-cache, not downloads/server packs */
++         CHECKPOINT();
++         if(legacy_cache_archive(f[1],f[6],f[7],phase)<0)goto bad;
++         CHECKPOINT();
++       }else if(transfer(f[1],step,f[6],step,phase)<0)goto bad;
++     }
+      struct stat p;int k=info(f[6],step,&p);if(k<0)goto bad;if(k&&!S_ISDIR(p.st_mode)){errno=ENOTDIR;goto bad;}
+      if(phase){int d=dirat_fd(f[6],step,1);if(d<0)goto bad;close(d);}
+      snprintf(buf,sizeof buf,"../../Caches/HorizonPE-v1/%s",step);if(alias(f[4],step,buf,phase)<0)goto bad;

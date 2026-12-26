@@ -1,0 +1,14 @@
+{
+  "base_commit": "99d279f50127da4836da35f3eb2452b34378b0dd",
+  "files": {
+    "ios/hpe_storage_v1.c": {
+      "after": "679cba3aa9e0b46ab658fa81be4406335ac9a906152f6ca0ba081ee33174de74",
+      "before": "927ff6139e6fc1d13dbe6fa382c4f0e012b43ada48daec0964ca63b50734d8c7"
+    }
+  },
+  "internal_test_build": 78,
+  "iphone_verified": false,
+  "patch_sha256": "42fa4ac328f498d63cf2b92bf22877b7dd302458131938468457bf4f2f43c37f",
+  "previous_build76_source_manifest_sha256": "93618b965fe93a019e3da938a327609229e88827a88fa6486a12753cfc77fda8",
+  "schema": 1
+}
