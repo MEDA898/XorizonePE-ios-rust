@@ -1,0 +1,58 @@
+{
+  "49291daa00f628c16bb94edf7861c4d74d9b2255": {
+    ".github/workflows/hpe-original-mod-reentry-linux.yml": "37ceb4e8c09ccbb84817c2d01df74d1b0821e08b",
+    "qa/hmod-reentry/FRESH-CATALOG.md": "17755cfb6a84296048fccb96483d9ce4ab092df0",
+    "qa/hmod-reentry/RUN": "1778e08393bbe5577e3ba92e25fbd921a8cb7c0f",
+    "qa/hmod-reentry/apply-fresh.py": "fd8271b968fba1d138a1ac2e1a2b61a2b346274e",
+    "qa/hmod-reentry/fetch.py": "ed9cbfd135690036c6690c7cd36c9bc0edca45c7",
+    "qa/hmod-reentry/fresh-catalog.json": "f4dac00d2127e9472200084ca8cc500358fc40e6",
+    "qa/hmod-reentry/fresh-transport-files.json": "7663a590dc1779732b15c5c17258b2d72490944a",
+    "qa/hmod-reentry/fresh-transport.patch": "2ef38217e723de569192d99ea69d83d5d59beed2",
+    "qa/hmod-reentry/qa.sh": "ef7a7aab148ad7db1078bb49563873b076614c2c",
+    "qa/hmod-reentry/report.py": "c3346ba185e73abc4d6b931823695131ea17da51",
+    "qa/hmod-reentry/verify.py": "8bb5f08afd943c825fde0bb4ec3cc094a64db794"
+  },
+  "7703ac7aca392dc55462a26d2f6330dcd71569ee": {
+    ".github/workflows/hpe-original-mod-reentry-linux.yml": "30cadc9dcc9ae02ea44bec090725cc2ab02bc2da",
+    "qa/hmod-reentry/README.md": "cc583217d9dc31ebd9efd14129dd15de101867dd",
+    "qa/hmod-reentry/RUN": "5bd86511a05862e610adc5b4a29172ed75985b1b",
+    "qa/hmod-reentry/assemble.py": "bbb77f2eecbda2399befee73faf6239396174302",
+    "qa/hmod-reentry/fetch.py": "96b198b7ecb7243c746b11f37266d73884a2a80c",
+    "qa/hmod-reentry/files.json": "051ffb1717ccc17f6d25473f7fdf85b438c8f59f",
+    "qa/hmod-reentry/guard.py": "0d72cabc028188dbfe7a5c7c43a08e6795bf1c6b",
+    "qa/hmod-reentry/layers.json": "9beac5629d9bcb7ee5f145bd68bd91c9ca341b27",
+    "qa/hmod-reentry/layers/01.sdk.patch": "d9345c093404b8a546a0d3719405051aef387481",
+    "qa/hmod-reentry/layers/02.sdk.patch": "b5323928cf73911bd90e1f7824626b3edf058d6d",
+    "qa/hmod-reentry/layers/03.sdk.patch": "a69c41a2ade415c1b447104321e0592443a3c719",
+    "qa/hmod-reentry/layers/04.engine.patch": "dade5a36dcd9602f825c2049199ca43c8211197c",
+    "qa/hmod-reentry/layers/05.engine.patch": "e07b25a67044c3e0412a548d0b83553c6dcb692e",
+    "qa/hmod-reentry/layers/06.engine.patch": "1cf654b5ed28a137f8c540361397c983b9de2950",
+    "qa/hmod-reentry/layers/07.engine.patch": "11e4bce708a8a44c479d28a8011cf0d1b02f9e47",
+    "qa/hmod-reentry/layers/08.native-proof.patch": "2829f8b08f8d02b2ce448baa4f969f3bd0f1f718",
+    "qa/hmod-reentry/non-audio/exact_fetch.py": "85f9c2b76692b06c923daae82148fde1f4193966",
+    "qa/hmod-reentry/non-audio/fetch_non_audio.py": "aec3abdbe72d9ff03f95bc4fb1bc49efb936217e",
+    "qa/hmod-reentry/non-audio/inspect_remote_zip.py": "c29c30edbcc2b171d8a363b1b512c3e049df1299",
+    "qa/hmod-reentry/non-audio/resource_pin.py": "0cfd1fe5bd65db8bd43565b7d5cd6023f3ee4291",
+    "qa/hmod-reentry/qa.sh": "9237c023eb2bb795066324279ed24cb6ccdabce2",
+    "qa/hmod-reentry/report.py": "9c3a53b2e656f826eb6ece9948dbeac3475a9e63",
+    "qa/hmod-reentry/verify.py": "a961b4d272bc3b90ef1ff72c92219ad57047adcf"
+  },
+  "9f66cb3e93d2a8d08ea01cf8a92d08deaaca5b68": {
+    ".github/workflows/hpe-original-mod-reentry-linux.yml": "bd69a10a404e8a77fe660ddcb69c20193840b4f8",
+    "qa/hmod-reentry/DOCS-INPUTS.md": "2fa8cedca88914e1f12dc5d30bf58b6618b89567",
+    "qa/hmod-reentry/RUN": "0035506a8b52424a96d64cc9ae2bf8f3cdd79f4d",
+    "qa/hmod-reentry/docs-closure.json": "487e4807f4d9e0ccbe0f035e7f62f71736089e65",
+    "qa/hmod-reentry/qa.sh": "7b1205d5c1be9e12d1657ebfb0776643e965ebeb",
+    "qa/hmod-reentry/sources.py": "cc3362427f97babf6ceea57be18e76cb5c98dbe4",
+    "qa/hmod-reentry/verify.py": "4e83ecd8f9b4a6088d5958521efde6157c76ee80"
+  },
+  "ac5467c16694773f86b51d9b52ba4dfcb95ee559": {
+    ".github/workflows/hpe-original-mod-reentry-linux.yml": "1b3801c26a06efb05fa2239b81f2a5c2b723a494",
+    "qa/hmod-reentry/RETRY.md": "e78e4d333086f669529928a795ea9a91045fa6d1",
+    "qa/hmod-reentry/RUN": "6f9e7f778b9627f2437d0273bb99af0b2ee55f9d",
+    "qa/hmod-reentry/qa.sh": "7a312a895765430f0143bcaf09d251a8e9062f0f",
+    "qa/hmod-reentry/retry.json": "1f8e9abac01d1a77c1413a14637772a41e3899aa",
+    "qa/hmod-reentry/sources.py": "4dbd6a69a095d0fc3a68a1f268d40873b2dac04a",
+    "qa/hmod-reentry/verify.py": "34de221ea2c036047ad63e4d85f949c038ccbe83"
+  }
+}

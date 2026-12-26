@@ -1,0 +1,47 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -17921,6 +17921,14 @@
+             && matches!(key_event.physical_key, PhysicalKey::Unidentified(_))
+             && let Some(text) = key_event.text.as_deref()
+         {
++            // UIKit's insertText reports an unidentified physical key. Do not
++            // bypass the actual focused guest by writing straight to Creative.
++            // Preserve the established native path on every unrelated screen.
++            #[cfg(all(feature = "pe-original-code-runtime", target_os = "ios"))]
++            if self.pe_search_now().is_some() {
++                self.screen_chars_typed(Some(text));
++                return;
++            }
+             let text: String = text.chars().filter(|c| !c.is_control()).collect();
+             if !text.is_empty() && self.text_field_focused() && self.types_text() {
+                 let _ = self.type_chars_into_screen(&text);
+diff --git a/crates/horizon-client/src/game/pe_original_ui.rs b/crates/horizon-client/src/game/pe_original_ui.rs
+--- a/crates/horizon-client/src/game/pe_original_ui.rs
++++ b/crates/horizon-client/src/game/pe_original_ui.rs
+@@ -167,10 +167,14 @@
+   // Stock owns its normal shortcuts and text. Do not let a previous guest
+   // consume 'R', 'U', backspace, etc. while typing into the stock field.
+   if editor==Some(Owner::Stock) && matches!(&event,Input::Key(..)|Input::KeyRelease(..)|Input::Char(..)){return;}
+-  if matches!(editor,Some(Owner::Pending|Owner::Quiet)) && (character||edit_key) {
++  // The actual guest accepted the tap on its last drawn search widget.
++  // UIKit may deliver the first character before another HUD frame confirms
++  // the caret. Offer it to the real guest now, never to the vanilla draft.
++  let guest_edit=matches!(editor,Some(Owner::Guest|Owner::Pending));
++  if editor==Some(Owner::Quiet) && (character||edit_key) {
+    *canceled=true;return;
+   }
+-  if character && editor!=Some(Owner::Guest) && !self.pe_original_char_without_stock_field(){return;}
++  if character && !guest_edit && !self.pe_original_char_without_stock_field(){return;}
+   let press=if let Input::Press(b,_)=&event{Some(*b)}else{None};
+   let release=matches!(&event,Input::Release(..));
+   let mut claimed=false;
+@@ -202,7 +206,7 @@
+      }
+     }
+     // Never "fall through" to another draft on a rejected/delayed commit.
+-    if editor==Some(Owner::Guest)&&(character||edit_key){*canceled=true;}
++    if guest_edit&&(character||edit_key){*canceled=true;}
+     // A guest cannot consume a release for a stock-owned press. If its
+     // own press was consumed, a failed/removed overlay cannot accidentally
+     // route that paired release into the underlying stock screen.

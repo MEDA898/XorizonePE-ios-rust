@@ -1,0 +1,22 @@
+{
+  "crates/horizon-client/src/game.rs": {
+    "after": "e91fa21094d4c29ceff955e942e68e2aecc163d45dae8054dbc44bfec5b39b5b",
+    "before": "1b70b0972bf5d6d269add6462e416cfef983321a563f0b0fd6bb624d9cc9af0c"
+  },
+  "crates/horizon-client/src/game/pe_viewport72.rs": {
+    "after": "b139637a132bc02062b5e2f030280e19bfdc5ec5c0c83e8420a81bf37838c8a8",
+    "before": null
+  },
+  "crates/horizon-client/src/game/touch.rs": {
+    "after": "eb8105ed22f2b458c9f785acf9b6aa8134a3c9eff107777a6ae2364295da21ea",
+    "before": "0bee1e3415594fe1cab88d3e98310226cb61d4a39f4f9ab2cbc39bfeb06678e9"
+  },
+  "crates/horizon-client/src/game/voxel.rs": {
+    "after": "07ef76316805f14b4b45696db896b3e97fea2ca712e7748e690c1da17680b333",
+    "before": "53a7c943b53155aa8f901fe0a69624e1c5e3eb6af55458df7372acd330761caa"
+  },
+  "crates/horizon-client/src/ios_ffi.rs": {
+    "after": "0bf2a2d8feba2b8892ec4985c85f5a11d409248b407b6001f71d3ec1c93ffab7",
+    "before": "492e975f396fa4520eb5be7aede6f1698a38deeb3d65ae95cfb9de1722878793"
+  }
+}
