@@ -1,0 +1,33 @@
+{
+  "base_release": "963121f84360cc6fc3889a280df7a4af48d13251",
+  "engine_changes": {
+    "crates/horizon-client/src/game/pe_original_launch.rs": {
+      "after": "cfd261b75069bcd7820475653cc00e8ab01c856feb3fc6d9917ced9ce988dd28",
+      "before": "fec654aab539f10dbe92fd8f26989a6b0ed56028cf021659f2ef5b77c82428b5"
+    },
+    "crates/horizon-client/src/game/voxel.rs": {
+      "after": "d1869a9e1193098b71f60abc100ab70db7a528ef3ee67c22b51f7e45636b6a7a",
+      "before": "be75cd08481ccab4633f3692ef7d8ab1021b4c85bf69807b2128d22b83690a77"
+    },
+    "crates/horizon-client/src/pe_original_runtime/launch_wait.rs": {
+      "after": "1a4c7b9e6f2fb61b4d966b09d5075d02306913f245eb29c8054ed0109ea8a2b8",
+      "before": null
+    },
+    "crates/horizon-client/src/pe_original_runtime/loading.rs": {
+      "after": "5f48f76ec23cb3fdfabae71324d4c60917353440a08ae2d6399468575714f339",
+      "before": "6ddab380d9aa95300df940ba0e631ef982411088c6c93c8ea70757a6c2d1e675"
+    },
+    "crates/horizon-client/src/pe_original_runtime/mod.rs": {
+      "after": "b3bb78d6bb4a97cb4a89438773e5bc0a4897bd625155a69420503dabb3b8c5f3",
+      "before": "f445cc87cb444159fb611ed9b1cab87f0fd82394acedd43d3b2fc87ad05671d2"
+    }
+  },
+  "engine_lock_sha256_unchanged": "7b309ee4f9cb8486b8f6fdc5dc481a1aea9d71126ed264f7dcca60d319d2b36c",
+  "engine_patch_sha256": "3c0bdf9785ca67475fcc7608f8b556b383e0fc9ba7f3833b6acb8a799c966bf2",
+  "guest_layout_unchanged": "ffd44b2f4c3ef9db",
+  "official_std_sha256_unchanged": "3c647d91c7c943ffb65a31ec406392de328daa7a6d2779e44e71c3561068b7dc",
+  "physical_iphone_verified": false,
+  "requires_early_exit_source_sha256": "598b21fec6a83eafd6a4cfe8f25e52735de7c2de5e1d48de66e5b1ab5aca886d",
+  "schema": 1,
+  "sdk_changes": {}
+}

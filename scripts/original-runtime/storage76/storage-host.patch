@@ -1,0 +1,407 @@
+diff --git a/ios/Host.swift b/ios/Host.swift
+--- a/ios/Host.swift
++++ b/ios/Host.swift
+@@ -569,7 +569,7 @@
+ }
+ 
+ enum Resources {
+-    static let docs = URL.documentsDirectory
++    static let docs = HPEStorage.runtime
+     static let root = docs.appendingPathComponent("lab-resources-v2",isDirectory:true)
+     struct Manifest:Decodable {let schema:Int; let minecraft:String; let data_version:Int; let voxel_fixture:String?}
+     struct Problem:LocalizedError {
+diff --git a/ios/OrbitalPreview.swift b/ios/OrbitalPreview.swift
+--- a/ios/OrbitalPreview.swift
++++ b/ios/OrbitalPreview.swift
+@@ -28,7 +28,7 @@
+     enum Action: Sendable { case install, enable, disable, remove }
+ 
+     private static let fm = FileManager.default
+-    private static let docs = URL.documentsDirectory
++    private static let docs = HPEStorage.runtime
+     private static let privateDir = docs.appendingPathComponent(".orbital-pe", isDirectory: true)
+     private static let modsDir = docs.appendingPathComponent("horizon-mods", isDirectory: true)
+     private static let runtime = privateDir.appendingPathComponent("orbital.hmod")
+diff --git a/ios/GameResources.swift b/ios/GameResources.swift
+--- a/ios/GameResources.swift
++++ b/ios/GameResources.swift
+@@ -79,7 +79,7 @@
+         if !fm.fileExists(atPath:root.path), fm.fileExists(atPath:backup.path) {
+             try fm.moveItem(at:backup,to:root)
+         }
+-        try ResourcePackageRemoval.retireRecovery(in:Resources.docs)
++        try ResourcePackageRemoval.retireRecovery(in:Resources.docs,recoveredFiles:HPEStorage.documents)
+         let hadOld = fm.fileExists(atPath:root.path)
+         if hadOld { try fm.moveItem(at:root,to:backup) }
+         do { try fm.moveItem(at:staging,to:root) }
+@@ -87,7 +87,7 @@
+             if hadOld && !fm.fileExists(atPath:root.path) { try? fm.moveItem(at:backup,to:root) }
+             throw error
+         }
+-        if hadOld { try? ResourcePackageRemoval.retireRecovery(in:Resources.docs) }
++        if hadOld { try? ResourcePackageRemoval.retireRecovery(in:Resources.docs,recoveredFiles:HPEStorage.documents) }
+     }
+ 
+     static func releaseLink(_ input:String) -> URL? {
+@@ -156,7 +156,7 @@
+             guard size>0,Int64(size)<=PersonalResources.maxDownload else {
+                 result=problem("Архив пуст или слишком большой.");return
+             }
+-            let staged=FileManager.default.temporaryDirectory.appendingPathComponent("voxel-"+UUID().uuidString+".zip")
++            let staged=FileManager.default.temporaryDirectory.appendingPathComponent("horizon-"+UUID().uuidString+".zip")
+             try FileManager.default.moveItem(at:location,to:staged)
+             result = .success(staged)
+         } catch { result = .failure(error) }
+@@ -276,10 +276,10 @@
+             }
+             do {
+                 let keptOtherFiles = try await Task.detached(priority:.userInitiated) {
+-                    try ResourcePackageRemoval.remove(in:documents)
++                    try ResourcePackageRemoval.remove(in:documents,recoveredFiles:HPEStorage.documents)
+                 }.value
+                 notice = keptOtherFiles
+-                    ? "Пакет отключён, подтверждённые файлы пакета удалены. Остальные файлы оставлены на месте."
++                    ? "Пакет отключён, подтверждённые файлы пакета удалены. Остальные файлы сохранены."
+                     : "Пакет удалён. Сохранения и настройки на месте."
+             } catch {
+                 issue = error.localizedDescription
+@@ -929,7 +929,7 @@
+     nonisolated static func removeImportedCopy(_ url: URL) {
+         guard url.isFileURL else { return }
+         let temp = FileManager.default.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath()
+-        let inbox = Resources.docs.appendingPathComponent("Inbox",isDirectory:true)
++        let inbox = HPEStorage.documents.appendingPathComponent("Inbox",isDirectory:true)
+             .standardizedFileURL.resolvingSymlinksInPath()
+         let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+         guard [temp,inbox].contains(where:{ resolved.path.hasPrefix($0.path + "/") }),
+diff --git a/ios/PlayerSkins.swift b/ios/PlayerSkins.swift
+--- a/ios/PlayerSkins.swift
++++ b/ios/PlayerSkins.swift
+@@ -168,7 +168,7 @@
+     var slim: Bool
+ 
+     static var location: URL { Resources.docs.appendingPathComponent("horizon-pe-skin.json") }
+-    static var imported: URL { Resources.docs.appendingPathComponent("horizon-pe-user-skin.png") }
++    static var imported: URL { HPEStorage.customSkin }
+ 
+     static func load() -> Self {
+         guard let data = try? Data(contentsOf:location),
+@@ -211,6 +211,7 @@
+             throw LocalFailure(detail:"Выбери PNG-скин размером 64 × 64 или 64 × 32, до 1 МБ.")
+         }
+         try FileManager.default.createDirectory(at:Resources.docs,withIntermediateDirectories:true)
++        try FileManager.default.createDirectory(at:imported.deletingLastPathComponent(),withIntermediateDirectories:true)
+         try bytes.write(to:imported,options:.atomic)
+         try SkinSelection(preset:"custom",slim:false).write()
+     }
+@@ -701,7 +702,7 @@
+ 
+     static func removeImportedCopy(_ url: URL) {
+         guard url.isFileURL else { return }
+-        let roots = [FileManager.default.temporaryDirectory, Resources.docs.appendingPathComponent("Inbox")]
++        let roots = [FileManager.default.temporaryDirectory, HPEStorage.documents.appendingPathComponent("Inbox")]
+             .map { $0.standardizedFileURL.resolvingSymlinksInPath() }
+         let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+         guard roots.contains(where:{ resolved.path.hasPrefix($0.path + "/") }),
+diff --git a/ios/Catalog.swift b/ios/Catalog.swift
+--- a/ios/Catalog.swift
++++ b/ios/Catalog.swift
+@@ -147,7 +147,7 @@
+     static let api = URL(string:"https://api.modrinth.com/v2/")!
+ 
+     static func directory(_ tab:AddonTab) -> URL {
+-        Resources.docs.appendingPathComponent(tab.folder,isDirectory:true)
++        HPEStorage.packDirectory(tab.folder)
+     }
+     static func nameIsSafe(_ name:String) -> Bool {
+         !name.isEmpty && name.utf8.count <= 160 && !name.hasPrefix(".") &&
+diff --git a/ios/ResourcePackageRemoval.swift b/ios/ResourcePackageRemoval.swift
+--- a/ios/ResourcePackageRemoval.swift
++++ b/ios/ResourcePackageRemoval.swift
+@@ -152,7 +152,7 @@
+ 
+     /// Returns true if unrelated files were left in a resource folder.
+     @discardableResult
+-    static func remove(in documents: URL) throws -> Bool {
++    static func remove(in documents: URL, recoveredFiles: URL? = nil) throws -> Bool {
+         var kept = false
+         var processed = false
+         for name in [installedName,recoveryName] {
+@@ -164,7 +164,9 @@
+                 continue
+             }
+             processed = true
+-            kept = try removeContents(of:package) || kept
++            let residual = try removeContents(of:package)
++            if residual, let recoveredFiles { try exportPreserved(package,to:recoveredFiles) }
++            kept = residual || kept
+         }
+         if kept && !processed { throw UnsafePackage() }
+         return kept
+@@ -172,7 +174,7 @@
+ 
+     /// Retire a replaced package without recursively throwing away unknown user files.
+     /// Any leftovers are put in a clearly named Documents folder, outside active/recovery paths.
+-    static func retireRecovery(in documents: URL) throws {
++    static func retireRecovery(in documents: URL, recoveredFiles: URL? = nil) throws {
+         let package = documents.appendingPathComponent(recoveryName,isDirectory:true)
+         guard pathExists(package) else { return }
+         guard type(package,regular:false) else { throw UnsafePackage() }
+@@ -180,8 +182,24 @@
+             _ = try removeContents(of:package)
+         }
+         guard pathExists(package) else { return }
+-        try fm.moveItem(at:package,to:documents.appendingPathComponent("Сохранённые файлы ресурсов-"+UUID().uuidString,
+-                                                                      isDirectory:true))
++        if let recoveredFiles { try exportPreserved(package,to:recoveredFiles);return }
++        try fm.moveItem(at:package,to:documents.appendingPathComponent("Сохранённые файлы ресурсов-"+UUID().uuidString,isDirectory:true))
++    }
++
++    private static func exportPreserved(_ package:URL,to target:URL) throws {
++        // Never introduce a public Files link into the private container, even from a legacy package.
++        var enumerated=true
++        guard type(package,regular:false),let e=fm.enumerator(at:package,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isRegularFileKey],options:[],errorHandler:{ _,_ in enumerated=false;return false }) else { throw UnsafePackage() }
++        for case let file as URL in e {
++            let v=try file.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isRegularFileKey])
++            guard v.isSymbolicLink==false, v.isDirectory==true || v.isRegularFile==true else {throw UnsafePackage()}
++            if v.isRegularFile==true {
++                let att=try fm.attributesOfItem(atPath:file.path)
++                guard (att[.referenceCount] as? NSNumber)?.intValue == 1 else {throw UnsafePackage()}
++            }
++        }
++        guard enumerated else {throw UnsafePackage()}
++        try fm.moveItem(at:package,to:target.appendingPathComponent("Сохранённые файлы ресурсов-"+UUID().uuidString,isDirectory:true))
+     }
+ 
+     private static func removeContents(of package: URL) throws -> Bool {
+diff --git a/ios/HPEStorage.swift b/ios/HPEStorage.swift
+new file mode 100644
+--- /dev/null
++++ b/ios/HPEStorage.swift
+@@ -0,0 +1,45 @@
++import Foundation
++import UIKit
++
++@_silgen_name("hpe_storage_prepare_v1")
++private func nativeStorage(_ home: UnsafePointer<CChar>, _ changeCWD: Int32,
++                           _ detail: UnsafeMutablePointer<CChar>, _ capacity: Int) -> Int32
++
++enum HPEStorage {
++    static let runtime = URL.applicationSupportDirectory.appendingPathComponent("HorizonRuntime-v1",isDirectory:true)
++    static let documents = URL.documentsDirectory
++    static let customSkin = documents.appendingPathComponent("Skins/custom.png")
++    static func packDirectory(_ name: String) -> URL {
++        (name == "resourcepacks" ? documents : runtime).appendingPathComponent(name,isDirectory:true)
++    }
++
++}
++@MainActor private var storageProblem = ""
++@objc(HPEStorageRecoveryDelegate) @MainActor private final class HPEStorageRecoveryDelegate: UIResponder, UIApplicationDelegate {
++    var window: UIWindow?
++    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
++        let w = UIWindow(frame: UIScreen.main.bounds), c = UIViewController(), label = UILabel()
++        let ru=Locale.preferredLanguages.first?.lowercased().hasPrefix("ru") == true
++        label.text = ru ? "Horizon PE не открыл игру, чтобы сохранить твои файлы.\n\nПроверь свободное место и доступность файлов, затем закрой и открой приложение. При повторной ошибке пришли этот экран в поддержку. Удалять приложение не нужно.\n\n\(storageProblem)" : "Horizon PE stopped before opening the game to protect your files.\n\nCheck free space and file access, then close and reopen the app. If this continues, share this screen with support. Do not uninstall.\n\n\(storageProblem)"
++        label.numberOfLines=0; label.font = .preferredFont(forTextStyle:.body); label.adjustsFontForContentSizeCategory=true
++        label.textColor = .label; c.view.backgroundColor = .systemBackground
++        c.view.addSubview(label);label.translatesAutoresizingMaskIntoConstraints=false
++        let g=c.view.safeAreaLayoutGuide
++        NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo:g.leadingAnchor,constant:24),label.trailingAnchor.constraint(equalTo:g.trailingAnchor,constant:-24),label.centerYAnchor.constraint(equalTo:g.centerYAnchor)])
++        w.rootViewController=c; window=w; w.makeKeyAndVisible();return true
++    }
++}
++// Rust main calls this on its initial main thread before any logger, launcher or game I/O.
++@MainActor @_cdecl("hpe_storage_boot_v1")
++public func hpeStorageBoot() -> Int32 {
++    var details=[CChar](repeating:0,count:320)
++    let e=NSHomeDirectory().withCString { home in
++        details.withUnsafeMutableBufferPointer { ptr -> Int32 in
++            nativeStorage(home,1,ptr.baseAddress!,ptr.count)
++        }
++    }
++    if e==0 {return 1}
++    storageProblem=String(cString: details)
++    _ = UIApplicationMain(CommandLine.argc,CommandLine.unsafeArgv,nil,NSStringFromClass(HPEStorageRecoveryDelegate.self))
++    return 0
++}
+diff --git a/ios/hpe_storage_v1.c b/ios/hpe_storage_v1.c
+new file mode 100644
+--- /dev/null
++++ b/ios/hpe_storage_v1.c
+@@ -0,0 +1,154 @@
++/* Horizon PE storage layout v1. Runs before any engine logger, setup or game I/O.
++   No file contents, keys or tokens are read, no overwriting/unlinking or recursive deletion.
++   Same-volume exclusive directory rename preserves file IDs and resource-removal receipts. */
++#define _GNU_SOURCE 1
++#define _DARWIN_C_SOURCE 1
++#include <sys/types.h>
++#include <sys/stat.h>
++#include <sys/file.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <dirent.h>
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#ifdef __linux__
++#include <sys/syscall.h>
++#include <linux/fs.h>
++#endif
++#if !defined(__APPLE__) && !defined(__linux__)
++#error No verified exclusive rename primitive for this platform.
++#endif
++/* Public directories are physical directories. Only private aliases point OUT of the
++   runtime. Relative targets survive the app container changing UUID on update/restore. */
++static const char *pubs[]={"saves","logs","crash-reports","resourcepacks","screenshots","Skins","backups",NULL};
++static const char *caches[]={".horizon-cache","downloads",NULL};
++/* Exact legacy names. Unknown documents (including arbitrary exports) belong to the user. */
++static const char *owned[]={"java-resources-26.3",".java-resources-26.3-old","lab-resources-v2","resources","assets","horizon-mods","horizon-mods.txt","horizon-graphics.txt","options.txt","options.txt_old","voxel-frame.txt","pe-touch.txt","touch-controls.txt","touch-blocks.txt","touch-bedrock.txt","pe-keys-Horizon.txt","pe-keys-Blocks.txt","pe-keys-Bedrock.txt","servers.dat","servers.dat_old","horizon-pe-skin.json","horizon-player.txt","config","shaderpacks",".orbital-pe",".horizon-pe-language","mods","horizon-controller.txt","horizon-extras.txt","horizon-bluemap.txt","command_history.txt","horizon-benchmark.txt","splitscreen","usercache.json","hotbar.nbt","realms_persistence.json",NULL};
++static int dirat_fd(int parent,const char *name,int create) {
++ if(create && mkdirat(parent,name,0700)<0 && errno!=EEXIST) return -1;
++ return openat(parent,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
++}
++static int info(int fd,const char *n,struct stat *s) {
++ if(!fstatat(fd,n,s,AT_SYMLINK_NOFOLLOW)) return 1;
++ return errno==ENOENT?0:-1;
++}
++static int excl(int src,const char *s,int dest,const char *d) {
++#ifdef __APPLE__
++ return renameatx_np(src,s,dest,d,RENAME_EXCL);
++#else
++ return (int)syscall(SYS_renameat2,src,s,dest,d,RENAME_NOREPLACE);
++#endif
++}
++static int fail(const char *n,int e,char *msg,size_t cap) {
++ if(msg&&cap) snprintf(msg,cap,"%s (%d)",n,e);
++ return e?e:EIO;
++}
++static int dir_sync(int fd) {return fsync(fd);}
++static int valid_tree(int fd,int depth) {
++ if(depth>128){errno=ELOOP;return -1;}
++ int copy=openat(fd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
++ if(copy<0)return -1;
++ DIR *ds=fdopendir(copy);if(!ds){int e=errno;close(copy);errno=e;return -1;}
++ int rc=0,e=0;struct dirent *d;
++ while(1){errno=0;d=readdir(ds);if(!d){e=errno;rc=e?-1:0;break;}
++   if(!strcmp(d->d_name,".")||!strcmp(d->d_name,".."))continue;
++   struct stat st;if(fstatat(fd,d->d_name,&st,AT_SYMLINK_NOFOLLOW)<0){e=errno;rc=-1;break;}
++   if(S_ISREG(st.st_mode))continue;
++   if(!S_ISDIR(st.st_mode)){e=ELOOP;rc=-1;break;}
++   int n=dirat_fd(fd,d->d_name,0);if(n<0){e=errno;rc=-1;break;}
++   int r=valid_tree(n,depth+1);int err=errno;close(n);if(r<0){e=err;rc=-1;break;}
++ }
++ closedir(ds);if(rc<0)errno=e;return rc;
++}
++static int transfer(int src,const char *a,int dest,const char *b,int phase){
++ struct stat s,t;int source=info(src,a,&s);if(source<0)return -1;
++ if(!source){int k=info(dest,b,&t);if(k<0)return -1;if(k&&!S_ISREG(t.st_mode)&&!S_ISDIR(t.st_mode)){errno=ELOOP;return -1;}return 0;}
++ if(!S_ISREG(s.st_mode)&&!S_ISDIR(s.st_mode)){errno=ELOOP;return -1;}
++ int target=info(dest,b,&t);if(target<0)return -1;
++ if(target){errno=EEXIST;return -1;}
++ if(!phase){
++   if(S_ISDIR(s.st_mode)){int d=dirat_fd(src,a,0);if(d<0)return -1;int r=valid_tree(d,1);int e=errno;close(d);errno=e;return r;}
++   return 0;
++ }
++ if(excl(src,a,dest,b)<0)return -1;
++ if(info(dest,b,&t)!=1||t.st_dev!=s.st_dev||t.st_ino!=s.st_ino){errno=ESTALE;return -1;}
++ if(dir_sync(dest)<0||dir_sync(src)<0)return -1;
++ return 0;
++}
++static int alias(int root,const char *n,const char *target,int phase) {
++ struct stat s;int k=info(root,n,&s);if(k<0)return -1;
++ if(k){char b[256];ssize_t z=readlinkat(root,n,b,sizeof b);
++   if(!S_ISLNK(s.st_mode)||z!=(ssize_t)strlen(target)||memcmp(b,target,(size_t)z)){errno=EEXIST;return -1;}return 0;}
++ if(!phase)return 0;
++ if(symlinkat(target,root,n)<0)return -1;
++ return dir_sync(root);
++}
++static int uuid_suffix(const char *s){
++ if(strlen(s)!=36)return 0;
++ for(int i=0;i<36;i++){char c=s[i];if(i==8||i==13||i==18||i==23){if(c!='-')return 0;}
++ else if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F')))return 0;}return 1;
++}
++static int old_stages(int src,int dest,int phase){
++ int d=openat(src,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(d<0)return -1;
++ DIR *ds=fdopendir(d);if(!ds){int e=errno;close(d);errno=e;return -1;}
++ /* Collect first. Don't mutate a directory while its readdir cookie is live. */
++ char **names=NULL;size_t count=0;int err=0;struct dirent *de;
++ while(1){errno=0;de=readdir(ds);if(!de){err=errno;break;}
++  const char *n=de->d_name;const char *pfx[]={".voxel-import-",".import-",".lab-",NULL};int match=0;
++  for(int i=0;pfx[i];i++){size_t z=strlen(pfx[i]);if(!strncmp(n,pfx[i],z)&&uuid_suffix(n+z)){match=1;break;}}
++  if(!match)continue;
++  if(count>=4096){err=E2BIG;break;}char **q=realloc(names,(count+1)*sizeof(*names));if(!q){err=ENOMEM;break;}
++  names=q;names[count]=strdup(n);if(!names[count]){err=ENOMEM;break;}count++;
++ }
++ closedir(ds);for(size_t i=0;i<count;i++){if(!err&&transfer(src,names[i],dest,names[i],phase)<0)err=errno;free(names[i]);}free(names);
++ if(err){errno=err;return -1;}return 0;
++}
++#ifdef HPE_STORAGE_TEST
++static int stop_after=-1;
++void hpe_test_stop_after(int n){stop_after=n;}
++#define CHECKPOINT() do{if(phase&&stop_after>=0&&stop_after--==0){errno=ENOSPC;goto bad;}}while(0)
++#else
++#define CHECKPOINT() do{}while(0)
++#endif
++/* new/legacy resource tree never walked or copied; no child symlink is resolved during
++   relocation. Foreign links at managed ROOT entries are refused, not dereferenced.
++   The same pre-existing private app-data trust/access policy still applies inside files. */
++int hpe_storage_prepare_v1(const char *home,int change_cwd,char *msg,size_t cap){
++ int f[8];for(int i=0;i<8;i++)f[i]=-1;int lock=-1,rc=0;const char *step="home";char buf[256];
++ if(!home||home[0]!='/')return fail(step,EINVAL,msg,cap);
++ f[0]=open(home,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(f[0]<0)goto bad;
++ const struct{int parent;const char *name;} ds[]={{0,"Documents"},{0,"Library"},{2,"Application Support"},{3,"HorizonRuntime-v1"},{2,"Caches"},{5,"HorizonPE-v1"}};
++ for(int i=0;i<6;i++){step=ds[i].name;f[i+1]=dirat_fd(f[ds[i].parent],step,1);if(f[i+1]<0)goto bad;}
++ step=".migration-v1.lock";lock=openat(f[4],step,O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);if(lock<0)goto bad;
++ struct stat ls;if(fstat(lock,&ls)<0)goto bad;if(!S_ISREG(ls.st_mode)||ls.st_nlink!=1){errno=EINVAL;goto bad;}
++ if(flock(lock,LOCK_EX|LOCK_NB)<0)goto bad;
++ step=".layout-v1-complete";struct stat marker;int complete=info(f[4],step,&marker);if(complete<0)goto bad;
++ if(complete&&!S_ISDIR(marker.st_mode)){errno=EINVAL;goto bad;}
++ /* First pass: ALL detectible collisions are discovered before changing any legacy data. */
++ for(int phase=0;phase<=1;phase++){
++   for(int i=0;pubs[i];i++){step=pubs[i];struct stat p;int present=info(f[1],step,&p);if(present<0)goto bad;
++     if(present&&!S_ISDIR(p.st_mode)){errno=ENOTDIR;goto bad;}
++     if(phase){int d=dirat_fd(f[1],step,1);if(d<0)goto bad;close(d);}
++     snprintf(buf,sizeof buf,"../../../Documents/%s",step);
++     if(alias(f[4],step,buf,phase)<0)goto bad;
++   }
++   step="Skins/custom.png";int sd=dirat_fd(f[1],"Skins",1);if(sd<0)goto bad;
++   int skin=complete?0:transfer(f[1],"horizon-pe-user-skin.png",sd,"custom.png",phase);int saved=errno;close(sd);errno=saved;if(skin<0)goto bad;
++   for(int i=0;caches[i];i++){step=caches[i];struct stat old;int prior=complete?0:info(f[1],step,&old);if(prior<0)goto bad;if(prior&&!S_ISDIR(old.st_mode)){errno=ENOTDIR;goto bad;}if(!complete&&transfer(f[1],step,f[6],step,phase)<0)goto bad;
++     struct stat p;int k=info(f[6],step,&p);if(k<0)goto bad;if(k&&!S_ISDIR(p.st_mode)){errno=ENOTDIR;goto bad;}
++     if(phase){int d=dirat_fd(f[6],step,1);if(d<0)goto bad;close(d);}
++     snprintf(buf,sizeof buf,"../../Caches/HorizonPE-v1/%s",step);if(alias(f[4],step,buf,phase)<0)goto bad;
++   }
++   if(complete)continue;
++   step="unfinished import";if(old_stages(f[1],f[4],phase)<0)goto bad;
++   for(int i=0;owned[i];i++){step=owned[i];CHECKPOINT();if(transfer(f[1],step,f[4],step,phase)<0)goto bad;}
++ }
++ step=".layout-v1-complete";if(!complete){if(mkdirat(f[4],step,0700)<0||dir_sync(f[4])<0)goto bad;}
++ step="runtime";if(change_cwd&&fchdir(f[4])<0)goto bad;
++ if(msg&&cap)msg[0]=0;
++ goto done;
++bad: rc=fail(step,errno,msg,cap);
++done: if(lock>=0)close(lock);for(int i=7;i>=0;i--)if(f[i]>=0)close(f[i]);return rc;
++}
+diff --git a/scripts/package.sh b/scripts/package.sh
+--- a/scripts/package.sh
++++ b/scripts/package.sh
+@@ -90,15 +90,17 @@
+     (cd engine && cargo metadata --format-version 1 >/dev/null)
+   fi
+ fi
++xcrun --sdk iphoneos clang -std=c17 -Wall -Wextra -Werror -target arm64-apple-ios17.0 -isysroot "$sdk" -Oz -c ios/hpe_storage_v1.c -o "$PWD/dist/HPEStorage.o"
+ xcrun --sdk iphoneos swiftc "${registry_flags[@]}" -module-name HorizonPEUI \
+   -target arm64-apple-ios17.0 -swift-version 5 -O -whole-module-optimization \
+   -emit-object "${swift_sources[@]}" -o "$PWD/dist/HorizonPEUI.o"
++storage="$PWD/dist/HPEStorage.o"
+ host="$PWD/dist/HorizonPEUI.o"
+ (
+   cd engine
+   cargo rustc --profile fast --locked --target aarch64-apple-ios \
+     --features pe-orbital-preview,pe-original-code-runtime -p horizon-client --bin horizon-client -- \
+-    -C strip=none ${legacy_link[@]+"${legacy_link[@]}"} -C link-arg="$host" -C link-arg="-L$swift_lib" \
++    -C strip=none ${legacy_link[@]+"${legacy_link[@]}"} -C link-arg="$host" -C link-arg="$storage" -C link-arg="-L$swift_lib" \
+     -C link-arg="-L$sdk/usr/lib/swift" -C link-arg=-Wl,-rpath,/usr/lib/swift \
+     -C link-arg=-Wl,-u,_voxel_unpack_resources -C link-arg=-Wl,-u,_voxel_play -C link-arg=-Wl,-u,_voxel_transform \
+     -C link-arg=-framework -C link-arg=WebKit \

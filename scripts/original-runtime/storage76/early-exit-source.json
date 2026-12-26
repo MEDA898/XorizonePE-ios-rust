@@ -1,0 +1,48 @@
+{
+  "base_release": "963121f84360cc6fc3889a280df7a4af48d13251",
+  "engine_changes": {
+    "crates/horizon-client/src/game/pe_original_launch.rs": {
+      "after": "fec654aab539f10dbe92fd8f26989a6b0ed56028cf021659f2ef5b77c82428b5",
+      "before": "ed47512e6313b79936bd04520af9c9112d6b271419c0563164d023e7890b1217"
+    },
+    "crates/horizon-client/src/game/voxel.rs": {
+      "after": "be75cd08481ccab4633f3692ef7d8ab1021b4c85bf69807b2128d22b83690a77",
+      "before": "6bca0f2c726c27a4189ef9d5575730beeb0928bdd77975fd1ed8037b8f009d93"
+    },
+    "crates/horizon-client/src/pe_original_runtime/activation.rs": {
+      "after": "834f52ff4034f0202ebe835e3d2451b9e41791a290517849483849dac9a0ed7c",
+      "before": "2a31ef8ef937b542ed723313aa5ea6c0bbef6f97d8c6ec1ec985f6cee628f45f"
+    },
+    "crates/horizon-client/src/pe_original_runtime/loading.rs": {
+      "after": "6ddab380d9aa95300df940ba0e631ef982411088c6c93c8ea70757a6c2d1e675",
+      "before": "a9e3ed19b28ed710b5040af382ce20ebef7895cb9cd0fe36d568555170534e22"
+    },
+    "crates/horizon-client/src/pe_original_runtime/mod.rs": {
+      "after": "f445cc87cb444159fb611ed9b1cab87f0fd82394acedd43d3b2fc87ad05671d2",
+      "before": "a20527945afea4671b9ce975be4801f8a87b44c9b40af78db148216b296d1bd4"
+    },
+    "crates/horizon-client/src/pe_original_runtime/session.rs": {
+      "after": "0c9f76be193e4a22f7074e903ee805249b5273a7c5ae089351ed89e69bacddcb",
+      "before": "db1675de90b1f057e20a59256c3155ca8353281a2bda0c4aa544f2aebf806149"
+    }
+  },
+  "engine_lock_sha256_unchanged": "7b309ee4f9cb8486b8f6fdc5dc481a1aea9d71126ed264f7dcca60d319d2b36c",
+  "engine_patch_sha256": "3cc4a51b7a75db5d41a2baca767efe833f89f0e2abf1dbecee5ec451eccbe638",
+  "guest_layout_unchanged": "ffd44b2f4c3ef9db",
+  "official_std_sha256_unchanged": "3c647d91c7c943ffb65a31ec406392de328daa7a6d2779e44e71c3561068b7dc",
+  "physical_iphone_verified": false,
+  "prior_build75_manifest_sha256": "c22ac1e82445520c228c768b0682da2e5ede2d428483c88f96c47284beebe599",
+  "prior_runtime_manifest_sha256": "63efad4435aff07b315f2b227d22a8f4edb8bab166ccfef8fa6571aadb449d7b",
+  "schema": 1,
+  "sdk_changes": {
+    "crates/horizon-mod-wasm/src/hpe_generation_guard.rs": {
+      "after": "13a9be32478295d0b83152e836306c6fb0e665203276ed1a9263f3add1ac5032",
+      "before": "a9e865e1bcd9f11c22086018ea45306e071c3774233e0154b7f5a91c3411c9a9"
+    },
+    "crates/horizon-mod-wasm/src/lib.rs": {
+      "after": "9597ab7f42886cc11c408ee850c586fbbc3c073080300c384177e94f509d9c8a",
+      "before": "1eae17fe1cc61a65ac5226e6bd2a14d85d7acb9a1cb376f909788bc818d6c988"
+    }
+  },
+  "sdk_patch_sha256": "e93f667719e97d78d4ba1ae8d00955bf60d9841d52ea4cf2ba63e1582531bbf1"
+}

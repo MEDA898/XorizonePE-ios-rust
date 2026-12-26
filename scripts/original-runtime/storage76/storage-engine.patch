@@ -1,0 +1,192 @@
+diff --git a/crates/horizon-client/src/hpe_storage_paths.rs b/crates/horizon-client/src/hpe_storage_paths.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/hpe_storage_paths.rs
+@@ -0,0 +1,20 @@
++// Fixed iOS sandbox layout. Do not derive the protected catalogue or Files location
++// from arbitrary user input. For desktop validation preserve the old test layout.
++pub fn container_at(root:&std::path::Path,home:&std::path::Path)->Result<std::path::PathBuf,String>{
++ let home=home.canonicalize().map_err(|e|e.to_string())?;
++ if root!=home.join("Library/Application Support/HorizonRuntime-v1")||root.canonicalize().ok().as_deref()!=Some(root){
++   return Err("Unexpected Horizon storage root".into());
++ }
++ Ok(home)
++}
++pub fn container(root:&std::path::Path)->Result<std::path::PathBuf,String>{
++ #[cfg(target_os="ios")]{let h=std::env::var_os("HOME").ok_or("Missing app container")?;container_at(root,h.as_ref())}
++ #[cfg(not(target_os="ios"))]{root.parent().map(|p|p.to_owned()).ok_or_else(||"Missing storage parent".into())}
++}
++pub fn catalog_folder(root:&std::path::Path,sub:&str)->Result<std::path::PathBuf,String>{
++ match sub{
++ "resourcepacks" if cfg!(target_os="ios")=>Ok(container(root)?.join("Documents").join("resourcepacks")),
++ "resourcepacks"|"shaderpacks"|"horizon-mods"=>Ok(root.join(sub)),
++ _=>Err("Unknown catalogue folder".into())
++ }
++}
+diff --git a/crates/horizon-client/src/ios_ffi.rs b/crates/horizon-client/src/ios_ffi.rs
+--- a/crates/horizon-client/src/ios_ffi.rs
++++ b/crates/horizon-client/src/ios_ffi.rs
+@@ -263,9 +263,9 @@
+         .is_some_and(|ext| suffixes.iter().any(|allowed|ext.eq_ignore_ascii_case(allowed))) {
+         return Err("Не удалось определить установленный файл.".into());
+     }
+-    let folder=root.join(sub);
+     let canonical=root.canonicalize().map_err(|e|e.to_string())?;
+-    if folder.canonicalize().ok().as_deref()!=Some(canonical.join(sub).as_path()) {
++    let folder=hpe_paths::catalog_folder(&canonical,sub)?;
++    if folder.canonicalize().ok().as_deref()!=Some(folder.as_path()) {
+         return Err("Небезопасный путь к дополнению.".into());
+     }
+     let file=folder.join(name);
+@@ -423,3 +423,9 @@
+     let data = unsafe { &mut *buf.cast::<[u8; 64]>() };
+     horizon_client::game::pe_party(op, data)
+ }
++
++#[allow(dead_code)]
++mod hpe_paths { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/hpe_storage_paths.rs")); }
++
++#[cfg(target_os="ios")]
++pub(crate) fn prepare_storage() -> bool { unsafe extern "C" {fn hpe_storage_boot_v1()->i32;} unsafe { hpe_storage_boot_v1() == 1 } }
+diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-client/src/pe_registry_install.rs
+--- a/crates/horizon-client/src/pe_registry_install.rs
++++ b/crates/horizon-client/src/pe_registry_install.rs
+@@ -21,7 +21,7 @@
+   if self.confirmed_at.elapsed()>=std::time::Duration::from_secs(30){return Err("Подписанный каталог устарел, повтори установку.".into());}
+   if self.documents.canonicalize().ok().as_deref()!=Some(self.documents)||self.state_dir.canonicalize().ok().as_deref()!=Some(self.state_dir){return Err("Небезопасный путь к подписанному каталогу.".into());}
+   // Consent receipts live beside, never inside, the trust-anchor snapshot.
+-  let expected=self.documents.parent().ok_or("Некорректная папка приложения.")?.join("Library").join("Application Support").join("HorizonRegistryV2");
++  let expected=hpe_paths::container(self.documents)?.join("Library").join("Application Support").join("HorizonRegistryV2");
+   if self.state_dir!=expected.as_path(){return Err("Небезопасная папка согласия на запуск оригинального мода.".into());}Ok(())
+  }
+ }
+@@ -304,7 +304,7 @@
+ pub(super) fn fresh_runtime_registry(documents: &Path) -> Result<VerifiedRuntimeRegistry,String> {
+     let _guard=INSTALL.lock().map_err(|_|"Установщик дополнений недоступен.")?;
+     let root=documents.canonicalize().map_err(|e|e.to_string())?;
+-    let state_dir=root.parent().ok_or("Некорректная папка приложения.")?
++    let state_dir=hpe_paths::container(&root)?
+         .join("Library").join("Application Support").join("HorizonRegistryV2");
+     fs::create_dir_all(&state_dir).map_err(|e|e.to_string())?;
+     if state_dir.canonicalize().ok().as_deref()!=Some(state_dir.as_path()) { return Err("Небезопасный путь к локальному каталогу.".into()); }
+@@ -351,7 +351,7 @@
+     } else { None };
+     let root = documents.canonicalize().map_err(|e| e.to_string())?;
+     // Do not put the anti-rollback record in user-visible Documents.
+-    let state_root = root.parent().ok_or("Некорректная папка приложения.")?
++    let state_root = hpe_paths::container(&root)?
+         .join("Library").join("Application Support").join("HorizonRegistryV2");
+     fs::create_dir_all(&state_root).map_err(|e| e.to_string())?;
+     if state_root.canonicalize().ok().as_deref() != Some(state_root.as_path()) {
+@@ -420,7 +420,7 @@
+             let size=v.file.size as usize;
+             let (sub, ext, op) = target(&p.kind,request.tab).ok_or("Неподдерживаемый тип.")?;
+             let filename=format!("horizon-{}.{ext}",p.id);
+-            let folder=root.join(sub);
++            let folder=hpe_paths::catalog_folder(&root,sub)?;
+             // Metadata-only rows do not consume the archive inspection budget.
+             // Existing copies and actual downloads still do; if the next
+             // package exceeds the per-page budget, resume there on the next page.
+@@ -643,3 +643,6 @@
+         assert!(candidates(&data,&selected).unwrap().is_empty());
+     }
+ }
++
++#[allow(dead_code)]
++mod hpe_paths { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/hpe_storage_paths.rs")); }
+diff --git a/crates/horizon-client/src/pe_original_runtime/loading.rs b/crates/horizon-client/src/pe_original_runtime/loading.rs
+--- a/crates/horizon-client/src/pe_original_runtime/loading.rs
++++ b/crates/horizon-client/src/pe_original_runtime/loading.rs
+@@ -74,7 +74,7 @@
+  if !r.valid()||idx.projects.len()!=1||project.versions.len()!=1||project.id!=r.id||version.version!=r.version||version.file.sha256!=r.sha256||version.file.size!=r.size{return Err("SDK parsed different descriptor".into());}
+  archive_envelope(p,r.size)?;index::check_file(idx,project,version,p).map_err(err)?;let package=Package::read(p).map_err(err)?;let m=&package.manifest;if m.id!=r.id||m.version!=r.version||m.api!="0.2"||m.wasm.is_none()||m.native.is_some()||!m.jar.is_empty()||!m.internals.is_empty()||!m.properties.is_empty()||m.wasm_memory_mib.is_some_and(|n|n>128)||!matches!(&m.side,sdk_package::manifest::Side::Both|sdk_package::manifest::Side::Client){return Err("original WASM package is incompatible with the mobile host".into());}let _=package.wasm(p).map_err(err)?;Ok(())}
+ fn installed_path(s:&VerifiedRuntimeRegistry,r:&Receipt)->Result<PathBuf,String>{if !r.valid(){return Err("invalid receipt".into());}let p=s.documents().join("horizon-mods");if p.canonicalize().ok().as_deref()!=Some(p.as_path())||!p.symlink_metadata().is_ok_and(|m|m.is_dir()){return Err("unsafe mods folder".into());}Ok(p.join(r.installed_name()))}
+-fn receipt_dir(documents:&Path)->Result<Option<PathBuf>,String>{let root=documents.canonicalize().map_err(err)?;let p=root.parent().ok_or("invalid app root")?.join("Library").join("Application Support").join("HorizonRegistryV2").join("original-code-consent-v1");match p.symlink_metadata(){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Ok(m) if m.is_dir()=>(),_=>return Err("unsafe receipt directory".into())}if p.canonicalize().ok().as_deref()!=Some(p.as_path()){return Err("unsafe receipt directory".into());}Ok(Some(p))}
++fn receipt_dir(documents:&Path)->Result<Option<PathBuf>,String>{let root=documents.canonicalize().map_err(err)?;let p=hpe_paths::container(&root)?.join("Library").join("Application Support").join("HorizonRegistryV2").join("original-code-consent-v1");match p.symlink_metadata(){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Ok(m) if m.is_dir()=>(),_=>return Err("unsafe receipt directory".into())}if p.canonicalize().ok().as_deref()!=Some(p.as_path()){return Err("unsafe receipt directory".into());}Ok(Some(p))}
+ fn receipts(documents:&Path,enabled:&BTreeSet<String>)->Result<Vec<Receipt>,String>{let Some(dir)=receipt_dir(documents)?else{return Ok(vec![]);};let mut out=Vec::new();let mut total=0u64;for id in enabled{if !index::valid_id(id)||id=="orbital"{continue;}if pending_at(&dir,id)?{return Err("Установка оригинального мода не завершена. Повтори установку или удали его.".into());}let p=dir.join(format!("{id}.json"));match p.symlink_metadata(){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(e)=>return Err(err(e)),Ok(_)=>()};let r:Receipt=serde_json::from_slice(&read_small(&p,MAX_RECEIPT)?).map_err(err)?;if !r.valid()||r.id!=*id{return Err("receipt identity differs".into());}total=total.checked_add(r.size).ok_or("total overflow")?;if out.len()>=MAX_PACKAGES||total>MAX_TOTAL{return Err("code packages exceed mobile bound".into());}out.push(r);}Ok(out)}
+ /// Intent-only; keep vanilla/content-only launch offline. NOT readiness.
+ pub(crate) fn any_enabled_code_install(documents:&Path,enabled:&BTreeSet<String>)->Result<bool,String>{Ok(!receipts(documents,enabled)?.is_empty())}
+@@ -367,7 +367,7 @@
+  let meta=match file.symlink_metadata(){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,Ok(m) if m.is_file()&&file.canonicalize().ok().as_deref()==Some(file.as_path())=>Some(m),Ok(_)=>return Err("unsafe selected mod path".into()),Err(e)=>return Err(err(e))};
+  let code=meta.as_ref().is_some_and(|m|m.len()<=MAX_PACKAGE&&code_archive(&file,m.len()).unwrap_or(false));if !durable&&!code{return Ok(false);}
+  if folder.exists()&&(folder.canonicalize().ok().as_deref()!=Some(folder.as_path())||!folder.symlink_metadata().is_ok_and(|m|m.is_dir())){return Err("unsafe removal folder".into());}
+- let state=root.parent().ok_or("invalid app root")?.join("Library").join("Application Support").join("HorizonRegistryV2");let dir=state.join("original-code-consent-v1");fs::create_dir_all(&dir).map_err(err)?;if dir.canonicalize().ok().as_deref()!=Some(dir.as_path()){return Err("unsafe receipt directory".into());}tx::sync_dir(&state)?;
++ let state=hpe_paths::container(&root)?.join("Library").join("Application Support").join("HorizonRegistryV2");let dir=state.join("original-code-consent-v1");fs::create_dir_all(&dir).map_err(err)?;if dir.canonicalize().ok().as_deref()!=Some(dir.as_path()){return Err("unsafe receipt directory".into());}tx::sync_dir(&state)?;
+  let marker=tx::Pending::begin(dir.join(pending_name(id)))?;
+  // A user chose remove: revocation is irreversible here, even if deleting
+  // the archive/settings fails. Leave the marker if any subsequent step fails.
+@@ -387,3 +387,6 @@
+  }
+  marker.finish()?;Ok(true)
+ }
++
++#[allow(dead_code)]
++mod hpe_paths { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/hpe_storage_paths.rs")); }
+diff --git a/crates/horizon-client/src/game/voxel.rs b/crates/horizon-client/src/game/voxel.rs
+--- a/crates/horizon-client/src/game/voxel.rs
++++ b/crates/horizon-client/src/game/voxel.rs
+@@ -274,7 +274,7 @@
+     let model = if slim { "slim" } else { "classic" };
+     let allowed = ["steve","alex","ari","efe","kai","makena","noor","sunny","zuri"];
+     let file = if name == "custom" {
+-        std::path::PathBuf::from("horizon-pe-user-skin.png")
++        std::path::PathBuf::from("Skins/custom.png")
+     } else {
+         let safe = if allowed.contains(&name) { name } else { "steve" };
+         let folder = if slim { "slim" } else { "wide" };
+@@ -435,8 +435,8 @@
+ fn enter_benchmark() -> Result<()> {
+     use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+     let previous = std::env::current_dir()?;
+-    // iOS Documents and Library are siblings. Never put a workload in saves/.
+-    let caches = previous.parent().ok_or("Нет папки кэша iOS")?.join("Library/Caches");
++    // Never put the temporary benchmark in the runtime or in a real saved world.
++    let caches = hpe_paths::container(&previous)?.join("Library/Caches");
+     fs::create_dir_all(&caches)?;
+     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+     let temporary = caches.join(format!("horizon-pe-benchmark-{}-{now}", std::process::id()));
+@@ -853,3 +853,6 @@
+         if let Some(app) = &mut self.game { app.exiting(el); }
+     }
+ }
++
++#[allow(dead_code)]
++mod hpe_paths { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/hpe_storage_paths.rs")); }
+diff --git a/crates/horizon-client/src/main.rs b/crates/horizon-client/src/main.rs
+--- a/crates/horizon-client/src/main.rs
++++ b/crates/horizon-client/src/main.rs
+@@ -19,6 +19,8 @@
+ 
+ fn main() {
+     std::hint::black_box(&MOD_API_LEVEL);
++    #[cfg(target_os="ios")]
++    if !ios_ffi::prepare_storage() { return; }
+     ios_ffi::install();
+     horizon_client::entry::main();
+ }
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -12,15 +12,14 @@
+     if crate::mod_api::MODS.set(mods).is_err() {
+         log::warn!("Trait mods already installed; ignoring the second list");
+     }
+-    // An iOS app starts in `/`, which it cannot write: the game folder (saves, options.txt,
+-    // the prepared `resources`) is its Documents folder, which the Files app shows.
++    // Native gate prepared the private working directory before any engine I/O.
+     #[cfg(target_os = "ios")]
+-    if let Some(home) = std::env::var_os("HOME") {
+-        let documents = std::path::Path::new(&home).join("Documents");
+-        let _ = std::fs::create_dir_all(&documents);
+-        let _ = std::env::set_current_dir(&documents);
+-        // The log and crash reports go there too, where the Files app shows them.
+-        logging::set_game_home(documents);
++    {
++        let Ok(run) = std::env::current_dir() else { return; };
++        let Some(home) = std::env::var_os("HOME") else { return; };
++        let Ok(home) = std::fs::canonicalize(home) else { return; };
++        if run != home.join("Library/Application Support/HorizonRuntime-v1") { return; }
++        logging::set_game_home(run);
+     }
+     horizon_threads::configure_allocator();
+     horizon_client::telemetry::mark_start();

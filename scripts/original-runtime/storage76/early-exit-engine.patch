@@ -1,0 +1,219 @@
+--- a/crates/horizon-client/src/game/pe_original_launch.rs
++++ b/crates/horizon-client/src/game/pe_original_launch.rs
+@@ -114,6 +114,16 @@
+   }
+   Ok(())
+  }
++ /// Called only by Host::leave, immediately before actual App teardown.
++ /// The normal accepted private preparation is still owned until drop + joins.
++ /// Never let a genuine error or in-flight loader take this benign exit path.
++ pub(super) fn pe_original_cancel_pending_before_leave(&mut self,failed:bool){
++  if runtime::activation::cancel_preparation_on_leave(
++   self.original_pending.is_some(),matches!(self.original_pending,Some(PendingPlay::Load{..})),
++   self.original_for_game.is_some(),self.game.is_some(),failed
++  ){runtime::cancel_authorized_load();}
++  self.original_pending=None;self.original_for_game=None;
++ }
+  pub(super) fn pe_original_cancel_pending(&mut self){
+   if matches!(self.original_pending,Some(PendingPlay::Load{..}))||self.original_for_game.is_some(){runtime::cancel_authorized_load();}
+   self.original_pending=None;self.original_for_game=None;
+--- a/crates/horizon-client/src/game/voxel.rs
++++ b/crates/horizon-client/src/game/voxel.rs
+@@ -632,7 +632,7 @@
+     }
+     fn leave(&mut self, el: &ActiveEventLoop, error: Option<String>) {
+         #[cfg(feature="pe-original-code-runtime")]
+-        self.pe_original_cancel_pending();
++        self.pe_original_cancel_pending_before_leave(error.is_some());
+         super::friends::reset_party();
+         if let Some(mut app) = self.game.take() {
+             if let App::Ready(owned) = &mut app {
+--- a/crates/horizon-client/src/pe_original_runtime/activation.rs
++++ b/crates/horizon-client/src/pe_original_runtime/activation.rs
+@@ -35,7 +35,7 @@
+ impl<L,R> Default for Activation<L,R>{fn default()->Self{Self{phase:Phase::Empty,retained:None,next:0,app_gone:false,lifecycle:RuntimeLifecycle::default()}}}
+ impl<L,R> Activation<L,R>{
+  /// Only Host::leave calls this after its actual old App + renderer have dropped.
+- pub(super) fn after_app_drop(&mut self){self.app_gone=matches!(self.phase,Phase::Ready{..});}
++ pub(super) fn after_app_drop(&mut self){self.app_gone=matches!(self.phase,Phase::Ready{..}|Phase::Loaded{..});}
+  /// A real opening invalidates the last exit receipt, even on byte-identical reuse.
+  pub(super) fn before_app_open(&mut self){self.app_gone=false;}
+  /// Safe replacement is possible ONLY for a ready, quiet, application-detached registration.
+@@ -49,6 +49,16 @@
+   self.lifecycle.retire_after_confirmed_drain(*registration).map_err(|_|ActivationRefusal::Poisoned)?;
+   self.phase=Phase::Empty;self.retained=None;self.app_gone=false;Ok(())
+  }
++ /// Accepted native preparation, not initialized/registered/published. A normal
++ /// real App drop may retire it entirely before fresh signed admission. A pending
++ /// load permit, terminal failure, or partial registration is NOT this state.
++ pub(super) fn has_unregistered(&self)->bool{matches!(self.phase,Phase::Loaded{..})}
++ pub(super) fn retire_unregistered_after_quiescence(&mut self,proof:impl FnOnce(&L)->bool)->Result<(),ActivationRefusal>{
++  if !matches!(self.phase,Phase::Loaded{..})||!self.app_gone||!self.lifecycle.idle_uninstalled(){return Err(ActivationRefusal::Busy)}
++  let retained=self.retained.as_ref().ok_or(ActivationRefusal::Poisoned)?;
++  if !proof(retained){return Err(ActivationRefusal::Busy)}
++  self.phase=Phase::Empty;self.retained=None;self.app_gone=false;Ok(())
++ }
+  pub(super) fn ready_owner_accepts(&self,predicate:impl FnOnce(&R)->bool)->bool{matches!(&self.phase,Phase::Ready{registered,..} if predicate(registered))}
+  pub(super) fn ready_pkg(&self)->Option<PackageSetIdentity>{if let Phase::Ready{id,..}=&self.phase{Some(*id)}else{None}}
+  /// Call only after verified package selection+hashes; no verification means
+@@ -117,6 +127,14 @@
+  }}
+  pub fn poison(&mut self){self.phase=Phase::Poisoned;self.lifecycle.poison();}
+  pub fn cancel_authorized_load(&mut self){if matches!(self.phase,Phase::Loading{..}|Phase::Loaded{..}){self.poison();}}
++}
++/// A normal real App exit may discard its already accepted private preparation
++/// without poisoning that owner. The call site still drops the actual App and
++/// joins every old worker before it can retire. Actual errors, in-flight load
++/// permits, orphaned prep, and contradictory pending+App ownership stay safe.
++/// Background suspension and explicit process exit use their existing paths.
++pub(crate) fn cancel_preparation_on_leave(pending:bool,pending_load:bool,prepared_for_app:bool,actual_app:bool,failed:bool)->bool{
++ pending_load||(failed&&actual_app)||(prepared_for_app&&(!actual_app||pending))
+ }
+ #[cfg(test)]mod tests{
+ use super::*;
+@@ -155,3 +173,96 @@
+ }
+ #[test]fn repeated_world_uses_same_process_but_new_tokens(){let mut g=Gate::default();let t=begin(&mut g);g.loaded(t,pkg(1),Ok(9)).unwrap();g.register_once(pkg(1),reg(4),|_|Ok(1)).unwrap();let a=g.lifecycle.begin_launch(reg(4)).unwrap();let w=g.lifecycle.attach_world(a,11,[1;32]).unwrap();let s=g.lifecycle.frame(w,11,[1;32],|p|p.stamp().generation()).unwrap();g.lifecycle.end_launch(a).unwrap();assert_eq!(g.request(Some(pkg(1))),Ok(Decision::Reuse));let a2=g.lifecycle.begin_launch(reg(4)).unwrap();let w2=g.lifecycle.attach_world(a2,11,[1;32]).unwrap();assert_ne!(w,w2);assert_ne!(s,w2.generation());assert!(g.lifecycle.frame(w,11,[1;32],|_|panic!("stale")).is_err());}
+ }
++
++
++#[cfg(test)]
++mod early_exit_tests{
++ use super::*;
++ use std::sync::Arc;
++ type G=Activation<Arc<u8>,u16>;
++ fn pkg(k:u8)->PackageSetIdentity{PackageSetIdentity::from_verified_digest([k;32])}
++ fn reg(k:u8)->ProcessIdentity{ProcessIdentity::from_verified_digest([k;32])}
++ fn begin_loaded(g:&mut G,k:u8)->LoadTicket{
++  let Decision::LoadOnce(t)=g.request(Some(pkg(k))).unwrap()else{panic!("fresh scoped owner required")};
++  let permit=g.authorize_load(t,pkg(k)).unwrap();
++  g.loaded(permit.ticket(),permit.identity(),Ok(Arc::new(k))).unwrap();g.before_app_open();t
++ }
++ fn sole(l:&Arc<u8>)->bool{Arc::strong_count(l)==1}
++ #[test]
++ fn same_exact_set_after_early_actual_drop_retires_and_reloads_one_new_owner(){
++  let mut g=G::default();let first=begin_loaded(&mut g,4);
++  let old=Arc::downgrade(g.loaded_or_ready(pkg(4)).unwrap());
++  assert_eq!(g.request(Some(pkg(4))),Err(ActivationRefusal::Busy));
++  assert_eq!(g.retire_unregistered_after_quiescence(|_|panic!("old App exists")),Err(ActivationRefusal::Busy));
++  assert!(!cancel_preparation_on_leave(false,false,true,true,false));
++  g.after_app_drop();let still_held=g.loaded_or_ready(pkg(4)).unwrap().clone();
++  assert_eq!(g.retire_unregistered_after_quiescence(sole),Err(ActivationRefusal::Busy));
++  assert!(old.upgrade().is_some());drop(still_held);
++  g.retire_unregistered_after_quiescence(sole).unwrap();assert!(old.upgrade().is_none());
++  let second=begin_loaded(&mut g,4);assert_ne!(first,second);
++  g.register_once(pkg(4),reg(4),|v|Ok(u16::from(**v))).unwrap();
++  let launch=g.lifecycle.begin_launch(reg(4)).unwrap();
++  let world=g.lifecycle.attach_world(launch,11,[9;32]).unwrap();
++  assert!(g.lifecycle.frame(world,11,[9;32],|_|()).is_ok());
++  g.lifecycle.end_launch(launch).unwrap();g.after_app_drop();
++  assert_eq!(g.request(Some(pkg(4))),Ok(Decision::Reuse));
++ }
++ #[test]
++ fn removal_and_changed_selection_after_early_leave_are_fresh_not_rebound(){
++  let mut g=G::default();let a=begin_loaded(&mut g,1);
++  g.after_app_drop();
++  assert_eq!(g.retire_unregistered_after_quiescence(|_|false),Err(ActivationRefusal::Busy));
++  assert_eq!(g.request(None),Err(ActivationRefusal::Busy));
++  assert_eq!(g.request(Some(pkg(2))),Err(ActivationRefusal::Busy));
++  g.retire_unregistered_after_quiescence(sole).unwrap();
++  assert_eq!(g.request(None),Ok(Decision::Vanilla));
++  let b=begin_loaded(&mut g,2);assert_ne!(a,b);g.after_app_drop();
++  g.retire_unregistered_after_quiescence(sole).unwrap();
++  let c=begin_loaded(&mut g,1);assert_ne!(a,c);assert_ne!(b,c);
++ }
++ #[test]
++ fn true_terminal_failures_and_inflight_load_cancellation_cannot_retire(){
++  for mode in 0..4{
++   let mut g=G::default();let Decision::LoadOnce(t)=g.request(Some(pkg(1))).unwrap()else{panic!()};
++   let p=g.authorize_load(t,pkg(1)).unwrap();
++   if mode==0 {g.cancel_authorized_load();}
++   else if mode==1 {assert!(g.loaded(t,p.identity(),Err(())).is_err());}
++   else {
++    g.loaded(t,p.identity(),Ok(Arc::new(1))).unwrap();
++    if mode==2 {assert!(g.register_once(pkg(1),reg(1),|_|Err(())).is_err());}
++    else {assert!(cancel_preparation_on_leave(false,false,true,true,true));g.cancel_authorized_load();}
++   }
++   g.after_app_drop();
++   assert!(g.retire_unregistered_after_quiescence(|_|panic!("terminal never recovers")).is_err());
++   assert_eq!(g.request(Some(pkg(1))),Err(ActivationRefusal::Poisoned));
++  }
++ }
++ #[test]
++ fn app_drop_without_actual_private_owner_or_with_unowned_lifecycle_does_not_authorize(){
++  let mut g=G::default();g.after_app_drop();
++  assert!(g.retire_unregistered_after_quiescence(|_|panic!("no owner")).is_err());
++  begin_loaded(&mut g,1);
++  // A contradictory life record cannot be retired as an unpublished owner.
++  g.lifecycle.install_once(reg(9),||Ok(())).unwrap();g.after_app_drop();
++  assert!(g.retire_unregistered_after_quiescence(|_|panic!("registered")).is_err());
++ }
++ #[test]
++ fn leave_policy_retains_genuine_failure_and_orphan_guards(){
++  for pending in [false,true]{
++   for in_flight in [false,true]{
++    for prep in [false,true]{
++     for app in [false,true]{
++      for failed in [false,true]{
++       let got=cancel_preparation_on_leave(pending,in_flight,prep,app,failed);
++       // Malformed states never make an in-flight load safe.
++       if in_flight||failed&&app||prep&&(!app||pending){assert!(got);}
++       else{assert!(!got);}
++      }
++     }
++    }
++   }
++  }
++  assert!(!cancel_preparation_on_leave(false,false,true,true,false));
++  assert!(cancel_preparation_on_leave(false,false,false,true,true));
++ }
++}
+--- a/crates/horizon-client/src/pe_original_runtime/loading.rs
++++ b/crates/horizon-client/src/pe_original_runtime/loading.rs
+@@ -170,7 +170,12 @@
+  /// The signed loader ticket has been spent, and no Game, preparation worker or
+  /// old renderer still owns staged assets/data. Verify before dropping the last
+  /// directory lease. SDK/registry and native worker drains are checked separately.
+- pub(crate) fn stage_quiet(&self)->bool{self.loaded.is_none()&&Arc::strong_count(&self._staging)==1&&Arc::strong_count(&self.assets)==1&&Arc::strong_count(&self.data)==1}
++ fn sole_stage_ownership(&self)->bool{Arc::strong_count(&self._staging)==1&&Arc::strong_count(&self.assets)==1&&Arc::strong_count(&self.data)==1}
++ pub(crate) fn stage_quiet(&self)->bool{self.loaded.is_none()&&self.sole_stage_ownership()}
++ /// Never discard a live/registered installation through this path. All actual
++ /// Game/native worker joins are checked separately, before this final lease
++ /// and private SDK group/store retirement proof. A failed drain retains it.
++ pub(crate) fn retire_unregistered(&self)->bool{self.sole_stage_ownership()&&self.loaded.as_ref().is_some_and(|p|p.retire_unpublished())}
+  pub(crate) fn packages(&self)->&[PathBuf]{&self.packages}
+  pub(crate) fn private_stage(&self)->&Path{&self.stage}
+  pub(crate) fn stage_lease(&self)->Arc<tempfile::TempDir>{self._staging.clone()}
+--- a/crates/horizon-client/src/pe_original_runtime/mod.rs
++++ b/crates/horizon-client/src/pe_original_runtime/mod.rs
+@@ -100,7 +100,17 @@
+  let id=selection.as_ref().map(VerifiedSelection::identity);
+  PROCESS.with(|slot|{
+   let mut process=slot.try_borrow_mut().map_err(|_|"original-code lifecycle reentry")?;
+-  if let Some(old)=process.ready_pkg(){
++  if process.has_unregistered(){
++   // A previous App can leave while still on the resource/startup handoff,
++   // after the signed loader receipt was accepted but before SDK registration.
++   // Always retire the old private owner and prepare afresh, even exact same
++   // signed set; never rebind half-started resource state or reset terminal poison.
++   if !owned_worker::original_workers_quiescent()?||!native_assets_quiescent?{
++    return Err("предыдущая игровая сессия ещё завершается".into())
++   }
++   process.retire_unregistered_after_quiescence(PreparedOriginal::retire_unregistered)
++    .map_err(|e|format!("не удалось завершить предыдущую подготовку оригинальных модов: {e:?}"))?;
++  }else if let Some(old)=process.ready_pkg(){
+    let exact_reuse=Some(old)==id && process.ready_owner_accepts(|r|!r.sdk.retired()) && selection.as_ref().zip(process.loaded_or_ready(old)).is_some_and(|(s,l)|s.data_matches(l));
+    if !exact_reuse{
+     // Called after freshly signed verification, no old Game and selection worker join.
+--- a/crates/horizon-client/src/pe_original_runtime/session.rs
++++ b/crates/horizon-client/src/pe_original_runtime/session.rs
+@@ -41,6 +41,9 @@
+   self.process_matches(id)?;if self.launch.is_some(){return Err(Refusal::LaunchActive);}
+   self.process=Process::Empty;Ok(())
+  }
++ /// Only a completed private preparation which has never published registration
++ /// can have this receipt. Never convert a poisoned or installed owner to Empty.
++ pub(super) fn idle_uninstalled(&self)->bool{self.launch.is_none()&&self.process==Process::Empty}
+  pub(super) fn idle_owner(&self,id:ProcessIdentity)->bool{self.launch.is_none()&&self.process_matches(id).is_ok()}
+  pub(super) fn retire_after_confirmed_drain(&mut self,id:ProcessIdentity)->Result<(),Refusal>{self.retire_idle_owner(id)}
+  pub fn poison(&mut self){self.launch=None;self.process=Process::Poisoned;}

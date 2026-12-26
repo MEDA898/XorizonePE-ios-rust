@@ -1,0 +1,280 @@
+--- a/crates/horizon-client/src/game/pe_original_launch.rs
++++ b/crates/horizon-client/src/game/pe_original_launch.rs
+@@ -6,19 +6,34 @@
+ use crate::game::{Game,Settings,App};
+ use crate::pe_original_runtime::{self as runtime,AdmissionAction,ClientPreparation,activation::{LoadTicket,PackageSetIdentity},loading::{self,VerifiedSelection,PreparedOriginal}};
+ use runtime::owned_worker::{OwnedOriginalWorker,original_workers_quiescent};
++use runtime::launch_wait::{Deadline,Stage};
++use std::time::{Duration,Instant};
++fn active_now()->Instant{horizon_protocol::connection::local_clock::stamp(true,Instant::now())}
++fn await_poll(el:&ActiveEventLoop){el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(4)));}
+ use winit::application::ApplicationHandler;
+ use winit::event_loop::ActiveEventLoop;
+ pub(super) enum PendingPlay {
+- Drain{request:Launch},
+- Selection{request:Launch,worker:OwnedOriginalWorker<Result<Option<VerifiedSelection>,String>>},
+- Load{request:Launch,worker:OwnedOriginalWorker<(LoadTicket,PackageSetIdentity,Result<PreparedOriginal,String>)>},
++ Drain{request:Launch,deadline:Deadline},
++ Selection{request:Launch,deadline:Deadline,worker:OwnedOriginalWorker<Result<Option<VerifiedSelection>,String>>},
++ Load{request:Launch,deadline:Deadline,worker:OwnedOriginalWorker<(LoadTicket,PackageSetIdentity,Result<PreparedOriginal,String>)>},
+ }
+ impl Host {
+  pub(super) fn pe_original_begin_play(&mut self,el:&ActiveEventLoop,request:Launch){
+-  self.pe_original_begin_when_drained(el,request,true);
++  self.pe_original_begin_when_drained(el,request,true,Deadline::new(Stage::Drain,active_now()));
+  }
+- fn pe_original_begin_when_drained(&mut self,el:&ActiveEventLoop,request:Launch,announce:bool){
++ fn pe_original_wait_expired(&mut self,el:&ActiveEventLoop,deadline:Deadline){
++  let stage=deadline.stage();
++  log::warn!("Horizon PE: original launcher stage timed out: {} active_ms={}",stage.name(),deadline.elapsed(active_now()).as_millis());
++  // An authorized load may already be executing native SDK code. Do NOT
++  // accept its late completion or start another owner; existing poison and
++  // retained worker retirement remain in force. Signed selection has no SDK
++  // load permit; dropping its worker still retains its actual join.
++  if stage.may_have_entered_sdk(){runtime::cancel_authorized_load();}
++  self.leave(el,Some(stage.refusal().to_owned()));
++ }
++ fn pe_original_begin_when_drained(&mut self,el:&ActiveEventLoop,request:Launch,announce:bool,deadline:Deadline){
+   if self.original_pending.is_some()||self.game.is_some(){return;}
++  if deadline.expired(active_now()){self.pe_original_wait_expired(el,deadline);return;}
+   // No Game or new admission exists. An old resource producer can have
+   // published a preload just as its abandoned outer loader was exiting.
+   // Retire that handle too, then observe ALL tracked native joins. This is
+@@ -26,17 +41,17 @@
+   if let Err(e)=crate::game::world_loading::relinquish_unused_preload(){runtime::poison();(ui().failure)(&e.to_string());return;}
+   match crate::game::resource_worker::resources_quiescent(){
+    Ok(true)=>{},
+-   Ok(false)=>{self.original_pending=Some(PendingPlay::Drain{request});if announce{(ui().report)("Завершение предыдущей загрузки ресурсов…");}return;},
++   Ok(false)=>{self.original_pending=Some(PendingPlay::Drain{request,deadline});await_poll(el);if announce{(ui().report)("Завершение предыдущей загрузки ресурсов…");}return;},
+    Err(e)=>{runtime::poison();(ui().failure)(&e);return;}
+   }
+   match original_workers_quiescent(){
+    Ok(true)=>{},
+-   Ok(false)=>{self.original_pending=Some(PendingPlay::Drain{request});if announce{(ui().report)("Завершение предыдущей подготовки модов…");}return;},
++   Ok(false)=>{self.original_pending=Some(PendingPlay::Drain{request,deadline});await_poll(el);if announce{(ui().report)("Завершение предыдущей подготовки модов…");}return;},
+    Err(e)=>{runtime::poison();(ui().failure)(&e);return;}
+   }
+   let Some(wake)=WAKE.with_borrow(|p|p.clone())else{(ui().failure)("Не удалось запустить проверку модов.");return;};
+   let mode=request.mode;
+-  let tap=std::time::Instant::now();
++  let tap=Instant::now();let deadline=Deadline::new(Stage::Selection,active_now());
+   log::info!("Horizon PE: Play received; starting original admission");
+   let worker=OwnedOriginalWorker::spawn("hpe-original-admission",move||->Result<Option<VerifiedSelection>,String>{
+    let result=(||->Result<Option<VerifiedSelection>,String>{
+@@ -58,7 +73,7 @@
+    result
+   },move||{let _=wake.send_event(());});
+   let worker=match worker{Ok(w)=>w,Err(_)=>{self.leave(el,Some("Не удалось запустить проверку модов.".into()));return;}};
+-  self.original_pending=Some(PendingPlay::Selection{request,worker});(ui().report)("Проверка выбранных оригинальных модов…");
++  self.original_pending=Some(PendingPlay::Selection{request,deadline,worker});await_poll(el);(ui().report)("Проверка выбранных оригинальных модов…");
+  }
+  fn pe_original_open(&mut self,el:&ActiveEventLoop,request:Launch,prep:Option<ClientPreparation>){
+   if let Err(e)=runtime::before_actual_app_open(){self.leave(el,Some(e));return;}
+@@ -71,35 +86,59 @@
+  pub(super) fn pe_original_poll_play(&mut self,el:&ActiveEventLoop){
+   let Some(pending)=self.original_pending.take()else{return;};
+   match pending{
+-   PendingPlay::Drain{request}=>self.pe_original_begin_when_drained(el,request,false),
+-   PendingPlay::Selection{request,mut worker}=>match worker.poll(){
+-    Ok(None)=>self.original_pending=Some(PendingPlay::Selection{request,worker}),
+-    Err(e)=>{runtime::poison();self.leave(el,Some(e));},
+-    Ok(Some(Err(e)))=>self.leave(el,Some(e)),
+-    Ok(Some(Ok(selection)))=>match runtime::decide(selection,crate::game::resource_worker::resources_quiescent()){
+-     Err(e)=>self.leave(el,Some(e)),
+-     Ok(AdmissionAction::Vanilla)=>self.pe_original_open(el,request,None),
+-     Ok(AdmissionAction::Reuse(id))=>{log::info!("Horizon PE: reusing verified original SDK modules");match runtime::client_preparation(id){Ok(prep)=>self.pe_original_open(el,request,Some(prep)),Err(e)=>self.leave(el,Some(e))}},
+-     Ok(AdmissionAction::Load{permit,selection})=>{
+-      let Some(wake)=WAKE.with_borrow(|p|p.clone())else{runtime::cancel_authorized_load();self.leave(el,Some("Не удалось запустить среду модов.".into()));return;};
+-      let spawned=OwnedOriginalWorker::spawn("hpe-original-wasmi-load",move||{
+-       let sdk_start=std::time::Instant::now();
+-       let result=loading::load_authorized(permit,selection,runtime::host::ALLOWED_IMPORTS);
+-       log::info!("Horizon PE: cold original SDK load {} ms",sdk_start.elapsed().as_millis());
+-       result
+-      },move||{let _=wake.send_event(());});
+-      let worker=match spawned{Ok(w)=>w,Err(_)=>{runtime::cancel_authorized_load();self.leave(el,Some("Не удалось запустить среду модов.".into()));return;}};
+-      self.original_pending=Some(PendingPlay::Load{request,worker});(ui().report)("Подготовка оригинальных модов…");
+-     }
+-    },
++   PendingPlay::Drain{request,deadline}=>self.pe_original_begin_when_drained(el,request,false,deadline),
++   PendingPlay::Selection{request,deadline,mut worker}=>{
++    // A late worker result is never accepted after expiry. Drop retains the
++    // worker's join/receipt until actual cleanup; no SDK permit was issued.
++    if deadline.expired(active_now()){drop(worker);self.pe_original_wait_expired(el,deadline);return;}
++    let outcome=worker.poll();
++    if outcome.is_ok()&&deadline.expired(active_now()){drop(outcome);drop(worker);self.pe_original_wait_expired(el,deadline);return;}
++    match outcome{
++     Ok(None)=>self.original_pending=Some(PendingPlay::Selection{request,deadline,worker}),
++     Err(e)=>{runtime::poison();self.leave(el,Some(e));},
++     Ok(Some(Err(e)))=>self.leave(el,Some(e)),
++     Ok(Some(Ok(selection)))=>{
++      // Completed work is not a join: this message is after the actual
++      // native join and before the main-thread authorization decision.
++      log::info!("Horizon PE: original selection worker joined; deciding admission");
++      let native_deadline=Deadline::new(Stage::Load,active_now());
++      match runtime::decide(selection,crate::game::resource_worker::resources_quiescent()){
++       Err(e)=>{log::warn!("Horizon PE: original admission refused");self.leave(el,Some(e));},
++       Ok(AdmissionAction::Vanilla)=>self.pe_original_open(el,request,None),
++       Ok(AdmissionAction::Reuse(id))=>{log::info!("Horizon PE: reusing verified original SDK modules");match runtime::client_preparation(id){Ok(prep)=>self.pe_original_open(el,request,Some(prep)),Err(e)=>self.leave(el,Some(e))}},
++       Ok(AdmissionAction::Load{permit,selection})=>{
++        log::info!("Horizon PE: original native load authorized, packages={}",selection.packages().len());
++        if native_deadline.expired(active_now()){drop(permit);drop(selection);self.pe_original_wait_expired(el,native_deadline);return;}
++        let Some(wake)=WAKE.with_borrow(|p|p.clone())else{runtime::cancel_authorized_load();self.leave(el,Some("Не удалось запустить среду модов.".into()));return;};
++        let spawned=OwnedOriginalWorker::spawn("hpe-original-wasmi-load",move||{
++         let sdk_start=Instant::now();
++         log::info!("Horizon PE: original native load worker entered");
++         let result=loading::load_authorized(permit,selection,runtime::host::ALLOWED_IMPORTS);
++         log::info!("Horizon PE: cold original SDK load {} ms",sdk_start.elapsed().as_millis());
++         result
++        },move||{let _=wake.send_event(());});
++        let worker=match spawned{Ok(w)=>w,Err(_)=>{runtime::cancel_authorized_load();self.leave(el,Some("Не удалось запустить среду модов.".into()));return;}};
++        self.original_pending=Some(PendingPlay::Load{request,deadline:native_deadline,worker});await_poll(el);(ui().report)("Подготовка оригинальных модов…");
++       }
++      }
++     },
++    }
+    },
+-   PendingPlay::Load{request,mut worker}=>match worker.poll(){
+-    Ok(None)=>self.original_pending=Some(PendingPlay::Load{request,worker}),
+-    Err(e)=>{runtime::cancel_authorized_load();runtime::poison();self.leave(el,Some(e));},
+-    Ok(Some(result))=>match runtime::accept_loaded(result).and_then(runtime::client_preparation){
+-     Ok(prep)=>self.pe_original_open(el,request,Some(prep)),
+-     Err(e)=>self.leave(el,Some(e)),
+-    },
++   PendingPlay::Load{request,deadline,mut worker}=>{
++    if deadline.expired(active_now()){drop(worker);self.pe_original_wait_expired(el,deadline);return;}
++    let outcome=worker.poll();
++    if outcome.is_ok()&&deadline.expired(active_now()){drop(outcome);drop(worker);self.pe_original_wait_expired(el,deadline);return;}
++    match outcome{
++     Ok(None)=>self.original_pending=Some(PendingPlay::Load{request,deadline,worker}),
++     Err(e)=>{runtime::cancel_authorized_load();runtime::poison();self.leave(el,Some(e));},
++     Ok(Some(result))=>{
++      log::info!("Horizon PE: original native load worker joined");
++      match runtime::accept_loaded(result).and_then(runtime::client_preparation){
++       Ok(prep)=>self.pe_original_open(el,request,Some(prep)),
++       Err(e)=>self.leave(el,Some(e)),
++      }
++     },
++    }
+    },
+   }
+  }
+--- a/crates/horizon-client/src/game/voxel.rs
++++ b/crates/horizon-client/src/game/voxel.rs
+@@ -691,6 +691,17 @@
+     }
+     fn user_event(&mut self, el: &ActiveEventLoop, _: ()) {
+         let Some(request) = REQUEST.with_borrow_mut(Option::take) else {
++            #[cfg(feature="pe-original-code-runtime")]
++            if self.original_pending.is_some() {
++                // Receipt wake is useful even before about_to_wait. If the
++                // native sender has not actually exited, retain the same
++                // pending worker/deadline and short timer, never fake its join.
++                self.pe_original_poll_play(el);
++                if self.original_pending.is_some() {
++                    el.set_control_flow(ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(4)));
++                }
++                return;
++            }
+             if let Some(App::Ready(owned)) = &mut self.game {
+                 owned.game(|split| {
+                     if let Some(window) = &split.host.window { window.request_redraw(); }
+--- /dev/null
++++ b/crates/horizon-client/src/pe_original_runtime/launch_wait.rs
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! Bounded foreground wait for launcher original preparation only.
++//! No permission, guest/fuel/profile timeout changes or worker ownership reset.
++//! A timeout refuses publication; the real worker must still be retired/joined.
++use std::time::{Duration,Instant};
++#[derive(Clone,Copy,Debug,Eq,PartialEq)]
++pub(crate) enum Stage {Drain,Selection,Load}
++impl Stage{
++ pub(crate) fn limit(self)->Duration{Duration::from_secs(match self{Self::Drain=>75,Self::Selection=>60,Self::Load=>40})}
++ pub(crate) fn name(self)->&'static str{match self{Self::Drain=>"drain",Self::Selection=>"signed_selection",Self::Load=>"native_load"}}
++ // Only an authorized loader might already have invoked the SDK. Neither
++ // idle drain nor signed selection worker is itself an SDK invocation.
++ pub(crate) fn may_have_entered_sdk(self)->bool{self==Self::Load}
++ pub(crate) fn refusal(self)->&'static str{match self{
++  Self::Drain=>"Предыдущая загрузка игры ещё завершается. Повтори запуск позже.",
++  Self::Selection=>"Проверка оригинальных модов заняла слишком долго. Повтори запуск игры.",
++  Self::Load=>"Подготовка оригинальных модов не завершилась. Запуск безопасно остановлен; перезапусти Horizon PE.",
++ }}
++}
++#[derive(Clone,Copy,Debug)]
++pub(crate) struct Deadline{stage:Stage,start:Instant}
++impl Deadline{
++ pub(crate) fn new(stage:Stage,active_now:Instant)->Self{Self{stage,start:active_now}}
++ pub(crate) fn stage(self)->Stage{self.stage}
++ pub(crate) fn elapsed(self,active_now:Instant)->Duration{active_now.saturating_duration_since(self.start)}
++ pub(crate) fn expired(self,active_now:Instant)->bool{self.elapsed(active_now)>=self.stage.limit()}
++}
++#[cfg(test)]mod tests{
++ use super::*;
++ #[test]fn stages_exact_bounds_and_only_load_terminal(){
++  let t=Instant::now();
++  for (stage,secs,terminal) in [(Stage::Drain,75,false),(Stage::Selection,60,false),(Stage::Load,40,true)]{
++   let d=Deadline::new(stage,t);
++   assert!(!d.expired(t+Duration::from_secs(secs)-Duration::from_millis(1)));
++   assert!(d.expired(t+Duration::from_secs(secs)));assert_eq!(stage.may_have_entered_sdk(),terminal);
++  }
++ }
++ #[test]fn repeated_polls_and_frozen_active_clock_do_not_reset_budget(){
++  let t=Instant::now();let d=Deadline::new(Stage::Load,t);let active=t+Duration::from_secs(3);
++  for _ in 0..50{assert_eq!(d.elapsed(active),Duration::from_secs(3));assert!(!d.expired(active));}
++  assert!(d.expired(t+Duration::from_secs(41)));
++  assert_eq!(d.elapsed(t-Duration::from_millis(1)),Duration::ZERO);
++ }
++ #[test]fn drain_stage_does_not_accidentally_gain_more_time_when_carried(){
++  let t=Instant::now();let mut d=Deadline::new(Stage::Drain,t);
++  for i in [1,15,32,63,74]{let carried=d;d=carried;assert!(!d.expired(t+Duration::from_secs(i)));}
++  assert!(d.expired(t+Duration::from_secs(75)));
++ }
++}
+--- a/crates/horizon-client/src/pe_original_runtime/loading.rs
++++ b/crates/horizon-client/src/pe_original_runtime/loading.rs
+@@ -237,8 +237,11 @@
+   // Exact mod visual bytes staged before actual old pack/atlas construction.
+   // Immutable asset identity is package+owner snapshot; per-world host still
+   // checks its independent actual native resource publication generation.
++  let assets_started=std::time::Instant::now();
++  log::info!("Horizon PE: original private asset stage entered");
+   let assets=Arc::new(ClientResources::load(&base_root,&packages,identity.digest())?);
+   let asset_pack=assets.stage_pack(identity.digest(),&stage)?;
++  log::info!("Horizon PE: original private assets staged {} ms",assets_started.elapsed().as_millis());
+   let launch=LaunchArguments{context:ModSelectionContext{game_dir:stage.clone(),home:stage.clone(),dev_mods:vec![]},rest:vec![]};
+   // Baseline names remain exactly unchanged for all modern groups. The SDK
+   // separately confirms the reviewed archive/member/stdlib group before
+@@ -246,7 +249,10 @@
+   let access=HpeHostAccess::only(allowed.into_iter().map(str::to_owned));
+   let access=if exact_waila_reads(&pins){access.with_reviewed_waila_reads()}else{access};
+   let access=if settings.has_jei(){access.with_reviewed_jei_settings()}else{access};
++  let lock_started=std::time::Instant::now();
++  log::info!("Horizon PE: original runtime waiting for signed install snapshot");
+   let (loaded,startup)=snapshot.with_install_snapshot(|raw|{
++   log::info!("Horizon PE: original signed install snapshot acquired {} ms",lock_started.elapsed().as_millis());
+    let rows=packages.iter().map(|package_path|->Result<Receipt,String>{
+     let package=Package::read(package_path).map_err(err)?;let m=&package.manifest;
+     let pin=pins.get(&m.id).ok_or("unexpected verified stage package")?;
+@@ -258,7 +264,11 @@
+     confirm_current_install(&snapshot,r)?;
+     check_pinned_package(&idx,r,package_path)?;
+    }
+-   sdk_wasm::hpe_prepare_mobile_original(&launch,&stage,&std_bytes,STD_SHA,&pins,access.clone())
++   let sdk_started=std::time::Instant::now();
++   log::info!("Horizon PE: original private SDK preparation entered");
++   let result=sdk_wasm::hpe_prepare_mobile_original(&launch,&stage,&std_bytes,STD_SHA,&pins,access.clone());
++   log::info!("Horizon PE: original private SDK preparation returned {} ms",sdk_started.elapsed().as_millis());
++   result
+   })?;
+   if loaded.manifests().len()!=pins.len(){return Err("one or more exact original code packages refused by the SDK".into());}
+   // Compile-time check: the actual unloaded SDK frame stack must be Send to
+--- a/crates/horizon-client/src/pe_original_runtime/mod.rs
++++ b/crates/horizon-client/src/pe_original_runtime/mod.rs
+@@ -16,6 +16,7 @@
+ pub(crate) mod initial_tick_gate;
+ pub(crate) mod initial_tick_host;
+ pub(crate) mod owned_worker;
++pub(crate) mod launch_wait;
+ mod actual_blocks;
+ mod variant_cache;
+ mod recipe_equal;

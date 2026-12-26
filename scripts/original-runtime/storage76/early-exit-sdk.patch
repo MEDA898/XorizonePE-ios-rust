@@ -1,0 +1,78 @@
+--- a/crates/horizon-mod-wasm/src/hpe_generation_guard.rs
++++ b/crates/horizon-mod-wasm/src/hpe_generation_guard.rs
+@@ -68,6 +68,20 @@
+         Some(Post{owner:self,completed:false})
+     }
+     pub(super) fn retired(&self)->bool {self.phase.load(Ordering::SeqCst)==RETIRED}
++    /// Private accepted module preparation that never published registration.
++    /// Only IDLE (or this already retired owner while observing a drain) is
++    /// eligible. A former world, failed/prior Post, private permit, or legacy
++    /// owner cannot be reset via an early application exit.
++    pub(super) fn retire_unpublished(&self)->bool {
++        if self.legacy || self.prior.load(Ordering::SeqCst) || self.succeeded.load(Ordering::SeqCst)!=0{return false}
++        match self.phase.compare_exchange(IDLE,RETIRED,Ordering::SeqCst,Ordering::SeqCst){
++            Ok(_)|Err(RETIRED)=>{},_=>return false,
++        }
++        self.stop_groups();
++        !self.prior.load(Ordering::SeqCst) && self.succeeded.load(Ordering::SeqCst)==0
++            && self.ordinary.load(Ordering::SeqCst)==0 && self.active_posts.load(Ordering::SeqCst)==0
++            && !self.permit_live.load(Ordering::SeqCst)
++    }
+     pub(super) fn retire(&self)->bool {
+         if self.legacy{return false} self.phase.store(RETIRED,Ordering::SeqCst); self.stop_groups();
+         self.ordinary.load(Ordering::SeqCst)==0 && self.active_posts.load(Ordering::SeqCst)==0 && !self.permit_live.load(Ordering::SeqCst)
+@@ -83,3 +97,38 @@
+     else{self.owner.prior.store(true,Ordering::SeqCst)}
+     self.owner.active_posts.fetch_sub(1,Ordering::SeqCst);
+ }}
++
++
++#[cfg(test)]
++mod unpublished_exit_tests{
++    use super::*;
++    #[test]fn private_unpublished_owner_terminal_and_idempotent(){
++        let p=Phase::new(false);let stopped=Arc::new(AtomicBool::new(false));
++        p.attach(&stopped).unwrap();
++        assert!(p.retire_unpublished());assert!(p.retired());assert!(stopped.load(Ordering::SeqCst));
++        assert!(p.ordinary().is_none());assert!(p.take().is_err());assert!(p.retire_unpublished());
++    }
++    #[test]fn active_call_blocks_drain_until_guard_released(){
++        let p=Phase::new(false);let active=p.ordinary().unwrap();
++        assert!(!p.retire_unpublished());assert!(p.retired());assert!(p.ordinary().is_none());
++        drop(active);assert!(p.retire_unpublished());
++    }
++    #[test]fn private_permit_and_actual_failed_state_are_never_reset(){
++        let p=Phase::new(false);let permit=p.take().unwrap();
++        assert!(!p.retire_unpublished());assert!(p.valid());drop(permit);
++        assert!(p.poison());assert!(!p.retire_unpublished());assert_eq!(p.phase.load(Ordering::SeqCst),FAILED);
++    }
++    #[test]fn successful_or_failed_prior_post_not_a_private_preparation(){
++        let p=Phase::new(false);let mut post=p.observe(true,true).unwrap();post.completed=true;drop(post);
++        assert!(!p.retire_unpublished());assert!(!p.retired());
++        let p=Phase::new(false);let post=p.observe(true,true).unwrap();drop(post);
++        assert!(!p.retire_unpublished());assert!(!p.retired());
++        let p=Phase::new(false);assert!(p.observe(true,false).is_none());
++        assert!(!p.retire_unpublished());assert!(!p.retired());
++    }
++    #[test]fn admitted_and_legacy_generations_not_reclassified(){
++        let legacy=Phase::new(true);assert!(!legacy.retire_unpublished());assert!(!legacy.retired());
++        let p=Phase::new(false);p.phase.store(ADMITTED,Ordering::SeqCst);
++        assert!(!p.retire_unpublished());assert_eq!(p.phase.load(Ordering::SeqCst),ADMITTED);
++    }
++}
+--- a/crates/horizon-mod-wasm/src/lib.rs
++++ b/crates/horizon-mod-wasm/src/lib.rs
+@@ -800,6 +800,13 @@
+ #[cfg(all(feature="hpe-scoped-original",feature="mobile-wasmi"))]
+ impl HpeOriginalPreparation{
+     pub fn manifests(&self)->&[Manifest]{&self.loaded.manifests}
++    /// The private preparation is still unpublished, unlike a registered
++    /// HpeOriginalPublication. No caller may reset a used generation: stop
++    /// only this native owner and positively inspect each actual Store frame
++    /// and resource queue. Returning false keeps the preparation retained.
++    pub fn retire_unpublished(&self)->bool{
++        self.owner.retire_unpublished() && self.loaded.modules.iter().all(|m|m.hpe_observed_drained())
++    }
+     /// INIT and register use the same validated modules and one real subscriber order.
+     /// No public getter can exchange their proxies, mutate the order or publish globally.
+     pub fn initialize_and_register(mut self,inventory:Vec<mod_api::PackageInfo>,data:mod_api::__private::RegistrationData,

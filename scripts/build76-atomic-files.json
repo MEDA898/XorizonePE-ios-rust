@@ -1,0 +1,123 @@
+{
+  "base_commit": "963121f84360cc6fc3889a280df7a4af48d13251",
+  "branch": "horizon-pe-02437-build59-account-default",
+  "files": {
+    "scripts/original-runtime/REVIEWED-BUILD-AND-RELINK.md": {
+      "after_blob": "a3e76c4a4b4ad7df9886908c30a909b0841a92d0",
+      "before_blob": "a8f4782733fdceecf091d3a65deb12fdfabc2670",
+      "bytes": 20559,
+      "sha256": "00fb49441234578320a818afdd19dac5a78a227382edd8fcb8e9c198559beef7"
+    },
+    "scripts/original-runtime/check_ready.py": {
+      "after_blob": "96c7cf6b48e69461b5c40d8f1b139d3bdd77da0f",
+      "before_blob": "b14205004890de496af7e901e2c51c8a7d109ce9",
+      "bytes": 5891,
+      "sha256": "c5b87b93393b0d86eb6c15b65b773f7e47b572ab4b1722f9686dd79f24b1a871"
+    },
+    "scripts/original-runtime/production-lock.json": {
+      "after_blob": "e6f49b4009de8209ef54f103c002220c87592cfc",
+      "before_blob": "e83f373e00e820f513f66fbdee4e20cfe12f2dc4",
+      "bytes": 5416,
+      "sha256": "e2d3dd67713eebc2cbd9810ae7a155b56f104df0a4dd12a02f29775dfc9150af"
+    },
+    "scripts/original-runtime/source-offer.txt": {
+      "after_blob": "1eab07cfa8009a8320aa074d1757695ea92fafce",
+      "before_blob": "1678b1d542654de1d59effc70653fd49ad2b26f6",
+      "bytes": 25629,
+      "sha256": "51023a9ea99890c306aa91dc50518b1082be5d45b22a2215043ece12db2e810a"
+    },
+    "scripts/original-runtime/stage_build76.py": {
+      "after_blob": "3a95a74dca1d053f1e23c07a53847550d39e2e6e",
+      "before_blob": null,
+      "bytes": 6087,
+      "sha256": "b6cc2634b9005de55e1ca4d2cd15fec5f2c03e4103e4d9fd3242f9fc7a48a715"
+    },
+    "scripts/original-runtime/storage76/PINNED-DELTA.json": {
+      "after_blob": "696c51ccf89aef44932de214db99ad665e2199ef",
+      "before_blob": null,
+      "bytes": 3455,
+      "sha256": "e9e836b416290c54855e3421558b6d3c0ec4e77d92764fc88ed192a9a723759e"
+    },
+    "scripts/original-runtime/storage76/RecoveryQA.swift": {
+      "after_blob": "c2bd48e23c59cb34846feb2b8b22eccba22f4cb0",
+      "before_blob": null,
+      "bytes": 1562,
+      "sha256": "4535a88135772a9bde64b705c4976ecac50bc8fbd9a6a64bd60625637735bd27"
+    },
+    "scripts/original-runtime/storage76/atomic-source.json": {
+      "after_blob": "86d244cb8036d0e97b611ae873cb1526e9847350",
+      "before_blob": null,
+      "bytes": 8054,
+      "sha256": "93618b965fe93a019e3da938a327609229e88827a88fa6486a12753cfc77fda8"
+    },
+    "scripts/original-runtime/storage76/cold-watchdog-engine.patch": {
+      "after_blob": "a477ee36fd0e698c1bb842461f9f56a4041d6945",
+      "before_blob": null,
+      "bytes": 18868,
+      "sha256": "3c0bdf9785ca67475fcc7608f8b556b383e0fc9ba7f3833b6acb8a799c966bf2"
+    },
+    "scripts/original-runtime/storage76/cold-watchdog-source.json": {
+      "after_blob": "f4f7461446bc2c5a7a9a41e31f4f5efa636a64b7",
+      "before_blob": null,
+      "bytes": 1729,
+      "sha256": "96191868e1e7ca8ee913abaf8591e749927c92e60c40bdeb31fc5c09dc03ec24"
+    },
+    "scripts/original-runtime/storage76/early-exit-engine.patch": {
+      "after_blob": "a2c40babf91c1c0957781452f57b1cfd0a2f506a",
+      "before_blob": null,
+      "bytes": 13648,
+      "sha256": "3cc4a51b7a75db5d41a2baca767efe833f89f0e2abf1dbecee5ec451eccbe638"
+    },
+    "scripts/original-runtime/storage76/early-exit-sdk.patch": {
+      "after_blob": "41f0f2d2ebec2ce9fd44f39ce6de6c4f2a66b27b",
+      "before_blob": null,
+      "bytes": 4622,
+      "sha256": "e93f667719e97d78d4ba1ae8d00955bf60d9841d52ea4cf2ba63e1582531bbf1"
+    },
+    "scripts/original-runtime/storage76/early-exit-source.json": {
+      "after_blob": "a5c6af32cc998ee9abed290e33832dfdacacf477",
+      "before_blob": null,
+      "bytes": 2671,
+      "sha256": "598b21fec6a83eafd6a4cfe8f25e52735de7c2de5e1d48de66e5b1ab5aca886d"
+    },
+    "scripts/original-runtime/storage76/iPhone-storage-acceptance.md": {
+      "after_blob": "f51a6e3d1a7f5a5e84382935cc143eb0ed36be0d",
+      "before_blob": null,
+      "bytes": 4191,
+      "sha256": "bcd7b4de60255634a94da7577a9f00553c9e61646c40af753baa7e22606a541c"
+    },
+    "scripts/original-runtime/storage76/storage-engine.patch": {
+      "after_blob": "eab5ec049cbfab4c4ed536d31c8dad9b3eee9c06",
+      "before_blob": null,
+      "bytes": 14686,
+      "sha256": "bdf3c5f1f1183d847a57dccfb03367d6a18d32f80b94aa4eae845d9b19f8cde6"
+    },
+    "scripts/original-runtime/storage76/storage-host.patch": {
+      "after_blob": "60f2103d604ef68683ce73817052de61d6d98700",
+      "before_blob": null,
+      "bytes": 23836,
+      "sha256": "6b0ad9bb469c5c72142c6beb6cc072b6ee70fe8078e0a78272e954bb83e26cf3"
+    },
+    "scripts/original-runtime/storage76/test_storage.py": {
+      "after_blob": "05c1d3a921fe6947ce7b12fc0c5611a0610dbd25",
+      "before_blob": null,
+      "bytes": 7046,
+      "sha256": "5a76aec034bd08bf7b0ebb6d0d7b23fd8be66e4bd0dd4c37d63c5c677a708504"
+    },
+    "scripts/original-runtime/verify_release_graph.sh": {
+      "after_blob": "f54fa903e245f8e8ef58f26c3cb37c4ca7d0d453",
+      "before_blob": "19d96f58a7ef12f4392e5bca07aaa7f236586cea",
+      "bytes": 1606,
+      "sha256": "a196a271b57de440618ef7e06aad1fcc17ad6df715d7dd6977ccd8db33df285c"
+    },
+    "scripts/original-runtime/verify_scoped_abi.py": {
+      "after_blob": "00472789fcc3dbb66a19785db3f803dd37fa56ec",
+      "before_blob": "fc0a4f58b31ed89f0a343e8a9932f008cd9589bc",
+      "bytes": 7616,
+      "sha256": "e24e76eb578b88ca471ca35ae99c3b1d673317b1d320ef596f0169dc69db686a"
+    }
+  },
+  "internal_test_build": 76,
+  "schema": 1,
+  "version": "0.24.38"
+}

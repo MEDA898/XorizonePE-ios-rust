@@ -1,0 +1,164 @@
+{
+  "base": "963121f84360cc6fc3889a280df7a4af48d13251",
+  "component_manifests": {
+    "PINNED-DELTA.json": "e9e836b416290c54855e3421558b6d3c0ec4e77d92764fc88ed192a9a723759e",
+    "cold-watchdog-source.json": "96191868e1e7ca8ee913abaf8591e749927c92e60c40bdeb31fc5c09dc03ec24",
+    "early-exit-source.json": "598b21fec6a83eafd6a4cfe8f25e52735de7c2de5e1d48de66e5b1ab5aca886d"
+  },
+  "internal_test_build": 76,
+  "iphone_verified": false,
+  "phases": [
+    {
+      "files": {
+        "crates/horizon-client/src/game/pe_original_launch.rs": {
+          "after": "fec654aab539f10dbe92fd8f26989a6b0ed56028cf021659f2ef5b77c82428b5",
+          "before": "ed47512e6313b79936bd04520af9c9112d6b271419c0563164d023e7890b1217"
+        },
+        "crates/horizon-client/src/game/voxel.rs": {
+          "after": "be75cd08481ccab4633f3692ef7d8ab1021b4c85bf69807b2128d22b83690a77",
+          "before": "6bca0f2c726c27a4189ef9d5575730beeb0928bdd77975fd1ed8037b8f009d93"
+        },
+        "crates/horizon-client/src/pe_original_runtime/activation.rs": {
+          "after": "834f52ff4034f0202ebe835e3d2451b9e41791a290517849483849dac9a0ed7c",
+          "before": "2a31ef8ef937b542ed723313aa5ea6c0bbef6f97d8c6ec1ec985f6cee628f45f"
+        },
+        "crates/horizon-client/src/pe_original_runtime/loading.rs": {
+          "after": "6ddab380d9aa95300df940ba0e631ef982411088c6c93c8ea70757a6c2d1e675",
+          "before": "a9e3ed19b28ed710b5040af382ce20ebef7895cb9cd0fe36d568555170534e22"
+        },
+        "crates/horizon-client/src/pe_original_runtime/mod.rs": {
+          "after": "f445cc87cb444159fb611ed9b1cab87f0fd82394acedd43d3b2fc87ad05671d2",
+          "before": "a20527945afea4671b9ce975be4801f8a87b44c9b40af78db148216b296d1bd4"
+        },
+        "crates/horizon-client/src/pe_original_runtime/session.rs": {
+          "after": "0c9f76be193e4a22f7074e903ee805249b5273a7c5ae089351ed89e69bacddcb",
+          "before": "db1675de90b1f057e20a59256c3155ca8353281a2bda0c4aa544f2aebf806149"
+        }
+      },
+      "patch": "early-exit-engine.patch",
+      "sha256": "3cc4a51b7a75db5d41a2baca767efe833f89f0e2abf1dbecee5ec451eccbe638",
+      "tree": "engine"
+    },
+    {
+      "files": {
+        "crates/horizon-mod-wasm/src/hpe_generation_guard.rs": {
+          "after": "13a9be32478295d0b83152e836306c6fb0e665203276ed1a9263f3add1ac5032",
+          "before": "a9e865e1bcd9f11c22086018ea45306e071c3774233e0154b7f5a91c3411c9a9"
+        },
+        "crates/horizon-mod-wasm/src/lib.rs": {
+          "after": "9597ab7f42886cc11c408ee850c586fbbc3c073080300c384177e94f509d9c8a",
+          "before": "1eae17fe1cc61a65ac5226e6bd2a14d85d7acb9a1cb376f909788bc818d6c988"
+        }
+      },
+      "patch": "early-exit-sdk.patch",
+      "sha256": "e93f667719e97d78d4ba1ae8d00955bf60d9841d52ea4cf2ba63e1582531bbf1",
+      "tree": "sdk"
+    },
+    {
+      "files": {
+        "crates/horizon-client/src/game/pe_original_launch.rs": {
+          "after": "cfd261b75069bcd7820475653cc00e8ab01c856feb3fc6d9917ced9ce988dd28",
+          "before": "fec654aab539f10dbe92fd8f26989a6b0ed56028cf021659f2ef5b77c82428b5"
+        },
+        "crates/horizon-client/src/game/voxel.rs": {
+          "after": "d1869a9e1193098b71f60abc100ab70db7a528ef3ee67c22b51f7e45636b6a7a",
+          "before": "be75cd08481ccab4633f3692ef7d8ab1021b4c85bf69807b2128d22b83690a77"
+        },
+        "crates/horizon-client/src/pe_original_runtime/launch_wait.rs": {
+          "after": "1a4c7b9e6f2fb61b4d966b09d5075d02306913f245eb29c8054ed0109ea8a2b8",
+          "before": null
+        },
+        "crates/horizon-client/src/pe_original_runtime/loading.rs": {
+          "after": "5f48f76ec23cb3fdfabae71324d4c60917353440a08ae2d6399468575714f339",
+          "before": "6ddab380d9aa95300df940ba0e631ef982411088c6c93c8ea70757a6c2d1e675"
+        },
+        "crates/horizon-client/src/pe_original_runtime/mod.rs": {
+          "after": "b3bb78d6bb4a97cb4a89438773e5bc0a4897bd625155a69420503dabb3b8c5f3",
+          "before": "f445cc87cb444159fb611ed9b1cab87f0fd82394acedd43d3b2fc87ad05671d2"
+        }
+      },
+      "patch": "cold-watchdog-engine.patch",
+      "sha256": "3c0bdf9785ca67475fcc7608f8b556b383e0fc9ba7f3833b6acb8a799c966bf2",
+      "tree": "engine"
+    },
+    {
+      "files": {
+        "ios/Catalog.swift": {
+          "after": "74d20dce61e31ed478315e17ba8e6fc8f9b9a1923fba38fc16db07eb5738601b",
+          "before": "b37c153d74df1bd3ffd46dc4b383aff29391532a8a9507059a2936a0ae66c2bd"
+        },
+        "ios/GameResources.swift": {
+          "after": "f12d57e28f1626b6e24ea06070d9db85f0b7686d892ada19bbcd71e27ad3c1d9",
+          "before": "b0d4bf56b1a23eac1b1a5c102515d2de83867c6b161717db848823191d6d3e35"
+        },
+        "ios/HPEStorage.swift": {
+          "after": "cf6f73972551ff1b32dacaaf70f171688bc3bd2e2aaacd15cd252b9cfa711b42",
+          "before": null
+        },
+        "ios/Host.swift": {
+          "after": "3fbf08b3a77981460e99b6c49c7dc34bfc8298796d4da92637c565f83740928b",
+          "before": "561e86a92047ce0c1688f2432fc0a978c316d1feba8635ac12a652cb5f6488b8"
+        },
+        "ios/OrbitalPreview.swift": {
+          "after": "26727cd96815153ba0a659263c6c78a2cbb533c127ccea648a4417b6886d23b3",
+          "before": "442165817eed6090eaa2c5f374db3624f2b52f8540d3a29497b8b45caa86f11f"
+        },
+        "ios/PlayerSkins.swift": {
+          "after": "d0be35e062b14045aa6dd7966593baabaa2c01d7cd24033bd525da8441ca83be",
+          "before": "07b58401fd4a2b0054a340589d37ce2c5d66bd907d637e6e0bbf0e2d3c83e3c4"
+        },
+        "ios/ResourcePackageRemoval.swift": {
+          "after": "10335003cb950009b800b98c3b4a58522b04a86b29dac7422d875ee63d63a9c1",
+          "before": "f03271c298694d3b35d27c279793520d07f018038f3e5d2fd445194bd3d33cb3"
+        },
+        "ios/hpe_storage_v1.c": {
+          "after": "927ff6139e6fc1d13dbe6fa382c4f0e012b43ada48daec0964ca63b50734d8c7",
+          "before": null
+        },
+        "scripts/package.sh": {
+          "after": "d24c48b8b4145c8b283c900660e8471c824a523cf002ca065f188a51faa06b7e",
+          "before": "2fc0423e0fb83958c828294400c742ead74de2bb76d5a204fc53d656b2eb01c4"
+        }
+      },
+      "patch": "storage-host.patch",
+      "sha256": "6b0ad9bb469c5c72142c6beb6cc072b6ee70fe8078e0a78272e954bb83e26cf3",
+      "tree": "host"
+    },
+    {
+      "files": {
+        "crates/horizon-client/src/entry.rs": {
+          "after": "3b3539f87f2a602590e5e604bd02c1b3bf6126095a7bdac8f8ba52b01bdb9a5e",
+          "before": "4e59f3b04b03bf4260e0addf26de5949eef3b1f25c72224b83e8d9f2cc6112e7"
+        },
+        "crates/horizon-client/src/game/voxel.rs": {
+          "after": "ae7625408874f1875dc6fcb007f5609d6410fd971cd2f759e80ee52ad8eb8375",
+          "before": "d1869a9e1193098b71f60abc100ab70db7a528ef3ee67c22b51f7e45636b6a7a"
+        },
+        "crates/horizon-client/src/hpe_storage_paths.rs": {
+          "after": "4ab3d88b6c8f0e881c77ac2233fa96b79e18f75def52f78cbc3cecc42b3302b6",
+          "before": null
+        },
+        "crates/horizon-client/src/ios_ffi.rs": {
+          "after": "67a64e6bd4f4993de7bdc2f0f42441823db2862c0af8771e2f0f73a9b0321bba",
+          "before": "0bf2a2d8feba2b8892ec4985c85f5a11d409248b407b6001f71d3ec1c93ffab7"
+        },
+        "crates/horizon-client/src/main.rs": {
+          "after": "f6a066e793c5c5a3b76e070920f96a1aec27cd1c0f6ebb9d47be7da3aa2ba207",
+          "before": "5fcbd67728af53ae02b443706b234dc48dea47c3da3fb0b9d23921ab95546062"
+        },
+        "crates/horizon-client/src/pe_original_runtime/loading.rs": {
+          "after": "40696b35366e3afcc594db942ee8e4ef6c868dd99c3119951d703c9ea628b172",
+          "before": "5f48f76ec23cb3fdfabae71324d4c60917353440a08ae2d6399468575714f339"
+        },
+        "crates/horizon-client/src/pe_registry_install.rs": {
+          "after": "4f38bad65a2156759951ef04072e1d1c6b7b8cf2365bd86f057e9d4456909700",
+          "before": "006a830802c530ddaefc1a3601769e18a1cc92842c1c489f3650d443a3baa69a"
+        }
+      },
+      "patch": "storage-engine.patch",
+      "sha256": "bdf3c5f1f1183d847a57dccfb03367d6a18d32f80b94aa4eae845d9b19f8cde6",
+      "tree": "engine"
+    }
+  ],
+  "schema": 1
+}

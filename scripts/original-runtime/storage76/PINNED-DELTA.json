@@ -1,0 +1,70 @@
+{
+  "base": "963121f84360cc6fc3889a280df7a4af48d13251",
+  "files": {
+    "engine/crates/horizon-client/src/entry.rs": {
+      "after": "3b3539f87f2a602590e5e604bd02c1b3bf6126095a7bdac8f8ba52b01bdb9a5e",
+      "before": "4e59f3b04b03bf4260e0addf26de5949eef3b1f25c72224b83e8d9f2cc6112e7"
+    },
+    "engine/crates/horizon-client/src/game/voxel.rs": {
+      "after": "ff4b8e3df305c5e18f5e5f1c2d4788203fd4736febf08d29bb0e605f995b4df0",
+      "before": "6bca0f2c726c27a4189ef9d5575730beeb0928bdd77975fd1ed8037b8f009d93"
+    },
+    "engine/crates/horizon-client/src/hpe_storage_paths.rs": {
+      "after": "4ab3d88b6c8f0e881c77ac2233fa96b79e18f75def52f78cbc3cecc42b3302b6",
+      "before": null
+    },
+    "engine/crates/horizon-client/src/ios_ffi.rs": {
+      "after": "67a64e6bd4f4993de7bdc2f0f42441823db2862c0af8771e2f0f73a9b0321bba",
+      "before": "0bf2a2d8feba2b8892ec4985c85f5a11d409248b407b6001f71d3ec1c93ffab7"
+    },
+    "engine/crates/horizon-client/src/main.rs": {
+      "after": "f6a066e793c5c5a3b76e070920f96a1aec27cd1c0f6ebb9d47be7da3aa2ba207",
+      "before": "5fcbd67728af53ae02b443706b234dc48dea47c3da3fb0b9d23921ab95546062"
+    },
+    "engine/crates/horizon-client/src/pe_original_runtime/loading.rs": {
+      "after": "3a9a1b5a8a2c5c3e3812639f2f8397a77f66026e376ce6c6a723c782a8eae6cc",
+      "before": "a9e3ed19b28ed710b5040af382ce20ebef7895cb9cd0fe36d568555170534e22"
+    },
+    "engine/crates/horizon-client/src/pe_registry_install.rs": {
+      "after": "4f38bad65a2156759951ef04072e1d1c6b7b8cf2365bd86f057e9d4456909700",
+      "before": "006a830802c530ddaefc1a3601769e18a1cc92842c1c489f3650d443a3baa69a"
+    },
+    "host/ios/Catalog.swift": {
+      "after": "74d20dce61e31ed478315e17ba8e6fc8f9b9a1923fba38fc16db07eb5738601b",
+      "before": "b37c153d74df1bd3ffd46dc4b383aff29391532a8a9507059a2936a0ae66c2bd"
+    },
+    "host/ios/GameResources.swift": {
+      "after": "f12d57e28f1626b6e24ea06070d9db85f0b7686d892ada19bbcd71e27ad3c1d9",
+      "before": "b0d4bf56b1a23eac1b1a5c102515d2de83867c6b161717db848823191d6d3e35"
+    },
+    "host/ios/HPEStorage.swift": {
+      "after": "cf6f73972551ff1b32dacaaf70f171688bc3bd2e2aaacd15cd252b9cfa711b42",
+      "before": null
+    },
+    "host/ios/Host.swift": {
+      "after": "3fbf08b3a77981460e99b6c49c7dc34bfc8298796d4da92637c565f83740928b",
+      "before": "561e86a92047ce0c1688f2432fc0a978c316d1feba8635ac12a652cb5f6488b8"
+    },
+    "host/ios/OrbitalPreview.swift": {
+      "after": "26727cd96815153ba0a659263c6c78a2cbb533c127ccea648a4417b6886d23b3",
+      "before": "442165817eed6090eaa2c5f374db3624f2b52f8540d3a29497b8b45caa86f11f"
+    },
+    "host/ios/PlayerSkins.swift": {
+      "after": "d0be35e062b14045aa6dd7966593baabaa2c01d7cd24033bd525da8441ca83be",
+      "before": "07b58401fd4a2b0054a340589d37ce2c5d66bd907d637e6e0bbf0e2d3c83e3c4"
+    },
+    "host/ios/ResourcePackageRemoval.swift": {
+      "after": "10335003cb950009b800b98c3b4a58522b04a86b29dac7422d875ee63d63a9c1",
+      "before": "f03271c298694d3b35d27c279793520d07f018038f3e5d2fd445194bd3d33cb3"
+    },
+    "host/ios/hpe_storage_v1.c": {
+      "after": "927ff6139e6fc1d13dbe6fa382c4f0e012b43ada48daec0964ca63b50734d8c7",
+      "before": null
+    },
+    "host/scripts/package.sh": {
+      "after": "d24c48b8b4145c8b283c900660e8471c824a523cf002ca065f188a51faa06b7e",
+      "before": "2fc0423e0fb83958c828294400c742ead74de2bb76d5a204fc53d656b2eb01c4"
+    }
+  },
+  "scope": "post-B75 storage overlay, standalone, source only"
+}
