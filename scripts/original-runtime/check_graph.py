@@ -70,9 +70,12 @@ def audit(meta,engine,sdk,orbital,lock,reference,delta=None):
  require(packages[sign[0]].get('source')==signed,'official signed registry exact Git source drift')
 
  require({'pe-original-code-runtime','pe-orbital-preview'}<=feat(client),'actual client production features missing')
- require('hpe-world-probe' not in feat(client),'lab Game feature enabled')
+ require(not ({'hpe-world-probe','pe-original-proof'}&feat(client)),'lab or diagnostic Game feature enabled')
  require(not any(packages[i]['name'] in LAB or any(x in packages[i]['manifest_path'] for x in ('/world-lab/','/recipe-lab/','/bridge-lab/')) for i in active),'lab package linked')
  require('mobile-wasmi' in feat(wasm) and not ({'default','desktop-wasmtime','test-copy-probe','runtime-fixture'}&feat(wasm)),'new SDK feature is not strict production mobile')
+ scoped_api=locate(sdk/'crates/horizon-mod-api/Cargo.toml');scoped_vocab=locate(sdk/'crates/horizon-mod-vocab/Cargo.toml')
+ require(scoped_api in active and scoped_vocab in active and all('hpe-scoped-original' in feat(i) for i in (wasm,scoped_api,scoped_vocab)),'active original scoped generation feature absent')
+ require(not any('wasm-guest' in feat(i) for i in (scoped_api,scoped_vocab)),'native generation selected guest ABI feature')
  sdk_tree=set().union(*(closure(i) for i in new_sdk));require(sdk_tree<=active,'different SDK graph')
  require(not any(packages[i]['name'].startswith('wasmtime') or packages[i]['name'] in NATIVE_COMPILERS for i in sdk_tree),'native compiler/Wasmtime in new SDK subtree')
  interp=[i for i in sdk_tree if packages[i]['name']=='wasmi'];require(len(interp)==1 and packages[interp[0]]['version']=='2.0.6','wrong effective Wasmi version')

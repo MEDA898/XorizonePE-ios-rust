@@ -6,6 +6,7 @@ from pathlib import Path
 import argparse,hashlib,json
 from stage_engine import REQUIRED,require,PINS
 from stage_sdk import verify_source_bundle
+from stage_reentry import bundle,build72,expected_receipt,REENTRY_MANIFEST_SHA
 HERE=Path(__file__).resolve().parent
 def read(name):
  p=HERE/name;require(p.is_file() and not p.is_symlink(),'missing '+name);return p
@@ -25,10 +26,14 @@ def verify_ready(mode):
  require((l.get('selected_policy')=='PASS' and l.get('actual_selected_policy')=='PASS' and l.get('reviewed_registry_delta_count')==0 and l.get('registry_delta_sha256') is None) or (l.get('selected_policy')=='REGISTRY_DELTA_REVIEWED' and l.get('actual_selected_policy')=='REGISTRY_DELTA' and isinstance(l.get('reviewed_registry_delta_count'),int) and 0<l['reviewed_registry_delta_count']<=100 and l.get('registry_delta_sha256') is not None),'reviewed registry delta policy missing')
  import re
  require(re.fullmatch('[0-9]+',l.get('actual_graph_run_id','')) is not None and all(re.fullmatch('[a-f0-9]{64}',l.get(k,'')) for k in ('actual_graph_metadata_sha256','actual_selected_tree_sha256')),'actual selected graph receipt digest absent')
- require(l.get('wire_layout_native_preflight_required') is True and l.get('wire_layout_expected')==PINS['wire_layout_repair']['expected_pristine_and_original_guest'] and l.get('internal_test_build')==72,'native SDK layout preflight/build72 identity absent')
+ require(l.get('wire_layout_native_preflight_required') is True and l.get('wire_layout_expected')==PINS['wire_layout_repair']['expected_pristine_and_original_guest'] and l.get('internal_test_build')==73,'native SDK layout preflight/build73 identity absent')
  root=HERE.parents[1]
  for k,n in [('viewport72_patch_sha256','patches/hpe-build72-game-viewport.patch'),('viewport72_file_receipt_sha256','scripts/build72-viewport-files.json'),('viewport72_swift_sha256','ios/HPEGameViewport.swift'),('jei72_focus_patch_sha256','patches/hpe-build72-jei-typed-focus.patch'),('jei72_field_receipt_sha256','scripts/build72-jei-files.json')]:
   f=root/n;require(f.is_file() and not f.is_symlink() and sha(f)==l[k],'Build72 viewport source receipt differs: '+n)
+ reentry=bundle();build72(reentry)
+ require(l.get('reentry_source_manifest_sha256')==REENTRY_MANIFEST_SHA and l.get('reentry_stage_receipt_sha256')==hashlib.sha256((json.dumps(expected_receipt(reentry),sort_keys=True,indent=2)+'\n').encode()).hexdigest(),'reviewed production owner generation source/receipt differs')
+ require(l.get('reentry_native_qa_run_id')==str(reentry['base_qa_run_id']) and l.get('reentry_native_qa_receipts_zip_sha256')==reentry['base_qa_receipts_zip_sha256'] and l.get('reentry_native_qa_commit')=='49291daa00f628c16bb94edf7861c4d74d9b2255','reviewed native same-process QA receipt differs')
+ require(l.get('build72_parent_commit')=='e0f72cb0a08a59eb5a3ef818a20733b66cc66470' and l.get('reentry_relink_guide_sha256')==sha(read('REVIEWED-BUILD-AND-RELINK.md')),'Build73 exact parent/relink guide identity differs')
  require(offer.stat().st_size>0,'empty source/relink offer')
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--mode',choices=['source-only','release'],required=True);a=p.parse_args();verify_ready(a.mode);print('HPE_REVIEWED_SOURCE_READY '+a.mode)

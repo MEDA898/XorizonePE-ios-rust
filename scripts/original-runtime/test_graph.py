@@ -10,7 +10,8 @@ class Fixture:
   self.root=Path(tmp);self.engine=self.root/'engine';self.sdk=self.root/'hpe-sdk';self.orbital=self.root/'orbital-engine';self.packages=[];self.nodes=[]
   self.add('client','horizon-client','0.1.0',self.engine/'crates/horizon-client/Cargo.toml',['pe-original-code-runtime','pe-orbital-preview'])
   for n in ('horizon-mod-api','horizon-core','horizon-mod-package','horizon-mod-wasm','horizon-mod-runtime'):
-   self.add(n,n,'0.1.0',self.sdk/f'crates/{n}/Cargo.toml',['mobile-wasmi'] if n=='horizon-mod-wasm' else []);self.edge('client',n)
+   self.add(n,n,'0.1.0',self.sdk/f'crates/{n}/Cargo.toml',['mobile-wasmi','hpe-scoped-original'] if n=='horizon-mod-wasm' else ['hpe-scoped-original'] if n=='horizon-mod-api' else []);self.edge('client',n)
+  self.add('horizon-mod-vocab','horizon-mod-vocab','0.1.0',self.sdk/'crates/horizon-mod-vocab/Cargo.toml',['hpe-scoped-original']);self.edge('horizon-mod-api','horizon-mod-vocab')
   self.add('orbital','horizon-orbital-runtime','0.1.0',self.orbital/'crates/horizon-mods/Cargo.toml',['runtime']);self.edge('client','orbital')
   self.add('oldwasmtime','wasmtime','36.0.25',self.root/'registry/wasmtime36/Cargo.toml',['runtime','std','component-model','pulley'],REG);self.edge('orbital','oldwasmtime')
   for n in ('wasmi','wasmi_core','wasmi_ir','wasmi_collections'):
@@ -38,6 +39,11 @@ class GraphTests(unittest.TestCase):
  def test_valid_dormant_desktop_lock_entry_not_linked(self):self.assertEqual(self.f.audit()['wasmi'],'2.0.6')
  def test_build_only_dependency_not_target(self):self.f.edge('horizon-mod-wasm','dormant','build');self.assertEqual(self.f.audit()['orbital_pulley_wasmtime'],'36.0.25')
  def test_new_desktop_feature_refused(self):self.f.node('horizon-mod-wasm')['features'].append('desktop-wasmtime');self.assertRaises(GraphError,self.f.audit)
+ def test_missing_scoped_feature_refused(self):
+  for n in ('horizon-mod-api','horizon-mod-vocab','horizon-mod-wasm'):
+   self.f.node(n)['features'].remove('hpe-scoped-original');self.assertRaises(GraphError,self.f.audit);self.f.node(n)['features'].append('hpe-scoped-original')
+ def test_presenter_feature_refused(self):self.f.node('client')['features'].append('pe-original-proof');self.assertRaises(GraphError,self.f.audit)
+ def test_guest_feature_refused(self):self.f.node('horizon-mod-api')['features'].append('wasm-guest');self.assertRaises(GraphError,self.f.audit)
  def test_test_feature_refused(self):self.f.node('horizon-mod-wasm')['features'].append('test-copy-probe');self.assertRaises(GraphError,self.f.audit)
  def test_unexpected_wasmtime_refused(self):self.f.edge('horizon-mod-wasm','dormant');self.assertRaises(GraphError,self.f.audit)
  def test_native_target_compiler_refused(self):self.f.edge('oldwasmtime','compiler');self.assertRaises(GraphError,self.f.audit)
