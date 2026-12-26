@@ -1,24 +1,35 @@
-"""Check exact permitted one-commit diff, path, mode and bytes; previous release workflow blobs may not change."""
+"""Both exact test-only commits and per-file hashes; no release ancestry shortcuts."""
 import hashlib,json,subprocess,sys
 from pathlib import Path
-def check(v,msg):
- if not v:raise ValueError(msg)
-def verify(r,b):
- def cmd(*args):return subprocess.check_output(['git','-C',str(r),*args])
- qa='qa/hmod-reentry/'; workflow='.github/workflows/hpe-original-mod-reentry-linux.yml'
- manifest=qa+'files.json';db=json.loads((r/manifest).read_text());want=set(db)|{manifest}
- check(len(want)==len(db)+1 and workflow in want and qa+'RUN' in want,'source manifest malformed')
- def valid_name(n):
-  p=Path(n);return (n==workflow or n.startswith(qa)) and not p.is_absolute() and all(x not in ('','.','..') for x in n.split('/'))
- check(all(valid_name(n) for n in want),'invalid candidate path')
- raw=cmd('diff','--name-status','--no-renames','-z',b,'HEAD','--').decode().split('\0');check(raw[-1]=='' and len(raw)%2==1,'malformed commit diff')
- changed=dict(zip(raw[1:-1:2],raw[0:-1:2]));check(set(changed)==want and set(changed.values())=={'A'},'diagnostic commit must only add exact listed files')
- for name in want:
-  row=cmd('ls-tree','-z','HEAD','--',name).decode().split('\t');check(len(row)==2 and row[0].split()[:2]==['100644','blob'] and row[1]==name+'\0','unexpected mode/path')
-  f=r/name;check(f.is_file() and not f.is_symlink(),'not a regular diagnostic file')
-  if name in db:check(hashlib.sha256(f.read_bytes()).hexdigest()==db[name],'unexpected bytes '+name)
- for old in cmd('ls-tree','-r','--name-only',b,'.github/workflows').decode().splitlines():
-  check(cmd('rev-parse',b+':'+old)==cmd('rev-parse','HEAD:'+old),'preexisting workflow changed')
- print('EXACT_SOURCE_ONLY_DIFF',len(want))
+BASE='49af54e1509336fb5d1b164261fa2b548943307c';FIRST='7703ac7aca392dc55462a26d2f6330dcd71569ee'
+Q='qa/hmod-reentry/';WF='.github/workflows/hpe-original-mod-reentry-linux.yml';M=Q+'files.json';R=Q+'retry.json'
+M_SHA='f541f871a0c0beb99c3c08314469673b6c6608eebdef5615652c1328d4b175f3'
+CHANGED={WF,Q+'RUN',Q+'qa.sh',Q+'verify.py'}
+ADDED={Q+'sources.py',Q+'RETRY.md',R}
+def hash_(b):return hashlib.sha256(b).hexdigest()
+def fail(ok,why):
+ if not ok:raise ValueError(why)
+def verify(r,base,first,manifest_sha):
+ def git(*args):return subprocess.check_output(['git','-C',str(r),*args])
+ h=git('rev-parse','HEAD').decode().strip()
+ def single(ref,expected):
+  fail(git('rev-list','--parents','-n1',ref).decode().split()==[ref,expected],'single parent mismatch')
+ def changes(a,b):
+  rows=git('diff','--name-status','--no-renames','-z',a,b,'--').decode().split('\0');fail(rows[-1]=='' and len(rows)%2==1,'git diff format');return dict(zip(rows[1:-1:2],rows[0:-1:2]))
+ def data(ref,n):
+  row=git('ls-tree','-z',ref,'--',n).decode().split('\t');fail(len(row)==2 and row[0].split()[:2]==['100644','blob'] and row[1]==n+'\0','source mode/path');return git('show',ref+':'+n)
+ single(h,first);single(first,base)
+ prior=data(first,M);fail(hash_(prior)==manifest_sha,'prior exact manifest differs');db=json.loads(prior);want=set(db)|{M}
+ fail(len(want)==23 and WF in want and Q+'RUN' in want and all(x==WF or x.startswith(Q) for x in want),'prior allowed file set')
+ fail(changes(base,first)==dict.fromkeys(want,'A'),'prior QA changed outside permitted additions')
+ for n,sha in db.items():fail(hash_(data(first,n))==sha,'prior QA byte mismatch')
+ fail(changes(first,h)==(dict.fromkeys(CHANGED,'M')|dict.fromkeys(ADDED,'A')),'retry changed outside precise seven diagnostic paths')
+ retry=json.loads(data(h,R));fail(set(retry)==(CHANGED|ADDED)-{R},'retry manifest key set')
+ for n,sha in retry.items():fail(hash_(data(h,n))==sha and (r/n).is_file() and not (r/n).is_symlink() and (r/n).read_bytes()==data(h,n),'retry bytes')
+ for n in want-CHANGED:fail(data(h,n)==data(first,n) and (r/n).read_bytes()==data(h,n),'unchanged first QA path')
+ for n in git('ls-tree','-r','--name-only',base,'.github/workflows').decode().splitlines():
+  fail(git('rev-parse',base+':'+n)==git('rev-parse',h+':'+n),'production workflow changed')
+ print('EXACT_TWO_QA_SOURCE_ONLY_DIFFS',len(want),len(CHANGED|ADDED))
 if __name__=='__main__':
- r=Path(sys.argv[1]).resolve();b=sys.argv[2];check(b=='49af54e1509336fb5d1b164261fa2b548943307c','unexpected release base');verify(r,b)
+ fail(sys.argv[2]==FIRST,'unexpected approved immediate parent')
+ verify(Path(sys.argv[1]).resolve(),BASE,FIRST,M_SHA)

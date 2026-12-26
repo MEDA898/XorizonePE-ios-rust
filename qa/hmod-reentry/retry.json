@@ -1,0 +1,8 @@
+{
+  ".github/workflows/hpe-original-mod-reentry-linux.yml": "18f9bf8d58709309ed621ca3d3aedc90f9ef45992220beef60c6bced33d2644c",
+  "qa/hmod-reentry/RETRY.md": "4089b0156fca493107bb7a78fea5644c398d3b372d7e9b24dc736055e2acb3e6",
+  "qa/hmod-reentry/RUN": "941fa821fe7ba00d319511172deb895d6ddf3af8a65c8fd25b2fb0a7976b70bd",
+  "qa/hmod-reentry/qa.sh": "b9f5e79c2d9d0cefdd7d47b270945a331b82196c9332892c5dfd12adaa4715d6",
+  "qa/hmod-reentry/sources.py": "e87e2b22b2b587e3221b19a7cd47cfcaba5a896e43e3b112d9e574fef8e5f635",
+  "qa/hmod-reentry/verify.py": "86b9db8603b13b4ef950f1b44ea5293477f0334e9c927aa8849c65dff2b70f70"
+}
