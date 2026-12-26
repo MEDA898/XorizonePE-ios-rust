@@ -1,0 +1,68 @@
+diff --git a/crates/horizon-mod-wasm/src/mobile_budget.rs b/crates/horizon-mod-wasm/src/mobile_budget.rs
+--- a/crates/horizon-mod-wasm/src/mobile_budget.rs
++++ b/crates/horizon-mod-wasm/src/mobile_budget.rs
+@@ -9,6 +9,11 @@
+ /// Generic finite ceiling for the official default 100ms wall-clock hook.
+ /// Never change the monotonic deadline, quantum, atomic, memory or depth limits.
+ pub(crate) const STANDARD_HOOK_FUEL: u64 = 135_000_000;
++/// Unicode-intensive, synchronous foreground filtering may require substantially
++/// more interpreter instructions than the standard hook. The finite cap is
++/// the same maximum used for long ordinary calls; the 100 ms wall deadline is
++/// unchanged. Selected ONLY in the top-level verified native screen hook.
++pub(crate) const SCREEN_FOREGROUND_HOOK_FUEL: u64 = 300_000_000;
+ 
+ /// A Budget belongs to one top-level execution and one Store, including all
+ /// synchronously nested SDK calls. `remaining` counts fuel not in the live
+diff --git a/crates/horizon-mod-wasm/src/mobile_runtime.rs b/crates/horizon-mod-wasm/src/mobile_runtime.rs
+--- a/crates/horizon-mod-wasm/src/mobile_runtime.rs
++++ b/crates/horizon-mod-wasm/src/mobile_runtime.rs
+@@ -97,6 +97,11 @@
+         Ok(false)
+     }
+     fn memory_grow_failed(&mut self, error: &wasmi::errors::MemoryError) -> Result<(),wasmi::errors::LimiterError> {
++        // Wasmi consults the limiter before charging memory.grow. Running out
++        // of a quantum is a resumable execution step, not an allocation failure.
++        if matches!(error, wasmi::errors::MemoryError::OutOfFuel { .. }) {
++            return Ok(());
++        }
+         self.refused_growth = Some((self.allowed_growth, true));
+         log::warn!(
+             "wasm group {}: the system refused memory.grow below the group's limit of {} MiB: {error:#}",
+@@ -314,6 +319,17 @@
+     // Every other duration/limit remains unchanged.
+     let fuel=if ms==100 {crate::mobile_budget::STANDARD_HOOK_FUEL} else {ms.saturating_mul(100_000).min(300_000_000)};
+     crate::mobile_budget::Budget::new(Duration::from_millis(ms),fuel)
++}
++// The ID is resolved from the official generated native export table, never
++// from a guest argument. It cannot grant a scope to load, worker, payload,
++// callback, other hook, or an already-running/nested call.
++static SCREEN_FOREGROUND_EXPORT: std::sync::LazyLock<Option<u32>> =
++    std::sync::LazyLock::new(|| crate::boundary::export_id("Hooks", "screen_render_foreground"));
++fn mobile_top_budget(millis:u64,class:CallClass,id:u32)->crate::mobile_budget::Budget {
++    if millis == 100 && class == CallClass::Hook && *SCREEN_FOREGROUND_EXPORT == Some(id) {
++        return crate::mobile_budget::Budget::new(Duration::from_millis(100), crate::mobile_budget::SCREEN_FOREGROUND_HOOK_FUEL);
++    }
++    mobile_budget(millis)
+ }
+ fn vm_error(error:anyhow::Error)->wasmi::Error {wasmi::Error::new(format!("{error:#}"))}
+ pub(crate) fn engine() -> anyhow::Result<Engine> {
+@@ -1570,7 +1586,9 @@
+                         budget => budget,
+                     }
+                 };
+-                store.data_mut().budget=mobile_budget(budget);
++                // This executes only for the fresh outer call; synchronous
++                // nested calls follow the resumed context and keep its ledger.
++                store.data_mut().budget=mobile_top_budget(budget,class,id);
+                 store.data_mut().epoch_budget = budget;
+                 store.as_context_mut()
+             }
+@@ -1755,7 +1773,7 @@
+                 let reason = fault.unwrap_or_default();
+                 if first_failure {
+                     log::error!(
+-                        "wasm mod {} stopped its group: {class:?}, depth {depth}, active epoch budget {budget}: {reason}: {e:#}",
++                        "wasm mod {} stopped its group: {class:?}, export {id}, depth {depth}, active epoch budget {budget}: {reason}: {e:#}",
+                         self.id
+                     );
+                 }

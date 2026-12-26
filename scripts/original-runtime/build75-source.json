@@ -1,0 +1,30 @@
+{
+  "base_commit": "5a9ada870d8ee0e184d960a05620b01eddc97a62",
+  "engine_lock_sha256": "7b309ee4f9cb8486b8f6fdc5dc481a1aea9d71126ed264f7dcca60d319d2b36c",
+  "internal_test_build": 75,
+  "iphone_verified": false,
+  "prior_reentry_receipt_sha256": "14a39d7eccab335c3b6c113dc8f1c1c6f257ce22df9a1a8e4caf30d38dac7741",
+  "prior_reentry_source_sha256": "63efad4435aff07b315f2b227d22a8f4edb8bab166ccfef8fa6571aadb449d7b",
+  "schema": 1,
+  "sdk_changes": {
+    "crates/horizon-mod-wasm/src/mobile_budget.rs": {
+      "after": "1b4964050dad1b3548d97c21471b8f70f37859895e263ff04c4122dae1f567ae",
+      "before": "0be0016d4e925fbfe5912e30b71ee9278b5ce9ef5d2c904d6b27d2c9c56e5d99"
+    },
+    "crates/horizon-mod-wasm/src/mobile_runtime.rs": {
+      "after": "2cba65115c529aff6c54052b93b3797b5fa258ec80990195c97a21a46f661625",
+      "before": "df4fc76311e67f808ca3da440e9941d057ecb4433d3a2420af36726918e55a11"
+    }
+  },
+  "sdk_patch_sha256": "127eea4455fffcfd24b4667ef73c56f6c92bb67ca5f2212fb279d853b3f2fb6d",
+  "winit": {
+    "after": "30ae2d6db35113c880d4a3c286435434f20aa49f7485cebe553c945e1d9bce6c",
+    "before": "95f8cb9caf86ef10174c687eb017d110567d8ad3adba89c25c37f41fb6359cc6",
+    "checksum": "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d",
+    "name": "winit",
+    "patch_sha256": "3544cfb32cb712e498cf39f7f143f2f7e6efb76f03e270fc52b2ffc5f5f5c3ab",
+    "path": "src/platform_impl/ios/view.rs",
+    "source": "registry+https://github.com/rust-lang/crates.io-index",
+    "version": "0.30.13"
+  }
+}

@@ -1,0 +1,40 @@
+--- a/src/platform_impl/ios/view.rs
++++ b/src/platform_impl/ios/view.rs
+@@ -539,11 +539,17 @@
+         let mtm = MainThreadMarker::new().unwrap();
+         app_state::handle_nonuser_events(mtm, touch_events);
+     }
+ 
+     fn handle_insert_text(&self, text: &NSString) {
+-        let window = self.window().unwrap();
++        // UIKit can deliver a final keyboard call after resigning or
++        // detaching the game view (for example during an IME dismissal).
++        let Some(window) = self.window() else { return };
++        // SAFETY: UIKeyInput invokes this view on the UIKit main thread.
++        if !unsafe { self.isFirstResponder() } {
++            return;
++        }
+         let window_id = RootWindowId(window.id());
+         let mtm = MainThreadMarker::new().unwrap();
+         // send individual events for each character
+         app_state::handle_nonuser_events(
+             mtm,
+@@ -577,11 +583,17 @@
+             }),
+         );
+     }
+ 
+     fn handle_delete_backward(&self) {
+-        let window = self.window().unwrap();
++        // UIKit can deliver a final keyboard call after resigning or
++        // detaching the game view (for example during an IME dismissal).
++        let Some(window) = self.window() else { return };
++        // SAFETY: UIKeyInput invokes this view on the UIKit main thread.
++        if !unsafe { self.isFirstResponder() } {
++            return;
++        }
+         let window_id = RootWindowId(window.id());
+         let mtm = MainThreadMarker::new().unwrap();
+         app_state::handle_nonuser_events(
+             mtm,
+             [ElementState::Pressed, ElementState::Released].map(|state| {
