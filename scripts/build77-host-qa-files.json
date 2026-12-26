@@ -1,0 +1,39 @@
+{
+  "base_commit": "b973f09ab4e88e2748b6fa3b9dc4c93b506fd56b",
+  "branch": "horizon-pe-02437-build59-account-default",
+  "files": {
+    "scripts/original-runtime/check_ready.py": {
+      "after_blob": "2f4696f2f0813201982b586804ec710b213c97e9",
+      "before_blob": "96c7cf6b48e69461b5c40d8f1b139d3bdd77da0f",
+      "bytes": 6181,
+      "sha256": "82be665d1782663928702ecb969d506cb16179c6252cee516b7551461cf70a02"
+    },
+    "scripts/original-runtime/production-lock.json": {
+      "after_blob": "796a7cb9ea83d81e388c01fe710892dba8b4f503",
+      "before_blob": "e6f49b4009de8209ef54f103c002220c87592cfc",
+      "bytes": 5691,
+      "sha256": "cd9c6f24bd1be294dd4f687738f0f9e244371efd7ffcf13ccfe1e23244276b2b"
+    },
+    "scripts/original-runtime/storage76/host_toolchain.py": {
+      "after_blob": "277e8bea06291a97e196b8881127ed4a0b0c298b",
+      "before_blob": null,
+      "bytes": 2881,
+      "sha256": "0402ae15212dfd79d09f978ffea665facb9f40164a8d39dc7a3865a0ee61b15d"
+    },
+    "scripts/original-runtime/storage76/test_storage.py": {
+      "after_blob": "bf0370efb02e986ed84267fb11a1e0da3cee9119",
+      "before_blob": "05c1d3a921fe6947ce7b12fc0c5611a0610dbd25",
+      "bytes": 7450,
+      "sha256": "78e48f4d508460f758350106dff1cee18172f8382298f592567f7767b8c9a099"
+    },
+    "scripts/original-runtime/verify_scoped_abi.py": {
+      "after_blob": "e4534c86bfb57be4c0b048333e4c12cc397de2c3",
+      "before_blob": "00472789fcc3dbb66a19785db3f803dd37fa56ec",
+      "bytes": 7616,
+      "sha256": "ffe77b846d457c40b94604c5141fd3b9becccdfe8669735976043301077a25c3"
+    }
+  },
+  "internal_test_build": 77,
+  "schema": 1,
+  "version": "0.24.38"
+}

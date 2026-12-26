@@ -1,9 +1,10 @@
 """Portable production-layout migration regressions. Temporary synthetic containers only."""
 from pathlib import Path
 import tempfile,unittest,os,ctypes,subprocess,shutil,errno,fcntl,sys
+from host_toolchain import c_library,native_environment
 ROOT=Path(__file__).resolve().parent
 td=tempfile.TemporaryDirectory();so=Path(td.name)/'libstorage.so'
-subprocess.run(['cc','-std=c17','-Wall','-Wextra','-Werror',*(['-dynamiclib'] if sys.platform=='darwin' else ['-shared','-fPIC']),'-DHPE_STORAGE_TEST',str(Path(sys.argv.pop(1)).resolve()),'-o',str(so)],check=True)
+c_library(Path(sys.argv.pop(1)).resolve(),so)
 lib=ctypes.CDLL(str(so));prep=lib.hpe_storage_prepare_v1;prep.argtypes=[ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_size_t];prep.restype=ctypes.c_int
 def run(h,cd=False):
  msg=ctypes.create_string_buffer(320);return prep(os.fsencode(h),int(cd),msg,len(msg)),msg.value.decode()
@@ -17,6 +18,11 @@ def seed(h):
  put(h/'Library/Application Support/HorizonRegistryV2/original-code-consent-v1/receipt')
  return d
 class Tests(unittest.TestCase):
+ def test_qa_cannot_inherit_iphone_target(self):
+  mock={"IPHONEOS_DEPLOYMENT_TARGET":"17.0","MACOSX_DEPLOYMENT_TARGET":"99","SDKROOT":"/iPhone","SDK_NAME":"iphoneos","CFLAGS":"-target arm64-apple-ios17.0","CCC_OVERRIDE_OPTIONS":"# ^-target","ARCHFLAGS":"-arch arm64","DEVELOPER_DIR":"/chosen/Xcode","HOME":"/home","PATH":"/bin"}
+  native=native_environment(mock)
+  self.assertEqual(native,{"DEVELOPER_DIR":"/chosen/Xcode","HOME":"/home","PATH":"/bin"})
+  self.assertEqual(mock["IPHONEOS_DEPLOYMENT_TARGET"],"17.0")
  def setUp(self):self.tmp=tempfile.TemporaryDirectory();self.h=Path(self.tmp.name).resolve();lib.hpe_test_stop_after(-1)
  def tearDown(self):self.tmp.cleanup()
  def ok(self,h=None):self.assertEqual(run(h or self.h),(0,''))
