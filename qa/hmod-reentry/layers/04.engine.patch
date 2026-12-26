@@ -1,0 +1,1653 @@
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -314,6 +314,7 @@
+ mod random_textures;
+ mod recipe_book;
+ mod remote;
++mod resource_worker;
+ mod remote_camera;
+ mod remote_chat;
+ mod remote_chunks;
+@@ -491,7 +492,6 @@
+         atomic::{AtomicU32, Ordering},
+         mpsc::{Receiver, TryRecvError},
+     },
+-    thread::JoinHandle,
+     time::{Duration, Instant},
+ };
+ use winit::{
+@@ -2005,6 +2005,10 @@
+ pub struct Resources {
+     core: WorldCore,
+     rest: std::sync::OnceLock<WorldRest>,
++    // GameSession and integrated server retain this initial world-table
++    // lease until after their dependent Games and borrowed tables drop.
++    #[cfg(feature="pe-original-code-runtime")]
++    _original_mount: Option<Arc<pe_original_resources::OriginalResourceMount>>,
+ }
+ 
+ struct WorldCore {
+@@ -2227,6 +2231,10 @@
+     clouds: Arc<(u32, u32, Vec<bool>)>,
+     /// misc/forcefield.png: (width, height, RGBA) for the world border wall.
+     forcefield: Arc<(u32, u32, Vec<u8>)>,
++    // Pack clones (including the integrated server's copy) retain the
++    // exact private resource root, not merely its PathBuf.
++    #[cfg(feature="pe-original-code-runtime")]
++    original_mount: Option<Arc<pe_original_resources::OriginalResourceMount>>,
+ }
+ impl PackResources {
+     /// Everything a pack overlay at `root` provides, over `assets` and `render`
+@@ -2302,6 +2310,7 @@
+             names: Arc::new(Names::load(root)),
+             clouds: Arc::new(load_clouds(root)),
+             forcefield: Arc::new(load_forcefield(root)),
++            #[cfg(feature="pe-original-code-runtime")] original_mount: None,
+         }
+     }
+ }
+@@ -2737,7 +2746,7 @@
+     loading_progress: f32,
+     /// `CreateWorldScreen.openCreateWorldScreen`'s data read, on a worker,
+     /// while the title says `createWorld.preparing`.
+-    creation_job: Option<std::thread::JoinHandle<std::result::Result<(), String>>>,
++    creation_job: Option<resource_worker::ResourceWorker<std::result::Result<(), String>>>,
+     /// When `loading_progress` last eased (the server thread's load, 50 ms a step).
+     loading_progress_at: Option<std::time::Instant>,
+     /// The world spawn search's origin chunk and fallback height, once known.
+@@ -12694,6 +12703,10 @@
+     }
+ 
+     fn finish_open_world(&mut self, prepared: world_loading::PreparedWorld) -> Result<()> {
++        #[cfg(feature="pe-original-code-runtime")]
++        if !world_loading::same_mount(&self.pack.original_mount, &prepared.original_mount) {
++            return Err("prepared world belongs to another original resource mount".into());
++        }
+         self.reset_tutorial();
+         // Another world: its generator, not the last one's Density line.
+         self.debug_density.borrow_mut().clear();
+@@ -12707,6 +12720,7 @@
+             session_lock,
+             rand_sequences,
+             locator,
++            #[cfg(feature="pe-original-code-runtime")] original_mount: _original_mount,
+         } = prepared;
+         let dim = Dim::from_id(&level.dimension);
+         self.level_shapes = shapes;
+@@ -20129,8 +20143,6 @@
+ 
+ /// The data the background loader produces for `Game::new`.
+ struct Loaded {
+-    #[cfg(feature="pe-original-code-runtime")]
+-    original_mount: Option<Arc<pe_original_resources::OriginalResourceMount>>,
+     game_cpu: Option<GameCpuResources>,
+     renderer_cpu: Option<horizon_client::gfx::PreparedTextures>,
+     root: PathBuf,
+@@ -20141,6 +20153,9 @@
+     /// The menu bundle, for the synchronous launch; the loading screen receives
+     /// it earlier through its own channel.
+     gui: Option<UiResources>,
++    // Retain through all other receipt destructors, including deferred tail.
++    #[cfg(feature="pe-original-code-runtime")]
++    original_mount: Option<Arc<pe_original_resources::OriginalResourceMount>>,
+ }
+ 
+ /// What the background loader publishes: the menu bundle as soon as it is
+@@ -20169,7 +20184,7 @@
+ 
+ struct WorldRestLoader {
+     progress: Progress,
+-    handle: JoinHandle<std::result::Result<(), String>>,
++    handle: resource_worker::ResourceWorker<std::result::Result<(), String>>,
+ }
+ 
+ impl WorldRestLoader {
+@@ -20226,6 +20241,7 @@
+             on_world_screens,
+             &self.options.resources,
+             self.pack.assets.registry,
++            #[cfg(feature="pe-original-code-runtime")] self.pack.original_mount.clone(),
+         );
+         if std::mem::take(&mut self.pending_pack_reload) {
+             self.reload_packs();
+@@ -20279,9 +20295,12 @@
+                     )
+                 })
+                 .unwrap_or_default();
+-            self.creation_job = std::thread::Builder::new()
+-                .name("world-creation".into())
+-                .spawn(move || {
++            #[cfg(feature="pe-original-code-runtime")]
++            let mount = self.pack.original_mount.clone();
++            self.creation_job = resource_worker::ResourceWorker::spawn(
++                std::thread::Builder::new().name("world-creation".into()), move || {
++                    #[cfg(feature="pe-original-code-runtime")]
++                    let _mount = mount;
+                     horizon_client::vanillagen::shared_data_with(&dir, &overrides, registry)
+                         .map(|_| ())
+                         .map_err(|e| e.to_string())
+@@ -20292,7 +20311,7 @@
+         if !self
+             .creation_job
+             .as_ref()
+-            .is_none_or(std::thread::JoinHandle::is_finished)
++            .is_none_or(resource_worker::ResourceWorker::is_finished)
+         {
+             return;
+         }
+@@ -20732,6 +20751,8 @@
+     parallel: bool,
+     progress: &Progress,
+     launch_world: Option<&str>,
++    #[cfg(feature="pe-original-code-runtime")]
++    original_mount: Option<&Arc<pe_original_resources::OriginalResourceMount>>,
+ ) -> std::result::Result<std::result::Result<CoreTables, String>, String> {
+     // The model library reads every file under `assets/` and needs no
+     // block registry, so it is parsed beside `Assets::load` rather than
+@@ -20808,7 +20829,8 @@
+                 // block registry and the biomes, so it starts here rather than
+                 // after the block models and facts (~250 ms later).
+                 if let Some(folder) = launch_world {
+-                    world_loading::preload_launch_world(folder, root, registry, biomes.clone());
++                    world_loading::preload_launch_world(folder, root, registry, biomes.clone(),
++                        #[cfg(feature="pe-original-code-runtime")] original_mount.cloned());
+                 }
+                 Ok::<_, String>(biomes)
+             });
+@@ -20905,6 +20927,23 @@
+ /// the launch opens, whose data is preloaded meanwhile.
+ #[allow(clippy::too_many_arguments)]
+ fn load_resources(
++    root: PathBuf,
++    launch_world: Option<&str>,
++    vanilla_root: &std::path::Path,
++    settings: &Settings,
++    started: Instant,
++    menu: bool,
++    headless: bool,
++    progress: &Progress,
++    publish: &mut dyn FnMut(UiResources, &std::path::Path),
++) -> Result<Loaded> {
++    load_resources_with_mount(root, launch_world, vanilla_root, settings, started, menu,
++        headless, progress, publish,
++        #[cfg(feature="pe-original-code-runtime")] None)
++}
++
++#[allow(clippy::too_many_arguments)]
++fn load_resources_with_mount(
+     mut root: PathBuf,
+     launch_world: Option<&str>,
+     vanilla_root: &std::path::Path,
+@@ -20914,6 +20953,8 @@
+     headless: bool,
+     progress: &Progress,
+     publish: &mut dyn FnMut(UiResources, &std::path::Path),
++    #[cfg(feature="pe-original-code-runtime")]
++    original_mount: Option<&Arc<pe_original_resources::OriginalResourceMount>>,
+ ) -> Result<Loaded> {
+     let threads = settings.horizon.worker_threads();
+     // One pool of workers for every level's streaming, the client's and the
+@@ -20960,7 +21001,8 @@
+                 // it waits for the core that loaded.
+                 let early = launch_world.filter(|_| root == vanilla_root);
+                 startup::time("core", || {
+-                    load_core(&root, headless, parallel, progress, early)
++                    load_core(&root, headless, parallel, progress, early,
++                        #[cfg(feature="pe-original-code-runtime")] original_mount)
+                 })
+             });
+             let ui = load_ui(&root).map(|ui| offer(ui, &root));
+@@ -21008,13 +21050,15 @@
+     let assets = Arc::new(assets);
+     let render = Arc::new(render);
+     if let Some(folder) = launch_world {
+-        world_loading::preload_launch_world(folder, &root, assets.registry, biomes.clone());
++        world_loading::preload_launch_world(folder, &root, assets.registry, biomes.clone(),
++            #[cfg(feature="pe-original-code-runtime")] original_mount.cloned());
+     }
+     let tables = Arc::new(startup::time("pack.mesh_tables", || {
+         MeshTables::new(&assets, &render, &facts, visibility)
+     })?);
+     let pack_step = startup::step("pack.assemble");
+-    let pack = PackResources::assemble(
++    #[allow(unused_mut)]
++    let mut pack = PackResources::assemble(
+         &root,
+         assets.clone(),
+         render,
+@@ -21023,6 +21067,8 @@
+         biomes.clone(),
+         Arc::new(light),
+     );
++    #[cfg(feature="pe-original-code-runtime")]
++    { pack.original_mount=original_mount.cloned().filter(|mount|mount.root()==root); }
+     drop(pack_step);
+     log::info!("load pack tables: {:.2}s", started.elapsed().as_secs_f32());
+     progress.set(4);
+@@ -21047,6 +21093,8 @@
+             threads,
+         },
+         rest: std::sync::OnceLock::new(),
++        #[cfg(feature="pe-original-code-runtime")]
++        _original_mount: pack.original_mount.clone(),
+     };
+     let resources = Arc::new(resources);
+     if menu {
+@@ -21065,9 +21113,12 @@
+         let vanilla_root = vanilla_root.to_owned();
+         let rest_progress = progress.clone();
+         let progress = progress.clone();
+-        let handle = std::thread::Builder::new()
+-            .name("world-rest-loader".into())
+-            .spawn(move || {
++        #[cfg(feature="pe-original-code-runtime")]
++        let tail_mount = original_mount.cloned();
++        let handle = resource_worker::ResourceWorker::spawn(
++            std::thread::Builder::new().name("world-rest-loader".into()), move || {
++                #[cfg(feature="pe-original-code-runtime")]
++                let _mount = tail_mount;
+                 let _item_defaults = item_defaults;
+                 let _step = startup::step("rest");
+                 let rest = load_world_rest(
+@@ -21173,9 +21224,8 @@
+         Ok(None) => return,
+         Err(e) => { log::info!("Horizon: {} not written: {e}", prepared_files::FILE_NAME); return; }
+     };
+-    let spawned = std::thread::Builder::new()
+-        .name("Prepared data file".into())
+-        .spawn(move || {
++    let spawned = resource_worker::ResourceWorker::spawn(
++        std::thread::Builder::new().name("Prepared data file".into()), move || {
+             horizon_threads::idle_current();
+             let started = Instant::now();
+             match reservation.write() {
+@@ -21848,7 +21898,7 @@
+     loaded: Option<std::result::Result<Loaded, String>>,
+     /// The loader's `Done` arrived: its channel closing afterwards is expected.
+     delivered: bool,
+-    handle: Option<JoinHandle<()>>,
++    handle: Option<resource_worker::ResourceWorker<()>>,
+     shown: bool,
+     /// When the menu bundle arrived (`set_ui`), and whether a title frame with
+     /// it was presented since: the world renderer waits for that frame
+@@ -21876,7 +21926,7 @@
+         if self.original_preparation.is_some(){
+             // No title frame before actual complete original setup. Wait on
+             // the existing worker without blocking the render thread.
+-            return match self.loaded.as_ref(){Some(Ok(loaded))=>loaded.rest_loader.as_ref().is_none_or(|tail|tail.handle.is_finished()),Some(Err(_))=>true,None=>false};
++            return self.handle.as_ref().is_none_or(resource_worker::ResourceWorker::is_finished) && match self.loaded.as_ref(){Some(Ok(loaded))=>loaded.rest_loader.as_ref().is_none_or(|tail|tail.handle.is_finished()),Some(Err(_))=>true,None=>false};
+         }
+         self.title_drawn
+             || self.menu.pending.is_some()
+@@ -22092,6 +22142,10 @@
+         let original = self.original_preparation.take();
+         #[cfg(feature="pe-original-code-runtime")]
+         if original.is_some(){
++            if let Some(loader) = self.handle.take() {
++                if !loader.is_finished() { return Err("original resource loader not exited".into()); }
++                loader.join().map_err(|_| "original resource loader panicked after publication")?;
++            }
+             if let Some(tail)=loaded.rest_loader.take(){if !tail.handle.is_finished(){return Err("original resource tail not ready".into());}tail.finish()?;}
+             if loaded.resources.rest.get().is_none(){return Err("original startup resource tail missing".into());}
+         }
+@@ -23472,7 +23526,7 @@
+         let (release, wait) = std::sync::mpsc::channel();
+         let loader = WorldRestLoader {
+             progress: Progress::new(),
+-            handle: std::thread::spawn(move || {
++            handle: resource_worker::ResourceWorker::spawn_fixture(move || {
+                 wait.recv().unwrap();
+                 Ok(())
+             }),
+@@ -23487,7 +23541,7 @@
+         let (release, wait) = std::sync::mpsc::channel();
+         let loader = WorldRestLoader {
+             progress: Progress::new(),
+-            handle: std::thread::spawn(move || {
++            handle: resource_worker::ResourceWorker::spawn_fixture(move || {
+                 wait.recv().unwrap();
+                 Ok(())
+             }),
+@@ -23505,7 +23559,7 @@
+     fn world_rest_worker_failure_reaches_the_client() {
+         let loader = WorldRestLoader {
+             progress: Progress::new(),
+-            handle: std::thread::spawn(|| Err("missing world table".to_owned())),
++            handle: resource_worker::ResourceWorker::spawn_fixture(|| Err("missing world table".to_owned())),
+         };
+         assert_eq!(
+             loader.finish().unwrap_err().to_string(),
+@@ -23517,7 +23571,7 @@
+     fn world_rest_worker_panic_reaches_the_client() {
+         let loader = WorldRestLoader {
+             progress: Progress::new(),
+-            handle: std::thread::spawn(|| panic!("broken loader")),
++            handle: resource_worker::ResourceWorker::spawn_fixture(|| panic!("broken loader")),
+         };
+         assert_eq!(
+             loader.finish().unwrap_err().to_string(),
+--- a/crates/horizon-client/src/game/advancements.rs
++++ b/crates/horizon-client/src/game/advancements.rs
+@@ -120,7 +120,7 @@
+     pub(super) announced: Vec<Text>,
+     /// The tree being read on another thread since the world opened
+     /// (`prefetch_advancement_tree`), taken by the first `advancement_tree`.
+-    pub(super) pending_tree: Option<std::thread::JoinHandle<Arc<Tree>>>,
++    pub(super) pending_tree: Option<super::resource_worker::ResourceWorker<Arc<Tree>>>,
+     /// `inventory_changed`'s criteria by item, built for `tree`.
+     inventory_index: Option<(Arc<Tree>, Arc<adv::InventoryIndex>)>,
+ }
+@@ -351,9 +351,14 @@
+                 &self.level.enabled_features,
+             ),
+         };
+-        self.adv.pending_tree = std::thread::Builder::new()
+-            .name("horizon-advancements".into())
+-            .spawn(move || Tree::shared(&data, &horizon_world::loot::PackOverlay { files: &files }))
++        #[cfg(feature="pe-original-code-runtime")]
++        let mount=self.pack.original_mount.clone();
++        self.adv.pending_tree = super::resource_worker::ResourceWorker::spawn(
++            std::thread::Builder::new().name("horizon-advancements".into()), move || {
++                #[cfg(feature="pe-original-code-runtime")]
++                let _mount=mount;
++                Tree::shared(&data, &horizon_world::loot::PackOverlay { files: &files })
++            })
+             .ok();
+     }
+     pub(super) fn load_advancements(&mut self) {
+--- a/crates/horizon-client/src/game/dedicated.rs
++++ b/crates/horizon-client/src/game/dedicated.rs
+@@ -961,7 +961,8 @@
+         self.native_server_about_to_start(true);
+         self.native_lifecycle_open_started();
+         // The registries the server sends are read while the world prepares.
+-        let sync = super::lan::preload_sync_data(&self.options.resources);
++        let sync = super::lan::preload_sync_data(&self.options.resources,
++            #[cfg(feature="pe-original-code-runtime")] self.pack.original_mount.clone());
+         self.load_world(WorldRequest::new(
+             &folder,
+             Some(&level_name),
+--- a/crates/horizon-client/src/game/integrated.rs
++++ b/crates/horizon-client/src/game/integrated.rs
+@@ -1311,7 +1311,8 @@
+     });
+     let opening = Opening {
+         world,
+-        sync: preload_sync_data(&options.resources),
++        sync: preload_sync_data(&options.resources,
++            #[cfg(feature="pe-original-code-runtime")] pack.original_mount.clone()),
+     };
+     let mut server = match startup::time("server.game_new", || {
+         server_game(res, pack, options, settings)
+--- a/crates/horizon-client/src/game/lan.rs
++++ b/crates/horizon-client/src/game/lan.rs
+@@ -179,11 +179,14 @@
+ /// The registries and tags a server sends without data packs over them, read
+ /// on a helper thread while a server's world prepares: most worlds have no
+ /// packs, so it is what `sync_data` would load once the world is open.
+-pub(super) struct SyncPreload(std::thread::JoinHandle<std::result::Result<SyncData, String>>);
++pub(super) struct SyncPreload(super::resource_worker::ResourceWorker<std::result::Result<SyncData, String>>);
+ 
+ /// Start reading the server's data beside the world's preparation; `None`
+ /// when it is read already, or being read (`preload_world_data`).
+-pub(super) fn preload_sync_data(root: &std::path::Path) -> Option<SyncPreload> {
++pub(super) fn preload_sync_data(root: &std::path::Path,
++    #[cfg(feature="pe-original-code-runtime")]
++    mount: Option<Arc<super::pe_original_resources::OriginalResourceMount>>,
++) -> Option<SyncPreload> {
+     if !SYNC
+         .try_lock()
+         .is_ok_and(|sync| sync.data.is_none() && sync.damage.is_none())
+@@ -191,9 +194,12 @@
+         return None;
+     }
+     let root = root.to_owned();
+-    std::thread::Builder::new()
+-        .name("Server data preload".into())
+-        .spawn(move || SyncData::load(&root, &horizon_world::loot::PackOverlay::NONE))
++    super::resource_worker::ResourceWorker::spawn(
++        std::thread::Builder::new().name("Server data preload".into()), move || {
++            #[cfg(feature="pe-original-code-runtime")]
++            let _mount = mount;
++            SyncData::load(&root, &horizon_world::loot::PackOverlay::NONE)
++        })
+         .map(SyncPreload)
+         .ok()
+ }
+--- a/crates/horizon-client/src/game/packs.rs
++++ b/crates/horizon-client/src/game/packs.rs
+@@ -292,7 +292,11 @@
+             self.pack.context.clone(),
+         );
+         let (unicode, japanese) = (self.settings.force_unicode, self.settings.japanese_glyphs);
++        #[cfg(feature="pe-original-code-runtime")]
++        let source_mount = self.pack.original_mount.clone();
+         let spawned = PackReload::spawn(kind, move |progress| {
++            #[cfg(feature="pe-original-code-runtime")]
++            let _source_mount=source_mount;
+             stage_pack(
+                 &vanilla, &selected, &server, &mods, &dev_mods, &assets, &res, &context, unicode,
+                 japanese, progress, #[cfg(feature="pe-original-code-runtime")] original,
+@@ -554,7 +558,8 @@
+         panorama: Arc::new(panorama.unwrap_or_else(|p| std::panic::resume_unwind(p))),
+     };
+     progress.set(2);
+-    let pack = PackResources::load(
++    #[allow(unused_mut)]
++    let mut pack = PackResources::load(
+         &root,
+         assets.clone(),
+         render,
+@@ -562,6 +567,8 @@
+         context.biomes.clone(),
+         context.light.clone(),
+     )?;
++    #[cfg(feature="pe-original-code-runtime")]
++    { pack.original_mount=original_mount.clone(); }
+     let textures = prepare_renderer_textures(&pack);
+     let cem = Arc::new(horizon_client::mobs::cem::CemModels::load(
+         &root,
+@@ -587,8 +594,6 @@
+ /// Everything a pack reload builds on the CPU (`apply_staged_pack` finishes
+ /// it on the render thread).
+ pub(super) struct StagedPack {
+-    #[cfg(feature="pe-original-code-runtime")]
+-    pub original_mount:Option<Arc<super::pe_original_resources::OriginalResourceMount>>,
+     pub root: PathBuf,
+     pub gui: UiResources,
+     pub pack: PackResources,
+@@ -601,6 +606,8 @@
+     pub sounds: horizon_client::sound_events::SoundRegistry,
+     pub ui_metadata: horizon_client::ui::UiMetadata,
+     pub language: lang::Language,
++    #[cfg(feature="pe-original-code-runtime")]
++    pub original_mount:Option<Arc<super::pe_original_resources::OriginalResourceMount>>,
+ }
+ 
+ /// `LoadingOverlay`'s stage lines for a pack reload, indexed by `progress`.
+@@ -630,7 +637,7 @@
+ pub(super) struct PackReload {
+     pub(super) progress: super::Progress,
+     kind: ReloadKind,
+-    handle: Option<std::thread::JoinHandle<StageResult>>,
++    handle: Option<super::resource_worker::ResourceWorker<StageResult>>,
+ }
+ impl PackReload {
+     /// Starts `stage` on its own thread and returns at once.
+@@ -640,14 +647,20 @@
+     ) -> std::io::Result<Self> {
+         let progress = super::Progress::with(&RELOAD_LINES);
+         let worker = progress.clone();
+-        let handle = std::thread::Builder::new()
+-            .name("pack-reload".into())
+-            .spawn(move || stage(&worker))?;
++        let handle = super::resource_worker::ResourceWorker::spawn(
++            std::thread::Builder::new().name("pack-reload".into()), move || stage(&worker))?;
+         Ok(Self {
+             progress,
+             kind,
+             handle: Some(handle),
+         })
++    }
++    #[cfg(test)]
++    fn spawn_fixture(kind:ReloadKind,stage:impl FnOnce(&super::Progress)->StageResult+Send+'static)->Self {
++        let progress=super::Progress::with(&RELOAD_LINES);let worker=progress.clone();
++        let handle=super::resource_worker::ResourceWorker::spawn_fixture_named(
++            std::thread::Builder::new().name("pack-reload".into()),move||stage(&worker));
++        Self{progress,kind,handle:Some(handle)}
+     }
+     pub(super) fn kind(&self) -> ReloadKind {
+         self.kind
+@@ -687,15 +700,14 @@
+         // all means the window thread is free to draw the overlay.
+         let (release, blocked) = mpsc::channel::<()>();
+         let (thread, ran_on) = mpsc::channel();
+-        let mut reload = PackReload::spawn(ReloadKind::Selection, move |progress| {
++        let mut reload = PackReload::spawn_fixture(ReloadKind::Selection, move |progress| {
+             blocked.recv().unwrap();
+             progress.set(2);
+             thread
+                 .send(std::thread::current().name().map(str::to_owned))
+                 .unwrap();
+             Err("staged".into())
+-        })
+-        .unwrap();
++        });
+         assert!(reload.finished().is_none(), "still staging");
+         assert_eq!(reload.progress.line(), "Preparing resources");
+         release.send(()).unwrap();
+@@ -709,7 +721,7 @@
+ 
+     #[test]
+     fn a_panicking_stage_fails_the_reload() {
+-        let mut reload = PackReload::spawn(ReloadKind::Server, |_| panic!("bad pack")).unwrap();
++        let mut reload = PackReload::spawn_fixture(ReloadKind::Server, |_| panic!("bad pack"));
+         let (kind, staged) = wait(&mut reload);
+         assert_eq!(kind, ReloadKind::Server);
+         assert_eq!(
+--- a/crates/horizon-client/src/game/pe_original_launch.rs
++++ b/crates/horizon-client/src/game/pe_original_launch.rs
+@@ -5,22 +5,40 @@
+ use super::{Host,Launch,WAKE,FIRST_FRAME,load,ui};
+ use crate::game::{Game,Settings,App};
+ use crate::pe_original_runtime::{self as runtime,AdmissionAction,ClientPreparation,activation::{LoadTicket,PackageSetIdentity},loading::{self,VerifiedSelection,PreparedOriginal}};
+-use std::sync::mpsc;
++use runtime::owned_worker::{OwnedOriginalWorker,original_workers_quiescent};
+ use winit::application::ApplicationHandler;
+ use winit::event_loop::ActiveEventLoop;
+ pub(super) enum PendingPlay {
+- Selection{request:Launch,receiver:mpsc::Receiver<Result<Option<VerifiedSelection>,String>>},
+- Load{request:Launch,receiver:mpsc::Receiver<(LoadTicket,PackageSetIdentity,Result<PreparedOriginal,String>)>},
++ Drain{request:Launch},
++ Selection{request:Launch,worker:OwnedOriginalWorker<Result<Option<VerifiedSelection>,String>>},
++ Load{request:Launch,worker:OwnedOriginalWorker<(LoadTicket,PackageSetIdentity,Result<PreparedOriginal,String>)>},
+ }
+ impl Host {
+  pub(super) fn pe_original_begin_play(&mut self,el:&ActiveEventLoop,request:Launch){
++  self.pe_original_begin_when_drained(el,request,true);
++ }
++ fn pe_original_begin_when_drained(&mut self,el:&ActiveEventLoop,request:Launch,announce:bool){
+   if self.original_pending.is_some()||self.game.is_some(){return;}
++  // No Game or new admission exists. An old resource producer can have
++  // published a preload just as its abandoned outer loader was exiting.
++  // Retire that handle too, then observe ALL tracked native joins. This is
++  // a resource-worker barrier only; ordinary SDK activation still decides.
++  if let Err(e)=crate::game::world_loading::relinquish_unused_preload(){runtime::poison();(ui().failure)(&e.to_string());return;}
++  match crate::game::resource_worker::resources_quiescent(){
++   Ok(true)=>{},
++   Ok(false)=>{self.original_pending=Some(PendingPlay::Drain{request});if announce{(ui().report)("Завершение предыдущей загрузки ресурсов…");}return;},
++   Err(e)=>{runtime::poison();(ui().failure)(&e);return;}
++  }
++  match original_workers_quiescent(){
++   Ok(true)=>{},
++   Ok(false)=>{self.original_pending=Some(PendingPlay::Drain{request});if announce{(ui().report)("Завершение предыдущей подготовки модов…");}return;},
++   Err(e)=>{runtime::poison();(ui().failure)(&e);return;}
++  }
+   let Some(wake)=WAKE.with_borrow(|p|p.clone())else{(ui().failure)("Не удалось запустить проверку модов.");return;};
+   let mode=request.mode;
+   let tap=std::time::Instant::now();
+   log::info!("Horizon PE: Play received; starting original admission");
+-  let (tx,rx)=mpsc::sync_channel(1);
+-  let worker=std::thread::Builder::new().name("hpe-original-admission".into()).spawn(move||{
++  let worker=OwnedOriginalWorker::spawn("hpe-original-admission",move||->Result<Option<VerifiedSelection>,String>{
+    let result=(||->Result<Option<VerifiedSelection>,String>{
+     // Benchmark keeps its pre-existing no-mod intent, no network. If SDK
+     // code was previously installed this process, the owner requires restart.
+@@ -37,10 +55,10 @@
+     loading::prepare_selection(snapshot,&settings.mods.enabled,&std,&resource)
+    })();
+    log::info!("Horizon PE: original selection complete: {} ms",tap.elapsed().as_millis());
+-   let _=tx.send(result);let _=wake.send_event(());
+-  });
+-  if worker.is_err(){self.leave(el,Some("Не удалось запустить проверку модов.".into()));return;}
+-  self.original_pending=Some(PendingPlay::Selection{request,receiver:rx});(ui().report)("Проверка выбранных оригинальных модов…");
++   result
++  },move||{let _=wake.send_event(());});
++  let worker=match worker{Ok(w)=>w,Err(_)=>{self.leave(el,Some("Не удалось запустить проверку модов.".into()));return;}};
++  self.original_pending=Some(PendingPlay::Selection{request,worker});(ui().report)("Проверка выбранных оригинальных модов…");
+  }
+  fn pe_original_open(&mut self,el:&ActiveEventLoop,request:Launch,prep:Option<ClientPreparation>){
+   FIRST_FRAME.with(|flag|flag.set(true));
+@@ -52,32 +70,32 @@
+  pub(super) fn pe_original_poll_play(&mut self,el:&ActiveEventLoop){
+   let Some(pending)=self.original_pending.take()else{return;};
+   match pending{
+-   PendingPlay::Selection{request,receiver}=>match receiver.try_recv(){
+-    Err(mpsc::TryRecvError::Empty)=>self.original_pending=Some(PendingPlay::Selection{request,receiver}),
+-    Err(mpsc::TryRecvError::Disconnected)=>self.leave(el,Some("Проверка модов остановлена.".into())),
+-    Ok(Err(e))=>self.leave(el,Some(e)),
+-    Ok(Ok(selection))=>match runtime::decide(selection){
++   PendingPlay::Drain{request}=>self.pe_original_begin_when_drained(el,request,false),
++   PendingPlay::Selection{request,mut worker}=>match worker.poll(){
++    Ok(None)=>self.original_pending=Some(PendingPlay::Selection{request,worker}),
++    Err(e)=>{runtime::poison();self.leave(el,Some(e));},
++    Ok(Some(Err(e)))=>self.leave(el,Some(e)),
++    Ok(Some(Ok(selection)))=>match runtime::decide(selection){
+      Err(e)=>self.leave(el,Some(e)),
+      Ok(AdmissionAction::Vanilla)=>self.pe_original_open(el,request,None),
+      Ok(AdmissionAction::Reuse(id))=>{log::info!("Horizon PE: reusing verified original SDK modules");match runtime::client_preparation(id){Ok(prep)=>self.pe_original_open(el,request,Some(prep)),Err(e)=>self.leave(el,Some(e))}},
+      Ok(AdmissionAction::Load{permit,selection})=>{
+       let Some(wake)=WAKE.with_borrow(|p|p.clone())else{runtime::cancel_authorized_load();self.leave(el,Some("Не удалось запустить среду модов.".into()));return;};
+-      let(tx,rx)=mpsc::sync_channel(1);
+-      let spawned=std::thread::Builder::new().name("hpe-original-wasmi-load".into()).spawn(move||{
++      let spawned=OwnedOriginalWorker::spawn("hpe-original-wasmi-load",move||{
+        let sdk_start=std::time::Instant::now();
+        let result=loading::load_authorized(permit,selection,runtime::host::ALLOWED_IMPORTS);
+        log::info!("Horizon PE: cold original SDK load {} ms",sdk_start.elapsed().as_millis());
+-       let _=tx.send(result);let _=wake.send_event(());
+-      });
+-      if spawned.is_err(){runtime::cancel_authorized_load();self.leave(el,Some("Не удалось запустить среду модов.".into()));return;}
+-      self.original_pending=Some(PendingPlay::Load{request,receiver:rx});(ui().report)("Подготовка оригинальных модов…");
++       result
++      },move||{let _=wake.send_event(());});
++      let worker=match spawned{Ok(w)=>w,Err(_)=>{runtime::cancel_authorized_load();self.leave(el,Some("Не удалось запустить среду модов.".into()));return;}};
++      self.original_pending=Some(PendingPlay::Load{request,worker});(ui().report)("Подготовка оригинальных модов…");
+      }
+     },
+    },
+-   PendingPlay::Load{request,receiver}=>match receiver.try_recv(){
+-    Err(mpsc::TryRecvError::Empty)=>self.original_pending=Some(PendingPlay::Load{request,receiver}),
+-    Err(mpsc::TryRecvError::Disconnected)=>{runtime::cancel_authorized_load();self.leave(el,Some("Среда оригинальных модов остановлена.".into()));},
+-    Ok(result)=>match runtime::accept_loaded(result).and_then(runtime::client_preparation){
++   PendingPlay::Load{request,mut worker}=>match worker.poll(){
++    Ok(None)=>self.original_pending=Some(PendingPlay::Load{request,worker}),
++    Err(e)=>{runtime::cancel_authorized_load();runtime::poison();self.leave(el,Some(e));},
++    Ok(Some(result))=>match runtime::accept_loaded(result).and_then(runtime::client_preparation){
+      Ok(prep)=>self.pe_original_open(el,request,Some(prep)),
+      Err(e)=>self.leave(el,Some(e)),
+     },
+--- a/crates/horizon-client/src/game/pe_original_lifecycle.rs
++++ b/crates/horizon-client/src/game/pe_original_lifecycle.rs
+@@ -10,8 +10,9 @@
+ use sdk_api::{self as api,ClientModifiers,EntityRef,PlayerRef,Text,TextFormError,TooltipElement,WorldEpoch,CrosshairTarget,BlockPos,BlockHit,LivingRef,Hand,PackType,Identifier,SettingValue};
+ use api::text::{TextContent,TextStyle};
+ use horizon_world::{nbt::Tag,loot::PackOverlay};
+-use std::{path::{Path,PathBuf},sync::{Arc,mpsc},collections::BTreeMap,io::Read};
++use std::{path::{Path,PathBuf},sync::Arc,collections::BTreeMap,io::Read};
+ use sha2::{Sha256,Digest};
++use runtime::owned_worker::{OwnedOriginalWorker,original_workers_quiescent};
+ 
+ // A tooltip text conversion preserves all actual visible spans. Unsupported
+ // interactive/inline-object metadata is not silently discarded.
+@@ -365,7 +366,7 @@
+ }
+ struct PendingWorld{
+  native:NativeGeneration,stamp:WorldToken,live:Arc<[OldStack]>,
+- receiver:mpsc::Receiver<Result<(HostPublication,Arc<[String]>),String>>,
++ worker:OwnedOriginalWorker<Result<(HostPublication,Arc<[String]>),String>>,
+ }
+ struct ActiveWorld{native:NativeGeneration,stamp:WorldToken,publication:HostPublication,input:InputState,warmup:Option<VariantWarmup>,ready:bool}
+ #[path="pe_original_prelive.rs"]
+@@ -376,7 +377,7 @@
+  prep:Option<ClientPreparation>,registered:Option<Registered>,launch:Option<LaunchToken>,
+  // Discard the result of an invalidated projection; keep its single slot
+  // until the worker has finished so repeated backgrounding cannot fan out work.
+- retiring_native:Option<mpsc::Receiver<Result<(HostPublication,Arc<[String]>),String>>>,
++ retiring_native:Option<OwnedOriginalWorker<Result<(HostPublication,Arc<[String]>),String>>>,
+  pending:Option<PendingWorld>,world:Option<ActiveWorld>,suspended:bool,login_notified:bool,fault:Option<&'static str>,
+ }
+ impl Game<'_>{
+@@ -384,6 +385,7 @@
+  /// first title frame or any real world entry. No late first-world registration.
+  pub(super) fn pe_original_initialize_owner(&self,p:ClientPreparation,mount:Arc<super::pe_original_resources::OriginalResourceMount>)->Result<(),String>{
+   if !self.options.execution_role.is_client()||self.res.rest.get().is_none()||self.rest_loader.is_some(){return Err("actual original startup owner not ready".into());}
++  if self.pack.original_mount.as_ref().is_none_or(|pack_mount|!Arc::ptr_eq(pack_mount,&mount)){return Err("actual original mount lease mismatch".into());}
+   let registered=runtime::register_completed(p.package,&self.options.resources,self.items(),&self.pack.assets.registry,self.res.behaviours(),self.res.facts())?;
+   let launch=runtime::begin_launch(registered.process_id)?;
+   {let mut s=self.pe_original_state.try_borrow_mut().map_err(|_|"original Game state reentry")?;if s.prep.is_some()||s.launch.is_some(){return Err("duplicate actual Game startup".into());}s.prep=Some(p.clone());s.launch=Some(launch);s.registered=Some(registered.clone());}
+@@ -460,7 +462,7 @@
+    // old result, even if it completes while the application is suspended.
+    self.pe_original_ui_reset();
+    let Ok(mut s)=self.pe_original_state.try_borrow_mut() else{runtime::poison();return;};
+-   if let Some(p)=s.pending.take(){debug_assert!(s.retiring_native.is_none());s.retiring_native=Some(p.receiver);}
++   if let Some(p)=s.pending.take(){debug_assert!(s.retiring_native.is_none());s.retiring_native=Some(p.worker);}
+    s.world=None;
+   }else{
+    // In particular, a real first-Post worker is still canceled and poisoned.
+@@ -491,17 +493,20 @@
+   // Current old typed recipe adapter only proves a genuine baseline local
+   // world; never substitute old baseline tables for synced/custom worlds.
+   if self.integrated.is_none()||self.world_tables.is_some()||self.synced_recipes().is_some(){return Err("unsupported actual original-code world tables".into());}
+-  if let Some(retired)=s.retiring_native.as_ref(){
+-   match retired.try_recv(){
+-    Err(mpsc::TryRecvError::Empty)=>return Ok(false),
+-    Err(mpsc::TryRecvError::Disconnected)=>return Err("original native publication worker stopped".into()),
+-    Ok(old)=>{drop(old?);s.retiring_native=None;}
++  if let Some(retired)=s.retiring_native.as_mut(){
++   match retired.poll(){
++    Ok(None)=>return Ok(false),
++    Err(e)=>return Err(e),
++    Ok(Some(old))=>{drop(old?);s.retiring_native=None;}
+    }
+   }
+   if s.world.as_ref().is_some_and(|w|!w.native.current(self))||s.pending.as_ref().is_some_and(|w|!w.native.current(self)){
+    drop(s);self.pe_original_before_publication_change();return Ok(false);
+   }
+   if s.world.is_none()&&s.pending.is_none(){
++   // An invalidated former world may still have a detached read-only native
++   // preparation using its retained resources. Wait for its actual exit.
++   if !original_workers_quiescent()?{return Ok(false);}
+    let native=NativeGeneration::capture(self,&prep)?;let stamp=runtime::attach_world(launch,native.epoch.get(),native.digest)?;
+    let live:Arc<[OldStack]>=self.creative_screen.search_items().to_vec().into();
+    let evidence=self.pe_original_recipe_evidence()?;
+@@ -515,24 +520,20 @@
+    let owners=s.registered.as_ref().ok_or("original registration missing")?.owners.clone();
+    let res=native.res.clone();let pack=native.pack.clone();let root=native.root.clone();let epoch=native.epoch;
+    let mount_lifetime=native.resource_mount.clone();
+-   let (send,receiver)=mpsc::sync_channel(1);
+-   std::thread::Builder::new().name("hpe-original-world-tables".into()).spawn(move||{
++   let worker=OwnedOriginalWorker::spawn("hpe-original-world-tables",move||->Result<_,String>{
+     let _mount_lifetime=mount_lifetime;
+-    let result=(||->Result<_,String>{
+      let raw=actual_creative(&root)?;
+      let publication=HostPublication::build_prepared(stamp,PublicationInput{items:res.items(),registry:&pack.assets.registry,behaviours:res.behaviours(),facts:res.facts(),epoch,owners,root:&root,overlay:&PackOverlay::NONE,registries,enchantments,plain_names,evidence})?;
+      Ok((publication,raw))
+-    })();
+-    let _=send.send(result);
+-   }).map_err(|e|e.to_string())?;
+-   s.pending=Some(PendingWorld{native,stamp,live,receiver});
++   },||{})?;
++   s.pending=Some(PendingWorld{native,stamp,live,worker});
+    return Ok(false);
+   }
+-  if let Some(pending)=s.pending.as_ref(){
+-   match pending.receiver.try_recv(){
+-    Err(mpsc::TryRecvError::Empty)=>return Ok(false),
+-    Err(mpsc::TryRecvError::Disconnected)=>return Err("original native publication worker stopped".into()),
+-    Ok(result)=>{
++  if let Some(pending)=s.pending.as_mut(){
++   match pending.worker.poll(){
++    Ok(None)=>return Ok(false),
++    Err(e)=>return Err(e),
++    Ok(Some(result))=>{
+      let(publication,raw)=result?;let pending=s.pending.take().ok_or("original publication missing")?;
+      runtime::frame(pending.stamp,pending.native.epoch.get(),pending.native.digest,|permit|publication.validate(&permit,pending.native.epoch,self.items()))??;
+      let input=InputState::new(&publication);let warmup=VariantWarmup::new(&publication,pending.live,raw)?;
+--- a/crates/horizon-client/src/game/pe_original_prelive.rs
++++ b/crates/horizon-client/src/game/pe_original_prelive.rs
+@@ -6,7 +6,8 @@
+ //! real resource/lifecycle host and locked full old Game typecheck.
+ use super::{Game,Screen};
+ use crate::pe_original_runtime::{self as runtime,initial_tick_gate::{Gate,ActualTick,Bounds,Complete},initial_tick_host::InitialTickHost};
+-use std::{cell::Cell,sync::mpsc,time::{Duration,Instant}};
++use std::{cell::Cell,time::{Duration,Instant}};
++use runtime::owned_worker::OwnedOriginalWorker;
+ use sdk_api as api;
+ 
+ thread_local!{static PROCESS_USED_PRELIVE:Cell<bool>=const{Cell::new(false)};static PROCESS_WORLD_POST_SEEN:Cell<bool>=const{Cell::new(false)};}
+@@ -15,7 +16,14 @@
+ pub(super) struct PreLive{
+  direct_local:bool,manual_local:bool,first_world_post_done:bool,native_wait:bool,stage_started:bool,native_deadline:Option<Instant>,
+  original_pause:Option<bool>,gate:Gate,serial:u64,real_pre:Option<u64>,
+- worker:Option<mpsc::Receiver<Result<WorkerResult,String>>>,delayed_steps:u32,
++ worker:Option<OwnedOriginalWorker<Result<WorkerResult,String>>>,delayed_steps:u32,
++}
++impl Drop for PreLive{
++ fn drop(&mut self){
++  // On any destruction path cancel the native permit before dropping the
++  // owned completion receiver/queueing its still-running native thread.
++  if self.worker.is_some(){self.gate.cancel();drop(self.worker.take());}
++ }
+ }
+ impl PreLive{
+  pub(super) fn pending(&self)->bool{self.native_wait||self.worker.is_some()}
+@@ -244,9 +252,7 @@
+    if self.pe_original_with_mixed_live_post(actual_pre,|host|sdk.run_mixed_live(host,false))?.is_none(){return Err("actual mixed Waila prefix host absent".into());}
+    work.check().map_err(fmt)?;
+   }
+-  let (send,recv)=mpsc::sync_channel(1);
+-  let worker=std::thread::Builder::new().name("hpe-initial-real-post".into()).spawn(move||{
+-   let result=(||->Result<WorkerResult,String>{
++  let worker=OwnedOriginalWorker::spawn("hpe-initial-real-post",move||->Result<WorkerResult,String>{
+     work.check().map_err(fmt)?;
+     let mut snapshot=snapshot;
+     let _phase=api::__private::PhaseOwner::scope(api::__private::ModPhase::World);
+@@ -255,14 +261,11 @@
+     let _metrics=sdk_wasm::hpe_prepare_initial_client_tick_post(&mut snapshot,&mut sdk)?;
+     let done=work.finish(true,true).map_err(fmt)?;
+     Ok(WorkerResult{done,sdk})
+-   })();
+-   // If main canceled/closed, dropping a completion SDK permit poisons group.
+-   let _=send.send(result);
+-  });
++  },||{});
+   let mut s=self.pe_original_state.try_borrow_mut().map_err(|_|"actual initial Post worker publication reentry")?;
+-  if worker.is_err(){s.prelive.gate.cancel();return Err("unable to start actual initial Post worker".into());}
++  let worker=match worker{Ok(w)=>w,Err(_)=>{s.prelive.gate.cancel();return Err("unable to start actual initial Post worker".into());}};
+   if s.prelive.serial!=actual_pre||!s.prelive.gate.permits_live_slice(actual_pre){s.prelive.gate.cancel();return Err("native Post reservation changed before worker publication".into());}
+-  s.prelive.worker=Some(recv);drop(s);
++  s.prelive.worker=Some(worker);drop(s);
+   Ok(true)
+  }
+  /// Preserve scheduled native steps not executed when first Post suspends
+@@ -294,11 +297,11 @@
+   }
+   let result={
+    let mut s=self.pe_original_state.try_borrow_mut().map_err(|_|"original worker reentry")?;
+-   let Some(receiver)=s.prelive.worker.as_ref()else{return Ok(false);};
+-   match receiver.try_recv(){
+-    Err(mpsc::TryRecvError::Empty)=>return Ok(true),
+-    Err(mpsc::TryRecvError::Disconnected)=>{s.prelive.gate.cancel();return Err("actual initial Post worker stopped".into());}
+-    Ok(x)=>{s.prelive.worker=None;x}
++   let Some(worker)=s.prelive.worker.as_mut()else{return Ok(false);};
++   match worker.poll(){
++    Ok(None)=>return Ok(true),
++    Err(e)=>{s.prelive.gate.cancel();s.prelive.worker=None;return Err(e);}
++    Ok(Some(x))=>{s.prelive.worker=None;x}
+    }
+   };
+   let WorkerResult{done,mut sdk}=result?;
+--- a/crates/horizon-client/src/game/pe_original_resources.rs
++++ b/crates/horizon-client/src/game/pe_original_resources.rs
+@@ -55,6 +55,9 @@
+  absent:BTreeSet<String>,
+  _prepared_lease:Option<horizon_core::prepared_files::OverlayLease>,
+  _temporary:tempfile::TempDir,
++ // A mounted tree can link the verified package staging files. Its own
++ // directory and borrowed subtrees are released before the source lease.
++ _stage_lease:Arc<tempfile::TempDir>,
+ }
+ impl OriginalResourceMount{
+  pub(crate) fn prepare(base:&Path,prep:&ClientPreparation)->Result<Arc<Self>,String>{
+@@ -125,7 +128,7 @@
+   let started=std::time::Instant::now();
+   let lease=horizon_core::prepared_files::borrow_unmodified_subtrees(&root,base);
+   log::info!("Horizon PE prepared original resource subtrees: available={}, setup_ms={}, mount_total_ms={}",lease.is_some(),started.elapsed().as_millis(),mount_start.elapsed().as_millis());
+-  Ok(Arc::new(Self{generation:next()?,package,root,manifest_digest,own,absent,_prepared_lease:lease,_temporary:temporary}))
++  Ok(Arc::new(Self{generation:next()?,package,root,manifest_digest,own,absent,_prepared_lease:lease,_temporary:temporary,_stage_lease:prep.stage_lease.clone()}))
+  }
+  pub(crate) fn generation(&self)->u64{self.generation}
+  pub(crate) fn manifest_digest(&self)->[u8;32]{self.manifest_digest}
+--- a/crates/horizon-client/src/game/remote.rs
++++ b/crates/horizon-client/src/game/remote.rs
+@@ -856,7 +856,8 @@
+         cookies: Option<horizon_client::net::Cookies>,
+         lan: bool,
+     ) -> Result<()> {
+-        super::world_loading::preload_server_loot(&self.options.resources);
++        super::world_loading::preload_server_loot(&self.options.resources,
++            #[cfg(feature="pe-original-code-runtime")] self.pack.original_mount.clone());
+         if self.defer_world_entry(super::PendingWorldEntry::Server {
+             address: address.to_owned(),
+             name: name.to_owned(),
+--- /dev/null
++++ b/crates/horizon-client/src/game/resource_worker.rs
+@@ -0,0 +1,219 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! Native resource producer retirement. Independent from the exclusive
++//! original-code worker; the outer loader and nested tail intentionally run
++//! together. This does not authorize SDK replacement or clear any poison.
++use std::{io, panic::{self, AssertUnwindSafe}, sync::{Arc, LazyLock, Mutex}, thread::{self, JoinHandle}};
++
++// A receipt may itself own a nested worker, a mount, a session lock, or a
++// cache. Never drop it or join its thread while holding State's mutex.
++trait Retirement: Send {
++    fn finished(&self) -> bool;
++    fn discard(self: Box<Self>) -> bool;
++}
++impl<T: Send + 'static> Retirement for JoinHandle<T> {
++    fn finished(&self) -> bool { self.is_finished() }
++    fn discard(self: Box<Self>) -> bool {
++        matches!(panic::catch_unwind(AssertUnwindSafe(|| (*self).join().map(drop))), Ok(Ok(())))
++    }
++}
++#[derive(Default)]
++struct State {
++    outstanding: usize,
++    failed: bool,
++    retired: Vec<Box<dyn Retirement>>,
++    // Dropping PreparedWorld/Streaming/SaveDir can itself wait for native
++    // jobs and disk flush. Run discarded-result destruction off the UI.
++    cleaning: bool,
++    cleanup: Option<JoinHandle<bool>>,
++}
++#[derive(Default)]
++struct Registry(Mutex<State>);
++static RESOURCE_WORKERS: LazyLock<Arc<Registry>> = LazyLock::new(Default::default);
++
++impl Registry {
++    fn reserve(&self) -> io::Result<()> {
++        // Catch completed cancellations during a live session as well as
++        // at the launcher boundary. Never join a running worker here.
++        self.quiescent().map_err(io::Error::other)?;
++        let mut s = self.0.lock().map_err(|_| io::Error::other("resource worker registry poisoned"))?;
++        if s.failed { return Err(io::Error::other("previous resource worker retirement failed")); }
++        s.outstanding = s.outstanding.checked_add(1).ok_or_else(|| io::Error::other("resource worker count exhausted"))?;
++        Ok(())
++    }
++    fn complete(&self, clean: bool) {
++        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
++        match s.outstanding.checked_sub(1) {
++            Some(n) => s.outstanding = n,
++            None => s.failed = true,
++        }
++        s.failed |= !clean;
++    }
++    fn retire<T: Send + 'static>(&self, handle: JoinHandle<T>) {
++        // If a mutex was poisoned, still retain the handle, but never let
++        // that mutex authorize subsequent publication.
++        self.0.lock().unwrap_or_else(|e| e.into_inner()).retired.push(Box::new(handle));
++    }
++    // Reap only exited threads. The launcher never destroys a discarded
++    // PreparedWorld/Streaming itself: even that destructor can join jobs.
++    // One cleanup thread at a time; the original reservation remains live
++    // through the cleanup's own positively observed exit and join.
++    fn quiescent(&self) -> Result<bool, String> {
++        enum Work { Join(JoinHandle<bool>), Clean(Box<dyn Retirement>) }
++        loop {
++            let item = {
++                let mut s = self.0.lock().map_err(|_| "resource worker registry poisoned")?;
++                if s.cleanup.as_ref().is_some_and(JoinHandle::is_finished) {
++                    Work::Join(s.cleanup.take().expect("checked cleanup"))
++                } else if !s.cleaning {
++                    if let Some(i)=s.retired.iter().position(|r| r.finished()) {
++                        s.cleaning=true;
++                        Work::Clean(s.retired.swap_remove(i))
++                    } else { return if s.failed { Err("resource worker retirement failed".into()) }
++                        else { Ok(s.outstanding == 0 && s.retired.is_empty()) }; }
++                } else { return if s.failed { Err("resource worker retirement failed".into()) } else {Ok(false)}; }
++            };
++            match item {
++                Work::Join(handle) => {
++                    let clean=matches!(handle.join(), Ok(true));
++                    let mut s=self.0.lock().map_err(|_| "resource worker registry poisoned")?;
++                    if !s.cleaning || s.cleanup.is_some() {s.failed=true;}
++                    s.cleaning=false;
++                    match s.outstanding.checked_sub(1){Some(n)=>s.outstanding=n,None=>s.failed=true}
++                    s.failed |= !clean;
++                }
++                Work::Clean(retiring) => {
++                    // A failed std::thread spawn consumes/drops its closure.
++                    // Keep the original boxed JoinHandle in our own Arc until
++                    // the cleanup definitely starts; never detach on failure.
++                    let staged=Arc::new(Mutex::new(Some(retiring)));
++                    let task=staged.clone();
++                    let spawned=thread::Builder::new().name("resource-retirement".into()).spawn(move||{
++                        let item=task.lock().unwrap_or_else(|e|e.into_inner()).take().expect("cleanup input");
++                        item.discard()
++                    });
++                    let mut s=self.0.lock().unwrap_or_else(|e|e.into_inner());
++                    match spawned {
++                        Ok(handle)=>{s.cleanup=Some(handle);return if s.failed{Err("resource worker retirement failed".into())}else{Ok(false)};}
++                        Err(_)=>{
++                            if let Some(item)=staged.lock().unwrap_or_else(|e|e.into_inner()).take(){s.retired.push(item);}
++                            s.cleaning=false;s.failed=true;
++                            return Err("unable to start resource retirement".into());
++                        }
++                    }
++                }
++            }
++        }
++    }
++    fn spawn<T: Send + 'static>(self: &Arc<Self>, builder: thread::Builder, work: impl FnOnce() -> T + Send + 'static) -> io::Result<ResourceWorker<T>> {
++        self.reserve()?;
++        match builder.spawn(work) {
++            Ok(handle) => Ok(ResourceWorker { registry: Some(self.clone()), handle: Some(handle) }),
++            Err(e) => { self.complete(true); Err(e) }
++        }
++    }
++}
++
++/// The launcher may poll this without joining a running resource worker.
++/// A true result covers tracked threads and discarded results ONLY; a
++/// normally accepted result still belongs to the calling Game/resource owner.
++#[cfg(feature="pe-original-code-runtime")]
++pub(super) fn resources_quiescent() -> Result<bool, String> { RESOURCE_WORKERS.quiescent() }
++
++pub(super) struct ResourceWorker<T: Send + 'static> {
++    registry: Option<Arc<Registry>>,
++    handle: Option<JoinHandle<T>>,
++}
++impl<T: Send + 'static> ResourceWorker<T> {
++    pub(super) fn spawn(builder: thread::Builder, work: impl FnOnce() -> T + Send + 'static) -> io::Result<Self> {
++        // Do not change upstream desktop process-exit behavior for a build
++        // that has no original-code generation owner.
++        #[cfg(feature="pe-original-code-runtime")]
++        { RESOURCE_WORKERS.spawn(builder, work) }
++        #[cfg(not(feature="pe-original-code-runtime"))]
++        { Ok(Self { registry: None, handle: Some(builder.spawn(work)?) }) }
++    }
++    pub(super) fn is_finished(&self) -> bool { self.handle.as_ref().is_none_or(JoinHandle::is_finished) }
++    pub(super) fn join(mut self) -> thread::Result<T> {
++        let value = self.handle.take().expect("resource worker already joined").join();
++        if let Some(registry) = &self.registry { registry.complete(value.is_ok()); }
++        value
++    }
++    #[cfg(test)]
++    pub(super) fn spawn_fixture(work: impl FnOnce() -> T + Send + 'static) -> Self {
++        Self::spawn_fixture_named(thread::Builder::new(), work)
++    }
++    #[cfg(test)]
++    pub(super) fn spawn_fixture_named(builder:thread::Builder, work:impl FnOnce()->T+Send+'static)->Self {
++        Arc::new(Registry::default()).spawn(builder,work).unwrap()
++    }
++}
++impl<T: Send + 'static> Drop for ResourceWorker<T> {
++    fn drop(&mut self) {
++        if let Some(handle) = self.handle.take() {
++            if let Some(registry) = &self.registry { registry.retire(handle); }
++            // No-code-runtime build intentionally retains stock detach.
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{sync::{mpsc,atomic::{AtomicUsize,Ordering}}, time::{Duration,Instant}};
++    fn drain(r:&Registry)->Result<(),String>{
++        let end=Instant::now()+Duration::from_secs(3);
++        loop { if r.quiescent()?{return Ok(());} assert!(Instant::now()<end,"worker retirement timeout"); thread::yield_now(); }
++    }
++    fn spawn<T:Send+'static>(r:&Arc<Registry>,f:impl FnOnce()->T+Send+'static)->ResourceWorker<T>{r.spawn(thread::Builder::new(),f).unwrap()}
++    struct Mount(Arc<AtomicUsize>);
++    impl Drop for Mount{fn drop(&mut self){self.0.fetch_add(1,Ordering::SeqCst);}}
++    #[test] fn nested_discarded_receipt_retains_mount_until_tail_exit(){
++        let r=Arc::new(Registry::default());let drops=Arc::new(AtomicUsize::new(0));let mount=Arc::new(Mount(drops.clone()));
++        let (go,wait)=mpsc::channel();let (ready,seen)=mpsc::channel();let inner_registry=r.clone();let outer_mount=mount.clone();
++        let outer=spawn(&r,move||{
++            let tail_mount=outer_mount.clone();
++            let tail=spawn(&inner_registry,move||{ready.send(()).unwrap();wait.recv().unwrap();drop(tail_mount);});
++            (outer_mount,tail)
++        });
++        seen.recv().unwrap();drop(mount);drop(outer);assert!(!r.quiescent().unwrap());assert_eq!(drops.load(Ordering::SeqCst),0);
++        go.send(()).unwrap();drain(&r).unwrap();assert_eq!(drops.load(Ordering::SeqCst),1);
++    }
++    #[test] fn accepted_outer_join_does_not_retire_nested_tail(){
++        let r=Arc::new(Registry::default());let r2=r.clone();let (go,wait)=mpsc::channel();
++        let outer=spawn(&r,move||spawn(&r2,move||wait.recv().unwrap()));
++        let tail=outer.join().unwrap();assert!(!r.quiescent().unwrap());go.send(()).unwrap();tail.join().unwrap();assert!(r.quiescent().unwrap());
++    }
++    #[test] fn actual_parallel_producers_must_both_join(){
++        let r=Arc::new(Registry::default());let(t1,r1)=mpsc::channel();let(t2,r2)=mpsc::channel();
++        let a=spawn(&r,move||r1.recv().unwrap());let b=spawn(&r,move||r2.recv().unwrap());
++        drop(a);t1.send(()).unwrap();assert!(!r.quiescent().unwrap());t2.send(()).unwrap();b.join().unwrap();drain(&r).unwrap();
++    }
++    #[test] fn late_panic_and_discarded_result_drop_panic_are_sticky(){
++        for mode in [false,true] {
++            struct Bad;impl Drop for Bad{fn drop(&mut self){panic!("fixture receipt drop");}}
++            let r=Arc::new(Registry::default());let w=spawn(&r,move||{if mode{panic!("fixture worker panic");}Bad});
++            drop(w);assert!(drain(&r).is_err());assert!(r.quiescent().is_err());assert!(r.spawn(thread::Builder::new(),||()).is_err());
++        }
++    }
++    #[test] fn explicit_join_panic_is_not_clean(){
++        let r=Arc::new(Registry::default());let w=spawn(&r,||panic!("fixture"));assert!(w.join().is_err());assert!(r.quiescent().is_err());
++    }
++    #[test] fn join_completion_after_receipt_destructor_is_required(){
++        struct WaitDrop{entered:mpsc::Sender<()>,wait:mpsc::Receiver<()>}
++        impl Drop for WaitDrop{fn drop(&mut self){self.entered.send(()).unwrap();self.wait.recv().unwrap();}}
++        let r=Arc::new(Registry::default());let (signal,entered)=mpsc::channel();let (go,wait)=mpsc::channel();
++        let w=spawn(&r,move||WaitDrop{entered:signal,wait});while !w.is_finished(){thread::yield_now();}drop(w);
++        // The launcher call returns immediately even when cleanup's receipt
++        // is blocked. The separate cleanup receipt must itself join.
++        assert!(!r.quiescent().unwrap());entered.recv().unwrap();assert!(!r.quiescent().unwrap());go.send(()).unwrap();drain(&r).unwrap();
++    }
++    #[test] fn many_concurrent_pollers_do_not_double_join_or_publish_early(){
++        let r=Arc::new(Registry::default());let(gate,wait)=mpsc::channel();let done=Arc::new(AtomicUsize::new(0));let d=done.clone();
++        let worker=spawn(&r,move||{wait.recv().unwrap();Mount(d)});drop(worker);
++        let mut readers=vec![];for _ in 0..4{let r2=r.clone();readers.push(thread::spawn(move||for _ in 0..50{assert!(!r2.quiescent().unwrap());}));}
++        for reader in readers{reader.join().unwrap();}assert_eq!(done.load(Ordering::SeqCst),0);gate.send(()).unwrap();drain(&r).unwrap();assert_eq!(done.load(Ordering::SeqCst),1);
++    }
++    #[test] fn repeated_drop_and_join_releases_all_reservations(){
++        let r=Arc::new(Registry::default());for n in 0..40{let w=spawn(&r,move||n);if n%2==0{assert_eq!(w.join().unwrap(),n);}else{drop(w);}drain(&r).unwrap();}assert_eq!(r.0.lock().unwrap().outstanding,0);
++    }
++}
+--- a/crates/horizon-client/src/game/startup_menu.rs
++++ b/crates/horizon-client/src/game/startup_menu.rs
+@@ -351,16 +351,15 @@
+     progress: &Progress,
+     #[cfg(feature="pe-original-code-runtime")]
+     original:Option<crate::pe_original_runtime::ClientPreparation>,
+-) -> Result<(Receiver<LoaderMsg>, JoinHandle<()>)> {
++) -> Result<(Receiver<LoaderMsg>, resource_worker::ResourceWorker<()>)> {
+     let (sender, receiver) = std::sync::mpsc::channel();
+     let settings = settings.clone();
+     let vanilla_root = vanilla_root.to_path_buf();
+     let dev_mods = options.dev_mods.clone();
+     let world = launch_world(options).map(str::to_owned);
+     let progress = progress.clone();
+-    let handle = std::thread::Builder::new()
+-        .name("resource-loader".into())
+-        .spawn(move || {
++    let handle = resource_worker::ResourceWorker::spawn(
++        std::thread::Builder::new().name("resource-loader".into()), move || {
+             let mut pack_error = None;
+             let root = packs::startup_root(&vanilla_root, &settings.resource_packs, &[])
+                 .unwrap_or_else(|error| {
+@@ -372,7 +371,7 @@
+             let original_mount=match original.as_ref().map(|p|super::pe_original_resources::OriginalResourceMount::prepare(&root,p)).transpose(){Ok(m)=>m,Err(e)=>{let _=sender.send(LoaderMsg::Done(Err(e)));return;}};
+             #[cfg(feature="pe-original-code-runtime")]
+             let root=original_mount.as_ref().map_or(root.clone(),|m|m.root().to_path_buf());
+-            let result = load_resources(
++            let result = load_resources_with_mount(
+                 root,
+                 world.as_deref(),
+                 &vanilla_root,
+@@ -384,6 +383,7 @@
+                 &mut |gui, root| {
+                     let _ = sender.send(LoaderMsg::Ui(gui, root.to_path_buf()));
+                 },
++                #[cfg(feature="pe-original-code-runtime")] original_mount.as_ref(),
+             )
+             .map(|mut loaded| {
+                 #[cfg(feature="pe-original-code-runtime")]
+@@ -413,7 +413,7 @@
+                     Err(TryRecvError::Empty) => break,
+                     Err(TryRecvError::Disconnected) => {
+                         // The loader sends `Done` before it returns: it panicked.
+-                        let reason = match self.handle.take().map(JoinHandle::join) {
++                        let reason = match self.handle.take().map(resource_worker::ResourceWorker::join) {
+                             Some(Err(payload)) => panic_text(payload.as_ref()).to_owned(),
+                             Some(Ok(())) => "it returned without a result".into(),
+                             None => "no loader thread was running".into(),
+@@ -1253,6 +1253,7 @@
+         if !self.menu.reload_packs || self.loaded.is_none() {
+             return Ok(());
+         }
++        if self.handle.as_ref().is_some_and(|handle|!handle.is_finished()) {return Ok(());}
+         if let Some(Ok(loaded)) = &mut self.loaded {
+             if let Some(loader) = &loaded.rest_loader
+                 && !loader.ready()?
+@@ -1422,7 +1423,7 @@
+     #[test]
+     fn a_failed_generation_keeps_its_error_after_the_loader_ends() {
+         let (sender, receiver) = std::sync::mpsc::channel();
+-        let worker = std::thread::spawn(move || {
++        let worker = resource_worker::ResourceWorker::spawn_fixture(move || {
+             sender
+                 .send(LoaderMsg::Done(Err("missing facts.json".into())))
+                 .unwrap();
+@@ -1435,7 +1436,7 @@
+         // App::about_to_wait takes the result to report it; the loop may poll
+         // once more before it exits, with the loader gone.
+         assert!(matches!(loading.loaded.take(), Some(Err(e)) if e == "missing facts.json"));
+-        while !loading.handle.as_ref().is_none_or(JoinHandle::is_finished) {
++        while !loading.handle.as_ref().is_none_or(resource_worker::ResourceWorker::is_finished) {
+             std::thread::yield_now();
+         }
+         loading.poll_menu_resources().unwrap();
+@@ -1445,7 +1446,7 @@
+     #[test]
+     fn a_panicking_loader_reports_its_panic() {
+         let (sender, receiver) = std::sync::mpsc::channel::<LoaderMsg>();
+-        let worker = std::thread::spawn(move || {
++        let worker = resource_worker::ResourceWorker::spawn_fixture(move || {
+             let _sender = sender;
+             panic!("atlas has no fonts");
+         });
+--- a/crates/horizon-client/src/game/voxel.rs
++++ b/crates/horizon-client/src/game/voxel.rs
+@@ -762,7 +762,16 @@
+         }
+ 
+         #[cfg(feature="pe-original-code-runtime")]
+-        { self.pe_original_poll_play(el); if let Err(e)=self.pe_original_attach_ready_game(){self.leave(el,Some(e));return;} }
++        {
++            self.pe_original_poll_play(el);
++            // WAKE may arrive just before the producer's thread has exited.
++            // Retain a short poll until the actual native join is observable.
++            if self.original_pending.is_some() {
++                el.set_control_flow(ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(4)));
++                return;
++            }
++            if let Err(e)=self.pe_original_attach_ready_game(){self.leave(el,Some(e));return;}
++        }
+         if let Some(result) = benchmark_result() {
+             match result {
+                 Ok(payload) => { self.leave(el,None); (ui().benchmark)(&payload); }
+--- a/crates/horizon-client/src/game/world_loading.rs
++++ b/crates/horizon-client/src/game/world_loading.rs
+@@ -21,6 +21,15 @@
+     pub session_lock: horizon_client::save::SessionLock,
+     pub rand_sequences: horizon_client::random_sequences::RandomSequences,
+     pub locator: Option<Arc<VanillaTerrain>>,
++    // Last field: abandoned PreparedWorld's stream/save/session state is
++    // destroyed before its staging/mount is allowed to disappear.
++    #[cfg(feature="pe-original-code-runtime")]
++    pub original_mount: Option<Arc<pe_original_resources::OriginalResourceMount>>,
++}
++#[cfg(feature="pe-original-code-runtime")]
++pub(super) fn same_mount(a: &Option<Arc<pe_original_resources::OriginalResourceMount>>,
++                         b: &Option<Arc<pe_original_resources::OriginalResourceMount>>) -> bool {
++    match (a, b) { (None, None) => true, (Some(a), Some(b)) => Arc::ptr_eq(a,b), _ => false }
+ }
+ 
+ impl WorldRequest {
+@@ -287,12 +296,13 @@
+             session_lock,
+             rand_sequences,
+             locator,
++            #[cfg(feature="pe-original-code-runtime")] original_mount: pack.original_mount.clone(),
+         })
+     }
+ }
+ 
+ pub(super) struct WorldLoader {
+-    handle: JoinHandle<std::result::Result<PreparedWorld, String>>,
++    handle: resource_worker::ResourceWorker<std::result::Result<PreparedWorld, String>>,
+ }
+ 
+ impl WorldLoader {
+@@ -307,9 +317,8 @@
+         settings: Settings,
+         upgrade: Arc<horizon_world::datafix::progress::UpgradeProgress>,
+     ) -> Result<Self> {
+-        let handle = std::thread::Builder::new()
+-            .name("World initialization".into())
+-            .spawn(move || {
++        let handle = resource_worker::ResourceWorker::spawn(
++            std::thread::Builder::new().name("World initialization".into()), move || {
+                 request
+                     .prepare(&res, &pack, &options, &settings, &upgrade)
+                     .map_err(|e| e.to_string())
+@@ -335,7 +344,7 @@
+     /// Read, or being read, on the "World data preload" thread. `left`: when
+     /// the player last left the world screens.
+     Started {
+-        thread: std::thread::JoinHandle<()>,
++        thread: resource_worker::ResourceWorker<()>,
+         left: Option<std::time::Instant>,
+     },
+     /// A world opened: the data is the world's now, and stays.
+@@ -343,6 +352,13 @@
+ }
+ 
+ static PRELOAD: std::sync::Mutex<Preload> = std::sync::Mutex::new(Preload::Idle);
++
++#[cfg(feature="pe-original-code-runtime")]
++pub(super) fn relinquish_unused_preload() -> Result<()> {
++    let mut preload = PRELOAD.lock().map_err(|_| "world preload state poisoned")?;
++    if matches!(*preload, Preload::Started { .. }) { *preload = Preload::Idle; }
++    Ok(())
++}
+ 
+ /// Each frame of the title: read what every world opening loads and keeps
+ /// for the rest of the process (the worldgen bundle, the loot tables and the
+@@ -357,17 +373,21 @@
+     on_world_screens: bool,
+     resources: &std::path::Path,
+     registry: &'static horizon_world::registry::BlockRegistry,
++    #[cfg(feature="pe-original-code-runtime")]
++    mount: Option<Arc<pe_original_resources::OriginalResourceMount>>,
+ ) {
+     let mut preload = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
+     match &mut *preload {
+         Preload::Used => {}
+         Preload::Idle if on_world_screens => {
+             let resources = resources.to_owned();
+-            let spawned = std::thread::Builder::new()
+-                .name("World data preload".into())
+-                .spawn(move || {
++            let spawned = resource_worker::ResourceWorker::spawn(
++                std::thread::Builder::new().name("World data preload".into()), move || {
++                    #[cfg(feature="pe-original-code-runtime")]
++                    let _mount = mount;
+                     horizon_threads::behind_server();
+-                    let sync = spawn_sync_preload(&resources, true);
++                    let sync = spawn_sync_preload(&resources, true,
++                        #[cfg(feature="pe-original-code-runtime")] _mount.clone());
+                     // Errors are left for the world opening to report.
+                     if let Ok(data) = horizon_client::vanillagen::shared_data(
+                         &resources.join("worldgen"),
+@@ -399,6 +419,10 @@
+         Preload::Started { thread, left } => {
+             let left = *left.get_or_insert_with(std::time::Instant::now);
+             if left.elapsed() >= PRELOAD_KEPT && thread.is_finished() {
++                let finished=std::mem::replace(&mut *preload,Preload::Idle);
++                if let Preload::Started{thread,..}=finished {
++                    if thread.join().is_err(){log::warn!("World data preload panicked");return;}
++                }
+                 horizon_client::vanillagen::forget_shared_data();
+                 horizon_client::structure_blocks::forget_loot_data();
+                 super::lan::forget_sync_data();
+@@ -421,6 +445,8 @@
+     resources: &std::path::Path,
+     registry: &'static horizon_world::registry::BlockRegistry,
+     biomes: Arc<horizon_client::biome::Biomes>,
++    #[cfg(feature="pe-original-code-runtime")]
++    mount: Option<Arc<pe_original_resources::OriginalResourceMount>>,
+ ) {
+     let mut preload = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
+     if !matches!(*preload, Preload::Idle) {
+@@ -431,12 +457,14 @@
+     };
+     let world_root = dir.join("saves").join(folder);
+     let resources = resources.to_owned();
+-    let spawned = std::thread::Builder::new()
+-        .name("World data preload".into())
+-        .spawn(move || {
++    let spawned = resource_worker::ResourceWorker::spawn(
++        std::thread::Builder::new().name("World data preload".into()), move || {
++            #[cfg(feature="pe-original-code-runtime")]
++            let _mount = mount;
+             // Not behind the server: the world's opening waits for it.
+             let started = std::time::Instant::now();
+-            let sync = spawn_sync_preload(&resources, false);
++            let sync = spawn_sync_preload(&resources, false,
++                #[cfg(feature="pe-original-code-runtime")] _mount.clone());
+             // Errors are left for the world opening to report. The world's
+             // flags from its level.dat: the feature packs a flag forces on.
+             let enabled_features = horizon_client::save::Level::read(&world_root)
+@@ -479,11 +507,14 @@
+ fn spawn_sync_preload(
+     resources: &std::path::Path,
+     behind_server: bool,
+-) -> Option<std::thread::JoinHandle<()>> {
++    #[cfg(feature="pe-original-code-runtime")]
++    mount: Option<Arc<pe_original_resources::OriginalResourceMount>>,
++) -> Option<resource_worker::ResourceWorker<()>> {
+     let resources = resources.to_owned();
+-    std::thread::Builder::new()
+-        .name("Sync data preload".into())
+-        .spawn(move || {
++    resource_worker::ResourceWorker::spawn(
++        std::thread::Builder::new().name("Sync data preload".into()), move || {
++            #[cfg(feature="pe-original-code-runtime")]
++            let _mount = mount;
+             if behind_server {
+                 horizon_threads::behind_server();
+             }
+@@ -494,7 +525,7 @@
+ 
+ /// Waits for [`spawn_sync_preload`]'s thread, so the preload is over when
+ /// its own thread is; reads the data here if that thread did not start.
+-fn join_sync_preload(sync: Option<std::thread::JoinHandle<()>>, resources: &std::path::Path) {
++fn join_sync_preload(sync: Option<resource_worker::ResourceWorker<()>>, resources: &std::path::Path) {
+     match sync {
+         Some(thread) => {
+             let _ = thread.join();
+@@ -514,15 +545,19 @@
+ /// container needs (`loot_data`) are read on a helper thread while the
+ /// connection is made, so the game thread never waits on them (~0.6 s on a
+ /// phone). Kept from then on, as a local world keeps them.
+-pub(super) fn preload_server_loot(resources: &std::path::Path) {
++pub(super) fn preload_server_loot(resources: &std::path::Path,
++    #[cfg(feature="pe-original-code-runtime")]
++    mount: Option<Arc<pe_original_resources::OriginalResourceMount>>,
++) {
+     world_data_used();
+     if horizon_client::structure_blocks::loaded_loot_data().is_some() {
+         return;
+     }
+     let resources = resources.to_owned();
+-    let spawned = std::thread::Builder::new()
+-        .name("Loot preload".into())
+-        .spawn(move || {
++    let spawned = resource_worker::ResourceWorker::spawn(
++        std::thread::Builder::new().name("Loot preload".into()), move || {
++            #[cfg(feature="pe-original-code-runtime")]
++            let _mount = mount;
+             horizon_threads::behind_server();
+             let _ = horizon_client::structure_blocks::loot_data(
+                 &resources,
+@@ -901,7 +936,7 @@
+     #[test]
+     fn worker_panics_reach_the_client() {
+         let loader = WorldLoader {
+-            handle: std::thread::spawn(|| panic!("broken world initialization")),
++            handle: resource_worker::ResourceWorker::spawn_fixture(|| panic!("broken world initialization")),
+         };
+         assert_eq!(
+             loader.finish().err().unwrap().to_string(),
+--- a/crates/horizon-client/src/pe_original_runtime/loading.rs
++++ b/crates/horizon-client/src/pe_original_runtime/loading.rs
+@@ -164,11 +164,12 @@
+  pub(crate) identity_material:Vec<u8>,pub(crate) access:HpeHostAccess,
+  packages:Vec<PathBuf>,stage:PathBuf,
+  pub(crate) assets:Arc<ClientResources>,pub(crate) asset_pack:PathBuf,
+- pub(crate) data:Arc<OwnerData>,pub(crate) settings:OwnerSettings,_staging:tempfile::TempDir,
++ pub(crate) data:Arc<OwnerData>,pub(crate) settings:OwnerSettings,_staging:Arc<tempfile::TempDir>,
+ }
+ impl PreparedOriginal{
+  pub(crate) fn packages(&self)->&[PathBuf]{&self.packages}
+  pub(crate) fn private_stage(&self)->&Path{&self.stage}
++ pub(crate) fn stage_lease(&self)->Arc<tempfile::TempDir>{self._staging.clone()}
+ }
+ /// Run only on a background worker; no SDK guest code or process-global
+ /// installation here. Fresh signed snapshot and exact copied bytes.
+@@ -255,7 +256,7 @@
+   // cross the background-worker handoff, never invent unsafe Send here.
+   fn require_send<T:Send>(_:&T){}
+   require_send(&loaded);require_send(&startup);
+-  Ok(PreparedOriginal{loaded,startup,pins,identity,identity_material,access,packages,stage,assets,asset_pack,data,settings,_staging})
++  Ok(PreparedOriginal{loaded,startup,pins,identity,identity_material,access,packages,stage,assets,asset_pack,data,settings,_staging:Arc::new(_staging)})
+  })();
+  (ticket,identity,result)
+ }
+--- a/crates/horizon-client/src/pe_original_runtime/mod.rs
++++ b/crates/horizon-client/src/pe_original_runtime/mod.rs
+@@ -14,6 +14,7 @@
+ mod waila_selection;
+ pub(crate) mod initial_tick_gate;
+ pub(crate) mod initial_tick_host;
++pub(crate) mod owned_worker;
+ mod actual_blocks;
+ mod variant_cache;
+ mod recipe_equal;
+@@ -100,6 +101,7 @@
+  pub(crate) exact_waila_reads:bool,
+  pub(crate) mixed_waila_jei:bool,
+  pub(crate) asset_pack:PathBuf,
++ pub(crate) stage_lease:Arc<pe_registry_tempfile::TempDir>,
+  pub(crate) assets:Arc<ClientResources>,
+  pub(crate) data:Arc<OwnerData>,
+  pub(crate) settings:Arc<OwnerSettings>,
+@@ -108,7 +110,7 @@
+  PROCESS.with(|slot|{
+   let p=slot.try_borrow().map_err(|_|"original-code lifecycle reentry")?;
+   let loaded=p.loaded_or_ready(id).ok_or("verified original packages not loaded")?;
+-  Ok(ClientPreparation{package:id,exact_waila_reads:loading::exact_waila_reads(&loaded.pins),mixed_waila_jei:loading::mixed_waila_jei(&loaded.pins),asset_pack:loaded.asset_pack.clone(),assets:loaded.assets.clone(),data:loaded.data.clone(),settings:Arc::new(loaded.settings.clone())})
++  Ok(ClientPreparation{package:id,exact_waila_reads:loading::exact_waila_reads(&loaded.pins),mixed_waila_jei:loading::mixed_waila_jei(&loaded.pins),asset_pack:loaded.asset_pack.clone(),stage_lease:loaded.stage_lease(),assets:loaded.assets.clone(),data:loaded.data.clone(),settings:Arc::new(loaded.settings.clone())})
+  })
+ }
+ /// Mount exact verified original visual assets using the OLD actual client
+--- /dev/null
++++ b/crates/horizon-client/src/pe_original_runtime/owned_worker.rs
+@@ -0,0 +1,227 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! Native original-mod worker lifetime ownership. A receipt is not a join.
++//! This is not a guest API, not an SDK reset, and not a hot-reload permission.
++use std::sync::{Arc, LazyLock, Mutex, mpsc};
++use std::thread::{self, JoinHandle};
++
++#[derive(Default)]
++struct State {
++    active: bool,
++    failed: bool,
++    retired: Vec<JoinHandle<()>>,
++}
++#[derive(Default)]
++struct Registry(Mutex<State>);
++static ORIGINAL_WORKERS: LazyLock<Arc<Registry>> = LazyLock::new(Default::default);
++
++impl Registry {
++    fn check(&self, reserve: bool) -> Result<bool, String> {
++        let mut s = self.0.lock().map_err(|_| "original worker registry poisoned")?;
++        // Never block the Game/launcher while a worker is still executing.
++        // Joining a positively finished handle also observes thread-local Drop.
++        let mut i=0;
++        while i<s.retired.len() {
++            if s.retired[i].is_finished() {
++                let finished=s.retired.swap_remove(i);
++                s.failed |= finished.join().is_err();
++            } else {i+=1;}
++        }
++        if s.failed { return Err("original worker retirement failed".into()); }
++        let idle = !s.active && s.retired.is_empty();
++        if idle && reserve { s.active = true; }
++        Ok(idle)
++    }
++
++    fn finish(&self, success: bool) -> Result<(), String> {
++        let mut s = self.0.lock().map_err(|_| "original worker registry poisoned")?;
++        if !s.active {
++            s.failed = true;
++            return Err("original worker completion without ownership".into());
++        }
++        s.active = false;
++        s.failed |= !success;
++        if s.failed { Err("original worker failed or disconnected".into()) } else { Ok(()) }
++    }
++
++    fn retire(&self, join: JoinHandle<()>) {
++        // Poisoned mutex: preserve the handle if possible, never reopen admission.
++        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
++        if !s.active || !s.retired.is_empty() {
++            // Invariant violation: keep the registry terminal, not available.
++            // There can be only one tracked worker and one retirement at a time.
++            s.failed = true;
++        }
++        // Even a violated invariant must never detach a second handle.
++        s.retired.push(join);
++        // Keep active=true until the completion receiver has been destroyed.
++    }
++
++    fn spawn<T: Send + 'static>(
++        self: &Arc<Self>, name: &str,
++        work: impl FnOnce() -> T + Send + 'static,
++        notify: impl FnOnce() + Send + 'static,
++    ) -> Result<OwnedOriginalWorker<T>, String> {
++        if !self.check(true)? { return Err("previous original worker still running".into()); }
++        let (tx, rx) = mpsc::sync_channel(1);
++        let join = match thread::Builder::new().name(name.to_owned()).spawn(move || {
++            let value = work();
++            // The producer can finish even after cancellation. A disconnected
++            // receiver drops the value HERE before the worker exits.
++            let _ = tx.send(value);
++            notify();
++        }) {
++            Ok(j) => j,
++            Err(e) => { self.finish(true)?; return Err(e.to_string()); }
++        };
++        Ok(OwnedOriginalWorker { registry: self.clone(), receiver: Some(rx), join: Some(join) })
++    }
++}
++
++// Preserve terminal failure if destroying a discarded completion unwinds.
++// The active reservation stays in place through every receipt destructor.
++struct Completion<'a>{registry:&'a Registry,armed:bool}
++impl<'a> Completion<'a>{
++    fn new(registry:&'a Registry)->Self{Self{registry,armed:true}}
++    fn finish(mut self,clean:bool)->Result<(),String>{self.armed=false;self.registry.finish(clean)}
++}
++impl Drop for Completion<'_>{
++    fn drop(&mut self){if self.armed{let _=self.registry.finish(false);}}
++}
++
++/// All four original-mod worker boundaries must pass this native process gate.
++/// Quiescence covers tracked *threads and discarded receipts*, not all SDK
++/// Parts/modules/registries, which remain process-owned under the current API.
++pub(crate) fn original_workers_quiescent() -> Result<bool, String> {
++    ORIGINAL_WORKERS.check(false)
++}
++
++pub(crate) struct OwnedOriginalWorker<T> {
++    registry: Arc<Registry>,
++    receiver: Option<mpsc::Receiver<T>>,
++    join: Option<JoinHandle<()>>,
++}
++impl<T: Send + 'static> OwnedOriginalWorker<T> {
++    pub(crate) fn spawn(
++        name: &str, work: impl FnOnce() -> T + Send + 'static,
++        notify: impl FnOnce() + Send + 'static,
++    ) -> Result<Self, String> {
++        ORIGINAL_WORKERS.spawn(name, work, notify)
++    }
++
++    /// The receipt can be read only AFTER thread exit, with no frame blocking.
++    /// Returned native value may still own SDK leases; its caller must enforce
++    /// package, process and world-token identity before accepting publication.
++    pub(crate) fn poll(&mut self) -> Result<Option<T>, String> {
++        let Some(join) = self.join.as_ref() else { return Err("original worker already consumed".into()); };
++        if !join.is_finished() { return Ok(None); }
++        let join = self.join.take().expect("checked worker handle");
++        let completion=Completion::new(&self.registry);
++        let joined = join.join().is_ok();
++        let receiver = self.receiver.take().expect("original worker receiver missing");
++        let result = if joined { receiver.try_recv().ok() } else { None };
++        drop(receiver);
++        completion.finish(result.is_some())?;
++        result.map(Some).ok_or_else(|| "original worker receipt absent".into())
++    }
++}
++
++impl<T> Drop for OwnedOriginalWorker<T> {
++    fn drop(&mut self) {
++        if let Some(join) = self.join.take() {
++            self.registry.retire(join);
++            let completion=Completion::new(&self.registry);
++            // Any previously sent permit/resource is dropped before idle can
++            // be observed; no late result has a path to the replacement.
++            drop(self.receiver.take());
++            // Drop ignores the returned diagnostic, NOT the sticky state.
++            let _ = completion.finish(true);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{sync::atomic::{AtomicUsize,Ordering},time::{Duration,Instant}};
++    fn wait_idle(r:&Registry)->Result<(),String> {
++        let deadline=Instant::now()+Duration::from_secs(3);
++        loop { if r.check(false)? {return Ok(());}
++            assert!(Instant::now()<deadline,"retirement timeout");thread::yield_now(); }
++    }
++    fn finish<T:Send+'static>(w:&mut OwnedOriginalWorker<T>)->Result<T,String>{
++        let end=Instant::now()+Duration::from_secs(3);
++        loop {if let Some(v)=w.poll()?{return Ok(v);}
++            assert!(Instant::now()<end,"worker timeout");thread::yield_now(); }
++    }
++    #[test] fn receipt_does_not_authorize_before_thread_exit(){
++        let r=Arc::new(Registry::default());
++        let(tx,rx)=mpsc::channel();let(done_tx,done_rx)=mpsc::channel();
++        let mut w=r.spawn("fixture",||42,move||{tx.send(()).unwrap();done_rx.recv().unwrap();}).unwrap();
++        rx.recv().unwrap();
++        // Work returned and receipt is in the channel; notifying native thread is still alive.
++        assert_eq!(w.poll().unwrap(),None);assert!(!r.check(false).unwrap());
++        assert!(r.spawn("wrong-overlap",||99,||{}).is_err());
++        done_tx.send(()).unwrap();assert_eq!(finish(&mut w).unwrap(),42);
++        assert!(r.check(false).unwrap());assert!(w.poll().is_err());
++    }
++    #[test] fn cancelled_worker_is_retained_and_late_receipt_destroyed(){
++        let r=Arc::new(Registry::default());
++        struct Receipt(Arc<AtomicUsize>);impl Drop for Receipt{fn drop(&mut self){self.0.fetch_add(1,Ordering::SeqCst);}}
++        let drops=Arc::new(AtomicUsize::new(0));let drop_for_worker=drops.clone();
++        let(tx,rx)=mpsc::channel();
++        let w=r.spawn("late",move||{rx.recv().unwrap();Receipt(drop_for_worker)},||{}).unwrap();
++        drop(w);assert!(!r.check(false).unwrap());
++        assert!(r.spawn("forbidden",||7,||{}).is_err());assert_eq!(drops.load(Ordering::SeqCst),0);
++        tx.send(()).unwrap();wait_idle(&r).unwrap();assert_eq!(drops.load(Ordering::SeqCst),1);
++        let mut b=r.spawn("new",||8,||{}).unwrap();assert_eq!(finish(&mut b).unwrap(),8);
++    }
++    #[test] fn queued_receipt_destructor_is_before_new_admission(){
++        let r=Arc::new(Registry::default());
++        struct Receipt(Arc<AtomicUsize>);impl Drop for Receipt{fn drop(&mut self){self.0.fetch_add(1,Ordering::SeqCst);}}
++        let drops=Arc::new(AtomicUsize::new(0));let d=drops.clone();
++        let(tx,rx)=mpsc::channel();let(t,u)=mpsc::channel();
++        let w=r.spawn("queued",move||Receipt(d),move||{tx.send(()).unwrap();u.recv().unwrap();}).unwrap();
++        rx.recv().unwrap();drop(w);assert_eq!(drops.load(Ordering::SeqCst),1);
++        assert!(!r.check(false).unwrap());t.send(()).unwrap();wait_idle(&r).unwrap();
++    }
++    #[test] fn worker_panic_is_terminal_even_after_a_receipt(){
++        let r=Arc::new(Registry::default());
++        let mut w=r.spawn("post-receipt-panic",||17,||panic!("fixture late panic")).unwrap();
++        assert!(finish(&mut w).is_err());assert!(r.check(false).is_err());
++        assert!(r.spawn("no-retry",||9,||{}).is_err());
++    }
++    #[test] fn cancelled_worker_panic_is_terminal(){
++        let r=Arc::new(Registry::default());
++        let(tx,rx)=mpsc::channel();
++        let w=r.spawn("cancelled-panic",move||{rx.recv().unwrap();panic!("fixture panic")},||{}).unwrap();
++        drop(w);tx.send(()).unwrap();assert!(wait_idle(&r).is_err());assert!(r.check(false).is_err());
++    }
++    #[test] fn discarded_receipt_panic_marks_registry_terminal(){
++        let r=Arc::new(Registry::default());
++        struct Panics;impl Drop for Panics{fn drop(&mut self){panic!("receipt destructor");}}
++        let(tx,rx)=mpsc::channel();let(done_tx,done_rx)=mpsc::channel();
++        let w=r.spawn("discarded-panic",||Panics,move||{tx.send(()).unwrap();done_rx.recv().unwrap();}).unwrap();
++        rx.recv().unwrap();
++        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||drop(w))).is_err());
++        done_tx.send(()).unwrap();
++        assert!(r.check(false).is_err());assert!(r.spawn("refused",||1,||{}).is_err());
++    }
++    #[test] fn two_simultaneous_starts_admit_exactly_one(){
++        let r=Arc::new(Registry::default());let gate=Arc::new(std::sync::Barrier::new(3));
++        let mut starters=Vec::new();
++        for n in 0..2{
++            let registry=r.clone();let g=gate.clone();
++            starters.push(thread::spawn(move||{g.wait();registry.spawn("racing",move||n,||{})}));
++        }
++        gate.wait();let mut winners=starters.into_iter().filter_map(|s|s.join().unwrap().ok()).collect::<Vec<_>>();
++        assert_eq!(winners.len(),1);let mut winner=winners.pop().unwrap();assert!(finish(&mut winner).is_ok());
++        assert!(r.check(false).unwrap());
++    }
++    #[test] fn repeated_replacements_leave_no_tracked_threads_or_receipts(){
++        let r=Arc::new(Registry::default());let drops=Arc::new(AtomicUsize::new(0));
++        struct Receipt(Arc<AtomicUsize>,usize);impl Drop for Receipt{fn drop(&mut self){self.0.fetch_add(1,Ordering::SeqCst);}}
++        for n in 1..=20 {let d=drops.clone();let mut w=r.spawn("iteration",move||Receipt(d,n),||{}).unwrap();
++            let receipt=finish(&mut w).unwrap();assert_eq!(receipt.1,n);drop(receipt);
++            assert!(r.check(false).unwrap());assert_eq!(drops.load(Ordering::SeqCst),n);}
++    }
++}

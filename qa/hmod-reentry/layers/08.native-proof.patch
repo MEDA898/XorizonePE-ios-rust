@@ -1,0 +1,231 @@
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -357,6 +357,7 @@
+ mod startup_menu;
+ mod session;
+ pub mod voxel;
++#[cfg(all(feature="pe-original-proof",target_os="linux"))]pub mod pe_original_proof;
+ mod station_control;
+ mod stations;
+ mod stats;
+@@ -606,7 +607,7 @@
+     /// The command line, then what it asks of the process: the game folder, the account.
+     /// A bad command line is a [`launch_api::UsageError`] (exit code 2, no crash report).
+     fn read() -> Result<Option<Self>> {
+-        let Some(mut o) = Self::parse(std::env::args().skip(1))
++        let Some(mut o) = Self::parse(std::env::args().skip(1).filter(|a|{#[cfg(all(feature="pe-original-proof",target_os="linux"))] if a=="--hpe-production-proof"{return false;} true}))
+             .map_err(|e| launch_api::UsageError(e.to_string()))?
+         else {
+             return Ok(None);
+@@ -22594,6 +22595,7 @@
+     {
+         horizon_client::spans::record_here(true);
+     }
++    #[cfg(all(feature="pe-original-proof",target_os="linux"))]if pe_original_proof::enabled(){return voxel::run();}
+     if cfg!(target_os = "ios") && !synchronous_startup(&options) {
+         return voxel::run();
+     }
+--- a/crates/horizon-client/src/game/pe_original_lifecycle.rs
++++ b/crates/horizon-client/src/game/pe_original_lifecycle.rs
+@@ -585,3 +585,6 @@
+   Ok(Some(result))
+  }
+ }
++
++#[cfg(all(feature="pe-original-proof",target_os="linux"))]
++impl Game<'_>{pub(super) fn b9_owners(&self)->Option<Vec<String>>{let s=self.pe_original_state.try_borrow().ok()?;match(&s.prep,&s.registered){(None,None)=>Some(vec![]),(Some(_),Some(r))=>Some(r.owners.iter().cloned().collect()),_=>None}}}
+--- a/crates/horizon-client/src/game/pe_original_prelive.rs
++++ b/crates/horizon-client/src/game/pe_original_prelive.rs
+@@ -220,6 +220,7 @@
+    if result.is_none(){return Err("actual ordinary Post host missing".into());}
+    self.pe_original_state.try_borrow_mut().map_err(|_|"actual post receipt")?.prelive.first_world_post_done=true;
+    if !already{self.pe_original_activate_admitted_ui()?;}
++   #[cfg(all(feature="pe-original-proof",target_os="linux"))]crate::game::pe_original_proof::post(false);
+    return Ok(false);
+   }
+   if !self.pe_original_lifecycle_ready_for_first_post()?{return Err("actual first Post lifecycle changed".into());}
+@@ -339,6 +340,7 @@
+   s.registered.as_ref().ok_or("private Post completion lost its owner")?.receipts.mark_committed()?;
+   s.prelive.serial=current.post_serial;s.prelive.first_world_post_done=true;
+   drop(s);self.pe_original_activate_admitted_ui()?;self.pe_original_release_native_progression()?;
++  #[cfg(all(feature="pe-original-proof",target_os="linux"))]crate::game::pe_original_proof::post(true);
+   Ok(false)
+  }
+  fn pe_original_activate_admitted_ui(&self)->Result<(),String>{
+--- /dev/null
++++ b/crates/horizon-client/src/game/pe_original_proof.rs
+@@ -0,0 +1,31 @@
++// PRIVATE native test: mirror only UIKit taps + telemetry; no writes to engine state or registries.
++use super::{Game,Settings,Screen,Action,voxel};use std::cell::RefCell;use std::collections::BTreeSet;
++const CASES:&[(&str,&[&str])]=&[("vanilla",&[]),("jade",&["jade_horizon"]),("jei",&["jei_horizon"]),("mixed",&["gearbox_waila","jade_horizon","jei_horizon"]),("remove",&[]),("re-enter",&["jade_horizon"])];
++#[derive(Default)]struct State{n:usize,asserted:bool,dropped:bool,clicked:bool,posts:u32,private:u32,joined_frames:u32}
++thread_local!{static S:RefCell<State>=RefCell::new(State::default());}
++pub fn enabled()->bool{std::env::args().any(|a|a=="--hpe-production-proof")}
++pub fn failure(s:&str){if s.len()<=1024&&!s.contains("://")&&!s.to_ascii_lowercase().contains("token"){eprintln!("B9_NATIVE_FAILURE {}",s.escape_default());}}
++pub fn next_catalog()->(&'static [&'static str],&'static [&'static str]){
++ S.with(|c|{let s=c.borrow();if s.n>0&&!(s.asserted&&s.dropped){eprintln!("B11_PREMATURE_CATALOG");std::process::exit(4);}
++ match s.n{1|5=>(&["jade"][..],&[][..]),2=>(&["jei"][..],&[][..]),3=>(&["waila"][..],&[][..]),
++ 4=>(&[][..],&["gearbox_waila","jei_horizon","jade_horizon"][..]),_=>(&[][..],&[][..])}})
++}
++pub fn next_play()->i32{S.with(|cell|{let mut s=cell.borrow_mut();if s.n>0&&!(s.asserted&&s.dropped){eprintln!("B9_PRESENT_BEFORE_CONFIRMED_WORLD_OR_DROP");std::process::exit(4);}
++ if s.n==CASES.len(){println!("B9_COMPLETE actual_Play={} same_pid={}",s.n,std::process::id());return 0}
++ let (kind,ids)=CASES[s.n];let i=s.n+1;*s=State{n:i,..Default::default()};
++ let path=Game::options_path();let mut cfg=Settings::load(&path);cfg.mods.enabled=ids.iter().map(|x|x.to_string()).collect::<BTreeSet<_>>();cfg.save(&path);
++ assert_eq!(cfg.mods.enabled,Settings::load(&path).mods.enabled);println!("B9_LAUNCH {i} {kind} pid={}",std::process::id());1})}
++pub fn post(private:bool){S.with(|cell|{let mut s=cell.borrow_mut();s.posts+=1;if private{s.private+=1};if s.posts==1{println!("B9_GENUINE_FIRST_POST step={} private={private}",s.n);}});}
++pub fn observed_drop(){if enabled(){S.with(|cell|{let mut s=cell.borrow_mut();s.dropped=true;println!("B9_ACTUAL_APP_DROPPED step={}",s.n);});}}
++pub(super) fn observe(g:&mut Game<'_>,el:&winit::event_loop::ActiveEventLoop)->super::Result<()>{
++ let do_click=S.with(|cell|{let mut s=cell.borrow_mut();if g.title.is_some()&&!s.clicked{s.clicked=true;true}else{false}});
++ if do_click{println!("B9_REAL_TITLE_PLAY_EXISTING");let exists=Game::game_dir().join("saves/New World/level.dat").is_file();
++ let first=S.with(|c|c.borrow().n==1);if !first&&!exists{return Err("previously saved test world absent".into())}
++ let action=if exists{Action::Play{folder:"New World".into()}}else{println!("B11_CREATE_FRESH_WORLD");Action::Create{folder:"New World".into(),name:"New World".into(),seed:Some(739801),creative:true,options:Default::default()}};
++ g.title_action(el,action)?;return Ok(());}
++ if g.title.is_some()||g.screen!=Screen::Playing||g.integrated.is_none()||g.pe_original_player().is_none(){return Ok(())}
++ let Some(actual)=g.b9_owners()else{return Ok(())};
++ S.with(|cell|{let mut s=cell.borrow_mut();let (kind,want)=CASES[s.n-1];
++ let expected=want.iter().map(|x|x.to_string()).collect::<Vec<_>>();assert_eq!(expected,actual,"real registered owners differ");
++ if s.asserted||!want.is_empty()&&s.posts<3{return;}s.joined_frames+=1;
++ if s.joined_frames>=3{s.asserted=true;println!("B9_REAL_WORLD {kind} participants={actual:?} posts={} private={} real_player_present=true",s.posts,s.private);voxel::request_return();}});Ok(())}
+--- a/crates/horizon-client/src/game/voxel.rs
++++ b/crates/horizon-client/src/game/voxel.rs
+@@ -636,6 +636,7 @@
+             drop(app);
+             #[cfg(feature="pe-original-code-runtime")]
+             crate::pe_original_runtime::after_actual_app_drop();
++            #[cfg(all(feature="pe-original-proof",target_os="linux"))]super::pe_original_proof::observed_drop();
+         }
+         let cleanup = leave_benchmark();
+         narrator::stop();
+@@ -789,6 +790,7 @@
+             app.about_to_wait(el);
+             if !benchmark_running() && let App::Ready(owned) = app {
+                 owned.game(|split| split.host.pe_party_tick());
++                #[cfg(all(feature="pe-original-proof",target_os="linux"))]if super::pe_original_proof::enabled(){if let Err(e)=owned.game(|split|super::pe_original_proof::observe(&mut split.host,el)){eprintln!("B9_OBS_FAILURE {e}");std::process::exit(4);}}
+             }
+             if let App::Loading(state) = app {
+                 if let Some(error) = &state.error {
+--- a/crates/horizon-client/src/ios_ffi.rs
++++ b/crates/horizon-client/src/ios_ffi.rs
+@@ -410,3 +410,49 @@
+     let data = unsafe { &mut *buf.cast::<[u8; 64]>() };
+     horizon_client::game::pe_party(op, data)
+ }
++
++#[cfg(all(feature="pe-original-proof",target_os="linux"))]
++pub fn hpe_proof_install()->Result<(),String>{b11_install(&std::env::var("HPE_TEST_ORIGINAL").map_err(|_|"missing exact original")?)}
++#[cfg(all(feature="pe-original-proof",target_os="linux"))]
++pub fn b11_install(which:&str)->Result<(),String>{
++ use sha2::{Sha256,Digest};
++ let (id,version,hash,query)=match Ok::<&str,()>(which){
++ Ok("jade") if std::env::var("HPE_JADE_VERSION").as_deref()==Ok("0.1.4")=>("jade_horizon","0.1.4","d6b2738f4410564941aff263f8f552b2fa22805f3bb45051a0bb5a5da84520ad","jade"),
++ Ok("jade")=>("jade_horizon","0.1.3","5f845a73d672479d703c5b042b153403b8f97bff01c5afa103ad25c4db508fe0","jade"),
++ Ok("waila") if std::env::var("HPE_WAILA_VERSION").as_deref()==Ok("0.1.0")=>("gearbox_waila","0.1.0","5548aa809ff8648ee9ee9c9bb62f1060ccf12018798d6537e2716cd6abb5dc95","waila"),
++ Ok("waila")=>("gearbox_waila","0.1.1","53b5b8fe0e52a6f57b424a4178cd8560ecc28eed7decd149b75403c3730774ad","waila"),
++ Ok("jei")=>("jei_horizon","0.4.9","30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f","jei"),
++ _=>return Err("select explicit permitted original".into())};
++ let root=std::env::current_dir().map_err(|e|e.to_string())?.canonicalize().map_err(|e|e.to_string())?;
++ let browse=pe_registry_install::run(&root,&serde_json::json!({"tab":2,"query":query}).to_string(),false,addon_action)?;
++ let browse:serde_json::Value=serde_json::from_str(&browse).map_err(|_|"proof catalog parse")?;
++ let cards=browse["cards"].as_array().ok_or("proof catalog cards unavailable")?;
++ let matching=cards.iter().filter(|c|c["id"]==id&&c["version"]==version&&c["hash"]==hash).collect::<Vec<_>>();
++ if (id=="jade_horizon"&&version=="0.1.3")||(id=="gearbox_waila"&&version=="0.1.0"){
++    // Previously selected real pinned history. Current browse correctly offers
++    // 0.1.4; the original requested install API revalidates the exact old
++    // id/version/hash against the same freshly signed, nonrevoked history.
++    if !cards.iter().any(|c|c["id"]==id&&c["version"]==(if id=="gearbox_waila"{"0.1.1"}else{"0.1.4"})&&c["installed"]==false){return Err("current catalogue unavailable for previous user selection".into());}
++    println!("HPE_RETEST_PREVIOUSLY_SELECTED_AUTHORIZED_VERSION");
++ }else if matching.len()!=1||matching[0]["installed"]!=false{return Err("proof exact original catalog card absent or not fresh".into());}
++ if version!="0.1.3"{println!("HPE_PROOF_SIGNED_CARD id={id} version={version} sha256={hash}");}
++ let req=serde_json::json!({"tab":2,"id":id,"version":version,"hash":hash}).to_string();
++ let result=pe_registry_install::run(&root,&req,true,addon_action)?;
++ let result:serde_json::Value=serde_json::from_str(&result).map_err(|_|"proof install result")?;
++ let found=result["cards"].as_array().ok_or("proof install card")?.iter().filter(|c|c["id"]==id&&c["version"]==version&&c["hash"]==hash&&c["installed"]==true).count();
++ if found!=1{return Err("proof normal install did not confirm exact card".into());}
++ let p=root.join(format!("horizon-mods/horizon-{id}.hmod"));let meta=p.symlink_metadata().map_err(|_|"installed original unavailable")?;if !meta.is_file()||meta.len()==0||meta.len()>32*1024*1024{return Err("proof archive bound".into());}
++ let bytes=std::fs::read(&p).map_err(|_|"installed original read")?;if bytes.len() as u64!=meta.len()||format!("{:x}",Sha256::digest(&bytes))!=hash{return Err("proof installed original hash".into());}
++ println!("HPE_PROOF_SIGNED_INSTALL_OK bytes={} sha256={hash}",bytes.len());Ok(())
++}
++
++#[cfg(all(feature="pe-original-proof",target_os="linux"))]
++pub fn b11_remove(id:&str)->Result<(),String>{
++ if !matches!(id,"jade_horizon"|"jei_horizon"|"gearbox_waila"){return Err("unknown removal fixture".into())}
++ let root=std::env::current_dir().map_err(|e|e.to_string())?.canonicalize().map_err(|e|e.to_string())?;
++ let name=format!("horizon-{id}.hmod");let path=root.join("horizon-mods").join(&name);
++ if !path.is_file(){return Err("catalog removal expected installed file".into())}
++ addon_action(6,&name,root.to_str().ok_or("invalid path")?)?;
++ if path.try_exists().map_err(|e|e.to_string())?{return Err("actual catalog remove left file".into())}
++ println!("B11_REAL_CATALOG_REMOVED {id}");Ok(())
++}
+--- a/crates/horizon-client/src/main.rs
++++ b/crates/horizon-client/src/main.rs
+@@ -4,6 +4,9 @@
+ mod ios_ffi;
+ #[allow(unsafe_code)]
+ mod settings_ffi;
++#[cfg(all(feature="pe-original-proof",target_os="linux"))]
++#[allow(unsafe_code)]
++mod pe_proof_ffi;
+ 
+ #[cfg(not(any(feature = "system-allocator", feature = "alloc-census")))]
+ #[global_allocator]
+@@ -18,6 +21,11 @@
+ static MOD_API_LEVEL: [u8; 27] = horizon_mods::api_level::MARK;
+ 
+ fn main() {
++    #[cfg(all(feature="pe-original-proof",target_os="linux"))]
++    if std::env::args().nth(1).as_deref()==Some("--hpe-production-install"){
++        if let Err(e)=ios_ffi::hpe_proof_install(){println!("HPE_PROOF_SIGNED_INSTALL_FAILED");horizon_client::game::pe_original_proof::failure(&e);std::process::exit(4);}
++        return;
++    }
+     std::hint::black_box(&MOD_API_LEVEL);
+     ios_ffi::install();
+     horizon_client::entry::main();
+--- /dev/null
++++ b/crates/horizon-client/src/pe_proof_ffi.rs
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! Native Linux test presentation adapters only. Same actual voxel::Host and actual game.
++use std::ffi::{CStr,c_char};
++use std::sync::atomic::{AtomicBool,Ordering};
++#[unsafe(no_mangle)]pub extern "C" fn voxel_present(){
++ // The real catalog performs install/remove during this same Game process lifetime.
++ let (install,remove)=horizon_client::game::pe_original_proof::next_catalog();
++ for id in remove{if let Err(e)=crate::ios_ffi::b11_remove(id){horizon_client::game::pe_original_proof::failure(&e);std::process::exit(4);}}
++ for id in install{if let Err(e)=crate::ios_ffi::b11_install(id){horizon_client::game::pe_original_proof::failure(&e);std::process::exit(4);}}
++ let action=horizon_client::game::pe_original_proof::next_play();
++ if action==0{std::process::exit(0);}
++ if !horizon_client::game::voxel::play("HPEProof".into(),2,0){println!("B9_PLAY_REFUSED");std::process::exit(4);}
++}
++#[unsafe(no_mangle)]pub extern "C" fn voxel_close(){}
++#[unsafe(no_mangle)]pub extern "C" fn horizon_log(_: *const c_char){}
++#[unsafe(no_mangle)]pub extern "C" fn pe_store_live_sensitivity(_:f64){}
++#[unsafe(no_mangle)]pub extern "C" fn horizon_benchmark_complete(_: *const c_char){std::process::exit(4);}
++#[unsafe(no_mangle)]pub extern "C" fn voxel_failure(reason:*const c_char){if !reason.is_null(){if let Ok(s)=unsafe{CStr::from_ptr(reason)}.to_str(){horizon_client::game::pe_original_proof::failure(s);}}println!("HPE_PROOF_GAME_REFUSED");std::process::exit(4);}
+--- a/crates/horizon-client/src/pe_registry_install.rs
++++ b/crates/horizon-client/src/pe_registry_install.rs
+@@ -113,6 +113,25 @@
+         if !trusted || url.scheme() != "https" || url.port().is_some()
+             || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+             return Err("Недоверенный адрес дополнения Horizon.".into());
++        }
++        #[cfg(all(feature="pe-original-proof",target_os="linux"))]
++        if let Some(dir)=std::env::var_os("HPE_SIGNED_REPLAY_ROOT") {
++            if !std::env::var_os("HPE_PROOF_SEAL_FILE").is_some_and(|p|std::path::Path::new(&p).is_file()){return Err("missing persistent network isolation sentinel".into());}
++            let name=match url.as_str(){
++             "https://dl.playhorizon.dev/dist/releases.json"=>"releases.json",
++             "https://dl.playhorizon.dev/dist/registry.json"=>"registry.json",
++             "https://dl.playhorizon.dev/mods/objects/a4e606d4991edda1d28bfd34f5820df20aa047b97455be54eca5f088ff5de73f"=>"a4e606d4991edda1d28bfd34f5820df20aa047b97455be54eca5f088ff5de73f",
++             "https://github.com/horizon-rust/horizon-mods/releases/download/jei_horizon-0.4.9/jei_horizon-0.4.9.hmod"=>"jei.hmod",
++             "https://github.com/horizon-rust/horizon-mods/releases/download/jade_horizon-0.1.3/jade_horizon-0.1.3.hmod"=>"jade.hmod",
++             "https://github.com/horizon-rust/horizon-mods/releases/download/jade_horizon-0.1.4/jade_horizon-0.1.4.hmod"=>"jade-0.1.4.hmod",
++             "https://github.com/horizon-rust/horizon-mods/releases/download/gearbox_waila-0.1.0/gearbox_waila-0.1.0.hmod"=>"waila-0.1.0.hmod",
++             "https://github.com/horizon-rust/horizon-mods/releases/download/gearbox_waila-0.1.1/gearbox_waila-0.1.1.hmod"=>"waila-0.1.1.hmod",
++             _=>{eprintln!("HPE_REPLAY_UNMATCHED {}",url.path());return Err("unexpected test transport request".into())}
++            };
++            let mut f=std::fs::File::open(std::path::Path::new(&dir).join(name)).map_err(|e|e.to_string())?;
++            let mut b=Vec::new();std::io::Read::read_to_end(&mut std::io::Read::take(&mut f,cap as u64+1),&mut b).map_err(|e|e.to_string())?;
++            if b.is_empty()||b.len()>cap{return Err("test transport bound".into());}
++            println!("HPE_CAPTURED_SIGNED_TRANSPORT {name}");return Ok(b)
+         }
+         let response = agent.get(url.as_str()).set("User-Agent", "HorizonPE-Registry/1")
+             .call().map_err(|_| "Не удалось получить файл Horizon.")?;

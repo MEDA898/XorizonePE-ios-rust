@@ -1,0 +1,503 @@
+--- a/crates/horizon-client/src/game/pe_original_draw.rs
++++ b/crates/horizon-client/src/game/pe_original_draw.rs
+@@ -2,7 +2,7 @@
+ //! Native bounded DrawContext, using actual old Game HudBatch and atlas.
+ //! No fixture IDs, synthesized geometry, remote resources, or guest changes.
+ use super::{Game,pe_original_gui_paint};
+-use crate::pe_original_runtime::host::{old_draw_stack,item_id};
++use crate::pe_original_runtime::host::old_draw_stack;
+ use horizon_client::{hud::{HudBatch,HudAtlas,Blend,rgba},text::{self,Style,Text as OldText}};
+ use sdk_api as api;
+ use api::{DrawContext,GuiClipRefusal,TextFormError,Tag,Text};
+@@ -16,14 +16,14 @@
+ fn rect([x,y,w,h]:[f32;4])->bool{[x,y,w,h,x+w,y+h].into_iter().all(bounded)&&w>0.&&h>0.}
+ fn abgr(argb:u32)->u32{let [a,r,g,b]=argb.to_be_bytes();rgba(r,g,b,a)}
+ pub(super) struct OriginalDraw<'a,'g,'b>{
+- game:&'a Game<'g>,batch:&'b mut HudBatch,clips:Vec<[f32;4]>,
++ tables:Option<std::sync::Arc<api::__private::OriginalWorldTables>>,game:&'a Game<'g>,batch:&'b mut HudBatch,clips:Vec<[f32;4]>,
+  calls:Cell<usize>,bytes:Cell<usize>,failed:Cell<bool>,
+  start:usize,prior_blends:Vec<(std::ops::Range<u32>,Blend)>,
+  profile_start:usize,committed:bool,search:Option<search::Capture>,search_height:Option<f32>,
+ }
+ impl<'a,'g,'b> OriginalDraw<'a,'g,'b>{
+  pub(super) fn new(game:&'a Game<'g>,batch:&'b mut HudBatch)->Self{
+-  Self{game,start:batch.vertices.len(),prior_blends:batch.blends.clone(),profile_start:batch.inline_profiles.len(),batch,clips:Vec::new(),calls:Cell::new(0),bytes:Cell::new(0),failed:Cell::new(false),committed:false,search:None,search_height:None}
++  Self{tables:game.pe_original_draw_tables(),game,start:batch.vertices.len(),prior_blends:batch.blends.clone(),profile_start:batch.inline_profiles.len(),batch,clips:Vec::new(),calls:Cell::new(0),bytes:Cell::new(0),failed:Cell::new(false),committed:false,search:None,search_height:None}
+  }
+  pub(super) fn observe_search(&mut self,height:f32){self.search=Some(search::Capture::default());self.search_height=Some(height);}
+  fn actual_size(&self)->[f32;2]{
+@@ -112,12 +112,12 @@
+  }
+  fn text_width(&self,t:&str)->f32{if !self.admit(1,t.len())||t.len()>4096{self.failed.set(true);return 0.;}self.game.native_text_width(t)}
+  fn item(&mut self,key:api::ItemKey,at:[f32;2],size:f32)->bool{
+-  if !self.admit(1,0)||!at.into_iter().all(bounded)||!bounded(size)||size<=0.||size>256.{return false;}let Some(id)=item_id(key)else{return false;};
++  if !self.admit(1,0)||!at.into_iter().all(bounded)||!bounded(size)||size<=0.||size>256.{return false;}let Some(id)=self.tables.as_ref().and_then(|t|t.item_id(key))else{return false;};
+   let mark=self.batch.vertices.len();let ok=self.game.native_item(self.batch,id,at,size);self.clip_new(mark);ok
+  }
+  fn item_stack(&mut self,stack:&api::ItemStack,at:[f32;2],size:f32)->bool{
+   if !self.admit(1,0)||!at.into_iter().all(bounded)||!bounded(size)||size<=0.||size>256.{return false;}
+-  let Some(old)=old_draw_stack(self.game.items(),stack)else{return false;};let mark=self.batch.vertices.len();let ok=self.game.native_item_stack(self.batch,&old,at,size);self.clip_new(mark);ok
++  let Some(old)=self.tables.as_ref().and_then(|t|old_draw_stack(t,self.game.items(),stack))else{return false;};let mark=self.batch.vertices.len();let ok=self.game.native_item_stack(self.batch,&old,at,size);self.clip_new(mark);ok
+  }
+  fn gui_paint(&mut self,draws:&[api::GuiDraw])->Result<(),TextFormError>{
+   if !self.admit(draws.len().max(1),0){return Err(TextFormError::Malformed);}
+--- a/crates/horizon-client/src/game/pe_original_events.rs
++++ b/crates/horizon-client/src/game/pe_original_events.rs
+@@ -2,7 +2,7 @@
+ //! Native owner-thread lifecycle and a strictly resource/identity-only host.
+ //! All real foreground events keep ordinary SDK export classification/deadline.
+ use super::{Game,Screen,pe_original_event_state::EventState,pe_original_resources::OriginalResourceMount};
+-use crate::pe_original_runtime::{self as runtime,ClientPreparation,Registered,session::ProcessIdentity,host::{old_draw_stack,item_id}};
++use crate::pe_original_runtime::{self as runtime,ClientPreparation,Registered,session::ProcessIdentity,host::old_draw_stack};
+ use sdk_api::{self as api,ClientHost,Host,Identifier,ItemKey,ItemStack,EnchantmentInfo,PackType,Recipe,PlayerRef,Text,TextFormError,ClientModifiers,SettingValue,CrosshairTarget};
+ use sdk_api::prelude::*;
+ use std::{cell::Cell,sync::{Arc,Mutex},thread::ThreadId};
+@@ -48,7 +48,7 @@
+ struct ClientResourceHost<'a,'g>{game:&'a Game<'g>,resources:&'a Resources,allow_player:bool,settings:bool,early_tick:bool,unsupported:Cell<bool>}
+ impl<'a,'g> ClientResourceHost<'a,'g>{
+  fn unsupported<T:Default>(&self)->T{self.unsupported.set(true);T::default()}
+- fn valid_item(&self,k:ItemKey)->bool{item_id(k).is_some_and(|id|self.game.items().get(id).is_some())}
++ fn valid_item(&self,k:ItemKey)->bool{self.resources.registered.tables.item_id(k).is_some_and(|id|self.game.items().get(id).is_some())}
+  fn own_setting(&self,key:&str)->Option<SettingValue>{
+   if !self.settings{return self.unsupported();}
+   let owner=api::content::crash::current_native_mod()?;if !self.resources.registered.owners.contains(owner){return None;}
+@@ -56,12 +56,12 @@
+  }
+ }
+ impl ItemsHost for ClientResourceHost<'_,'_>{
+- fn item_key(&self,id:&Identifier)->Option<ItemKey>{let k=api::__private::item_key_by_identifier(id)?;self.valid_item(k).then_some(k)}
+- fn max_stack_size(&self,k:ItemKey)->Option<u32>{self.game.items().get(item_id(k)?).map(|i|i.max_stack)}
+- fn max_damage(&self,k:ItemKey)->Option<u32>{self.game.items().get(item_id(k)?).map(|i|i.max_damage)}
+-}
+-impl KeysHost for ClientResourceHost<'_,'_>{fn item_keys(&self)->Vec<ItemKey>{let keys=api::__private::item_keys();if keys.iter().any(|k|!self.valid_item(*k)){return self.unsupported();}keys.to_vec()}}
+-impl KeysBackend for ClientResourceHost<'_,'_>{fn item_key_id(&self,k:ItemKey)->String{let Some(id)=item_id(k)else{return self.unsupported();};if !self.valid_item(k){return self.unsupported();}id.to_owned()}}
++ fn item_key(&self,id:&Identifier)->Option<ItemKey>{let k=self.resources.registered.tables.item_by_identifier(id)?;self.valid_item(k).then_some(k)}
++ fn max_stack_size(&self,k:ItemKey)->Option<u32>{self.game.items().get(self.resources.registered.tables.item_id(k)?).map(|i|i.max_stack)}
++ fn max_damage(&self,k:ItemKey)->Option<u32>{self.game.items().get(self.resources.registered.tables.item_id(k)?).map(|i|i.max_damage)}
++}
++impl KeysHost for ClientResourceHost<'_,'_>{fn item_keys(&self)->Vec<ItemKey>{let keys=self.resources.registered.tables.items().collect::<Vec<_>>();if keys.iter().any(|k|!self.valid_item(*k)){return self.unsupported();}keys.to_vec()}}
++impl KeysBackend for ClientResourceHost<'_,'_>{fn item_key_id(&self,k:ItemKey)->String{let Some(id)=self.resources.registered.tables.item_id(k)else{return self.unsupported();};if !self.valid_item(k){return self.unsupported();}id.to_owned()}}
+ impl ResourcesHost for ClientResourceHost<'_,'_>{fn resource(&self,kind:PackType,id:&Identifier)->Option<Vec<u8>>{
+   // The actual final resource root's immutable declared snapshot. Refuse an
+   // unprojected path; never say a resource is absent merely because we did
+@@ -80,7 +80,7 @@
+  fn recipes_of_type(&self,_:&str)->Arc<[Recipe]>{if self.game.player.is_some(){self.unsupported()}else{Arc::from([])}}
+ }
+ impl ItemsClientHost for ClientResourceHost<'_,'_>{
+- fn hover_name(&self,stack:&ItemStack)->String{old_draw_stack(self.game.items(),stack).map(|s|self.game.stack_hover_name(&s)).unwrap_or_else(||self.unsupported())}
++ fn hover_name(&self,stack:&ItemStack)->String{old_draw_stack(&self.resources.registered.tables,self.game.items(),stack).map(|s|self.game.stack_hover_name(&s)).unwrap_or_else(||self.unsupported())}
+  fn enchantments(&self)->Vec<EnchantmentInfo>{let e=self.game.enchantments();e.list.iter().map(|row|EnchantmentInfo::new(row.id.to_string(),row.max_level,e.is_curse(&row.id))).collect()}
+ }
+ impl ClientInputClientHost for ClientResourceHost<'_,'_>{
+--- a/crates/horizon-client/src/game/pe_original_lifecycle.rs
++++ b/crates/horizon-client/src/game/pe_original_lifecycle.rs
+@@ -295,7 +295,7 @@
+   let waila_verified=|e:EntityRef|{(self.pe_waila_entity(e.id())?==e).then_some(self.pe_original_old_entity(e)?)};
+   let waila_pos=|e|self.native_entity_position(waila_verified(e)?);
+   let waila_bounds=|e|self.native_entity_bounding_box(waila_verified(e)?);
+-  let waila_kind=|e|api::__private::resolved_entity_type_key(&self.native_entity_kind(waila_verified(e)?)?);
++  let waila_kind=|e|p.tables.entity_type(&self.native_entity_kind(waila_verified(e)?)?);
+   let waila_level=||self.pe_waila_level();let waila_entities=|l,lo,hi|self.pe_waila_entities_in(l,lo,hi);
+   let waila_creative=||self.player.as_ref().map(|_|self.creative);
+   let waila_breaking=||{self.player.as_ref()?;Some(match self.mining.as_ref(){
+@@ -410,6 +410,10 @@
+  pub(super) fn pe_waila_render_stamp(&self)->Option<WorldToken>{
+   let s=self.pe_original_state.try_borrow().ok()?;
+   if !s.prep.as_ref()?.exact_waila_reads{return None}drop(s);self.pe_original_world_stamp()
++ }
++ pub(super) fn pe_original_draw_tables(&self)->Option<Arc<api::__private::OriginalWorldTables>>{
++  let stamp=self.pe_original_world_stamp()?;let s=self.pe_original_state.try_borrow().ok()?;let w=s.world.as_ref()?;
++  if w.stamp!=stamp||!Arc::ptr_eq(&w.publication.tables,&s.registered.as_ref()?.tables){return None}Some(w.publication.tables.clone())
+  }
+  pub(crate) fn pe_original_world_stamp(&self)->Option<WorldToken>{
+   let s=self.pe_original_state.try_borrow().ok()?;let w=s.world.as_ref()?;
+@@ -517,13 +521,13 @@
+    // Actual stock localized names, from the Game that will own publication.
+    // Native prep only, never repeatedly run this in the guest render hook.
+    let plain_names=self.items().registry_order.iter().filter(|id|&***id!="minecraft:air").map(|id|((&**id).to_owned(),self.stack_hover_name(&OldStack::new(&**id,1)))).collect();
+-   let owners=s.registered.as_ref().ok_or("original registration missing")?.owners.clone();
++   let original=s.registered.as_ref().ok_or("original registration missing")?;let owners=original.owners.clone();let tables=original.tables.clone();
+    let res=native.res.clone();let pack=native.pack.clone();let root=native.root.clone();let epoch=native.epoch;
+    let mount_lifetime=native.resource_mount.clone();
+    let worker=OwnedOriginalWorker::spawn("hpe-original-world-tables",move||->Result<_,String>{
+     let _mount_lifetime=mount_lifetime;
+      let raw=actual_creative(&root)?;
+-     let publication=HostPublication::build_prepared(stamp,PublicationInput{items:res.items(),registry:&pack.assets.registry,behaviours:res.behaviours(),facts:res.facts(),epoch,owners,root:&root,overlay:&PackOverlay::NONE,registries,enchantments,plain_names,evidence})?;
++     let publication=HostPublication::build_prepared(stamp,PublicationInput{tables,items:res.items(),registry:&pack.assets.registry,behaviours:res.behaviours(),facts:res.facts(),epoch,owners,root:&root,overlay:&PackOverlay::NONE,registries,enchantments,plain_names,evidence})?;
+      Ok((publication,raw))
+    },||{})?;
+    s.pending=Some(PendingWorld{native,stamp,live,worker});
+--- a/crates/horizon-client/src/pe_original_runtime/actual_blocks.rs
++++ b/crates/horizon-client/src/pe_original_runtime/actual_blocks.rs
+@@ -20,14 +20,16 @@
+ /// be discarded with its owning world/parts installation; no stale metadata
+ /// is lent to an independently installed SDK registry.
+ pub struct ActualBlocks {
+-    definitions: &'static Blocks,
++    tables: std::sync::Arc<sdk_api::__private::OriginalWorldTables>,
+     by_old: Vec<BlockState>,
+     by_api: HashMap<BlockState, BlockStateId>,
+     properties: HashMap<BlockKey, Vec<StateProperty>>,
+     facts: Option<BehaviourSnapshot>,
+ }
+ impl ActualBlocks {
+-    pub fn from_completed_old_registry(registry: &BlockRegistry) -> Result<Self, String> {
++    pub fn from_completed_old_registry(registry: &BlockRegistry, join: impl FnOnce(
++        &[&str],&mut dyn FnMut(&str)->Result<BlockDefinition,String>
++    )->Result<std::sync::Arc<sdk_api::__private::OriginalWorldTables>,String>) -> Result<Self, String> {
+         if registry.is_empty() { return Err("actual old block registry is empty".into()); }
+         // Resolve once; subsequent actual worlds must reproduce every registered
+         // definition/property/default. Never overwrite the process SDK table.
+@@ -43,8 +45,7 @@
+             if seen.insert(state.name.as_str()) { order.push(state.name.as_str()); }
+             groups.entry(&state.name).or_default().push((id, &state.properties));
+         }
+-        if sdk_api::__private::block_definitions().is_none() {
+-        sdk_api::__private::resolve_block_keys(order, |name| {
++        let tables=join(&order,&mut |name| {
+             let states = groups.get(name).ok_or("missing actual definition")?;
+             let default = registry.default_state(name).ok_or("missing actual default")?;
+             let ordinal = states.iter().position(|(id, _)| *id == default).ok_or("actual default outside definition")?;
+@@ -54,9 +55,9 @@
+             }).collect();
+             BlockDefinition::new(&fields.iter().collect::<Vec<_>>(), ordinal)
+                 .map_err(|e| format!("actual block {name}: {e:?}"))
+-        }).map_err(|e| e.join("; "))?;
+-        }
+-        let definitions = sdk_api::__private::block_definitions().ok_or("SDK block definitions absent")?;
++        })?;
++        let definitions=tables.blocks();
++        if definitions.names.order.iter().map(|slot|definitions.names.id(*slot)).ne(order.iter().copied().map(Some)){return Err("actual old block order differs from owner".into());}
+         if definitions.definitions.len() != groups.len() || definitions.names.order.len() != groups.len() {
+             return Err("completed SDK block count differs from actual old registry".into());
+         }
+@@ -64,7 +65,7 @@
+         let mut by_api = HashMap::with_capacity(registry.len());
+         let mut properties = HashMap::with_capacity(groups.len());
+         for (name, states) in groups {
+-            let key = sdk_api::__private::block_key(name).ok_or("completed SDK key absent")?;
++            let key = tables.block(name).ok_or("completed SDK key absent")?;
+             if definitions.name(key).ok() != Some(name) { return Err("actual block key/name mismatch".into()); }
+             let slot = *definitions.names.slots.get(name).ok_or("SDK name slot absent")? as usize;
+             let definition = definitions.definitions.get(slot).ok_or("SDK definition slot absent")?;
+@@ -99,14 +100,10 @@
+         }
+         let by_old = by_old.into_iter().collect::<Option<Vec<_>>>().ok_or("incomplete raw block state mapping")?;
+         if by_api.len() != registry.len() { return Err("actual state count mismatch".into()); }
+-        Ok(Self { definitions, by_old, by_api, properties, facts: None })
+-    }
+-
+-    fn current(&self) -> Result<&'static Blocks, BlockStateError> {
+-        sdk_api::__private::block_definitions()
+-            .filter(|table| std::ptr::eq(*table, self.definitions))
+-            .ok_or(BlockStateError::Unavailable)
+-    }
++        Ok(Self { tables, by_old, by_api, properties, facts: None })
++    }
++
++    fn current(&self) -> Result<&Blocks, BlockStateError> { Ok(self.tables.blocks()) }
+     pub fn api_state(&self, id: BlockStateId) -> Option<BlockState> {
+         self.current().ok()?;
+         self.by_old.get(id.0 as usize).copied()
+@@ -117,7 +114,7 @@
+     }
+     pub fn block_key(&self, name: &str) -> Option<BlockKey> {
+         self.current().ok()?;
+-        sdk_api::__private::block_key(name).filter(|key| self.properties.contains_key(key))
++        self.tables.block(name).filter(|key| self.properties.contains_key(key))
+     }
+     pub fn state_definition(&self, key: BlockKey) -> Option<Vec<StateProperty>> {
+         self.current().ok()?;
+@@ -128,10 +125,10 @@
+         self.old_state(state)?;
+         Some(state)
+     }
+-    pub fn name(&self, key: BlockKey) -> Result<&'static str, BlockStateError> {
++    pub fn name(&self, key: BlockKey) -> Result<&str, BlockStateError> {
+         self.current()?.name(key)
+     }
+-    pub fn property(&self, state: BlockStateRecord, name: &str) -> Result<Option<&'static str>, BlockStateError> {
++    pub fn property(&self, state: BlockStateRecord, name: &str) -> Result<Option<&str>, BlockStateError> {
+         self.current()?.property(state, name)
+     }
+     pub fn with(&self, state: BlockStateRecord, name: &str, value: &str) -> Result<BlockStateRecord, BlockStateError> {
+@@ -194,7 +191,7 @@
+         self.current().ok()?;
+         let id = self.facts.as_ref()?.item_ids.get(&key)?;
+         // Includes actual minecraft:air for a block with no item; no fallback.
+-        sdk_api::__private::item_key(id).filter(|item| sdk_api::__private::item_key_id(*item) == Some(id.as_str()))
++        self.tables.item(id).filter(|item| self.tables.item_id(*item) == Some(id.as_str()))
+     }
+     fn flags(&self, state: BlockState) -> Option<u32> {
+         let id = self.old_state(state)?;
+--- a/crates/horizon-client/src/pe_original_runtime/host.rs
++++ b/crates/horizon-client/src/pe_original_runtime/host.rs
+@@ -52,6 +52,7 @@
+  pub resource_digest:[u8;32],
+ }
+ pub struct PublicationInput<'a>{
++ pub tables:Arc<api::__private::OriginalWorldTables>,
+  pub items:&'a Items,pub registry:&'a BlockRegistry,pub behaviours:&'a Behaviours,pub facts:&'a BlockFacts,
+  pub epoch:WorldEpoch,pub owners:BTreeSet<String>,pub root:&'a Path,pub overlay:&'a PackOverlay<'a>,
+  pub registries:Tables,pub enchantments:Vec<EnchantmentInfo>,pub plain_names:BTreeMap<String,String>,pub evidence:LiveEvidence,
+@@ -59,12 +60,17 @@
+ /// Resolve and verify genuine old native key/definition publications once
+ /// before registration-time client layer hooks. No second SDK Parts install.
+ /// Subsequent worlds independently check the same canonical table.
+-pub(crate) fn complete_legacy_registries(items:&Items,registry:&BlockRegistry,behaviours:&Behaviours,facts:&BlockFacts)->Result<(),String>{
+- let _lookup=CatalogLookup::new(items)?;
+- let mut blocks=ActualBlocks::from_completed_old_registry(registry)?;
+- blocks.bind_behaviours(registry,behaviours,facts)
++pub(crate) fn bind_owner_registries(parts:&api::__private::PreparedOriginalParts,items:&Items,registry:&BlockRegistry,behaviours:&Behaviours,facts:&BlockFacts,entities:&[String])->Result<Arc<api::__private::OriginalWorldTables>,String>{
++ let ids:Vec<&str>=items.registry_order.iter().map(|id| &**id).collect();
++ let ents:Vec<&str>=entities.iter().map(String::as_str).collect();
++ let mut blocks=ActualBlocks::from_completed_old_registry(registry,|block_ids,definition|parts.bind_world_tables(&ids,block_ids,&ents,definition).map_err(|e|e.join("; ")))?;
++ let tables=parts.world_tables().ok_or("authenticated original tables absent")?;
++ let _lookup=CatalogLookup::new(items,tables)?;
++ blocks.bind_behaviours(registry,behaviours,facts)?;
++ Ok(tables.clone())
+ }
+ pub struct HostPublication{
++ pub(crate) tables:Arc<api::__private::OriginalWorldTables>,
+  stamp:WorldToken,epoch:WorldEpoch,items_identity:usize,owners:BTreeSet<String>,
+  blocks:ActualBlocks,item_index:ItemIndex,registries:TypedRegistries,enchantments:Vec<EnchantmentInfo>,
+  recipe_types:Arc<[String]>,recipes:BTreeMap<String,Arc<[Recipe]>>,recipe_wire:BTreeMap<String,Arc<[u8]>>,recipe_digest:Option<[u8;32]>,
+@@ -78,13 +84,17 @@
+  /// owning Game's Arc snapshots. No guest or SDK Parts installation here;
+  /// main-thread publish must revalidate the real current FramePermit.
+  pub(crate) fn build_prepared(stamp:WorldToken,src:PublicationInput<'_>)->Result<Self,String>{
++  let tables=src.tables.clone();
++  tables.with_wire_keys(||Self::build_prepared_scoped(stamp,src)).map_err(str::to_owned)?
++ }
++ fn build_prepared_scoped(stamp:WorldToken,src:PublicationInput<'_>)->Result<Self,String>{
+   if src.epoch.get()==0||src.epoch.get()!=stamp.actual_epoch()||src.owners.is_empty(){return Err("actual generation/owners missing".into());}
+-  let lookup=CatalogLookup::new(src.items)?;
+-  let item_index=ItemIndex::load(src.items,src.plain_names)?;
+-  let mut blocks=ActualBlocks::from_completed_old_registry(src.registry)?;
++  let lookup=CatalogLookup::new(src.items,&src.tables)?;
++  let item_index=ItemIndex::load(src.items,src.plain_names,&src.tables)?;
++  let mut blocks=ActualBlocks::from_completed_old_registry(src.registry,|_,_|Ok(src.tables.clone()))?;
+   blocks.bind_behaviours(src.registry,src.behaviours,src.facts)?;
+   let projection=recipes::from_actual_sources(src.root,src.items,&lookup,src.overlay)?;
+-  recipes::verify_actual_tables(&projection,&src.evidence)?;
++  recipes::verify_actual_tables(&projection,&src.evidence,&src.tables)?;
+   let recipes:BTreeMap<String,Arc<[Recipe]>>=projection.by_type.into_iter().map(|(k,v)|(k,v.into())).collect();
+   let recipe_types=recipes.keys().cloned().collect::<Vec<_>>().into();
+   let mut recipe_wire=BTreeMap::new();let mut total=0usize;
+@@ -107,7 +117,7 @@
+    }
+    Some(h.finalize().into())
+   }else{None};
+-  Ok(Self{stamp,epoch:src.epoch,items_identity:src.items as *const Items as usize,owners:src.owners,
++  Ok(Self{tables:src.tables,stamp,epoch:src.epoch,items_identity:src.items as *const Items as usize,owners:src.owners,
+    blocks,item_index,registries:registry_index(src.registries),enchantments:src.enchantments,recipe_types,recipes,recipe_wire,recipe_digest,variants:None})
+  }
+  fn generation(&self)->Generation{Generation(NonZeroU64::new(self.stamp.generation()).expect("validated nonzero epoch"))}
+@@ -144,10 +154,10 @@
+  }
+  pub fn step(&mut self,p:&HostPublication,permit:&FramePermit<'_>,items:&Items,name:&dyn Fn(&OldStack)->String)->Result<bool,String>{
+   p.validate(permit,self.epoch,items)?;if self.stamp!=p.stamp{return Err("stale Creative work".into());}
+-  let lookup=CatalogLookup{items};let now=Instant::now();let mut n=0;
++  let lookup=CatalogLookup{items,tables:&p.tables};let now=Instant::now();let mut n=0;
+   while n<16&&now.elapsed().as_micros()<2000{
+    if self.live_pos<self.live.len(){self.builder.remember_live(p.generation(),&self.live[self.live_pos]);self.live_pos+=1;}
+-   else if self.raw_pos<self.raw.len(){self.builder.remember_raw(p.generation(),&self.raw[self.raw_pos],items,&lookup,name);self.raw_pos+=1;}
++   else if self.raw_pos<self.raw.len(){p.tables.with_wire_keys(||self.builder.remember_raw(p.generation(),&self.raw[self.raw_pos],items,&lookup,&p.tables,name)).map_err(str::to_owned)?;self.raw_pos+=1;}
+    else{break;}n+=1;
+   }
+   Ok(self.live_pos==self.live.len()&&self.raw_pos==self.raw.len())
+@@ -158,20 +168,19 @@
+   p.variants=Some(self.builder.finish(p.generation()).ok_or("variant cache conflict")?);Ok(())
+  }
+ }
+-struct CatalogLookup<'a>{items:&'a Items}
++struct CatalogLookup<'a>{items:&'a Items,tables:&'a api::__private::OriginalWorldTables}
+ impl<'a> CatalogLookup<'a>{
+- fn new(items:&'a Items)->Result<Self,String>{
++ fn new(items:&'a Items,tables:&'a api::__private::OriginalWorldTables)->Result<Self,String>{
+   let order:Vec<&str>=items.registry_order.iter().map(|id| &**id).collect();
+   if order.is_empty()||order.iter().copied().collect::<BTreeSet<_>>().len()!=order.len()||order.len()!=items.items.len()||order.iter().any(|id|items.get(id).is_none()){return Err("actual item table unresolved".into());}
+-  if api::__private::item_keys().is_empty(){api::__private::resolve_items(order.iter().copied()).map_err(|e|format!("SDK item resolve: {e:?}"))?;}
+-  let keys=api::__private::item_keys();if keys.len()!=order.len()||keys.iter().zip(order).any(|(key,id)|api::__private::item_key_id(*key)!=Some(id)){return Err("SDK item registry differs".into());}
+-  Ok(Self{items})
++  let keys=tables.items().collect::<Vec<_>>();if keys.len()!=order.len()||keys.iter().zip(order).any(|(key,id)|tables.item_id(*key)!=Some(id)){return Err("SDK item registry differs".into());}
++  Ok(Self{items,tables})
+  }
+ }
+ impl ItemsHost for CatalogLookup<'_>{
+- fn item_key(&self,id:&Identifier)->Option<ItemKey>{let k=api::__private::item_key_by_identifier(id)?;self.items.get(api::__private::item_key_id(k)?)?;Some(k)}
+- fn max_stack_size(&self,k:ItemKey)->Option<u32>{self.items.get(api::__private::item_key_id(k)?).map(|i|i.max_stack)}
+- fn max_damage(&self,k:ItemKey)->Option<u32>{self.items.get(api::__private::item_key_id(k)?).map(|i|i.max_damage)}
++ fn item_key(&self,id:&Identifier)->Option<ItemKey>{let k=self.tables.item_by_identifier(id)?;self.items.get(self.tables.item_id(k)?)?;Some(k)}
++ fn max_stack_size(&self,k:ItemKey)->Option<u32>{self.items.get(self.tables.item_id(k)?).map(|i|i.max_stack)}
++ fn max_damage(&self,k:ItemKey)->Option<u32>{self.items.get(self.tables.item_id(k)?).map(|i|i.max_damage)}
+ }
+ sdk_api::impl_host_areas!(CatalogLookup<'_>,except(items));
+ impl Host for CatalogLookup<'_>{}
+@@ -255,9 +264,9 @@
+  let sdk_core::nbt::Tag::Compound(c)=tag else{return None;};
+  ItemStack::from_nbt(host,&c)
+ }
+-pub fn old_draw_stack(items:&Items,stack:&ItemStack)->Option<OldStack>{
++pub fn old_draw_stack(tables:&api::__private::OriginalWorldTables,items:&Items,stack:&ItemStack)->Option<OldStack>{
+  use sdk_core::nbt::{Tag,JavaString};
+- let id=sdk_api::__private::item_key_id(stack.item())?;
++ let id=tables.item_id(stack.item())?;
+  if id=="minecraft:air"||items.get(id).is_none(){return None;}
+  if stack.components().is_none()&&stack.damage_component().is_none(){return Some(OldStack::new(id,stack.count()));}
+  // Preserve actual component patch and damage. An old codec that loses a
+@@ -278,7 +287,7 @@
+  old.count=stack.count();
+  Some(old)
+ }
+-pub fn item_id(key:ItemKey)->Option<&'static str>{sdk_api::__private::item_key_id(key)}
++
+ 
+ struct ItemMeta{id:String,id_wire:Option<Vec<u8>>,plain_name:Option<String>,name_wire:Option<Vec<u8>>,max_stack:u32,max_damage:u32}
+ fn encode_wire<T:sdk_api::wire::Put+?Sized>(value:&T,limit:usize)->Result<Vec<u8>,String>{
+@@ -288,14 +297,14 @@
+ }
+ struct ItemIndex{by_key:HashMap<ItemKey,ItemMeta>,by_id:BTreeMap<Identifier,ItemKey>,keys:Vec<ItemKey>}
+ impl ItemIndex{
+- fn load(items:&Items,mut plain_names:BTreeMap<String,String>)->Result<Self,String>{
+-  let keys=sdk_api::__private::item_keys();
++ fn load(items:&Items,mut plain_names:BTreeMap<String,String>,tables:&api::__private::OriginalWorldTables)->Result<Self,String>{
++  let keys=tables.items().collect::<Vec<_>>();
+   if keys.len()!=items.registry_order.len(){return Err("actual SDK item registry length differs".into());}
+   let mut by_key=HashMap::with_capacity(keys.len());let mut by_id=BTreeMap::new();let mut cached_bytes=0usize;
+   for (key,id) in keys.iter().copied().zip(&items.registry_order){
+    let id:&str=id;
+    let identifier=Identifier::parse(id).map_err(|_|"invalid old item registry identifier")?;
+-   if sdk_api::__private::item_key_id(key)!=Some(id)||sdk_api::__private::item_key_by_identifier(&identifier)!=Some(key){return Err("actual SDK item registry order differs".into());}
++   if tables.item_id(key)!=Some(id)||tables.item_by_identifier(&identifier)!=Some(key){return Err("actual SDK item registry order differs".into());}
+    let info=items.get(id).ok_or("missing actual old item")?;
+    let plain_name=if id=="minecraft:air"{None}else{Some(plain_names.remove(id).ok_or("actual old item hover-name snapshot incomplete")?)};
+    // Admission is only an optimization: never reject an otherwise valid
+@@ -326,13 +335,13 @@
+  fn max_stack_size(&self,k:ItemKey)->Option<u32>{self.publication.item_index.by_key.get(&k).map(|m|m.max_stack)}
+  fn max_damage(&self,k:ItemKey)->Option<u32>{self.publication.item_index.by_key.get(&k).map(|m|m.max_damage)}
+  fn item_default_component(&self,item:ItemKey,component:&str)->Option<sdk_core::nbt::Tag>{
+-  let actual=(self.original()?.default_component)(item_id(item)?,component)?;
++  let actual=(self.original()?.default_component)(self.publication.tables.item_id(item)?,component)?;
+   let bytes=horizon_world::nbt::write_network(&actual,horizon_world::nbt::Limits::default()).ok()?;
+   let (value,used)=sdk_core::nbt::read_network(&bytes,sdk_core::nbt::Limits::default()).ok()?;
+   (used==bytes.len()).then_some(value)
+  }
+- fn item_burn_time(&self,k:ItemKey)->Option<i32>{(self.original()?.burn_time)(item_id(k)?)}
+- fn item_compost_chance(&self,k:ItemKey)->Option<f32>{(self.original()?.compost_chance)(item_id(k)?)}
++ fn item_burn_time(&self,k:ItemKey)->Option<i32>{(self.original()?.burn_time)(self.publication.tables.item_id(k)?)}
++ fn item_compost_chance(&self,k:ItemKey)->Option<f32>{(self.original()?.compost_chance)(self.publication.tables.item_id(k)?)}
+  fn item_from_snbt(&self,snbt:&str)->Option<ItemStack>{
+   let tag=validated_tag(snbt)?;
+   if let Some((cache,generation))=self.variant_cache().zip(self.generation()){
+@@ -356,7 +365,7 @@
+ }
+ impl ItemsBackend for TypedHost<'_>{
+  fn item_resource_tooltip(&self,stack:&ItemStack,advanced:bool,creative:bool)->Option<Vec<TooltipElement>>{
+-  let old=old_draw_stack(self.live.items,stack)?;
++  let old=old_draw_stack(&self.publication.tables,self.live.items,stack)?;
+   (self.original()?.tooltip)(&old,advanced,creative)
+  }
+ }
+@@ -399,7 +408,7 @@
+   if stack.components().is_none()&&stack.damage_component().is_none(){
+    if let Some(name)=self.publication.item_index.by_key.get(&stack.item()).and_then(|m|m.plain_name.as_ref()){return name.clone();}
+   }
+-  old_draw_stack(self.live.items,stack).map(|old|(self.live.hover_name)(&old)).unwrap_or_default()
++  old_draw_stack(&self.publication.tables,self.live.items,stack).map(|old|(self.live.hover_name)(&old)).unwrap_or_default()
+  }
+ }
+ impl ClientInputClientHost for TypedHost<'_>{
+@@ -478,7 +487,7 @@
+  fn block_state_has_block_entity(&self,s:BlockState)->Option<bool>{self.publication.blocks.has_block_entity(s)}
+  fn block_state_destroy_speed(&self,s:BlockState)->Option<f32>{(self.waila()?.waila_hardness)(self.publication.blocks.old_state(s)?)}
+  fn block_state_requires_correct_tool(&self,s:BlockState)->Option<bool>{self.publication.blocks.requires_correct_tool(s)}
+- fn block_state_correct_tool_for_drops(&self,s:BlockState,stack:&ItemStack)->Option<bool>{if api::__private::item_key_id(stack.item())?=="minecraft:air"{return self.publication.blocks.correct_tool_for_drops(s,self.live.items,None);}let old=old_draw_stack(self.live.items,stack)?;self.publication.blocks.correct_tool_for_drops(s,self.live.items,Some(&old))}
++ fn block_state_correct_tool_for_drops(&self,s:BlockState,stack:&ItemStack)->Option<bool>{if self.publication.tables.item_id(stack.item())?=="minecraft:air"{return self.publication.blocks.correct_tool_for_drops(s,self.live.items,None);}let old=old_draw_stack(&self.publication.tables,self.live.items,stack)?;self.publication.blocks.correct_tool_for_drops(s,self.live.items,Some(&old))}
+ }
+ impl EntitiesHost for TypedHost<'_>{fn entity(&self,id:u32)->Option<EntityRef>{let e=(self.waila()?.waila_entity)(id)?;self.live_entity(e).then_some(e)}}
+ impl TagsHost for TypedHost<'_>{fn block_in_tag(&self,k:BlockKey,tag:&str)->Option<bool>{(self.waila()?.waila_tag)(self.publication.blocks.name(k).ok()?,tag)}}
+--- a/crates/horizon-client/src/pe_original_runtime/mod.rs
++++ b/crates/horizon-client/src/pe_original_runtime/mod.rs
+@@ -56,6 +56,7 @@
+ pub(crate) struct Registered {
+  pub(crate) sdk:Arc<sdk_wasm::HpeOriginalPublication>,
+  pub(crate) controls:Arc<OriginalControls>,
++ pub(crate) tables:Arc<api::__private::OriginalWorldTables>,
+  pub(crate) process_id:ProcessIdentity,
+  pub(crate) owners:BTreeSet<String>,
+  pub(crate) layers:LayerPlan,
+@@ -194,6 +195,7 @@
+     }
+     if owners.len()!=loaded.pins.len()||owners.is_empty(){return Err("complete original dispatch inventory mismatch".into());}
+     use std::os::unix::ffi::OsStrExt;
++    let builtin_entities=tables.get("minecraft:entity_type").cloned().ok_or("signed registration source has no actual entity type registry")?;
+     let data=api::__private::RegistrationData::new(tables,loaded.settings.registration.clone(),api::InstanceDirectory::Unix(loaded.private_stage().as_os_str().as_bytes().to_vec()),api::RuntimeEnvironment::new(api::Dist::Client,"26.3".into(),"Horizon PE 0.24.38".into(),false));
+     let rules:Vec<_>=horizon_client_core::gamerules::available_rules(false).collect();
+     let category=|id:&str|rules.iter().any(|r|r.category==id.strip_prefix("minecraft:").unwrap_or(id));
+@@ -201,7 +203,7 @@
+     let schema=api::__private::RuleSchema{category:&category,position:&position,rule_count:rules.len().try_into().map_err(|_|"rule count")?};
+     let sdk=loaded.loaded.take().ok_or("scoped original preparation already spent")?.initialize_and_register(inventory,data,&schema,|_|false)?;
+     let controls=Arc::new(sdk.with_original_parts(|p|OriginalControls::named(p,&owners))??);
+-    host::complete_legacy_registries(items,registry,behaviours,facts)?;
++    let tables=sdk.with_original_parts(|p|host::bind_owner_registries(p,items,registry,behaviours,facts,&builtin_entities))??;
+     let layers={
+      let _phase=api::__private::PhaseOwner::scope(api::__private::ModPhase::Registration);
+      sdk.with_original_dispatch(|d|d.collect_gui_layers(&RegistrationContext::new()))??
+@@ -215,7 +217,7 @@
+     if layers.iter().any(|(owner,_)|!owners.contains(owner))||owners.iter().any(|owner|sdk.refusal(owner).is_some()){
+      return Err("original registration stopped or foreign owner".into());
+     }
+-    Ok(Registered{sdk,controls,process_id,owners,display:Arc::new(display),layers:LayerPlan::new(layers)?,waila_debug_probe})
++    Ok(Registered{sdk,controls,tables,process_id,owners,display:Arc::new(display),layers:LayerPlan::new(layers)?,waila_debug_probe})
+    })();
+    result.map_err(|e|{why=Some(e);()})
+   }).map_err(|e|why.unwrap_or_else(||reason(e)))?;
+--- a/crates/horizon-client/src/pe_original_runtime/recipes/mod.rs
++++ b/crates/horizon-client/src/pe_original_runtime/recipes/mod.rs
+@@ -116,7 +116,7 @@
+  pub fn add_static(&mut self,kind:&str,id:&str,row:LiveStatic)->Result<(),String>{self.add_id(kind,id)?;if self.static_rows.insert(recipe_sources::recipe_id(id),row).is_some(){return Err(format!("duplicate live static {id}"));}Ok(())}
+ }
+ 
+-pub(super) fn verify_actual_tables(p:&Projection,e:&LiveEvidence)->Result<(),String>{
++pub(super) fn verify_actual_tables(p:&Projection,e:&LiveEvidence,tables:&sdk_api::__private::OriginalWorldTables)->Result<(),String>{
+  if !p.all_source_rows_projected(){return Err("selected source projection refused at least one recipe".into());}
+  let ids=p.by_type.iter().map(|(kind,rs)|(kind.clone(),rs.iter().map(|r|r.id.clone()).collect::<BTreeSet<_>>())).collect::<BTreeMap<_,_>>();
+  if ids!=e.ids {let differences:Vec<_>=ids.iter().map(|(k,a)|(k,a.len(),e.ids.get(k).map(BTreeSet::len),a.difference(e.ids.get(k).unwrap_or(&BTreeSet::new())).take(4).cloned().collect::<Vec<_>>())).collect();return Err(format!("actual Game table differs from selected projection: {differences:?}"));}
+@@ -125,7 +125,7 @@
+     let typed=if let Some(RecipeRule::Stonecutting{input,result})=&r.rule {Some((vec![input.order.clone()],result))}else if let Some(result)=r.results.first(){Some((r.ingredients.iter().map(|i|i.order.clone()).collect::<Vec<_>>(),result))}else{None};
+     if let Some((ingredients,result))=typed {
+       let old=e.static_rows.get(&r.id).ok_or_else(||format!("live static evidence unavailable {}",r.id))?;
+-      if ingredients!=old.ingredients||sdk_api::__private::item_key_id(result.item())!=Some(old.result_id.as_str())||result.count()!=old.result_count{return Err(format!("actual Game static recipe fields differ {}",r.id));}seen.insert(r.id.clone());
++      if ingredients!=old.ingredients||tables.item_id(result.item())!=Some(old.result_id.as_str())||result.count()!=old.result_count{return Err(format!("actual Game static recipe fields differ {}",r.id));}seen.insert(r.id.clone());
+     }
+  }}
+  if seen.len()!=e.static_rows.len(){return Err("unmatched live static rows".into());}
+--- a/crates/horizon-client/src/pe_original_runtime/variant_cache.rs
++++ b/crates/horizon-client/src/pe_original_runtime/variant_cache.rs
+@@ -141,12 +141,12 @@
+     /// The caller processes a bounded number/time of native entries each turn.
+     /// `lookup` is the same completed typed item registry as ordinary service;
+     /// `name` delegates to real Game.stack_hover_name (current locale/pack).
+-    pub(crate) fn remember_raw(&mut self,generation:Generation,raw:&str,items:&Items,lookup:&dyn Host,name:&dyn Fn(&OldStack)->String){
++    pub(crate) fn remember_raw(&mut self,generation:Generation,raw:&str,items:&Items,lookup:&dyn Host,tables:&sdk_api::__private::OriginalWorldTables,name:&dyn Fn(&OldStack)->String){
+         if generation!=self.generation||self.conflict||self.admission.raw_seen>=MAX_ENTRIES{return;}
+         self.admission.raw_seen+=1;
+-        if !self.try_raw(raw,items,lookup,name){self.admission.skipped+=1;}
+-    }
+-    fn try_raw(&mut self,raw:&str,items:&Items,lookup:&dyn Host,name:&dyn Fn(&OldStack)->String)->bool{
++        if !self.try_raw(raw,items,lookup,tables,name){self.admission.skipped+=1;}
++    }
++    fn try_raw(&mut self,raw:&str,items:&Items,lookup:&dyn Host,tables:&sdk_api::__private::OriginalWorldTables,name:&dyn Fn(&OldStack)->String)->bool{
+         if raw.len()>MAX_INPUT{return false;}
+         let Some(total)=self.raw_bytes.checked_add(raw.len())else{return false;};
+         if total>MAX_RAW{return false;}self.raw_bytes=total;
+@@ -164,7 +164,7 @@
+         if encode(&decoded).as_ref()!=Some(&wire){return false;}
+         // Exactly previous hover branch: the guest's *typed* stack is decoded
+         // to an old detached stack, then the real current Game names it.
+-        let Some(old_draw)=old_draw_stack(items,&typed)else{return false;};
++        let Some(old_draw)=old_draw_stack(tables,items,&typed)else{return false;};
+         let actual_name=name(&old_draw);
+         if actual_name.len()>MAX_WIRE{return false;}
+         let Some(name_wire)=encode(actual_name.as_str())else{return false;};

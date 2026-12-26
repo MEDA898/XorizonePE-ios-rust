@@ -1,0 +1,168 @@
+--- a/crates/horizon-mod-api/src/__private.rs
++++ b/crates/horizon-mod-api/src/__private.rs
+@@ -62,9 +62,15 @@
+     /// Borrow the immutable per-owner lookup result.
+     pub fn parts(&self) -> &PreparedOriginalParts { &self.parts }
+     /// Native authenticated adapter dispatch data; no global installation is consulted.
+-    pub fn with_engine_dispatch<R>(&self,f:impl for<'owner>FnOnce(&'owner mod_vocab::__private::OriginalDispatch)->R)->Result<R,String>{self._environment.runtime(||f(self._environment.dispatch()))}
++    pub fn with_engine_dispatch<R>(&self,f:impl for<'owner>FnOnce(&'owner mod_vocab::__private::OriginalDispatch)->R)->Result<R,String>{
++        let keys=self.parts.world_tables().ok_or("world registries not bound to this owner")?;
++        keys.with_wire_keys(||self._environment.runtime(||f(self._environment.dispatch()))).map_err(str::to_owned)?
++    }
+     /// Owner-bound visitation, never the process-wide installed subscriber graph.
+-    pub fn visit_initial_post(&self,visit:impl FnMut(&str)->Result<(),String>)->Result<(),String>{self._environment.visit_initial_post(visit)}
++    pub fn visit_initial_post(&self,visit:impl FnMut(&str)->Result<(),String>)->Result<(),String>{
++        let keys=self.parts.world_tables().ok_or("initial Post world registries not bound to this owner")?;
++        keys.with_wire_keys(||self._environment.visit_initial_post(visit)).map_err(str::to_owned)?
++    }
+ }
+ 
+ #[cfg(all(feature = "hpe-scoped-original", not(target_arch = "wasm32"), not(feature = "wasm-guest")))]
+--- a/crates/horizon-mod-vocab/src/__private.rs
++++ b/crates/horizon-mod-vocab/src/__private.rs
+@@ -867,3 +867,6 @@
+ 
+ #[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
+ pub use crate::runtime::OriginalDispatch;
++
++#[cfg(all(feature="hpe-scoped-original",not(target_arch="wasm32"),not(feature="wasm-guest")))]
++pub use crate::hpe_scoped_world_tables::OriginalWorldTables;
+--- a/crates/horizon-mod-vocab/src/content/registry_keys.rs
++++ b/crates/horizon-mod-vocab/src/content/registry_keys.rs
+@@ -306,6 +306,8 @@
+ 
+ /// The canonical name of a built-in entity-type key, for diagnostics.
+ pub fn entity_type_key_id(key: EntityTypeKey) -> Option<String> {
++    #[cfg(all(feature="hpe-scoped-original",not(target_arch="wasm32"),not(feature="wasm-guest")))]
++    if let Some(name)=crate::hpe_scoped_world_tables::entity_name(key.0){return name;}
+     crate::parts::registration_name(crate::parts::RegistrationKeyKind::EntityType, key.0)
+         .or_else(|| resolved_entity_types().get()?.id(key.0).map(str::to_owned))
+ }
+--- a/crates/horizon-mod-vocab/src/lib.rs
++++ b/crates/horizon-mod-vocab/src/lib.rs
+@@ -88,3 +88,6 @@
+     }
+     Ok(output)
+ }
++
++#[cfg(all(feature="hpe-scoped-original",not(target_arch="wasm32"),not(feature="wasm-guest")))]
++mod hpe_scoped_world_tables { include!("scoped_world_tables.rs.in"); }
+--- a/crates/horizon-mod-vocab/src/parts/registration_access.rs
++++ b/crates/horizon-mod-vocab/src/parts/registration_access.rs
+@@ -36,6 +36,8 @@
+ 
+ #[cfg(any(not(target_arch = "wasm32"), test))]
+ pub(crate) fn registration_membership(kind: RegistrationKeyKind, slot: u32) -> Option<bool> {
++    #[cfg(all(feature="hpe-scoped-original",not(target_arch="wasm32"),not(feature="wasm-guest")))]
++    if let Some(v)=crate::hpe_scoped_world_tables::membership(kind,slot){return Some(v)}
+     #[cfg(test)]
+     if let Some(result) =
+         with_registering_keys(|keys| keys.map(|keys| names(keys, kind).id(slot).is_some()))
+@@ -126,15 +128,27 @@
+ 
+ #[cfg(all(feature = "hpe-scoped-original", not(target_arch = "wasm32"), not(feature = "wasm-guest")))]
+ /// Fully validated, indexed, unpublished tables. No callback or global-lookup authority.
+-pub struct PreparedOriginalParts(Installed);
++pub struct PreparedOriginalParts(Installed,std::sync::OnceLock<std::sync::Arc<crate::__private::OriginalWorldTables>>);
+ 
+ #[cfg(all(feature = "hpe-scoped-original", not(target_arch = "wasm32"), not(feature = "wasm-guest")))]
+ impl PreparedOriginalParts {
+     /// Freeze owned declarations. Does not publish the table into any registry.
+     pub fn from_declarations(input: super::installation::InstalledInput) -> Self {
+-        Self(freeze_owned(input))
+-    }
+-
++        Self(freeze_owned(input),std::sync::OnceLock::new())
++    }
++
++    /// Join the genuine completed native registries to this one set, once, after authentic
++    /// registration. No partial publication on refusal and no second publication on reuse.
++    pub fn bind_world_tables(&self,items:&[&str],blocks:&[&str],entities:&[&str],
++        definition:impl FnMut(&str)->Result<horizon_mod_runtime::block_definitions::BlockDefinition,String>
++    )->Result<std::sync::Arc<crate::__private::OriginalWorldTables>,Vec<String>>{
++        if self.1.get().is_some(){return Err(vec!["original world registries already bound".into()]);}
++        let result=std::sync::Arc::new(crate::__private::OriginalWorldTables::build(&self.0.registry_keys,items,blocks,entities,definition)?);
++        self.1.set(result.clone()).map_err(|_|vec!["original world registries already bound".to_string()])?;
++        Ok(result)
++    }
++    /// Borrow this installation's sealed native tables; asks for no process-global types.
++    pub fn world_tables(&self)->Option<&std::sync::Arc<crate::__private::OriginalWorldTables>>{self.1.get()}
+     /// The registered statistic identifiers in this candidate only.
+     pub fn custom_stats(&self) -> &[String] { &self.0.custom_stats }
+     /// Real immutable key mappings for this owner, never the legacy table.
+--- /dev/null
++++ b/crates/horizon-mod-vocab/src/scoped_world_tables.rs.in
+@@ -0,0 +1,73 @@
++// Native-only. No payload or wire representation. These identities have authority only
++// in the owning authenticated generation, never as process-global numeric slots.
++use crate::{BlockKey, EntityTypeKey, Identifier, ItemKey};
++use horizon_mod_runtime::{block_definitions::{BlockDefinition,Blocks},registry_keys::{Names,Requests}};
++use std::{cell::RefCell,collections::BTreeSet,sync::Arc};
++
++/// Native world content: complete item, block and entity tables for one frozen Parts.
++pub struct OriginalWorldTables {
++    items:Names, blocks:Blocks, entities:Names,
++}
++fn complete(kind:&str,requested:&Names,ids:&[&str])->Result<Names,Vec<String>> {
++    // Names::complete trusts valid canonical game IDs. Validate the entire input before
++    // entering it, including duplicates, rather than panicking or silently coalescing.
++    let mut seen=BTreeSet::new();
++    for &id in ids {
++        if !id.contains(':') || Identifier::parse_namespaced(id).is_none() {
++            return Err(vec![format!("invalid {kind} registration: {id:?}")]);
++        }
++        if !seen.insert(id) { return Err(vec![format!("duplicate {kind} registration: {id}")]); }
++    }
++    requested.complete(ids.iter().copied(),|owner,id| format!("{owner}: requested missing {kind} {id}"))
++}
++impl OriginalWorldTables {
++    pub(crate) fn build(req:&Requests,items:&[&str],blocks:&[&str],entities:&[&str],
++        definition:impl FnMut(&str)->Result<BlockDefinition,String>)->Result<Self,Vec<String>> {
++        let items=complete("item",&req.items,items)?;
++        let block_names=complete("block",&req.blocks,blocks)?;
++        let entities=complete("entity_type",&req.entity_types,entities)?;
++        let blocks=Blocks::prepare(block_names,definition)?;
++        Ok(Self{items,blocks,entities})
++    }
++    /// Immutable, validated block definitions with the same lifetime as this owner.
++    pub fn blocks(&self)->&Blocks {&self.blocks}
++    /// Look up the owner's typed block identity.
++    pub fn block(&self,id:&str)->Option<BlockKey>{self.blocks.names.slots.get(id).copied().map(BlockKey)}
++    /// Look up the owner's typed item identity.
++    pub fn item(&self,id:&str)->Option<ItemKey>{self.items.slots.get(id).copied().map(ItemKey)}
++    /// Look up an item's typed identifier without formatting.
++    pub fn item_by_identifier(&self,id:&Identifier)->Option<ItemKey>{self.items.identifiers.get(id).copied().map(ItemKey)}
++    /// Borrow an item's canonical ID from this owner, not static storage.
++    pub fn item_id(&self,key:ItemKey)->Option<&str>{self.items.id(key.0)}
++    /// Iterate in the exact game's registered order, preserving requested wire slots.
++    pub fn items(&self)->impl ExactSizeIterator<Item=ItemKey> + '_ {self.items.order.iter().copied().map(ItemKey)}
++    /// Look up an entity type in this owner's immutable game registry.
++    pub fn entity_type(&self,id:&str)->Option<EntityTypeKey>{self.entities.slots.get(id).copied().map(EntityTypeKey)}
++    /// Borrow an entity's canonical ID from the owning publication.
++    pub fn entity_type_id(&self,key:EntityTypeKey)->Option<&str>{self.entities.id(key.0)}
++    /// Borrow the native world tables for a wire-reader frame. No lifetime or cross-owner
++    /// override escapes. This provides numeric-key context only, NOT dispatch/phase authority.
++    pub fn with_wire_keys<R>(self:&Arc<Self>,f:impl FnOnce()->R)->Result<R,&'static str>{
++        let previous=CURRENT.with_borrow_mut(|current|{
++            if current.as_ref().is_some_and(|p|!Arc::ptr_eq(p,self)){return Err("cross-generation world registry scope")}
++            Ok(current.replace(self.clone()))
++        })?;
++        let _restore=Restore(previous);
++        Ok(f())
++    }
++}
++thread_local!{static CURRENT:RefCell<Option<Arc<OriginalWorldTables>>> = const{RefCell::new(None)};}
++struct Restore(Option<Arc<OriginalWorldTables>>);
++impl Drop for Restore{fn drop(&mut self){CURRENT.with_borrow_mut(|slot|*slot=self.0.take());}}
++// None: outside this scope, OR key family not yet migrated. Some(false) is terminal for
++// these three migrated families. No unknown block/item/entity slot falls back to global.
++pub(crate) fn membership(kind:crate::parts::RegistrationKeyKind,slot:u32)->Option<bool>{
++    use crate::parts::RegistrationKeyKind::*;
++    CURRENT.with_borrow(|p|{let t=p.as_ref()?;let names=match kind{
++        Block=>&t.blocks.names, Item=>&t.items, EntityType=>&t.entities, _=>return None};
++        Some(names.id(slot).is_some())
++    })
++}
++pub(crate) fn entity_name(slot:u32)->Option<Option<String>> {
++    CURRENT.with_borrow(|p|p.as_ref().map(|t|t.entities.id(slot).map(str::to_owned)))
++}

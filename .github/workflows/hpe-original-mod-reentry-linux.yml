@@ -1,0 +1,48 @@
+name: HPE original HMOD reentry · Linux only
+'on':
+  push:
+    branches: [horizon-pe-02437-build59-account-default]
+    paths:
+      - qa/hmod-reentry/RUN
+permissions: {}
+concurrency:
+  group: hpe-original-mod-native-reentry-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  six-actual-play-transitions:
+    if: github.repository == 'MEDA898/XorizonePE-ios-rust' && github.event.before == '49af54e1509336fb5d1b164261fa2b548943307c' && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      HPE_BEFORE: ${{ github.event.before }}
+      GIT_TERMINAL_PROMPT: '0'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Fetch only the exact public test additions and their parent (no token)
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git init -q .
+          git remote add origin https://github.com/MEDA898/XorizonePE-ios-rust.git
+          git config remote.origin.promisor true
+          git config remote.origin.partialclonefilter blob:none
+          git fetch -q --no-tags --filter=blob:none --depth=2 origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git sparse-checkout init --no-cone
+          printf '%s\n' '/qa/hmod-reentry/**' '/.github/workflows/hpe-original-mod-reentry-linux.yml' | git sparse-checkout set --no-cone --stdin
+          git checkout -q --detach FETCH_HEAD
+      - name: Reproduce immutable Build71, compile guarded native Game and test six Play sessions
+        shell: bash
+        run: bash qa/hmod-reentry/qa.sh
+      - name: Upload only bounded test receipts (no executable, sources, resource bytes or signed fixtures)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: original-hmod-native-reentry-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            qa-report/result.txt
+            qa-report/stages.txt
+            qa-report/verification.json

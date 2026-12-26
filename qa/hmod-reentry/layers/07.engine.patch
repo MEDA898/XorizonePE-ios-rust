@@ -1,0 +1,314 @@
+--- a/crates/horizon-client/src/game/pe_original_events.rs
++++ b/crates/horizon-client/src/game/pe_original_events.rs
+@@ -2,10 +2,10 @@
+ //! Native owner-thread lifecycle and a strictly resource/identity-only host.
+ //! All real foreground events keep ordinary SDK export classification/deadline.
+ use super::{Game,Screen,pe_original_event_state::EventState,pe_original_resources::OriginalResourceMount};
+-use crate::pe_original_runtime::{self as runtime,ClientPreparation,Registered,session::ProcessIdentity,host::old_draw_stack};
++use crate::pe_original_runtime::{self as runtime,ClientPreparation,Registered,host::old_draw_stack};
+ use sdk_api::{self as api,ClientHost,Host,Identifier,ItemKey,ItemStack,EnchantmentInfo,PackType,Recipe,PlayerRef,Text,TextFormError,ClientModifiers,SettingValue,CrosshairTarget};
+ use sdk_api::prelude::*;
+-use std::{cell::Cell,sync::{Arc,Mutex},thread::ThreadId};
++use std::{cell::Cell,sync::Arc};
+ // Same immutable read-only services in both scopes. A click queue read is
+ // permitted only on an actual tick before the native player exists. There is
+ // deliberately no press queue in this state: InputState is created with the
+@@ -37,14 +37,6 @@
+ }
+ #[derive(Clone)]struct Resources{preparation:ClientPreparation,registered:Registered,mount:Arc<OriginalResourceMount>}
+ #[derive(Default)]pub(super) struct OriginalEvents{state:EventState,resources:Option<Resources>,connected:bool,logout_sent:bool}
+-#[derive(Clone,Copy)]enum ProcessSetup{InProgress,Ready(ProcessIdentity,ThreadId),Failed}
+-static SETUP:Mutex<Option<ProcessSetup>>=Mutex::new(None);
+-fn claim_setup(id:ProcessIdentity)->Result<bool,String>{
+- let mut s=SETUP.lock().map_err(|_|"original client lifecycle lock poisoned")?;
+- let first=match *s{None=>true,Some(ProcessSetup::Ready(owner,thread)) if owner==id&&thread==std::thread::current().id()=>false,_=>return Err("original process setup already active, stopped, or wrong owner".into())};
+- *s=Some(ProcessSetup::InProgress);Ok(first)
+-}
+-fn finish_setup(id:ProcessIdentity,success:bool){if let Ok(mut s)=SETUP.lock(){*s=Some(if success{ProcessSetup::Ready(id,std::thread::current().id())}else{ProcessSetup::Failed});}}
+ struct ClientResourceHost<'a,'g>{game:&'a Game<'g>,resources:&'a Resources,allow_player:bool,settings:bool,early_tick:bool,unsupported:Cell<bool>}
+ impl<'a,'g> ClientResourceHost<'a,'g>{
+  fn unsupported<T:Default>(&self)->T{self.unsupported.set(true);T::default()}
+@@ -154,15 +146,15 @@
+  }
+  pub(super) fn pe_original_publish_initial(&self,preparation:ClientPreparation,registered:Registered,mount:Arc<OriginalResourceMount>)->Result<(),String>{
+   if self.renderer.is_none()||!self.world_renderer_ready||self.rest_loader.is_some()||self.res.rest.get().is_none()||!mount.matches(&self.options.resources,&preparation){return Err("final actual client startup resources are not ready".into());}
+-  let id=registered.process_id;let generation=mount.generation();
++  let receipts=registered.receipts.clone();let generation=mount.generation();
+   {let mut e=self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?;if e.resources.is_some(){return Err("duplicate actual client Game setup".into());}e.resources=Some(Resources{preparation,registered,mount});}
+-  let first=claim_setup(id)?;
++  let setup=receipts.begin_setup()?;let first=setup.first();
+   let result=(||->Result<(),String>{
+    if first{self.pe_original_resource_hook(api::__private::ModPhase::Setup,sdk_wasm::HpeResourceScopeKind::ClientResources,false,|dispatch,host|dispatch.dispatch_client_setup(host))?;}
+    else{self.pe_original_resource_hook(api::__private::ModPhase::Reloading,sdk_wasm::HpeResourceScopeKind::ClientResources,false,|dispatch,host|dispatch.dispatch_client_resources_reloaded(host))?;}
+    self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?.state.publish_resources(generation).map_err(str::to_owned)
+   })();
+-  finish_setup(id,result.is_ok());if result.is_err(){runtime::poison();}result
++  setup.finish(result.is_ok())?;if result.is_err(){runtime::poison();}result
+  }
+  pub(super) fn pe_original_reload_started(&self)->Result<(),String>{
+   if self.pe_original_prelive_pending(){self.pe_original_event_fault("INITIAL_PRELIVE_RELOAD");return Err("reload overtook original preparation".into());}
+--- a/crates/horizon-client/src/game/pe_original_launch.rs
++++ b/crates/horizon-client/src/game/pe_original_launch.rs
+@@ -61,6 +61,7 @@
+   self.original_pending=Some(PendingPlay::Selection{request,worker});(ui().report)("Проверка выбранных оригинальных модов…");
+  }
+  fn pe_original_open(&mut self,el:&ActiveEventLoop,request:Launch,prep:Option<ClientPreparation>){
++  if let Err(e)=runtime::before_actual_app_open(){self.leave(el,Some(e));return;}
+   FIRST_FRAME.with(|flag|flag.set(true));
+   match load(request,prep.as_ref()){
+    Ok(mut app)=>{self.splash=true;self.original_for_game=prep;app.resumed(el);self.game=Some(app);}
+@@ -75,7 +76,7 @@
+     Ok(None)=>self.original_pending=Some(PendingPlay::Selection{request,worker}),
+     Err(e)=>{runtime::poison();self.leave(el,Some(e));},
+     Ok(Some(Err(e)))=>self.leave(el,Some(e)),
+-    Ok(Some(Ok(selection)))=>match runtime::decide(selection){
++    Ok(Some(Ok(selection)))=>match runtime::decide(selection,crate::game::resource_worker::resources_quiescent()){
+      Err(e)=>self.leave(el,Some(e)),
+      Ok(AdmissionAction::Vanilla)=>self.pe_original_open(el,request,None),
+      Ok(AdmissionAction::Reuse(id))=>{log::info!("Horizon PE: reusing verified original SDK modules");match runtime::client_preparation(id){Ok(prep)=>self.pe_original_open(el,request,Some(prep)),Err(e)=>self.leave(el,Some(e))}},
+--- a/crates/horizon-client/src/game/pe_original_prelive.rs
++++ b/crates/horizon-client/src/game/pe_original_prelive.rs
+@@ -6,11 +6,11 @@
+ //! real resource/lifecycle host and locked full old Game typecheck.
+ use super::{Game,Screen};
+ use crate::pe_original_runtime::{self as runtime,initial_tick_gate::{Gate,ActualTick,Bounds,Complete},initial_tick_host::InitialTickHost};
+-use std::{cell::Cell,time::{Duration,Instant}};
++use std::time::{Duration,Instant};
+ use runtime::owned_worker::OwnedOriginalWorker;
+ use sdk_api as api;
+ 
+-thread_local!{static PROCESS_USED_PRELIVE:Cell<bool>=const{Cell::new(false)};static PROCESS_WORLD_POST_SEEN:Cell<bool>=const{Cell::new(false)};}
++
+ struct WorkerResult{done:Complete,sdk:sdk_wasm::HpeInitialTickPermit}
+ #[derive(Default)]
+ pub(super) struct PreLive{
+@@ -88,7 +88,7 @@
+   if self.integrated.is_none(){return;}
+   if let Ok(mut s)=self.pe_original_state.try_borrow_mut(){
+    if s.prep.is_some()&&!s.prelive.direct_local&&!s.prelive.first_world_post_done
+-    &&!PROCESS_USED_PRELIVE.with(Cell::get)&&!PROCESS_WORLD_POST_SEEN.with(Cell::get){
++    &&s.registered.as_ref().is_some_and(|r|r.receipts.fresh_post()){
+     s.prelive.manual_local=true;
+    }
+   }
+@@ -99,9 +99,9 @@
+  /// before the genuine first Post has been admitted.
+  pub(crate) fn pe_original_manual_local_waiting(&self)->bool{
+   self.pe_original_state.try_borrow().map_or(true,|s|s.prep.is_some()&&s.fault.is_none()&&
+-   s.prelive.manual_local&&eligible_local_post(false,true,s.prelive.first_world_post_done,
++   s.prelive.manual_local&&s.registered.as_ref().is_some_and(|r|{let(used,seen)=r.receipts.post_flags();eligible_local_post(false,true,s.prelive.first_world_post_done,
+     self.clock.sprinting(),self.title.is_none(),self.screen==Screen::Playing,self.integrated.is_some(),
+-    PROCESS_USED_PRELIVE.with(Cell::get),PROCESS_WORLD_POST_SEEN.with(Cell::get)))
++    used,seen)}))
+  }
+  pub(crate) fn pe_original_hold_manual_local_frame(&self)->bool{
+   self.player.is_some()&&self.pe_original_manual_local_waiting()
+@@ -207,14 +207,15 @@
+   }
+   // No global budget change. Only the first accepted actual local publication,
+   // no interactive prior world exposure, genuinely immutable complete tables.
+-  let(needs_live_waila,mixed_waila_jei)={let s=self.pe_original_state.try_borrow().map_err(|_|"legacy Post profile scope reentry")?;
+-   (s.prep.as_ref().is_some_and(|p|p.exact_waila_reads),s.prep.as_ref().is_some_and(|p|p.mixed_waila_jei))};
++  let(receipts,needs_live_waila,mixed_waila_jei)={let s=self.pe_original_state.try_borrow().map_err(|_|"legacy Post profile scope reentry")?;
++   (s.registered.as_ref().ok_or("world Post missing SDK owner")?.receipts.clone(),s.prep.as_ref().is_some_and(|p|p.exact_waila_reads),s.prep.as_ref().is_some_and(|p|p.mixed_waila_jei))};
++  let (used,seen)=receipts.post_flags();
+   let eligible=(!needs_live_waila||mixed_waila_jei)&&eligible_local_post(direct,manual,already,self.clock.sprinting(),
+    self.title.is_none(),self.screen==Screen::Playing,self.integrated.is_some(),
+-   PROCESS_USED_PRELIVE.with(Cell::get),PROCESS_WORLD_POST_SEEN.with(Cell::get));
++   used,seen);
+   if !already{log::info!("Horizon PE first local original Post: direct={direct} manual={manual} prelive={eligible}");}
+   if !eligible{
+-   PROCESS_WORLD_POST_SEEN.with(|seen|seen.set(true));
++   receipts.mark_ordinary()?;
+    let result=self.pe_original_with_host(|dispatch,host|{dispatch.dispatch_client_tick_post(host);Ok(())})?;
+    if result.is_none(){return Err("actual ordinary Post host missing".into());}
+    self.pe_original_state.try_borrow_mut().map_err(|_|"actual post receipt")?.prelive.first_world_post_done=true;
+@@ -240,7 +241,7 @@
+   let bounds=Bounds{total:Duration::from_secs(1),slice:Duration::from_millis(5),fuel:300_000_000};
+   let work=s.prelive.gate.reserve(actual,bounds).map_err(fmt)?;
+   s.prelive.stage_started=true;
+-  PROCESS_USED_PRELIVE.with(|used|used.set(true));
++  receipts.reserve_private()?;
+   let owner=s.registered.as_ref().ok_or("missing authentic original publication")?.sdk.clone();
+   let mut sdk=owner.begin_initial(work.cancel_flag(),work.deadline())?;
+   drop(s);
+@@ -335,7 +336,7 @@
+    runtime::frame(w.stamp,w.native.epoch.get(),w.native.digest,|permit|w.publication.validate(&permit,w.native.epoch,self.items()))??;s
+   }else{s};
+   s.prelive.gate.publish_with(done,current,||sdk.commit().map_err(|_|())).map_err(fmt)?;
+-  PROCESS_WORLD_POST_SEEN.with(|seen|seen.set(true));
++  s.registered.as_ref().ok_or("private Post completion lost its owner")?.receipts.mark_committed()?;
+   s.prelive.serial=current.post_serial;s.prelive.first_world_post_done=true;
+   drop(s);self.pe_original_activate_admitted_ui()?;self.pe_original_release_native_progression()?;
+   Ok(false)
+--- a/crates/horizon-client/src/game/voxel.rs
++++ b/crates/horizon-client/src/game/voxel.rs
+@@ -634,6 +634,8 @@
+             }
+             // Drop this session's input, audio and GPU objects before re-presenting.
+             drop(app);
++            #[cfg(feature="pe-original-code-runtime")]
++            crate::pe_original_runtime::after_actual_app_drop();
+         }
+         let cleanup = leave_benchmark();
+         narrator::stop();
+--- a/crates/horizon-client/src/pe_original_runtime/activation.rs
++++ b/crates/horizon-client/src/pe_original_runtime/activation.rs
+@@ -31,9 +31,26 @@
+ /// granted LoadOnce, cancellation or failure requires restart: SDK globals may
+ /// already have been published. A different signed selection cannot reload
+ /// MODULES silently. Retain the exact first staged loader until process exit.
+-pub struct Activation<L,R>{phase:Phase<R>,retained:Option<L>,next:u64,pub lifecycle:RuntimeLifecycle}
+-impl<L,R> Default for Activation<L,R>{fn default()->Self{Self{phase:Phase::Empty,retained:None,next:0,lifecycle:RuntimeLifecycle::default()}}}
++pub struct Activation<L,R>{phase:Phase<R>,retained:Option<L>,next:u64,app_gone:bool,pub lifecycle:RuntimeLifecycle}
++impl<L,R> Default for Activation<L,R>{fn default()->Self{Self{phase:Phase::Empty,retained:None,next:0,app_gone:false,lifecycle:RuntimeLifecycle::default()}}}
+ impl<L,R> Activation<L,R>{
++ /// Only Host::leave calls this after its actual old App + renderer have dropped.
++ pub(super) fn after_app_drop(&mut self){self.app_gone=matches!(self.phase,Phase::Ready{..});}
++ /// A real opening invalidates the last exit receipt, even on byte-identical reuse.
++ pub(super) fn before_app_open(&mut self){self.app_gone=false;}
++ /// Safe replacement is possible ONLY for a ready, quiet, application-detached registration.
++ /// Preserve the monotonic tickets/lifecycle serials. Terminal failures never enter this path.
++ /// Caller must freshly verify external staging, asset/workers and the actual SDK/guest drain.
++ pub(super) fn retire_ready_after_quiescence(&mut self,proof:impl FnOnce(&L,&R)->bool)->Result<(),ActivationRefusal>{
++  let Phase::Ready{registration,registered,..}=&self.phase else{return Err(ActivationRefusal::Busy)};
++  if !self.app_gone||!self.lifecycle.idle_owner(*registration){return Err(ActivationRefusal::Busy)}
++  let retained=self.retained.as_ref().ok_or(ActivationRefusal::Poisoned)?;
++  if !proof(retained,registered){return Err(ActivationRefusal::Busy)}
++  self.lifecycle.retire_after_confirmed_drain(*registration).map_err(|_|ActivationRefusal::Poisoned)?;
++  self.phase=Phase::Empty;self.retained=None;self.app_gone=false;Ok(())
++ }
++ pub(super) fn ready_owner_accepts(&self,predicate:impl FnOnce(&R)->bool)->bool{matches!(&self.phase,Phase::Ready{registered,..} if predicate(registered))}
++ pub(super) fn ready_pkg(&self)->Option<PackageSetIdentity>{if let Phase::Ready{id,..}=&self.phase{Some(*id)}else{None}}
+  /// Call only after verified package selection+hashes; no verification means
+  /// no authorization. None is genuinely no enabled consented code package.
+  pub fn request(&mut self,verified:Option<PackageSetIdentity>)->Result<Decision,ActivationRefusal>{
+--- a/crates/horizon-client/src/pe_original_runtime/loading.rs
++++ b/crates/horizon-client/src/pe_original_runtime/loading.rs
+@@ -167,6 +167,10 @@
+  pub(crate) data:Arc<OwnerData>,pub(crate) settings:OwnerSettings,_staging:Arc<tempfile::TempDir>,
+ }
+ impl PreparedOriginal{
++ /// The signed loader ticket has been spent, and no Game, preparation worker or
++ /// old renderer still owns staged assets/data. Verify before dropping the last
++ /// directory lease. SDK/registry and native worker drains are checked separately.
++ pub(crate) fn stage_quiet(&self)->bool{self.loaded.is_none()&&Arc::strong_count(&self._staging)==1&&Arc::strong_count(&self.assets)==1&&Arc::strong_count(&self.data)==1}
+  pub(crate) fn packages(&self)->&[PathBuf]{&self.packages}
+  pub(crate) fn private_stage(&self)->&Path{&self.stage}
+  pub(crate) fn stage_lease(&self)->Arc<tempfile::TempDir>{self._staging.clone()}
+--- a/crates/horizon-client/src/pe_original_runtime/mod.rs
++++ b/crates/horizon-client/src/pe_original_runtime/mod.rs
+@@ -8,6 +8,7 @@
+ pub(crate) mod install_transaction;
+ pub(crate) mod host_assets;
+ pub(crate) mod owner_data;
++pub(crate) mod owner_receipts;
+ pub(crate) mod jei_settings;
+ pub(crate) mod host;
+ pub(crate) mod waila_read;
+@@ -55,6 +56,7 @@
+ #[derive(Clone)]
+ pub(crate) struct Registered {
+  pub(crate) sdk:Arc<sdk_wasm::HpeOriginalPublication>,
++ pub(crate) receipts:Arc<owner_receipts::OwnerReceipts>,
+  pub(crate) controls:Arc<OriginalControls>,
+  pub(crate) tables:Arc<api::__private::OriginalWorldTables>,
+  pub(crate) process_id:ProcessIdentity,
+@@ -77,10 +79,27 @@
+ }
+ /// Actual main-thread handoff after fresh authorized background verification.
+ /// A loaded package set is never silently replaced or reloaded in this process.
+-pub(crate) fn decide(selection:Option<VerifiedSelection>)->Result<AdmissionAction,String>{
++pub(crate) fn after_actual_app_drop(){PROCESS.with(|s|{if let Ok(mut p)=s.try_borrow_mut(){p.after_app_drop()}});}
++pub(crate) fn before_actual_app_open()->Result<(),String>{PROCESS.with(|s|{let mut p=s.try_borrow_mut().map_err(|_|"original app receipt reentry")?;p.before_app_open();Ok(())})}
++pub(crate) fn decide(selection:Option<VerifiedSelection>,native_assets_quiescent:Result<bool,String>)->Result<AdmissionAction,String>{
+  let id=selection.as_ref().map(VerifiedSelection::identity);
+  PROCESS.with(|slot|{
+   let mut process=slot.try_borrow_mut().map_err(|_|"original-code lifecycle reentry")?;
++  if let Some(old)=process.ready_pkg(){
++   let exact_reuse=Some(old)==id && process.ready_owner_accepts(|r|!r.sdk.retired()) && selection.as_ref().zip(process.loaded_or_ready(old)).is_some_and(|(s,l)|s.data_matches(l));
++   if !exact_reuse{
++    // Called after freshly signed verification, no old Game and selection worker join.
++    // These checks use underlying real workers and the one scoped SDK; no reset of a
++    // process-wide producer, poison flag, registration OnceLock, fuel or deadline.
++    if !owned_worker::original_workers_quiescent()?||!native_assets_quiescent?{
++     return Err("предыдущая игровая сессия ещё завершается".into())
++    }
++    process.retire_ready_after_quiescence(|loaded,r|
++      loaded.stage_quiet()&&Arc::strong_count(&r.sdk)==1&&Arc::strong_count(&r.controls)==1
++      &&Arc::strong_count(&r.receipts)==1&&Arc::strong_count(&r.tables)==2&&r.sdk.revoke()
++    ).map_err(|e|format!("не удалось завершить предыдущую сессию оригинальных модов: {e:?}"))?;
++   }
++  }
+   match process.request(id).map_err(reason)?{
+    Decision::Vanilla=>Ok(AdmissionAction::Vanilla),
+    Decision::Reuse=>{
+@@ -217,7 +236,7 @@
+     if layers.iter().any(|(owner,_)|!owners.contains(owner))||owners.iter().any(|owner|sdk.refusal(owner).is_some()){
+      return Err("original registration stopped or foreign owner".into());
+     }
+-    Ok(Registered{sdk,controls,tables,process_id,owners,display:Arc::new(display),layers:LayerPlan::new(layers)?,waila_debug_probe})
++    Ok(Registered{sdk,receipts:Arc::default(),controls,tables,process_id,owners,display:Arc::new(display),layers:LayerPlan::new(layers)?,waila_debug_probe})
+    })();
+    result.map_err(|e|{why=Some(e);()})
+   }).map_err(|e|why.unwrap_or_else(||reason(e)))?;
+--- /dev/null
++++ b/crates/horizon-client/src/pe_original_runtime/owner_receipts.rs
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: MIT
++//! Non-resettable setup and first-world-Post receipts for ONE authenticated registration.
++//! Reuse of that same registration keeps these receipts; another cannot copy their authority.
++use std::{marker::PhantomData,rc::Rc,sync::{Mutex,atomic::{AtomicU8,Ordering}},thread::{self,ThreadId}};
++#[derive(Clone,Copy)] enum Setup{New,Entered(ThreadId),Ready(ThreadId),Failed}
++const USED:u8=1;const SEEN:u8=2;
++pub(crate) struct OwnerReceipts{setup:Mutex<Setup>,post:AtomicU8}
++impl Default for OwnerReceipts{fn default()->Self{Self{setup:Mutex::new(Setup::New),post:AtomicU8::new(0)}}}
++pub(crate) struct SetupReceipt<'a>{owner:&'a OwnerReceipts,thread:ThreadId,first:bool,done:bool,_thread_bound:PhantomData<Rc<()>>}
++impl OwnerReceipts{
++ pub(crate) fn begin_setup(&self)->Result<SetupReceipt<'_>,String>{
++  let mut s=self.setup.try_lock().map_err(|_|"original setup receipt busy or poisoned")?;let id=thread::current().id();
++  let first=match *s{Setup::New=>true,Setup::Ready(t)if t==id=>false,_=>return Err("duplicate, failed or foreign original setup".into())};
++  *s=Setup::Entered(id);Ok(SetupReceipt{owner:self,thread:id,first,done:false,_thread_bound:PhantomData})
++ }
++ pub(crate) fn post_flags(&self)->(bool,bool){let n=self.post.load(Ordering::Acquire);(n&USED!=0,n&SEEN!=0)}
++ pub(crate) fn fresh_post(&self)->bool{self.post.load(Ordering::Acquire)==0}
++ pub(crate) fn reserve_private(&self)->Result<(),String>{self.post.compare_exchange(0,USED,Ordering::AcqRel,Ordering::Acquire).map(|_|()).map_err(|_|"original private first Post not available".into())}
++ pub(crate) fn mark_ordinary(&self)->Result<(),String>{
++  self.post.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|match n{0|SEEN=>Some(SEEN),3=>Some(3),_=>None})
++   .map(|_|()).map_err(|_|"ordinary Post overlaps private original Post".into())
++ }
++ pub(crate) fn mark_committed(&self)->Result<(),String>{self.post.compare_exchange(USED,USED|SEEN,Ordering::AcqRel,Ordering::Acquire).map(|_|()).map_err(|_|"private original Post has no matching reservation".into())}
++}
++impl SetupReceipt<'_>{
++ pub(crate) fn first(&self)->bool{self.first}
++ pub(crate) fn finish(mut self,ok:bool)->Result<(),String>{
++  let mut s=self.owner.setup.try_lock().map_err(|_|"original setup completion busy or poisoned")?;
++  if !matches!(*s,Setup::Entered(id)if id==self.thread){*s=Setup::Failed;return Err("original setup completion mismatch".into())}
++  *s=if ok{Setup::Ready(self.thread)}else{Setup::Failed};self.done=true;Ok(())
++ }
++}
++impl Drop for SetupReceipt<'_>{fn drop(&mut self){if !self.done{*self.owner.setup.lock().unwrap_or_else(|e|e.into_inner())=Setup::Failed;}}}
++#[cfg(test)]mod tests{
++ use super::*;
++ #[test]fn reuse_is_not_a_new_install(){let a=OwnerReceipts::default();let b=OwnerReceipts::default();let h=a.begin_setup().unwrap();assert!(h.first());assert!(a.begin_setup().is_err());h.finish(true).unwrap();let next=a.begin_setup().unwrap();assert!(!next.first());next.finish(true).unwrap();assert!(b.begin_setup().unwrap().first());assert!(std::thread::scope(|s|s.spawn(||a.begin_setup().is_err()).join().unwrap()));}
++ #[test]fn fail_and_unwind_are_terminal_for_only_one_owner(){let a=OwnerReceipts::default();let b=OwnerReceipts::default();let _=std::panic::catch_unwind(||{let _held=a.begin_setup().unwrap();panic!("cancel");});assert!(a.begin_setup().is_err());b.begin_setup().unwrap().finish(false).unwrap();assert!(b.begin_setup().is_err());}
++ #[test]fn private_and_ordinary_post_cannot_overtake(){let a=OwnerReceipts::default();let b=OwnerReceipts::default();assert!(a.mark_committed().is_err());a.reserve_private().unwrap();assert!(a.reserve_private().is_err());assert!(a.mark_ordinary().is_err());assert!(b.fresh_post());b.mark_ordinary().unwrap();assert!(!b.fresh_post());assert!(b.reserve_private().is_err());assert_eq!(a.post_flags(),(true,false));a.mark_committed().unwrap();assert_eq!(a.post_flags(),(true,true));a.mark_ordinary().unwrap();assert!(a.mark_committed().is_err());}
++ #[test]fn concurrent_attempts_never_both_win(){for _ in 0..96{let a=OwnerReceipts::default();let b=std::sync::Barrier::new(2);let(x,y)=thread::scope(|s|{let h=s.spawn(||{b.wait();a.reserve_private().is_ok()});b.wait();let result=a.mark_ordinary().is_ok();(h.join().unwrap(),result)});assert_ne!(x,y);}}
++}
+--- a/crates/horizon-client/src/pe_original_runtime/session.rs
++++ b/crates/horizon-client/src/pe_original_runtime/session.rs
+@@ -35,6 +35,14 @@
+  pub fn suspend(&mut self,a:LaunchToken)->Result<(),Refusal>{let l=self.launch_mut(a)?;l.world=None;l.suspended=true;Ok(())}
+  pub fn resume(&mut self,a:LaunchToken)->Result<(),Refusal>{let l=self.launch_mut(a)?;if !l.suspended{return Err(Refusal::WrongWorld);}l.world=None;l.suspended=false;Ok(())}
+  pub fn end_launch(&mut self,a:LaunchToken)->Result<(),Refusal>{self.launch(a)?;self.launch=None;Ok(())}
++ /// Consume the exact live installation only after the external drain has succeeded.
++ /// Crucially preserves serial (never resets launch/world replay protection).
++ fn retire_idle_owner(&mut self,id:ProcessIdentity)->Result<(),Refusal>{
++  self.process_matches(id)?;if self.launch.is_some(){return Err(Refusal::LaunchActive);}
++  self.process=Process::Empty;Ok(())
++ }
++ pub(super) fn idle_owner(&self,id:ProcessIdentity)->bool{self.launch.is_none()&&self.process_matches(id).is_ok()}
++ pub(super) fn retire_after_confirmed_drain(&mut self,id:ProcessIdentity)->Result<(),Refusal>{self.retire_idle_owner(id)}
+  pub fn poison(&mut self){self.launch=None;self.process=Process::Poisoned;}
+ }
+ pub struct FramePermit<'a>{_lifetime:&'a mut RuntimeLifecycle,stamp:WorldToken}

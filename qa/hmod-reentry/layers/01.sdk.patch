@@ -1,0 +1,1420 @@
+--- a/crates/horizon-mod-api-gen/src/build.rs
++++ b/crates/horizon-mod-api-gen/src/build.rs
+@@ -131,6 +131,20 @@
+             for path in sources.iter().chain(&generated_wire.sources) {
+                 crate::rerun_if_changed(&path.display());
+             }
++            // The guest schema and named call ids above are always derived from the canonical
++            // declarations. Only the final native compiler input changes borrow lifetimes.
++            let hooks = if matches!(target, Target::Vocab) && crate::hpe_scoped_metadata() {
++                let mut owned = hooks;
++                for name in ["subscribed", "listeners", "block_subscribed", "block_entity_subscribed",
++                             "item_subscribed", "menu_subscribed", "fluid_subscribed", "entity_subscribed"] {
++                    let static_sig = format!("fn {name}(&self) -> &'static [");
++                    if owned.matches(&static_sig).count() != 1 {
++                        return Err(format!("native metadata signature drift: {name}"));
++                    }
++                    owned = owned.replacen(&static_sig, &format!("fn {name}(&self) -> &["), 1);
++                }
++                owned
++            } else { hooks };
+             let outputs = vec![
+                 (host::AREAS_OUTPUT, generated.areas),
+                 ("mod_api_generated.rs", hooks),
+--- a/crates/horizon-mod-api-gen/src/lib.rs
++++ b/crates/horizon-mod-api-gen/src/lib.rs
+@@ -1178,3 +1178,10 @@
+         );
+     }
+ }
++
++/// Native iPhone Wasmi build (or its Linux acceptance build); never a guest trait change.
++pub(crate) fn hpe_scoped_metadata() -> bool {
++    std::env::var_os("CARGO_FEATURE_HPE_SCOPED_ORIGINAL").is_some()
++        && std::env::var_os("CARGO_FEATURE_WASM_GUEST").is_none()
++        && std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch != "wasm32")
++}
+--- a/crates/horizon-mod-api-gen/src/wire/host.rs
++++ b/crates/horizon-mod-api-gen/src/wire/host.rs
+@@ -764,9 +764,13 @@
+                 code.push_str("fn __prepare_equip(&self,stack:&mod_api::ItemStack,kinds:&[&str],reads:&[mod_api::EquipReadRow])->Result<Option<Box<dyn std::any::Any>>,&'static str> { let instance=self.module.equip_instance(); if crate::prepared::lookup(instance,stack).is_some() { return Ok(None); } let prepared=self.prepare_can_equip_with_reads(stack,kinds,reads).ok_or(\"equipment preparation refused\")?; Ok(Some(Box::new(crate::prepared::activate(instance,stack,prepared)))) }\n");
+             }
+             if receiver == "WasmMod" && group == "Hooks" {
++                if crate::hpe_scoped_metadata() {
++                    code.push_str("fn listeners(&self) -> &[mod_api::Listener] { &self.listeners }\n");
++                } else {
+                 code.push_str(
+                     "fn listeners(&self) -> &'static [mod_api::Listener] { self.listeners }\n",
+                 );
++                }
+             }
+             for (id, m) in surface
+                 .methods
+@@ -787,6 +791,13 @@
+                     .iter()
+                     .any(|(o, n)| *o == m.owner && *n == m.name)
+                 {
++                    if crate::hpe_scoped_metadata() {
++                        let slot = super::SUBSCRIBED.iter().position(|(o,n)| *o == m.owner && *n == m.name)
++                            .expect("generated subscription entry");
++                        let body = if receiver == "WasmMod" { "&self.subscribed".to_owned() }
++                            else { format!("self.owned_subscriptions({owner:?}, {id}, {slot})") };
++                        writeln!(code, "fn {}(&self) -> &[Option<mod_api::HookId>] {{ {body} }}", m.name).unwrap();
++                    } else {
+                     let body = if receiver == "WasmMod" {
+                         "self.subscribed".to_string()
+                     } else {
+@@ -798,6 +809,7 @@
+                         m.name
+                     )
+                     .unwrap();
++                    }
+                     continue;
+                 }
+                 if surface.dropped.iter().any(|d| std::ptr::eq(d, m)) || !dispatchable(types, m) {
+@@ -1145,7 +1157,12 @@
+     for (variant, name) in &surface.hooks {
+         writeln!(code, "{:?} => Some(mod_api::HookId::{}),", name, variant).unwrap();
+     }
++    if crate::hpe_scoped_metadata() {
++        writeln!(code, "_ => None }} }} pub const HPE_METADATA_SLOTS: usize = {};", super::SUBSCRIBED.len()).unwrap();
++    code.push_str("pub fn subscriptions_of(owner: &str, names: mod_api::wire::SubscriptionAnswer) -> Box<[Option<mod_api::HookId>]> { names.into_iter().filter_map(|name| { let id = hook_id(&name); if id.is_none() { log::warn!(\"wasm {owner}: unknown hook {name}\"); } id.map(Some) }).collect::<Vec<_>>().into_boxed_slice() }\n");
++    } else {
+     code.push_str("_ => None } } pub fn subscriptions_of(owner: &str, names: mod_api::wire::SubscriptionAnswer) -> &'static [Option<mod_api::HookId>] { names.into_iter().filter_map(|name| { let id = hook_id(&name); if id.is_none() { log::warn!(\"wasm {owner}: unknown hook {name}\"); } id.map(Some) }).collect::<Vec<_>>().leak() }\n");
++    }
+     for path in surface.types.index.read.take() {
+         crate::rerun_if_changed(&path.display());
+     }
+--- a/crates/horizon-mod-api/Cargo.toml
++++ b/crates/horizon-mod-api/Cargo.toml
+@@ -27,6 +27,8 @@
+ horizon-mod-vocab = { path = "../horizon-mod-vocab", features = ["testing"] }
+ 
+ [features]
++# Native host candidate preparation only; never grant a new launch or modify guest ABI.
++hpe-scoped-original = ["horizon-mod-vocab/hpe-scoped-original"]
+ # Scoped mod installation for other crates' tests (`mod_api::testing`).
+ testing = ["horizon-mod-vocab/testing"]
+ # The mod side of the wasm boundary on a native build, for the boundary's tests.
+--- a/crates/horizon-mod-api/src/__private.rs
++++ b/crates/horizon-mod-api/src/__private.rs
+@@ -48,3 +48,40 @@
+     cached_equip_hand_item, cached_equip_health, cached_equip_kind, cached_equip_living,
+     cached_equip_max_health, cached_equip_position, enter_equip_reads,
+ };
++
++#[cfg(all(feature = "hpe-scoped-original", not(target_arch = "wasm32"), not(feature = "wasm-guest")))]
++/// Sealed preparation result. Its exact module proxies, registration settings and indexed parts
++/// are retained together. No conversion into globally installed state and no second registration.
++pub struct PreparedOriginalRegistration {
++    parts: PreparedOriginalParts,
++    // Keep ownership through parts destruction; never expose or accept a substitute module list.
++    _environment: std::sync::Arc<PreparedOriginalEnvironment>,
++}
++#[cfg(all(feature = "hpe-scoped-original", not(target_arch = "wasm32"), not(feature = "wasm-guest")))]
++impl PreparedOriginalRegistration {
++    /// Borrow the immutable per-owner lookup result.
++    pub fn parts(&self) -> &PreparedOriginalParts { &self.parts }
++    /// Native authenticated adapter dispatch data; no global installation is consulted.
++    pub fn with_engine_dispatch<R>(&self,f:impl for<'owner>FnOnce(&'owner mod_vocab::__private::OriginalDispatch)->R)->Result<R,String>{self._environment.runtime(||f(self._environment.dispatch()))}
++    /// Owner-bound visitation, never the process-wide installed subscriber graph.
++    pub fn visit_initial_post(&self,visit:impl FnMut(&str)->Result<(),String>)->Result<(),String>{self._environment.visit_initial_post(visit)}
++}
++
++#[cfg(all(feature = "hpe-scoped-original", not(target_arch = "wasm32"), not(feature = "wasm-guest")))]
++/// Prepare one native owner's tables without publishing them or granting gameplay access.
++pub fn prepare_original_parts(
++    environment: PreparedOriginalEnvironment,
++    schema: &RuleSchema<'_>,
++    dimension_shape: fn(&crate::DimensionSettings) -> bool,
++) -> Result<PreparedOriginalRegistration, Vec<String>> {
++    initialize().map_err(|reason| vec![reason.to_owned()])?;
++    let environment = std::sync::Arc::new(environment);
++    let parts=environment.run(|mods|crate::parts::prepare_original_parts(mods, schema, dimension_shape))?;
++    Ok(PreparedOriginalRegistration {parts,_environment:environment})
++}
++
++#[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++pub use crate::load_state::PreparedOriginalEnvironment;
++
++#[cfg(all(feature="hpe-scoped-original",not(target_arch="wasm32"),not(feature="wasm-guest")))]
++pub use mod_vocab::__private::OriginalDispatch;
+--- a/crates/horizon-mod-api/src/load_state.rs
++++ b/crates/horizon-mod-api/src/load_state.rs
+@@ -59,6 +59,72 @@
+     result
+ }
+ 
++#[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++mod original_authoring {
++    use super::*;
++    use std::{cell::RefCell, rc::Rc, marker::PhantomData};
++
++    /// Owner-specific immutable host snapshot for the duration of a real synchronous registration.
++    /// This is not a package admission receipt and cannot publish or launch a game.
++    pub struct PreparedOriginalEnvironment {
++        mods: crate::Mods,
++        dispatch: mod_vocab::__private::OriginalDispatch,
++        packages: Arc<[PackageInfo]>,
++        data: RegistrationData,
++    }
++    thread_local! {
++        static ACTIVE: RefCell<Option<Arc<PreparedOriginalEnvironment>>> = const { RefCell::new(None) };
++    }
++    struct Entered(PhantomData<Rc<()>>);
++    impl Drop for Entered {
++        fn drop(&mut self) { ACTIVE.with_borrow_mut(|current| { current.take(); }); }
++    }
++    impl PreparedOriginalEnvironment {
++        /// Receives only the host's ordered inventory corresponding to the selected native entries.
++        /// Validates association, not filesystem/package authority (which remains with the loader).
++        pub fn new(mods: Vec<crate::ModEntry>, inventory: Vec<PackageInfo>, data: RegistrationData)
++            -> Result<Self, String> {
++            let ids: std::collections::BTreeSet<_> = inventory.iter().map(|p| p.id()).collect();
++            if inventory.len() != mods.len() || ids.len() != inventory.len()
++               || !mods.iter().zip(&inventory).all(|(m,p)| m.fields().id == p.id()) {
++                return Err("scoped authoring package order differs from actual module entries".into());
++            }
++            let mods:crate::Mods=mods.into();
++            let dispatch=mod_vocab::__private::OriginalDispatch::from_entries(mods.clone());
++            Ok(Self {mods,dispatch,packages:inventory.into(),data})
++        }
++        pub(crate) fn dispatch(&self)->&mod_vocab::__private::OriginalDispatch{&self.dispatch}
++        pub(crate) fn visit_initial_post(&self, visit:impl FnMut(&str)->Result<(),String>)->Result<(),String>{self.dispatch.visit_initial_post(visit)}
++        /// Real resource callbacks may synchronously enter the *same* owner again, never a
++        /// different installation. Borrow the TLS only to inspect/install it, never across f.
++        pub(crate) fn runtime<R>(self:&Arc<Self>,f:impl FnOnce()->R)->Result<R,String>{
++            let nested=ACTIVE.with_borrow_mut(|current|match current{
++               Some(active) if Arc::ptr_eq(active,self)=>Ok(true),
++               Some(_)=>Err("cross-generation original SDK callback".to_owned()),
++               None=>{*current=Some(self.clone());Ok(false)}
++            })?;
++            let _entered=(!nested).then(||Entered(PhantomData));Ok(f())
++        }
++        pub(crate) fn run<R>(self: &Arc<Self>, f: impl FnOnce(&[crate::ModEntry])->Result<R,Vec<String>>)
++            -> Result<R,Vec<String>> {
++            ACTIVE.with_borrow_mut(|active| {
++                if active.is_some() { return Err(vec!["nested original authoring scope".into()]); }
++                *active=Some(self.clone()); Ok(())
++            })?;
++            let _entered=Entered(PhantomData);
++            f(&self.mods)
++        }
++    }
++    pub(super) fn packages()->Option<Arc<[PackageInfo]>> {
++        ACTIVE.with_borrow(|owner| owner.as_ref().map(|v| v.packages.clone()))
++    }
++    pub(super) fn data()->Option<RegistrationData> {
++        ACTIVE.with_borrow(|owner| owner.as_ref().map(|v| v.data.clone()))
++    }
++}
++#[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++pub use original_authoring::PreparedOriginalEnvironment;
++
+ fn inventory(native: &[PackageInfo], content: &[PackageInfo]) -> Vec<PackageInfo> {
+     let mut packages = native.to_vec();
+     for selected in content {
+@@ -111,6 +177,8 @@
+ }
+ 
+ pub(crate) fn registration_data() -> Option<RegistrationData> {
++    #[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++    if let Some(data)=original_authoring::data(){return Some(data);}
+     #[cfg(any(test, feature = "testing"))]
+     if let Some(data) = TEST_REGISTRATION_DATA.with_borrow(Clone::clone) {
+         return Some(data);
+@@ -129,6 +197,8 @@
+ }
+ 
+ pub(crate) fn current_packages() -> Arc<[PackageInfo]> {
++    #[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++    if let Some(packages)=original_authoring::packages(){return packages;}
+     #[cfg(any(test, feature = "testing"))]
+     if let Some(packages) = TEST_PACKAGES.with_borrow(Clone::clone) {
+         return packages;
+--- a/crates/horizon-mod-api/src/parts/custom_stats.rs
++++ b/crates/horizon-mod-api/src/parts/custom_stats.rs
+@@ -4,7 +4,7 @@
+ impl CustomStatsRegistrar for PartRegistrar {
+     fn register_custom_stat(&mut self, id: &str) -> Result<(), String> {
+         let result = (|| {
+-            if mod_vocab::__private::parts_installation::parts_installed() {
++            if self.declarations_frozen() {
+                 return Err("registry is frozen".to_owned());
+             }
+             let id = if id.contains(':') {
+--- a/crates/horizon-mod-api/src/parts/menus.rs
++++ b/crates/horizon-mod-api/src/parts/menus.rs
+@@ -14,7 +14,7 @@
+         screen: crate::Screen,
+     ) -> Result<(), String> {
+         let result: Result<(), String> = (|| {
+-            if mod_vocab::__private::parts_installation::parts_installed() {
++            if self.declarations_frozen() {
+                 return Err("registry is frozen".into());
+             }
+             let menu_id =
+--- a/crates/horizon-mod-api/src/parts/mod.rs
++++ b/crates/horizon-mod-api/src/parts/mod.rs
+@@ -17,3 +17,13 @@
+ use mod_vocab::__private::game::PartsLookup;
+ #[cfg(test)]
+ use std::{any::type_name, collections::HashSet};
++
++#[cfg(all(feature = "hpe-scoped-original", not(target_arch = "wasm32"), not(feature = "wasm-guest")))]
++pub(crate) fn prepare_original_parts(
++    mods: &[ModEntry],
++    schema: &mod_vocab::__private::RuleSchema<'_>,
++    dimension_shape: fn(&crate::DimensionSettings) -> bool,
++) -> Result<mod_vocab::__private::PreparedOriginalParts, Vec<String>> {
++    let input = shared::build_installation(shared::collect_unpublished(mods, dimension_shape), schema)?;
++    Ok(mod_vocab::__private::PreparedOriginalParts::from_declarations(input))
++}
+--- a/crates/horizon-mod-api/src/parts/recipe_books.rs
++++ b/crates/horizon-mod-api/src/parts/recipe_books.rs
+@@ -4,7 +4,7 @@
+ impl RecipeBooksRegistrar for PartRegistrar {
+     fn recipe_book_type(&mut self, id: &str) -> Result<RecipeBookTypeKey, String> {
+         let result = (|| {
+-            if mod_vocab::__private::parts_installation::parts_installed() {
++            if self.declarations_frozen() {
+                 return Err("registry is frozen".to_owned());
+             }
+             let (namespace, path) = id.split_once(':').ok_or("explicit namespace required")?;
+--- a/crates/horizon-mod-api/src/parts/shared.rs
++++ b/crates/horizon-mod-api/src/parts/shared.rs
+@@ -38,6 +38,9 @@
+ /// The game's [`Registrar`]: every mod's registrations, checked as they come.
+ // exhaustive: its fields are private, so mods cannot build or destructure it
+ pub struct PartRegistrar {
++    // An unpublished candidate does not become mutable merely because process storage is frozen.
++    // Its separate registrar grants mutable access only while its exact authoring scope is entered.
++    owner: RegistrarOwner,
+     pub(crate) biome_modifiers: Vec<BiomeModifierDeclaration>,
+     pub(crate) biome_regions: Vec<BiomeRegionDeclaration>,
+     pub(crate) datapack_registries: Vec<crate::DatapackRegistryDeclaration>,
+@@ -90,10 +93,27 @@
+     pub(crate) part_states: HashMap<(&'static str, &'static str), (u64, &'static str)>,
+ }
+ 
++#[derive(Clone,Copy)]
++enum RegistrarOwner {
++    Process,
++    #[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++    Unpublished,
++}
++
+ impl PartRegistrar {
++    pub(super) fn declarations_frozen(&self) -> bool {
++        match self.owner {
++            RegistrarOwner::Process => mod_vocab::__private::parts_installation::parts_installed(),
++            #[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++            RegistrarOwner::Unpublished => !REGISTERING_KEYS.with_borrow(|slot|
++                slot.as_ref().is_some_and(|keys| Rc::ptr_eq(keys, &self.registry_keys))),
++        }
++    }
++
+     pub(crate) fn new(mod_id: &'static str) -> Self {
+         let _ = crate::__private::initialize();
+         Self {
++            owner: RegistrarOwner::Process,
+             menu_recipe_books: HashMap::new(),
+             self_refusal: None,
+             warnings: Vec::new(),
+@@ -216,9 +236,23 @@
+     mods: &[ModEntry],
+     dimension_shape: fn(&crate::DimensionSettings) -> bool,
+ ) -> PartRegistrar {
++    collect_registration(mods, dimension_shape, RegistrarOwner::Process)
++}
++
++#[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++pub(super) fn collect_unpublished(
++    mods: &[ModEntry], dimension_shape: fn(&crate::DimensionSettings) -> bool,
++) -> PartRegistrar {
++    collect_registration(mods, dimension_shape, RegistrarOwner::Unpublished)
++}
++
++fn collect_registration(
++    mods: &[ModEntry], dimension_shape: fn(&crate::DimensionSettings) -> bool, owner: RegistrarOwner,
++) -> PartRegistrar {
+     let mut registrar = PartRegistrar::new(mods.first().map_or("horizon", |entry| {
+         mod_vocab::__private::parts_installation::mod_entry_id(entry)
+     }));
++    registrar.owner = owner;
+     registrar.dimension_shape = dimension_shape;
+     struct RestoreKeys(Option<Rc<RefCell<horizon_mod_runtime::registry_keys::Requests>>>);
+     impl Drop for RestoreKeys {
+@@ -264,9 +298,19 @@
+ }
+ 
+ pub(crate) fn install_registrar(
++    registrar: PartRegistrar,
++    schema: &mod_vocab::__private::RuleSchema<'_>,
++) -> Result<(), Vec<String>> {
++    let input = build_installation(registrar, schema)?;
++    mod_vocab::__private::parts_installation::install(input);
++    Ok(())
++}
++
++/// Validate declarations and preserve registration order, without publishing any tables.
++pub(super) fn build_installation(
+     mut registrar: PartRegistrar,
+     schema: &mod_vocab::__private::RuleSchema<'_>,
+-) -> Result<(), Vec<String>> {
++) -> Result<Installed, Vec<String>> {
+     let slots = schema.validate(&registrar.game_rule_categories, &registrar.game_rules);
+     if let Err(errors) = &slots {
+         registrar.refused.extend(errors.iter().cloned());
+@@ -337,9 +381,7 @@
+         feature_types: registrar.feature_types,
+         warnings: registrar.warnings,
+     };
+-    mod_vocab::__private::parts_installation::install(installed);
+-
+-    Ok(())
++    Ok(installed)
+ }
+ 
+ /// Fixtures that tests of other crates use to install Parts.
+--- a/crates/horizon-mod-vocab/Cargo.toml
++++ b/crates/horizon-mod-vocab/Cargo.toml
+@@ -29,6 +29,8 @@
+ horizon-items = { path = "../horizon-items", features = ["test-support"] }
+ 
+ [features]
++# Native host candidate preparation only; never grant a new launch or modify guest ABI.
++hpe-scoped-original = []
+ # Scoped mod installation for other crates' tests (`mod_api::testing`).
+ testing = []
+ # The mod side of the wasm boundary on a native build, for the boundary's tests.
+--- a/crates/horizon-mod-vocab/build.rs
++++ b/crates/horizon-mod-vocab/build.rs
+@@ -1,3 +1,4 @@
++mod hpe_owned_dispatch;
+ fn main() {
+     let root =
+         std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
+@@ -7,6 +8,9 @@
+     // Test input follows this build's generated enum, not a checked-in hook list.
+     let generated = std::fs::read_to_string(out_dir.join("mod_api_generated.rs"))
+         .expect("reading generated hook identifiers");
++    if std::env::var_os("CARGO_FEATURE_HPE_SCOPED_ORIGINAL").is_some() && std::env::var_os("CARGO_FEATURE_WASM_GUEST").is_none() && std::env::var("CARGO_CFG_TARGET_ARCH").ok().as_deref()!=Some("wasm32"){
++        std::fs::write(out_dir.join("hpe_scoped_dispatch.rs"),hpe_owned_dispatch::build(&generated).expect("exact native original dispatch graph")).expect("write native original dispatch graph");
++    }
+     let variants = generated
+         .split_once("pub enum HookId {")
+         .expect("generated HookId declaration")
+--- /dev/null
++++ b/crates/horizon-mod-vocab/hpe_owned_dispatch.rs
+@@ -0,0 +1,25 @@
++// Build only the older PE engine's real native hook entrypoints from the official generator's
++// compiled typed outputs. Never modify official text, wire or guest module exports.
++const REQUIRED:&[&str]=&["client_level_load","client_level_unload","client_player_logging_in","client_player_logging_out","client_resources_reloaded","client_setup","client_tick_post","client_tick_pre","debug_entry_lines","gui_layer_draw","gui_layer_post","gui_layer_pre","gui_render_post","recipes_received","register_debug_entries","screen_char_typed_pre","screen_closing","screen_exclusion_areas","screen_init_post","screen_key_pressed_pre","screen_key_released_pre","screen_mouse_button_pressed_pre","screen_mouse_button_released_pre","screen_mouse_dragged_pre","screen_mouse_scrolled_pre","screen_render_foreground","screen_render_post"];
++pub fn build(generated:&str)->Result<String,String>{
++ let mut out="#[allow(missing_docs)] impl super::runtime::OriginalDispatch {\n".to_string();
++ for n in REQUIRED {
++    let sign=format!("#[doc(hidden)] pub fn dispatch_{n}(");let mut starts=generated.match_indices(&sign);
++    let at=starts.next().ok_or_else(||format!("missing ordinary handler {n}"))?.0;
++    if starts.next().is_some(){return Err(format!("ambiguous ordinary handler {n}"))}
++    let rest=&generated[at..];let bracket=rest.find('{').ok_or("missing handler body")?;
++    let mut depth=0u32;let mut quoted=false;let mut escaped=false;let mut end=None;
++    for (i,c) in rest[bracket..].char_indices(){
++      if quoted{if escaped{escaped=false;}else if c=='\\'{escaped=true;}else if c=='"'{quoted=false;};continue;}
++      if c=='"'{quoted=true;continue;}
++      if c=='{'{depth=depth.checked_add(1).ok_or("handler nesting")?;}
++      if c=='}'{depth=depth.checked_sub(1).ok_or("handler nesting")?;if depth==0{end=Some(bracket+i+1);break;}}
++    }
++    let body=&rest[..end.ok_or("incomplete typed handler")?];if body.contains("/*")||body.contains("//")||body.contains("r#"){return Err("unexpected generator literal/comment".into())}
++    let mut method=body.replacen(&sign,&format!("#[doc(hidden)] pub fn dispatch_{n}(&self, "),1);
++    for m in ["listened","entered","receives_cancelled","listening"]{method=method.replace(&format!("super::{m}("),&format!("self.hpe_{m}("));}
++    let audit=method.replace("super::contain_listener_refusal(", "reviewed(").replace("super::runtime::ListenerScope::new()","reviewed()");
++    if audit.contains("super::")||audit.contains("crate::")||!method.contains("self.hpe_listened("){return Err(format!("unclassified process lookup in {n}"))}
++    out.push_str(&method);out.push('\n');
++ }out.push_str("}\n");Ok(out)
++}
+--- a/crates/horizon-mod-vocab/src/__private.rs
++++ b/crates/horizon-mod-vocab/src/__private.rs
+@@ -861,3 +861,9 @@
+ pub mod render_registrations;
+ 
+ include!(concat!(env!("OUT_DIR"), "/mod_api_exports_private.rs"));
++
++#[cfg(all(feature = "hpe-scoped-original", not(target_arch = "wasm32"), not(feature = "wasm-guest")))]
++pub use crate::parts::PreparedOriginalParts;
++
++#[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++pub use crate::runtime::OriginalDispatch;
+--- a/crates/horizon-mod-vocab/src/lib.rs
++++ b/crates/horizon-mod-vocab/src/lib.rs
+@@ -19,6 +19,12 @@
+ 
+ mod generated {
+     include!(concat!(env!("OUT_DIR"), "/mod_api_generated.rs"));
++}
++#[cfg(all(feature="hpe-scoped-original",not(feature="wasm-guest"),not(target_arch="wasm32")))]
++mod hpe_scoped_pe_dispatch {
++    #[allow(unused_imports)] use super::*;
++    #[allow(unused_imports)] use super::generated::*;
++    include!(concat!(env!("OUT_DIR"),"/hpe_scoped_dispatch.rs"));
+ }
+ 
+ include!(concat!(env!("OUT_DIR"), "/mod_api_exports_root.rs"));
+@@ -63,11 +69,12 @@
+ pub fn hpe_collect_owned_gui_layers(
+     context: &RegistrationContext,
+ ) -> Result<Vec<(String, GuiLayer)>, String> {
+-    let mut output = Vec::new();
+-    for (owner, hooks) in runtime::entered_with_id(
+-        generated::HookId::RegisterGuiLayers,
+-        "register_gui_layers",
+-    ) {
++    hpe_gui_layers_from(context,runtime::entered_with_id(generated::HookId::RegisterGuiLayers,"register_gui_layers"))
++}
++#[cfg(not(target_arch="wasm32"))]
++fn hpe_gui_layers_from<'owner>(context:&RegistrationContext,entries:impl Iterator<Item=(&'owner str,&'owner dyn Hooks)>)->Result<Vec<(String,GuiLayer)>,String>{
++    let mut output=Vec::new();
++    for (owner,hooks) in entries {
+         let mut local = Vec::new();
+         let refused = contain_listener_refusal(|| {
+             let mut event = generated::RegisterGuiLayersEvent { layers: &mut local };
+--- a/crates/horizon-mod-vocab/src/parts/client_requirements.rs
++++ b/crates/horizon-mod-vocab/src/parts/client_requirements.rs
+@@ -11,8 +11,8 @@
+         fn mine<'a, P: ?Sized + 'a>(
+             owner: &'a str,
+             parts: impl Iterator<Item = &'a Attached<P>> + 'a,
+-            subscribed: impl Fn(&P) -> &'static [Option<HookId>] + 'a,
+-        ) -> impl Iterator<Item = (usize, &'static str, &'static [Option<HookId>])> + 'a {
++            subscribed: impl Fn(&'a P) -> &'a [Option<HookId>] + 'a,
++        ) -> impl Iterator<Item = (usize, &'static str, &'a [Option<HookId>])> + 'a {
+             parts
+                 .filter(move |attached| attached.mod_id == owner)
+                 .map(move |attached| {
+--- a/crates/horizon-mod-vocab/src/parts/registration_access.rs
++++ b/crates/horizon-mod-vocab/src/parts/registration_access.rs
+@@ -94,6 +94,17 @@
+ 
+ /// Consume owned declarations and derive the lookup indexes here, never from caller bits.
+ pub fn install_input(input: super::installation::InstalledInput) {
++    let installed = freeze_owned(input);
++    #[cfg(any(test, feature = "testing"))]
++    TEST_PARTS.set(Some(Box::leak(Box::new(installed))));
++    #[cfg(not(any(test, feature = "testing")))]
++    if INSTALLED.set(installed).is_err() {
++        log::warn!("Mod parts already installed; keeping the first table");
++    }
++}
++
++/// Derive all canonical lookup indexes without touching any published installation.
++fn freeze_owned(input: super::installation::InstalledInput) -> Installed {
+     let mut installed: Installed = input.into();
+     installed.keys.index_hooks();
+     installed.hook_bits = installed.keys.hooks.iter().map(Option::is_some).collect();
+@@ -110,11 +121,33 @@
+             installed.tag_hook_bits[*hook as usize] = true;
+         }
+     }
+-    #[cfg(any(test, feature = "testing"))]
+-    TEST_PARTS.set(Some(Box::leak(Box::new(installed))));
+-    #[cfg(not(any(test, feature = "testing")))]
+-    if INSTALLED.set(installed).is_err() {
+-        log::warn!("Mod parts already installed; keeping the first table");
++    installed
++}
++
++#[cfg(all(feature = "hpe-scoped-original", not(target_arch = "wasm32"), not(feature = "wasm-guest")))]
++/// Fully validated, indexed, unpublished tables. No callback or global-lookup authority.
++pub struct PreparedOriginalParts(Installed);
++
++#[cfg(all(feature = "hpe-scoped-original", not(target_arch = "wasm32"), not(feature = "wasm-guest")))]
++impl PreparedOriginalParts {
++    /// Freeze owned declarations. Does not publish the table into any registry.
++    pub fn from_declarations(input: super::installation::InstalledInput) -> Self {
++        Self(freeze_owned(input))
++    }
++
++    /// The registered statistic identifiers in this candidate only.
++    pub fn custom_stats(&self) -> &[String] { &self.0.custom_stats }
++    /// Real immutable key mappings for this owner, never the legacy table.
++    pub fn key_mappings(&self)->&[(&'static str,crate::KeyRegistration)]{&self.0.keys.key_mappings}
++    /// Real immutable setting specifications for this owner, never the legacy table.
++    pub fn settings(&self)->&[(&'static str,crate::SettingSpec)]{&self.0.keys.settings}
++    /// Runtime lookup by exact publisher and exact declared setting key.
++    pub fn setting(&self,owner:&str,key:&str)->Option<&crate::SettingSpec>{self.settings().iter().find(|(id,s)|*id==owner&&s.key==key).map(|(_,s)|s)}
++
++
++    /// True if the tag-part index includes this hook in this candidate only.
++    pub fn tag_listens(&self, hook: HookId) -> bool {
++        self.0.tag_hook_bits.get(hook as usize).copied().unwrap_or(false)
+     }
+ }
+ 
+--- a/crates/horizon-mod-vocab/src/runtime.rs
++++ b/crates/horizon-mod-vocab/src/runtime.rs
+@@ -117,6 +117,41 @@
+     }
+ }
+ 
++#[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++
++/// Exact native subscriber graph for one owned installation. Never uses published MODS.
++pub struct OriginalDispatch { state: Installed }
++#[cfg(all(feature="hpe-scoped-original", not(target_arch="wasm32"), not(feature="wasm-guest")))]
++
++impl OriginalDispatch {
++    /// Build the native subscriber index from the already ordered genuine registration proxies.
++    pub fn from_entries(entries: Mods)->Self { Self{state:Installed::new(entries)} }
++    pub(crate) fn hpe_listened(&self,hook:generated::HookId)->bool{self.state.subscribers.contains_any(hook as usize)}
++    pub(crate) fn hpe_receives_cancelled(&self,hook:generated::HookId)->bool{self.state.subscribers.receives_cancelled(hook as usize)}
++    pub(crate) fn hpe_listening(&self,hook:generated::HookId)->impl Iterator<Item=(bool,&ModEntry)>{
++        self.state.subscribers.subscribers(hook as usize).filter(move|subscriber|
++          !self.state.disabled[subscriber.index].load(std::sync::atomic::Ordering::Relaxed))
++          .map(move |sub|(sub.receives_cancelled,&self.state.mods[sub.index]))
++    }
++    pub(crate) fn hpe_entered(&self,id:generated::HookId,hook:&'static str)->impl Iterator<Item=&dyn Hooks>{
++        let mut guard=ListenerScope::new();self.hpe_listening(id).map(move|(_,entry)|guard.enter(entry,hook))
++    }
++    /// Register GUI layers per actual signed package's native subscriber; each receives a fresh batch.
++    pub fn collect_gui_layers(&self,ctx:&RegistrationContext)->Result<Vec<(String,GuiLayer)>,String>{
++        let mut guard=ListenerScope::new();
++        crate::hpe_gui_layers_from(ctx,self.hpe_listening(generated::HookId::RegisterGuiLayers).map(move|(_,entry)|(entry.id,guard.enter(entry,"register_gui_layers"))))
++    }
++    /// Visit enabled ClientTickPost listeners in the owning SDK priority order and actual owner scope.
++    pub fn visit_initial_post(&self, mut visit:impl FnMut(&str)->Result<(),String>)->Result<(),String> {
++        let scope=crate::dispatch_scope::snapshot();
++        let mut guard=crate::dispatch_scope::ModGuard::empty();
++        for (_,entry) in self.hpe_listening(generated::HookId::ClientTickPost) {
++            if !entry.wasm{return Err("native subscriber cannot enter private Wasm preparation".into())}
++            scope.replace(&mut guard,crate::content::crash::ModCall{id:entry.id,hook:"client_tick_post",part:None});
++            visit(entry.id)?;
++        } Ok(())
++    }
++}
+ pub(crate) static MODS: OnceLock<Installed> = OnceLock::new();
+ 
+ #[cfg(any(test, feature = "testing"))]
+@@ -481,11 +516,11 @@
+         }
+     }
+     #[inline]
+-    pub(crate) fn enter(
++    pub(crate) fn enter<'owner>(
+         &mut self,
+-        entry: &'static ModEntry,
++        entry: &'owner ModEntry,
+         hook: &'static str,
+-    ) -> &'static dyn Hooks {
++    ) -> &'owner dyn Hooks {
+         self.scope.replace(
+             &mut self.guard,
+             crate::content::crash::ModCall {
+--- a/crates/horizon-mod-wasm/Cargo.toml
++++ b/crates/horizon-mod-wasm/Cargo.toml
+@@ -46,6 +46,8 @@
+ workspace = true
+ 
+ [features]
++# Native owner-scoped tables plus the Wasmi runtime, never the guest.
++hpe-scoped-original = ["mobile-wasmi","mod_api/hpe-scoped-original"]
+ default = ["desktop-wasmtime"]
+ desktop-wasmtime = ["dep:wasmtime"]
+ mobile-wasmi = ["dep:wasmi","dep:anyhow"]
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/hpe_generation_guard.rs
+@@ -0,0 +1,84 @@
++//! Native first-Post admission state, intrinsic to the original package owner.
++//! No visibility into or mutation of any other generation or guest-controlled lifetime.
++// Entry/retirement span independent atomics. The global SeqCst order forbids both
++// threads missing each other on weakly ordered mobile CPUs. No SDK call after retirement.
++use std::sync::{Arc,Weak,Mutex,atomic::{AtomicU8,AtomicBool,AtomicUsize,Ordering}};
++
++pub(super) const IDLE:u8=0;
++pub(super) const PRIVATE:u8=1;
++pub(super) const DONE:u8=2;
++pub(super) const ADMITTED:u8=3;
++pub(super) const FAILED:u8=4;
++const RETIRED:u8=5;
++#[derive(Debug)]
++pub(super) struct Phase {
++    pub(super) phase: AtomicU8, prior: AtomicBool, active_posts:AtomicUsize,
++    pub(super) succeeded:AtomicUsize,
++    groups:Mutex<Vec<Weak<AtomicBool>>>, ordinary:AtomicUsize, permit_live:AtomicBool,legacy:bool,
++}
++impl Phase {
++    pub(super) fn new(legacy:bool)->Arc<Self>{Arc::new(Self{
++        phase:AtomicU8::new(IDLE),prior:AtomicBool::new(false),active_posts:AtomicUsize::new(0),
++        succeeded:AtomicUsize::new(0),groups:Mutex::new(Vec::new()),ordinary:AtomicUsize::new(0),permit_live:AtomicBool::new(false),legacy,
++    })}
++    pub(super) fn is_legacy(&self)->bool { self.legacy }
++    pub(super) fn attach(&self,stopped:&Arc<AtomicBool>)->Result<(),&'static str>{
++        if self.legacy {return Ok(())}
++        let mut list=self.groups.lock().map_err(|_|"original module ownership poisoned")?;
++        if self.phase.load(Ordering::SeqCst)!=IDLE{return Err("cannot add original module after preparation")}
++        list.retain(|w|w.strong_count()!=0);
++        if list.iter().any(|w|w.ptr_eq(&Arc::downgrade(stopped))){return Err("duplicate original group")}
++        if list.len()>=8{return Err("original module generation exceeds group limit")}
++        list.push(Arc::downgrade(stopped));Ok(())
++    }
++    pub(super) fn take(self:&Arc<Self>)->Result<InitialLease,&'static str>{
++        self.permit_live.compare_exchange(false,true,Ordering::SeqCst,Ordering::SeqCst).map_err(|_|"initial permit already live")?;
++        let lease=InitialLease(self.clone());
++        if self.blocked(){return Err("prior world, unknown, failed or running ordinary ClientTickPost")}
++        self.phase.compare_exchange(IDLE,PRIVATE,Ordering::SeqCst,Ordering::SeqCst).map_err(|_|"initial preparation is one-shot")?;
++        if self.blocked(){self.poison();return Err("ordinary ClientTickPost raced initial preparation")}
++        Ok(lease)
++    }
++    fn blocked(&self)->bool{self.prior.load(Ordering::SeqCst)||self.active_posts.load(Ordering::SeqCst)!=0 || (!self.legacy && self.ordinary.load(Ordering::SeqCst)!=0)}
++    pub(super) fn valid(&self)->bool{self.phase.load(Ordering::SeqCst)==PRIVATE}
++    pub(super) fn poison(&self)->bool{
++        loop{
++            let phase=self.phase.load(Ordering::SeqCst);
++            match phase{
++                PRIVATE|DONE=>if self.phase.compare_exchange(phase,FAILED,Ordering::SeqCst,Ordering::SeqCst).is_ok(){break},
++                FAILED=>break,_=>return false,
++            }
++        }
++        self.stop_groups();true
++    }
++    fn stop_groups(&self){
++        if let Ok(locked)=self.groups.lock(){for group in locked.iter().filter_map(Weak::upgrade){group.store(true,Ordering::SeqCst)}}
++    }
++    pub(super) fn excludes(&self)->bool { !matches!(self.phase.load(Ordering::SeqCst),IDLE|ADMITTED) }
++    pub(super) fn ordinary(&self)->Option<OrdinaryLease<'_>>{
++        if self.legacy{return Some(OrdinaryLease(None))}
++        if self.phase.load(Ordering::SeqCst)==RETIRED{return None}
++        self.ordinary.fetch_add(1,Ordering::SeqCst);
++        let lease=OrdinaryLease(Some(self)); if self.phase.load(Ordering::SeqCst)==RETIRED{return None}Some(lease)
++    }
++    pub(super) fn observe(&self,is_post:bool,preworld:bool)->Option<Post<'_>>{
++        if !is_post||self.phase.load(Ordering::SeqCst)==ADMITTED{return None}
++        if !preworld {self.prior.store(true,Ordering::SeqCst);return None}
++        if self.active_posts.fetch_add(1,Ordering::SeqCst)!=0{self.prior.store(true,Ordering::SeqCst)}
++        Some(Post{owner:self,completed:false})
++    }
++    pub(super) fn retire(&self)->bool {
++        if self.legacy{return false} self.phase.store(RETIRED,Ordering::SeqCst); self.stop_groups();
++        self.ordinary.load(Ordering::SeqCst)==0 && self.active_posts.load(Ordering::SeqCst)==0 && !self.permit_live.load(Ordering::SeqCst)
++    }
++}
++pub(super) struct InitialLease(Arc<Phase>);
++impl Drop for InitialLease{fn drop(&mut self){self.0.permit_live.store(false,Ordering::SeqCst)}}
++pub(super) struct OrdinaryLease<'a>(Option<&'a Phase>);
++impl Drop for OrdinaryLease<'_>{fn drop(&mut self){if let Some(owner)=self.0{owner.ordinary.fetch_sub(1,Ordering::SeqCst);}}}
++pub(super) struct Post<'a>{owner:&'a Phase,pub(super) completed:bool}
++impl Drop for Post<'_>{fn drop(&mut self){
++    if self.completed && !std::thread::panicking(){self.owner.succeeded.fetch_add(1,Ordering::SeqCst);}
++    else{self.owner.prior.store(true,Ordering::SeqCst)}
++    self.owner.active_posts.fetch_sub(1,Ordering::SeqCst);
++}}
+--- a/crates/horizon-mod-wasm/src/lib.rs
++++ b/crates/horizon-mod-wasm/src/lib.rs
+@@ -25,6 +25,7 @@
+ mod registration_capabilities;
+ #[cfg(not(feature="mobile-wasmi"))] mod runtime;
+ #[cfg(feature="mobile-wasmi")] #[path="mobile_runtime.rs"] mod runtime;
++#[cfg(feature="mobile-wasmi")] mod hpe_generation_guard;
+ #[cfg(feature="mobile-wasmi")] mod waila_legacy;
+ #[cfg(feature="mobile-wasmi")] #[path="mobile_budget.rs"] mod mobile_budget;
+ #[cfg(all(feature="mobile-wasmi",feature="desktop-wasmtime"))]
+@@ -598,6 +599,10 @@
+     player_dir: &Path,
+     mobile: Option<HpeMobileProbe<'_>>,
+ ) -> (Loaded, horizon_mod_package::selection::StartupPackages) {
++    #[cfg(all(feature="hpe-scoped-original",feature="mobile-wasmi"))]
++    let publish_legacy=mobile.as_ref().is_none_or(|policy|policy.access.hpe_owner.is_none());
++    #[cfg(not(all(feature="hpe-scoped-original",feature="mobile-wasmi")))]
++    let publish_legacy=true;
+     let game_dir = &launch.context.game_dir;
+     let dev = &launch.context.dev_mods;
+     let budget = compile_budget::CompileBudget::read(launch, player_dir);
+@@ -735,16 +740,16 @@
+     };
+     refused.append(&mut loaded.refused);
+     report_refusals(&refused, &mut std::io::stdout().lock());
+-    let _ = REFUSED.set(refused.clone());
++    if publish_legacy {let _ = REFUSED.set(refused.clone());}
+     loaded.refused = refused;
+-    let _ = MODULES.set(
++    if publish_legacy {let _ = MODULES.set(
+         loaded
+             .manifests
+             .iter()
+             .cloned()
+             .zip(loaded.modules.iter().cloned())
+             .collect(),
+-    );
++    );}
+     (loaded, reads)
+ }
+ 
+@@ -773,6 +778,85 @@
+     }
+ }
+ 
++#[cfg(all(feature="hpe-scoped-original",feature="mobile-wasmi"))]
++/// Native-only one-shot package graph, never visible to legacy lookups. The app must still
++/// validate its genuine signed/verified selection lease before admission and playing a world.
++pub struct HpeOriginalPreparation { owner:std::sync::Arc<hpe_generation_guard::Phase>, loaded:Loaded }
++#[cfg(all(feature="hpe-scoped-original",feature="mobile-wasmi"))]
++
++pub fn hpe_prepare_mobile_original(
++    launch:&horizon_mod_package::selection::LaunchArguments,player_dir:&Path,
++    std_member:&[u8],std_sha256:&str,pins:&BTreeMap<String,HpeRegistryPin>,mut access:HpeHostAccess
++)->Result<(HpeOriginalPreparation,horizon_mod_package::selection::StartupPackages),String>{
++    let owner=hpe_generation_guard::Phase::new(false);access.hpe_owner=Some(owner.clone());
++    let (loaded,reads)=hpe_load_mobile_installed(launch,player_dir,std_member,std_sha256,pins,access)?;
++    if !loaded.refused.is_empty(){return Err(format!("original preparation refused: {:?}",loaded.refused));}
++    if loaded.mods.len()!=pins.len() || loaded.modules.len()!=pins.len() || loaded.manifests.len()!=pins.len()
++        || loaded.manifests.iter().map(|m|m.id.as_str()).collect::<std::collections::BTreeSet<_>>() != pins.keys().map(String::as_str).collect(){
++        return Err("loaded original package set differs from pinned selection".into())
++    }
++    Ok((HpeOriginalPreparation{owner,loaded},reads))
++}
++#[cfg(all(feature="hpe-scoped-original",feature="mobile-wasmi"))]
++impl HpeOriginalPreparation{
++    pub fn manifests(&self)->&[Manifest]{&self.loaded.manifests}
++    /// INIT and register use the same validated modules and one real subscriber order.
++    /// No public getter can exchange their proxies, mutate the order or publish globally.
++    pub fn initialize_and_register(mut self,inventory:Vec<mod_api::PackageInfo>,data:mod_api::__private::RegistrationData,
++        schema:&mod_api::__private::RuleSchema<'_>,dimension_shape:fn(&mod_api::DimensionSettings)->bool
++    )->Result<std::sync::Arc<HpeOriginalPublication>,String>{
++        if self.loaded.manifests.len()!=inventory.len()||!self.loaded.manifests.iter().zip(&inventory)
++            .all(|(m,p)|m.id==p.id() && m.version==p.version() && p.kind()==mod_api::PackageKind::Code
++               && matches!((&m.side,p.side()),(horizon_mod_package::manifest::Side::Both,mod_api::Side::Both)
++                  |(horizon_mod_package::manifest::Side::Client,mod_api::Side::Client))
++               && p.namespaces().eq(std::iter::once(m.id.as_str()).chain(m.namespaces.iter().map(String::as_str)))
++               && p.dependencies().iter().map(|d|d.id()).eq(m.dependencies.keys().map(String::as_str))){return Err("original INIT package inventory differs from manifest".into())}
++        self.loaded.initialize(&inventory).map_err(|why|format!("original INIT refused: {why:?}"))?;
++        let entries=std::mem::take(&mut self.loaded.mods);
++        let env=mod_api::__private::PreparedOriginalEnvironment::new(entries,inventory,data)?;
++        let registered=mod_api::__private::prepare_original_parts(env,schema,dimension_shape).map_err(|e|e.join("; "))?;
++        let modules=self.loaded.manifests.into_iter().zip(self.loaded.modules).collect();
++        Ok(std::sync::Arc::new(HpeOriginalPublication{owner:self.owner,registered,modules}))
++    }
++}
++#[cfg(all(feature="hpe-scoped-original",feature="mobile-wasmi"))]
++
++pub struct HpeOriginalPublication {
++    owner:std::sync::Arc<hpe_generation_guard::Phase>,
++    registered:mod_api::__private::PreparedOriginalRegistration,
++    modules:Vec<(Manifest,WasmMod)>,
++}
++#[cfg(all(feature="hpe-scoped-original",feature="mobile-wasmi"))]
++impl HpeOriginalPublication {
++    /// Returns only an owner-bound permit; the Game's actual scheduler must validate its
++    /// authoritative generation/event/world receipt separately before commit or presentation.
++    pub fn begin_initial(self:&std::sync::Arc<Self>,cancelled:std::sync::Arc<std::sync::atomic::AtomicBool>,
++       deadline:std::time::Instant)->Result<HpeInitialTickPermit,String>{
++       HpeInitialTickPermit::begin_original(self.clone(),cancelled,deadline)
++    }
++    /// Execute an already Game-authorized real UI/world callback on exactly this installation.
++    /// Refuses revoked or private-first-Post generations; the Game's launch/receipt, world and
++    /// active native frame checks remain independently required and cannot be granted here.
++    pub fn with_original_dispatch<R>(&self,f:impl for<'owner>FnOnce(&'owner mod_api::__private::OriginalDispatch)->R)->Result<R,String>{
++       let Some(_call)=self.owner.ordinary()else{return Err("original dispatch retired".into())};
++       if self.owner.excludes(){self.owner.poison();return Err("ordinary dispatch overlaps private/retired generation".into())}
++       self.registered.with_engine_dispatch(f)
++    }
++    /// Borrow just this original package owner's immutable registered settings/keys for the native adapter.
++    pub fn with_original_parts<R>(&self,f:impl for<'owner>FnOnce(&'owner mod_api::__private::PreparedOriginalParts)->R)->Result<R,String>{
++       let Some(_call)=self.owner.ordinary()else{return Err("original parts retired".into())};
++       if self.owner.excludes(){return Err("original parts not available during private/retired generation".into())}
++       Ok(f(self.registered.parts()))
++    }
++    pub fn post_order(&self)->Result<Vec<String>,String>{let mut o=Vec::new();self.registered.visit_initial_post(|id|{o.push(id.to_owned());Ok(())})?;Ok(o)}
++    pub fn refusal(&self,id:&str)->Option<Refusal>{self.modules.iter().find(|(m,_)|m.id==id).and_then(|(_,v)|v.is_stopped().then_some(Refusal::Stopped))}
++    /// Checks SDK-owned calls, Store frames, held objects, and pending or prepared tokens.
++    /// A true result does not certify external world/renderer/worker joins or authorize replacement.
++    /// A false result keeps this owner in the retired state; poll after real owner-thread cleanup.
++    pub fn revoke(&self)->bool{self.owner.retire() && self.modules.iter().all(|(_,m)|m.hpe_observed_drained())}
++}
++#[cfg(all(feature="hpe-scoped-original",feature="mobile-wasmi"))]
++impl Drop for HpeOriginalPublication {fn drop(&mut self){let _=self.owner.retire();}}
+ static MODULES: OnceLock<Vec<(Manifest, WasmMod)>> = OnceLock::new();
+ 
+ /// Supplies the complete native/content inventory after the game's dispatch order is installed,
+@@ -965,7 +1049,7 @@
+                         .iter()
+                         .map(|(name, _, _)| name.clone())
+                         .collect();
+-                    module.listeners = subscriptions
++                    let listener_rows = subscriptions
+                         .into_iter()
+                         .filter_map(|(name, priority, receive_cancelled)| {
+                             boundary::hook_id(&name).map(|hook| mod_api::Listener {
+@@ -974,8 +1058,11 @@
+                                 receive_cancelled,
+                             })
+                         })
+-                        .collect::<Vec<_>>()
+-                        .leak();
++                        .collect::<Vec<_>>();
++                    #[cfg(feature="hpe-scoped-original")]
++                    { module.listeners = listener_rows.into(); }
++                    #[cfg(not(feature="hpe-scoped-original"))]
++                    { module.listeners = listener_rows.leak(); }
+                     // The ground provider runs on the worldgen workers, a contract wasm lacks yet.
+                     if names.iter().any(|name| name == "alter_ground") {
+                         return Err(Refusal::Runtime(
+@@ -989,7 +1076,10 @@
+                     if let Some(reason) = names.iter().find_map(|name| native_only_hook(name)) {
+                         return Err(Refusal::Runtime(reason.into()));
+                     }
+-                    module.subscribed = boundary::subscriptions_of("wasm mod", names);
++                    #[cfg(feature="hpe-scoped-original")]
++                    { module.subscribed = boundary::subscriptions_of("wasm mod", names).into(); }
++                    #[cfg(not(feature="hpe-scoped-original"))]
++                    { module.subscribed = boundary::subscriptions_of("wasm mod", names); }
+                     checked.push(module);
+                 }
+                 Ok(checked)
+--- a/crates/horizon-mod-wasm/src/mobile_budget.rs
++++ b/crates/horizon-mod-wasm/src/mobile_budget.rs
+@@ -24,7 +24,7 @@
+ // Separate native pre-live worker contract; never created by Budget::new.
+ struct InitialGuard {
+     cancelled: Arc<AtomicBool>,
+-    valid: fn()->bool,
++    valid: Box<dyn Fn()->bool+Send+Sync>,
+     slice: Option<Instant>,
+ }
+ const INITIAL_QUANTUM_WALL: Duration=Duration::from_millis(5);
+@@ -32,8 +32,8 @@
+     pub fn new(time: Duration, fuel: u64) -> Self {
+         Self { deadline: Instant::now()+time, remaining:fuel, issued:None, stopped:false, initial:None }
+     }
+-    pub(crate) fn initial(deadline:Instant,fuel:u64,cancelled:Arc<AtomicBool>,valid:fn()->bool)->Self {
+-        Self{deadline,remaining:fuel,issued:None,stopped:false,initial:Some(InitialGuard{cancelled,valid,slice:None})}
++    pub(crate) fn initial(deadline:Instant,fuel:u64,cancelled:Arc<AtomicBool>,valid:impl Fn()->bool+Send+Sync+'static)->Self {
++        Self{deadline,remaining:fuel,issued:None,stopped:false,initial:Some(InitialGuard{cancelled,valid:Box::new(valid),slice:None})}
+     }
+     pub(crate) fn initial_left(&self,live:u64)->Result<u64,Error>{
+         self.check()?;
+--- a/crates/horizon-mod-wasm/src/mobile_runtime.rs
++++ b/crates/horizon-mod-wasm/src/mobile_runtime.rs
+@@ -124,6 +124,7 @@
+ /// capability and permission checks still run inside `host`.
+ #[derive(Clone, Debug)]
+ pub struct HpeHostAccess {
++    pub(super) hpe_owner:Option<Arc<crate::hpe_generation_guard::Phase>>,
+     legacy_receipts: Arc<std::collections::BTreeMap<String,[u8;32]>>,
+     reviewed_waila_reads:bool,
+     reviewed_jei_settings:bool,
+@@ -222,13 +223,13 @@
+     pub fn with_reviewed_waila_reads(mut self)->Self{self.reviewed_waila_reads=true;self}
+     /// For an adapter: deny every name not explicitly implemented.
+     pub fn only(implemented: impl IntoIterator<Item=String>) -> Self {
+-        Self { legacy_receipts:Default::default(),reviewed_waila_reads:false,reviewed_jei_settings:false,allowed:Some(Arc::new(implemented.into_iter().collect())),
++        Self { hpe_owner:None, legacy_receipts:Default::default(),reviewed_waila_reads:false,reviewed_jei_settings:false,allowed:Some(Arc::new(implemented.into_iter().collect())),
+             observed:Arc::new(Mutex::new(Default::default())) }
+     }
+     /// Isolated full official SDK host audit only, never a partial engine adapter.
+     #[cfg(any(test,feature="test-copy-probe"))]
+     pub fn complete_official_host_audit() -> Self {
+-        Self { legacy_receipts:Default::default(),reviewed_waila_reads:false,reviewed_jei_settings:false,allowed:None, observed:Arc::new(Mutex::new(Default::default())) }
++        Self { hpe_owner:None, legacy_receipts:Default::default(),reviewed_waila_reads:false,reviewed_jei_settings:false,allowed:None, observed:Arc::new(Mutex::new(Default::default())) }
+     }
+     pub fn observed(&self) -> std::collections::BTreeMap<String,u64> {
+         self.observed.lock().expect("probe access audit lock").iter().filter_map(|(key,count)| {
+@@ -381,8 +382,9 @@
+     });
+ 
+ struct Running {
++    owner:Arc<crate::hpe_generation_guard::Phase>,
+     group: Mutex<Group<State>>,
+-    poisoned: AtomicBool,
++    poisoned: Arc<AtomicBool>,
+     lending: Arc<AtomicUsize>,
+     /// The last top-level call to take `group`: who a refused caller waited on.
+     holder: Mutex<Option<Holder>>,
+@@ -559,18 +561,27 @@
+         }
+     }
+ }
++#[cfg(feature="hpe-scoped-original")]
++type SubscriberRows = Arc<[Option<HookId>]>;
++#[cfg(not(feature="hpe-scoped-original"))]
++type SubscriberRows = &'static [Option<HookId>];
++#[cfg(feature="hpe-scoped-original")]
++type ListenerRows = Arc<[mod_api::Listener]>;
++#[cfg(not(feature="hpe-scoped-original"))]
++type ListenerRows = &'static [mod_api::Listener];
+ #[derive(Clone)]
+ pub struct WasmMod {
+     id: Arc<str>,
+     running: Arc<Running>,
+     input: TypedFunc<u32, u32>,
+     hook: TypedFunc<u32, u64>,
+-    pub subscribed: &'static [Option<HookId>],
+-    pub(crate) listeners: &'static [mod_api::Listener],
++    pub subscribed: SubscriberRows,
++    pub(crate) listeners: ListenerRows,
+     released: Arc<Releases<Id>>,
+     prepared_releases: Arc<Releases<(u32, u32)>>,
+     prepared: Arc<Mutex<crate::prepared::Slots>>,
+     prepared_entries: Arc<std::collections::HashMap<u32, TypedFunc<(), u64>>>,
++    #[cfg(not(feature="hpe-scoped-original"))]
+     subscriptions: Arc<Mutex<std::collections::HashMap<(Id, u32), &'static [Option<HookId>]>>>,
+     /// The game's exports added after the mod was built, sorted: a call of one is answered
+     /// as the mod not having it. Read only once the mod refused a call.
+@@ -583,12 +594,13 @@
+     running: Weak<Running>,
+     input: TypedFunc<u32, u32>,
+     hook: TypedFunc<u32, u64>,
+-    subscribed: &'static [Option<HookId>],
+-    pub(crate) listeners: &'static [mod_api::Listener],
++    subscribed: SubscriberRows,
++    pub(crate) listeners: ListenerRows,
+     released: Arc<Releases<Id>>,
+     prepared_releases: Arc<Releases<(u32, u32)>>,
+     prepared: Arc<Mutex<crate::prepared::Slots>>,
+     prepared_entries: Arc<std::collections::HashMap<u32, TypedFunc<(), u64>>>,
++    #[cfg(not(feature="hpe-scoped-original"))]
+     subscriptions: Arc<Mutex<std::collections::HashMap<(Id, u32), &'static [Option<HookId>]>>>,
+     missing: Arc<[u32]>,
+ }
+@@ -751,18 +763,21 @@
+             running,
+             input: self.input.clone(),
+             hook: self.hook.clone(),
+-            subscribed: self.subscribed,
+-            listeners: self.listeners,
++            subscribed: self.subscribed.clone(),
++            listeners: self.listeners.clone(),
+             released: self.released.clone(),
+             prepared_releases: self.prepared_releases.clone(),
+             prepared: self.prepared.clone(),
+             prepared_entries: self.prepared_entries.clone(),
++            #[cfg(not(feature="hpe-scoped-original"))]
+             subscriptions: self.subscriptions.clone(),
+             missing: self.missing.clone(),
+         })
+     }
+ }
+ pub struct WasmHandler {
++    #[cfg(feature="hpe-scoped-original")]
++    metadata: [std::sync::OnceLock<Box<[Option<HookId>]>>;crate::boundary::HPE_METADATA_SLOTS],
+     pub index: Id,
+     pub(crate) module: WeakWasmMod,
+ }
+@@ -778,11 +793,39 @@
+         Self {
+             index,
+             module: module.downgrade(),
++            #[cfg(feature="hpe-scoped-original")]
++            metadata: Default::default(),
+         }
+     }
+     pub fn belongs_to(&self, module: &WasmMod) -> bool {
+         self.module.running.ptr_eq(&Arc::downgrade(&module.running))
+     }
++    // Each generated entry point owns a separate slot. Never hold a mutex across a guest call;
++    // a duplicate racing result is safe only when it describes the identical hook list.
++    #[cfg(feature="hpe-scoped-original")]
++    pub fn owned_subscriptions(&self, owner: &'static str, export_id: u32, slot: usize) -> &[Option<HookId>] {
++        let cell = &self.metadata[slot]; // private constant index from the canonical generated table
++        if let Some(rows) = cell.get() { return rows; }
++        let stop = || {
++            if let Some(r) = self.module.running.upgrade() {
++                r.poisoned.store(true, Ordering::Release);
++            }
++        };
++        let Some(names) = self.module.call(CallClass::Callback, Frame::default(), export_id,
++                    Some(self.index), |_| {}, |r| r.take()) else {
++            // Missing/failed metadata is not accepted or cached as a legitimate empty answer.
++            stop(); return &[];
++        };
++        let rows = crate::boundary::subscriptions_of(owner, names);
++        if let Err(other) = cell.set(rows) {
++            let ids = |h: &Option<HookId>| h.map(|x| x as usize);
++            if !cell.get().expect("concurrent metadata").iter().map(ids).eq(other.iter().map(ids)) {
++                stop(); return &[];
++            }
++        }
++        cell.get().expect("metadata initialized")
++    }
++    #[cfg(not(feature="hpe-scoped-original"))]
+     pub fn subscriptions(&self, owner: &'static str, export_id: u32) -> &'static [Option<HookId>] {
+         if let Some(value) = self
+             .module
+@@ -815,6 +858,7 @@
+ }
+ impl Drop for WasmHandler {
+     fn drop(&mut self) {
++        #[cfg(not(feature="hpe-scoped-original"))]
+         self.module
+             .subscriptions
+             .lock()
+@@ -1131,12 +1175,13 @@
+             running: Arc::downgrade(&self.running),
+             input: self.input.clone(),
+             hook: self.hook.clone(),
+-            subscribed: self.subscribed,
+-            listeners: self.listeners,
++            subscribed: self.subscribed.clone(),
++            listeners: self.listeners.clone(),
+             released: self.released.clone(),
+             prepared_releases: self.prepared_releases.clone(),
+             prepared: self.prepared.clone(),
+             prepared_entries: self.prepared_entries.clone(),
++            #[cfg(not(feature="hpe-scoped-original"))]
+             subscriptions: self.subscriptions.clone(),
+             missing: self.missing.clone(),
+         }
+@@ -1192,6 +1237,7 @@
+             .collect();
+         let limits = Limits::new(group.join("+").into(), memory_mib);
+         let mut state=State::new(limits);
++        let hpe_owner=access.as_ref().and_then(|a|a.hpe_owner.clone()).unwrap_or_else(||HPE_LEGACY_OWNER.clone());
+         state.hpe_access=access;
+         let exact_jei=state.hpe_access.as_ref().is_some_and(|p|p.reviewed_jei_group(members));
+         let closed_legacy=state.hpe_access.as_ref().is_some_and(|p|p.legacy_closed_profile(members));
+@@ -1328,10 +1374,12 @@
+         if closed_legacy&&legacy.is_none(){return Err(Refusal::Runtime("legacy package did not expose its reviewed ABI".into()));}
+         group.store.data_mut().waila_legacy=legacy;
+         let lending = group.store.data().lending.clone();
++        let stopped=Arc::new(AtomicBool::new(false)); hpe_owner.attach(&stopped).map_err(|why|Refusal::Runtime(why.into()))?;
+         let running = Arc::new(Running {
++            owner:hpe_owner,
+             lending,
+             group: Mutex::new(group),
+-            poisoned: AtomicBool::new(false),
++            poisoned: stopped,
+             holder: Mutex::new(None),
+         });
+         running
+@@ -1348,12 +1396,13 @@
+                 running: running.clone(),
+                 input,
+                 hook,
+-                subscribed: &[],
+-                listeners: &[],
++                subscribed: Default::default(),
++                listeners: Default::default(),
+                 released: Arc::default(),
+                 prepared_releases: Arc::default(),
+                 prepared: Arc::default(),
+                 prepared_entries,
++                #[cfg(not(feature="hpe-scoped-original"))]
+                 subscriptions: Arc::default(),
+                 missing: missing.into(),
+             })
+@@ -1418,8 +1467,9 @@
+         // The separate, explicit private native transaction never turns an
+         // ordinary dispatch into staged work. Any overlapping ordinary call
+         // revokes it; the caller must handle the reported refusal.
+-        let mut hpe_post_observation=HpeOrdinaryPostObservation::begin(id);
+-        if hpe_initial_excludes_ordinary(id){
++        let Some(_owner_lease)=self.running.owner.ordinary()else{ return Ok(CallOutcome::Failed("original module generation retired".into())) };
++        let mut hpe_post_observation=self.running.owner.observe(Some(id)==*HPE_INITIAL_POST_ID,hpe_before_world_tick_scope()&&LENT.get().is_null());
++        if hpe_initial_excludes_ordinary(&self.running.owner){
+             let why="ordinary dispatch during private initial preparation or poisoned transaction".to_owned();
+             note(why.clone());
+             return Ok(CallOutcome::Failed(why));
+@@ -1525,7 +1575,7 @@
+                 store.as_context_mut()
+             }
+         };
+-        if hpe_initial_excludes_ordinary(id){
++        if hpe_initial_excludes_ordinary(&self.running.owner){
+             let why="ordinary dispatch raced private initial preparation".to_owned();
+             note(why.clone());
+             return Ok(CallOutcome::Failed(why));
+@@ -1811,73 +1861,17 @@
+ // Native-only, explicitly entered once by a trusted owning Game barrier. Global
+ // SDK MODULES is already internally installed, but must not be used by another
+ // event until Game atomically validates and consumes the successful receipt.
+-use std::sync::atomic::AtomicU8;
+-const HPE_INITIAL_IDLE:u8=0;
+-const HPE_INITIAL_PRIVATE:u8=1;
+-const HPE_INITIAL_WORKER_DONE:u8=2;
+-const HPE_INITIAL_ADMITTED:u8=3;
+-const HPE_INITIAL_FAILED:u8=4;
+-static HPE_INITIAL_PHASE:AtomicU8=AtomicU8::new(HPE_INITIAL_IDLE);
+-// Only genuine successful pre-world Posts under the authoritative native
+-// BeforeWorldTick guard are exempt. Existing ordinary hooks still execute
+-// synchronously, with their original 100ms/135M guard and real event order.
+-static HPE_PRIOR_WORLD_OR_FAILED_POST:AtomicBool=AtomicBool::new(false);
+-static HPE_PREWORLD_ACTIVE:AtomicUsize=AtomicUsize::new(0);
+-static HPE_PREWORLD_SUCCEEDED:AtomicUsize=AtomicUsize::new(0);
+-struct HpeOrdinaryPostObservation{completed:bool}
+-impl HpeOrdinaryPostObservation{
+-    fn begin(id:u32)->Option<Self>{
+-        if Some(id)!=*HPE_INITIAL_POST_ID||HPE_INITIAL_PHASE.load(Ordering::Acquire)==HPE_INITIAL_ADMITTED{return None;}
+-        // This accessor comes from the independently integrated native
+-        // HpeResourceScopeKind::BeforeWorldTick lifecycle guard; no scope,
+-        // World/Setup/Reload or nested import can claim this exemption.
+-        if !hpe_before_world_tick_scope()||!LENT.get().is_null(){
+-            HPE_PRIOR_WORLD_OR_FAILED_POST.store(true,Ordering::Release);
+-            return None;
+-        }
+-        if HPE_PREWORLD_ACTIVE.fetch_add(1,Ordering::AcqRel)!=0{
+-            HPE_PRIOR_WORLD_OR_FAILED_POST.store(true,Ordering::Release);
+-        }
+-        Some(Self{completed:false})
+-    }
+-}
+-impl Drop for HpeOrdinaryPostObservation{
+-    fn drop(&mut self){
+-        if self.completed && !std::thread::panicking(){
+-            HPE_PREWORLD_SUCCEEDED.fetch_add(1,Ordering::AcqRel);
+-        }else{
+-            HPE_PRIOR_WORLD_OR_FAILED_POST.store(true,Ordering::Release);
+-        }
+-        HPE_PREWORLD_ACTIVE.fetch_sub(1,Ordering::AcqRel);
+-    }
+-}
++use crate::hpe_generation_guard::{Phase as HpeOwnerPhase,PRIVATE as HPE_INITIAL_PRIVATE,DONE as HPE_INITIAL_WORKER_DONE,ADMITTED as HPE_INITIAL_ADMITTED};
++static HPE_LEGACY_OWNER: std::sync::LazyLock<Arc<HpeOwnerPhase>>=std::sync::LazyLock::new(||HpeOwnerPhase::new(true));
+ const HPE_INITIAL_TOTAL_FUEL:u64=300_000_000;
+ const HPE_INITIAL_TOTAL_WALL:Duration=Duration::from_secs(1);
+ static HPE_INITIAL_POST_ID:std::sync::LazyLock<Option<u32>>=std::sync::LazyLock::new(||crate::boundary::export_id("Hooks","client_tick_post"));
+ 
+-fn hpe_initial_valid()->bool {HPE_INITIAL_PHASE.load(Ordering::Acquire)==HPE_INITIAL_PRIVATE}
+-fn hpe_initial_poison(){
+-    loop {
+-        let phase=HPE_INITIAL_PHASE.load(Ordering::Acquire);
+-        match phase{
+-            HPE_INITIAL_PRIVATE|HPE_INITIAL_WORKER_DONE=>{
+-                if HPE_INITIAL_PHASE.compare_exchange(phase,HPE_INITIAL_FAILED,Ordering::AcqRel,Ordering::Acquire).is_ok(){break;}
+-            }
+-            HPE_INITIAL_FAILED=>break,
+-            _=>return,
+-        }
+-    }
+-    // Set flags only. Never destroy native OwnerThread resources on the wrong
+-    // thread. Worker failure tears down its own frames/resources before return.
+-    if let Some(modules)=crate::MODULES.get(){
+-        for (_,module) in modules{module.running.poisoned.store(true,Ordering::Release);}
+-    }
+-}
+-fn hpe_initial_excludes_ordinary(_id:u32)->bool{
+-    match HPE_INITIAL_PHASE.load(Ordering::Acquire){
+-        HPE_INITIAL_IDLE|HPE_INITIAL_ADMITTED=>false,
+-        _=>{hpe_initial_poison();true}
+-    }
++fn hpe_initial_poison(owner:&HpeOwnerPhase){
++    if owner.poison() && owner.is_legacy(){ if let Some(modules)=crate::MODULES.get(){ for (_,module) in modules{module.running.poisoned.store(true,Ordering::Release);} } }
++}
++fn hpe_initial_excludes_ordinary(owner:&HpeOwnerPhase)->bool{
++    if owner.excludes(){hpe_initial_poison(owner);true}else{false}
+ }
+ // Exact generated IDs, fail closed if any name is unsupported/missing. The
+ // usual immutable engine ACL and the standard generated serve checks remain.
+@@ -1898,6 +1892,9 @@
+ /// not call commit until validating the returned generation under its gate.
+ /// No guest API and no caller-selected export, fuel, or service list.
+ pub struct HpeInitialTickPermit{
++    owner:Arc<HpeOwnerPhase>,
++    route:HpePostRoute,
++    _private:crate::hpe_generation_guard::InitialLease,
+     cancelled:Arc<AtomicBool>,
+     start:Instant,
+     deadline:Instant,
+@@ -1908,25 +1905,29 @@
+ }
+ impl HpeInitialTickPermit{
+     pub fn begin(cancelled:Arc<AtomicBool>,deadline:Instant)->Result<Self,String>{
++        Self::begin_on(HpePostRoute::Legacy,cancelled,deadline)
++    }
++    fn begin_on(route:HpePostRoute,cancelled:Arc<AtomicBool>,deadline:Instant)->Result<Self,String>{
++        let owner=route.owner();
+         let now=Instant::now();
+         if deadline<=now||deadline.duration_since(now)>HPE_INITIAL_TOTAL_WALL||cancelled.load(Ordering::Acquire){
+             return Err("invalid or cancelled private initial preparation deadline".into());
+         }
+-        if HPE_PRIOR_WORLD_OR_FAILED_POST.load(Ordering::Acquire)||HPE_PREWORLD_ACTIVE.load(Ordering::Acquire)!=0{return Err("prior world, unknown, failed or running ordinary ClientTickPost".into());}
+-        HPE_INITIAL_PHASE.compare_exchange(HPE_INITIAL_IDLE,HPE_INITIAL_PRIVATE,Ordering::AcqRel,Ordering::Acquire)
+-            .map_err(|_|"initial preparation is one-shot".to_owned())?;
+-        let permit=Self{cancelled,start:now,deadline,remaining:HPE_INITIAL_TOTAL_FUEL,owners:0,mixed:None,committed:false};
+-        if HPE_PRIOR_WORLD_OR_FAILED_POST.load(Ordering::Acquire)||HPE_PREWORLD_ACTIVE.load(Ordering::Acquire)!=0{return Err("ordinary ClientTickPost raced initial preparation".into());}
++        let private=owner.take().map_err(|why|{if owner.phase.load(Ordering::SeqCst)==crate::hpe_generation_guard::FAILED{hpe_initial_poison(&owner)} why.to_owned()})?;
++        let permit=Self{owner,route,_private:private,cancelled,start:now,deadline,remaining:HPE_INITIAL_TOTAL_FUEL,owners:0,mixed:None,committed:false};
+         Ok(permit)
+     }
+     /// Only actual two confirmed Post subscribers may use the mixed profile;
+     /// Waila must belong to the independently reviewed closed group. The
+     /// authoritative visitor supplies and later revalidates the dispatch order.
+     pub fn begin_mixed(cancelled:Arc<AtomicBool>,deadline:Instant)->Result<Self,String>{
+-        let order=hpe_actual_post_order()?;
++        Self::mixed_on(HpePostRoute::Legacy,cancelled,deadline)
++    }
++    fn mixed_on(route:HpePostRoute,cancelled:Arc<AtomicBool>,deadline:Instant)->Result<Self,String>{
++        let order=route.order()?;
+         let mixed=crate::waila_legacy::mixed::MixedTick::new(&order)?;
+-        hpe_actual_waila_owner()?.hpe_reviewed_waila_live()?;
+-        let mut permit=Self::begin(cancelled,deadline)?;permit.mixed=Some(mixed);Ok(permit)
++        route.waila()?.hpe_reviewed_waila_live()?;
++        let mut permit=Self::begin_on(route,cancelled,deadline)?;permit.mixed=Some(mixed);Ok(permit)
+     }
+     pub fn mixed_live_before(&self)->bool{self.mixed.as_ref().is_some_and(|m|m.before())}
+     pub fn mixed_live_after(&self)->bool{self.mixed.as_ref().is_some_and(|m|m.after())}
+@@ -1939,23 +1940,23 @@
+             let side=if after_worker{Order::After}else{Order::Before};
+             let phase=if after_worker{HPE_INITIAL_WORKER_DONE}else{HPE_INITIAL_PRIVATE};
+             self.check(phase)?;
+-            let order=hpe_actual_post_order()?;
++            let order=self.route.order()?;
+             let m=self.mixed.as_ref().ok_or("mixed Post absent")?;
+             m.require_live(side)?;if !m.matches(&order){return Err("actual mixed subscriber order changed".into())}
+-            let module=hpe_actual_waila_owner()?;module.hpe_reviewed_waila_live()?;
++            let route=self.route.clone();let module=route.waila()?;module.hpe_reviewed_waila_live()?;
+             let id=(*HPE_INITIAL_POST_ID).ok_or("generated ClientTickPost export absent")?;
+             let mut seen=false;
+-            mod_api::hpe_visit_initial_client_tick_post(|owner|{
++            route.visit(|owner|{
+                 if owner==OWNER{if seen{return Err("duplicate actual live Waila Post".into())}seen=true;module.hpe_first_tick(host,self,id,Some(side))?;}
+                 Ok(())
+             })?;
+             if !seen{return Err("actual live Waila Post not visited".into())}
+             self.check(phase)?;self.mixed.as_mut().ok_or("mixed Post absent")?.live_done(side)
+         })();
+-        if result.is_err(){hpe_initial_poison()}result
++        if result.is_err(){hpe_initial_poison(&self.owner)}result
+     }
+     fn check(&self,expected:u8)->Result<(),String>{
+-        if HPE_INITIAL_PHASE.load(Ordering::Acquire)!=expected||self.cancelled.load(Ordering::Acquire)||Instant::now()>=self.deadline{
++        if self.owner.phase.load(Ordering::SeqCst)!=expected||self.cancelled.load(Ordering::Acquire)||Instant::now()>=self.deadline{
+             return Err("private initial preparation revoked, cancelled or expired".into());
+         }
+         Ok(())
+@@ -1963,13 +1964,13 @@
+     pub fn commit(mut self)->Result<(),String>{
+         self.check(HPE_INITIAL_WORKER_DONE)?;
+         if let Some(m)=&self.mixed{m.require_commit()?;}
+-        HPE_INITIAL_PHASE.compare_exchange(HPE_INITIAL_WORKER_DONE,HPE_INITIAL_ADMITTED,Ordering::AcqRel,Ordering::Acquire)
++        self.owner.phase.compare_exchange(HPE_INITIAL_WORKER_DONE,HPE_INITIAL_ADMITTED,Ordering::SeqCst,Ordering::SeqCst)
+             .map_err(|_|"initial receipt was revoked".to_owned())?;
+         self.committed=true; Ok(())
+     }
+ }
+ impl Drop for HpeInitialTickPermit{
+-    fn drop(&mut self){if !self.committed{hpe_initial_poison();}}
++    fn drop(&mut self){if !self.committed{hpe_initial_poison(&self.owner);}}
+ }
+ fn hpe_initial_state_empty(state:&State)->bool{
+     state.depth==0 && state.path.is_empty() && state.cx.frames.is_empty() && state.cx.module.is_null()
+@@ -1990,6 +1991,17 @@
+         let group=self.running.group.try_lock().map_err(|_|"group busy or poisoned")?;
+         if !hpe_initial_state_empty(group.store.data()){return Err(format!("{} group not empty before/after worker handoff",self.id));}
+         Ok(())
++    }
++    #[cfg(feature="hpe-scoped-original")]
++    pub(super) fn hpe_observed_drained(&self)->bool {
++        // Pure inspection after terminal revocation. No OS/renderer hook, owner-thread
++        // value destruction, join, or unbounded wait is performed by this SDK helper.
++        if self.running.lending.load(Ordering::Acquire)!=0 || self.released.pending.load(Ordering::Acquire)
++            || self.prepared_releases.pending.load(Ordering::Acquire) {return false}
++        let Ok(table)=self.prepared.try_lock() else{return false};
++        if table.hpe_has_live_values(){return false}
++        let Ok(group)=self.running.group.try_lock() else{return false};
++        hpe_initial_state_empty(group.store.data())
+     }
+     fn hpe_reviewed_waila_live(&self)->Result<(),String>{
+         self.hpe_initial_preflight()?;
+@@ -2008,6 +2020,7 @@
+         use crate::waila_legacy::mixed::{Order,OWNER};
+         let phase=if live==Some(Order::After){HPE_INITIAL_WORKER_DONE}else{HPE_INITIAL_PRIVATE};
+         permit.check(phase)?;
++        if !Arc::ptr_eq(&self.running.owner,&permit.owner){return Err("first Post from another generation".into())}
+         if let Some(side)=live {
+             permit.mixed.as_ref().ok_or("mixed live permit absent")?.require_live(side)?;
+             if mod_api::content::crash::current_native_mod()!=Some(OWNER){return Err("live Waila owner scope absent".into())}
+@@ -2025,7 +2038,7 @@
+         if live.is_some(){
+             let budget=match CALL_BUDGET.load(Ordering::Relaxed){0=>100,value=>value};
+             data.budget=mobile_budget(budget);data.epoch_budget=budget;
+-        }else{data.budget=crate::mobile_budget::Budget::initial(permit.deadline,permit.remaining,permit.cancelled.clone(),hpe_initial_valid);}
++        }else{data.budget=crate::mobile_budget::Budget::initial(permit.deadline,permit.remaining,permit.cancelled.clone(),{let owner=permit.owner.clone();move||owner.valid()});}
+         data.initial_active=live.is_none();
+         data.depth=1;
+         if data.replies.len()<=1{
+@@ -2058,7 +2071,7 @@
+             permit.check(phase)?;
+             Ok(())
+         })();
+-        if result.is_err(){self.running.poisoned.store(true,Ordering::Release);hpe_initial_poison();}
++        if result.is_err(){self.running.poisoned.store(true,Ordering::Release);hpe_initial_poison(&permit.owner);}
+         drop(panic_stop);drop(resources);drop(scope);
+         store.data_mut().initial_active=false;
+         store.data_mut().initial_reply=None;
+@@ -2077,14 +2090,34 @@
+ fn hpe_initial_exact_member(owner:&str, manifest:&str, member:&str)->bool{
+  !owner.is_empty() && owner==manifest && member==format!("lib{manifest}.so")
+ }
+-fn hpe_actual_post_order()->Result<Vec<String>,String>{
+-    let mut order=Vec::new();mod_api::hpe_visit_initial_client_tick_post(|owner|{order.push(owner.to_owned());Ok(())})?;Ok(order)
+-}
+-fn hpe_actual_waila_owner()->Result<&'static WasmMod,String>{
+-    let modules=crate::MODULES.get().ok_or("installed SDK module groups absent")?;
+-    let mut entries=modules.iter().filter(|(manifest,module)|hpe_initial_exact_member(crate::waila_legacy::mixed::OWNER,&manifest.id,module.mod_id()));
+-    let (_,module)=entries.next().ok_or("actual Waila owner not installed")?;
+-    if entries.next().is_some(){return Err("duplicate actual Waila owner".into())}Ok(module)
++
++#[derive(Clone)]
++enum HpePostRoute { Legacy,
++    #[cfg(feature="hpe-scoped-original")] Owned(Arc<crate::HpeOriginalPublication>),
++}
++impl HpePostRoute {
++    fn owner(&self)->Arc<HpeOwnerPhase>{match self{Self::Legacy=>HPE_LEGACY_OWNER.clone(),
++      #[cfg(feature="hpe-scoped-original")]Self::Owned(o)=>o.owner.clone()}}
++    fn modules(&self)->Result<&[(horizon_mod_package::manifest::Manifest,WasmMod)],String>{match self{
++      Self::Legacy=>crate::MODULES.get().map(Vec::as_slice).ok_or_else(||"installed SDK module groups absent".into()),
++      #[cfg(feature="hpe-scoped-original")]Self::Owned(o)=>Ok(&o.modules)}}
++    fn visit(&self,f:impl FnMut(&str)->Result<(),String>)->Result<(),String>{match self{
++      Self::Legacy=>mod_api::hpe_visit_initial_client_tick_post(f),
++      #[cfg(feature="hpe-scoped-original")]Self::Owned(o)=>o.registered.visit_initial_post(f)}}
++    fn order(&self)->Result<Vec<String>,String>{let mut out=Vec::new();self.visit(|owner|{out.push(owner.to_owned());Ok(())})?;Ok(out)}
++    fn waila(&self)->Result<&WasmMod,String>{
++      let mut entries=self.modules()?.iter().filter(|(manifest,module)|hpe_initial_exact_member(crate::waila_legacy::mixed::OWNER,&manifest.id,module.mod_id()));
++      let (_,module)=entries.next().ok_or("actual Waila owner not installed")?;
++      if entries.next().is_some(){return Err("duplicate actual Waila owner".into())}Ok(module)
++    }
++}
++#[cfg(feature="hpe-scoped-original")]
++impl HpeInitialTickPermit{
++    pub(crate) fn begin_original(o:Arc<crate::HpeOriginalPublication>,cancelled:Arc<AtomicBool>,deadline:Instant)->Result<Self,String>{
++        let route=HpePostRoute::Owned(o);
++        let order=route.order()?;
++        if order.iter().any(|id|id==crate::waila_legacy::mixed::OWNER){Self::mixed_on(route,cancelled,deadline)}else{Self::begin_on(route,cancelled,deadline)}
++    }
+ }
+ pub(crate) fn hpe_prepare_initial_client_tick_post(
+     host:&mut dyn mod_api::ClientHost,permit:&mut HpeInitialTickPermit
+@@ -2092,9 +2125,10 @@
+     let result=(||->Result<HpeInitialTickMetrics,String>{
+         permit.check(HPE_INITIAL_PRIVATE)?;
+         if !LENT.get().is_null()||HPE_INITIAL_IMPORTS.is_none(){return Err("worker contains loan or generated imports absent".into());}
+-        if let Some(m)=&permit.mixed{m.require_worker()?;if !m.matches(&hpe_actual_post_order()?){return Err("actual mixed Post order changed before worker".into())}hpe_actual_waila_owner()?.hpe_reviewed_waila_live()?;}
++        let route=permit.route.clone();
++        if let Some(m)=&permit.mixed{m.require_worker()?;if !m.matches(&route.order()?){return Err("actual mixed Post order changed before worker".into())}route.waila()?.hpe_reviewed_waila_live()?;}
+         let id=(*HPE_INITIAL_POST_ID).ok_or("generated ClientTickPost export absent")?;
+-        let modules=crate::MODULES.get().ok_or("installed SDK module groups absent")?;
++        let modules=route.modules()?;
+         let mut declared=std::collections::BTreeSet::new();
+         for (manifest,module) in modules{
+             if !declared.insert(manifest.id.as_str()) || !hpe_initial_exact_member(&manifest.id,&manifest.id,module.mod_id()){
+@@ -2103,7 +2137,7 @@
+             module.hpe_initial_preflight()?;
+         }
+         let mut seen=std::collections::BTreeSet::new();
+-        mod_api::hpe_visit_initial_client_tick_post(|owner|{
++        route.visit(|owner|{
+             // Official subscriber visitation supplies owner scope and order.
+             // No package-name exception or guessed export is allowed.
+             if !seen.insert(owner.to_owned()){return Err("duplicate actual tick subscriber".into());}
+@@ -2127,10 +2161,10 @@
+         if !LENT.get().is_null(){return Err("worker left a loan".into());}
+         permit.check(HPE_INITIAL_PRIVATE)?;
+         if let Some(m)=&mut permit.mixed{if permit.owners!=1{return Err("mixed Post worker must execute exactly one actual owner".into())}m.worker_done()?;}
+-        HPE_INITIAL_PHASE.compare_exchange(HPE_INITIAL_PRIVATE,HPE_INITIAL_WORKER_DONE,Ordering::AcqRel,Ordering::Acquire)
++        permit.owner.phase.compare_exchange(HPE_INITIAL_PRIVATE,HPE_INITIAL_WORKER_DONE,Ordering::SeqCst,Ordering::SeqCst)
+             .map_err(|_|"private transaction revoked".to_owned())?;
+-        Ok(HpeInitialTickMetrics{owners:permit.owners,actual_fuel:HPE_INITIAL_TOTAL_FUEL-permit.remaining,elapsed_micros:permit.start.elapsed().as_micros(),earlier_preworld_owner_posts:HPE_PREWORLD_SUCCEEDED.load(Ordering::Acquire)})
++        Ok(HpeInitialTickMetrics{owners:permit.owners,actual_fuel:HPE_INITIAL_TOTAL_FUEL-permit.remaining,elapsed_micros:permit.start.elapsed().as_micros(),earlier_preworld_owner_posts:permit.owner.succeeded.load(Ordering::Acquire)})
+     })();
+-    if result.is_err(){hpe_initial_poison();}
++    if result.is_err(){hpe_initial_poison(&permit.owner);}
+     result
+ }

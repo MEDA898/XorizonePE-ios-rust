@@ -1,0 +1,521 @@
+--- a/crates/horizon-client/src/game/pe_original_events.rs
++++ b/crates/horizon-client/src/game/pe_original_events.rs
+@@ -52,7 +52,7 @@
+  fn own_setting(&self,key:&str)->Option<SettingValue>{
+   if !self.settings{return self.unsupported();}
+   let owner=api::content::crash::current_native_mod()?;if !self.resources.registered.owners.contains(owner){return None;}
+-  let spec=api::__private::setting(owner,key)?;Some(spec.read(self.resources.preparation.settings.raw(owner,key).as_deref()))
++  let spec=self.resources.registered.controls.setting(owner,key)?;Some(spec.read(self.resources.preparation.settings.raw(owner,key).as_deref()))
+  }
+ }
+ impl ItemsHost for ClientResourceHost<'_,'_>{
+@@ -93,7 +93,7 @@
+   if api::content::crash::current_native_mod()!=Some(owner)||!self.resources.registered.owners.contains(owner){return false;}
+   false // there is no eligible native Playing press queue before a player exists
+  }
+- fn mod_key(&self,owner:&str,id:&str)->Option<(String,ClientModifiers)>{if api::content::crash::current_native_mod()!=Some(owner)||!self.resources.registered.owners.contains(owner){return None;}let known=api::__private::key_mappings().iter().any(|(o,r)|*o==owner&&r.id==id);self.game.hpe_original_key_binding(owner,id).or_else(||if known{self.unsupported()}else{None})}
++ fn mod_key(&self,owner:&str,id:&str)->Option<(String,ClientModifiers)>{if api::content::crash::current_native_mod()!=Some(owner)||!self.resources.registered.owners.contains(owner){return None;}let known=self.resources.registered.controls.keys.iter().any(|(o,r)|o==owner&&r.id==id);self.game.hpe_original_key_binding(&self.resources.registered.controls,owner,id).or_else(||if known{self.unsupported()}else{None})}
+  fn modifiers(&self)->ClientModifiers{ClientModifiers::new(super::glfw_modifiers(self.game.modifiers))}
+ }
+ impl ClientViewClientHost for ClientResourceHost<'_,'_>{
+@@ -132,7 +132,7 @@
+  pub(crate) fn pe_original_resource_mount(&self)->Option<Arc<OriginalResourceMount>>{self.pe_original_events.try_borrow().ok()?.resources.as_ref().map(|r|r.mount.clone())}
+  pub(super) fn pe_waila_registered_debug_probe(&self)->Option<String>{self.pe_original_events.try_borrow().ok()?.resources.as_ref()?.registered.waila_debug_probe.clone()}
+  pub(super) fn pe_original_reload_preparation(&self)->Option<ClientPreparation>{self.pe_original_events.try_borrow().ok()?.resources.as_ref().map(|r|r.preparation.clone())}
+- fn pe_original_resource_hook(&self,phase:api::__private::ModPhase,kind:sdk_wasm::HpeResourceScopeKind,allow_player:bool,f:impl FnOnce(&mut dyn ClientHost))->Result<(),String>{
++ fn pe_original_resource_hook(&self,phase:api::__private::ModPhase,kind:sdk_wasm::HpeResourceScopeKind,allow_player:bool,f:impl FnOnce(&api::__private::OriginalDispatch,&mut dyn ClientHost))->Result<(),String>{
+   if self.pe_original_runtime_faulted(){return Err("original runtime already stopped".into());}
+   if self.pe_original_prelive_pending(){self.pe_original_cancel_prelive();return Err("actual lifecycle overtook original preparation".into());}
+   let Some(resources)=self.pe_original_resources()?else{return Ok(());};
+@@ -148,8 +148,8 @@
+   let _scope=if !with_waila_log{Some(sdk_wasm::HpeHostAccess::scope_only(kind,imports).map_err(|e|e.to_string())?)}else{None};
+   let _phase=api::__private::PhaseOwner::scope(phase);
+   let mut host=ClientResourceHost{game:self,resources:&resources,allow_player,early_tick,settings:matches!(phase,api::__private::ModPhase::World),unsupported:Cell::new(false)};
+-  f(&mut host);
+-  if host.unsupported.get()||resources.registered.owners.iter().any(|id|sdk_wasm::refusal(id).is_some()){return Err("original lifecycle resource or guest service unavailable".into());}
++  resources.registered.sdk.with_original_dispatch(|d|f(d,&mut host))?;
++  if host.unsupported.get()||resources.registered.owners.iter().any(|id|resources.registered.sdk.refusal(id).is_some()){return Err("original lifecycle resource or guest service unavailable".into());}
+   if self.pe_original_resource_mount().is_none_or(|m|!Arc::ptr_eq(&m,&resources.mount)){return Err("client lifecycle generation changed".into());}Ok(())
+  }
+  pub(super) fn pe_original_publish_initial(&self,preparation:ClientPreparation,registered:Registered,mount:Arc<OriginalResourceMount>)->Result<(),String>{
+@@ -158,8 +158,8 @@
+   {let mut e=self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?;if e.resources.is_some(){return Err("duplicate actual client Game setup".into());}e.resources=Some(Resources{preparation,registered,mount});}
+   let first=claim_setup(id)?;
+   let result=(||->Result<(),String>{
+-   if first{self.pe_original_resource_hook(api::__private::ModPhase::Setup,sdk_wasm::HpeResourceScopeKind::ClientResources,false,|host|api::dispatch_client_setup(host))?;}
+-   else{self.pe_original_resource_hook(api::__private::ModPhase::Reloading,sdk_wasm::HpeResourceScopeKind::ClientResources,false,|host|api::dispatch_client_resources_reloaded(host))?;}
++   if first{self.pe_original_resource_hook(api::__private::ModPhase::Setup,sdk_wasm::HpeResourceScopeKind::ClientResources,false,|dispatch,host|dispatch.dispatch_client_setup(host))?;}
++   else{self.pe_original_resource_hook(api::__private::ModPhase::Reloading,sdk_wasm::HpeResourceScopeKind::ClientResources,false,|dispatch,host|dispatch.dispatch_client_resources_reloaded(host))?;}
+    self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?.state.publish_resources(generation).map_err(str::to_owned)
+   })();
+   finish_setup(id,result.is_ok());if result.is_err(){runtime::poison();}result
+@@ -176,7 +176,7 @@
+    let Some(mut resources)=self.pe_original_resources()?else{if mount.is_some(){return Err("unexpected original pack reload".into());}return Ok(());};
+    let mount=mount.ok_or("actual original pack reload lost its verified root")?;if !mount.matches(&self.options.resources,&resources.preparation){return Err("actual reloaded original root differs".into());}let generation=mount.generation();
+    resources.mount=mount;self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?.resources=Some(resources);
+-   self.pe_original_resource_hook(api::__private::ModPhase::Reloading,sdk_wasm::HpeResourceScopeKind::ClientResources,false,|host|api::dispatch_client_resources_reloaded(host))?;
++   self.pe_original_resource_hook(api::__private::ModPhase::Reloading,sdk_wasm::HpeResourceScopeKind::ClientResources,false,|dispatch,host|dispatch.dispatch_client_resources_reloaded(host))?;
+    self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?.state.publish_resources(generation).map_err(str::to_owned)
+   })();if result.is_err(){self.pe_original_event_fault("CLIENT_RESOURCE_RELOAD");}
+  }
+@@ -187,12 +187,12 @@
+   let result=(||->Result<(),String>{let epoch=self.pe_original_epoch().ok_or("actual level load has no epoch")?.get();if self.remote.as_ref().and_then(|r|r.pe_original_heard_level())!=Some(dimension){return Err("actual level identity differs".into());}self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?.state.new_level(epoch,dimension).map_err(str::to_owned)?;
+    // The old engine constructs the new level BEFORE discarding the old
+    // player and level. Do not lend stale player/world handles at this point.
+-   self.pe_original_resource_hook(api::__private::ModPhase::World,sdk_wasm::HpeResourceScopeKind::LevelTransition,false,|host|api::dispatch_client_level_load(host,dimension))
++   self.pe_original_resource_hook(api::__private::ModPhase::World,sdk_wasm::HpeResourceScopeKind::LevelTransition,false,|dispatch,host|dispatch.dispatch_client_level_load(host,dimension))
+   })();if result.is_err(){self.pe_original_event_fault("CLIENT_LEVEL_LOAD");}
+  }
+  pub(super) fn pe_original_native_level_unload(&self,dimension:&str){if self.pe_original_prelive_pending(){self.pe_original_event_fault("INITIAL_PRELIVE_LIFECYCLE_OVERTAKE");return;}if self.pe_original_resource_mount().is_none(){return;}
+   let result=(||->Result<(),String>{self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?.state.unload(dimension).map_err(str::to_owned)?;
+-   self.pe_original_resource_hook(api::__private::ModPhase::World,sdk_wasm::HpeResourceScopeKind::LevelTransition,false,|host|api::dispatch_client_level_unload(host,dimension))
++   self.pe_original_resource_hook(api::__private::ModPhase::World,sdk_wasm::HpeResourceScopeKind::LevelTransition,false,|dispatch,host|dispatch.dispatch_client_level_unload(host,dimension))
+   })();if result.is_err(){self.pe_original_event_fault("CLIENT_LEVEL_UNLOAD");}
+  }
+  pub(super) fn pe_original_native_login(&self){if self.pe_original_prelive_pending(){self.pe_original_event_fault("INITIAL_PRELIVE_LIFECYCLE_OVERTAKE");return;}if self.pe_original_resource_mount().is_none(){return;}
+@@ -200,7 +200,7 @@
+    self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?.state.login(id,uuid).map_err(str::to_owned)?;
+    // This is the actual accepted Login packet, not a delayed synthetic
+    // callback after first-world indexing. Physical player is constructed later.
+-   self.pe_original_resource_hook(api::__private::ModPhase::World,sdk_wasm::HpeResourceScopeKind::LevelTransition,false,|host|api::dispatch_client_player_logging_in(host,id,uuid))
++   self.pe_original_resource_hook(api::__private::ModPhase::World,sdk_wasm::HpeResourceScopeKind::LevelTransition,false,|dispatch,host|dispatch.dispatch_client_player_logging_in(host,id,uuid))
+   })();if result.is_err(){self.pe_original_event_fault("CLIENT_LOGIN");}
+  }
+  pub(super) fn pe_original_native_logout(&self){if self.pe_original_prelive_pending(){self.pe_original_event_fault("INITIAL_PRELIVE_LIFECYCLE_OVERTAKE");return;}if self.pe_original_resource_mount().is_none(){return;}
+@@ -209,7 +209,7 @@
+    let(id,uuid)=actual.map_or((None,None),|(id,uuid)|(Some(id),Some(uuid)));
+    // Prefer exact currently published game host, otherwise narrow actual
+    // identity/resources host. Never synthesize a replacement player.
+-   if self.pe_original_with_host(|h|{api::dispatch_client_player_logging_out(h,id,uuid);Ok(())})?.is_none(){self.pe_original_resource_hook(api::__private::ModPhase::World,sdk_wasm::HpeResourceScopeKind::LevelTransition,self.player.is_some(),|host|api::dispatch_client_player_logging_out(host,id,uuid))?;}
++   if self.pe_original_with_host(|dispatch,h|{dispatch.dispatch_client_player_logging_out(h,id,uuid);Ok(())})?.is_none(){self.pe_original_resource_hook(api::__private::ModPhase::World,sdk_wasm::HpeResourceScopeKind::LevelTransition,self.player.is_some(),|dispatch,host|dispatch.dispatch_client_player_logging_out(host,id,uuid))?;}
+    self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?.state.logout(id,uuid).map_err(str::to_owned)
+   })();if result.is_err(){self.pe_original_event_fault("CLIENT_LOGOUT");}
+  }
+@@ -218,7 +218,7 @@
+    if self.player.is_none()||self.synced_recipes().is_some()||self.world_tables.is_some(){return Err("actual authoritative typed synced recipe table not supported by this host".into());}
+    // This call is reached ONLY from the actual received-table notification.
+    // No synthetic recipe event is owed for an ordinary baseline local world.
+-   if self.pe_original_with_host(|h|{api::dispatch_recipes_received(h,types);Ok(())})?.is_none(){return Err("authoritative receipt before validated typed publication".into());}
++   if self.pe_original_with_host(|dispatch,h|{dispatch.dispatch_recipes_received(h,types);Ok(())})?.is_none(){return Err("authoritative receipt before validated typed publication".into());}
+    self.pe_original_events.try_borrow_mut().map_err(|_|"original events reentry")?.state.recipe_dispatched().map_err(str::to_owned)
+   })();if result.is_err(){self.pe_original_event_fault("AUTHORITATIVE_RECIPE_RECEIPT_UNSUPPORTED");}
+  }
+@@ -238,6 +238,6 @@
+    if !e.state.allow_before_player(epoch,g).map_err(str::to_owned)?{return Err("genuine pre-player lifecycle receipt differs".into());}
+    if epoch.is_some(){sdk_wasm::HpeResourceScopeKind::BeforePlayerTick}else{sdk_wasm::HpeResourceScopeKind::BeforeWorldTick}
+   };
+-  self.pe_original_resource_hook(api::__private::ModPhase::World,kind,false,|h|if pre{api::dispatch_client_tick_pre(h)}else{api::dispatch_client_tick_post(h)})
+- }
+-}
++  self.pe_original_resource_hook(api::__private::ModPhase::World,kind,false,|dispatch,h|if pre{dispatch.dispatch_client_tick_pre(h)}else{dispatch.dispatch_client_tick_post(h)})
++ }
++}
+--- a/crates/horizon-client/src/game/pe_original_lifecycle.rs
++++ b/crates/horizon-client/src/game/pe_original_lifecycle.rs
+@@ -133,8 +133,8 @@
+         if lines.len() > 512 { return None; }
+         lines.iter().map(|(text, color)| Some(TooltipElement::Text(tooltip_text(text)?, *color))).collect()
+     }
+-    pub(super) fn hpe_original_key_binding(&self, owner: &str, id: &str) -> Option<(String, ClientModifiers)> {
+-        let mut registrations = api::__private::key_mappings().iter().filter(|(o,r)| *o == owner && r.id == id);
++    pub(super) fn hpe_original_key_binding(&self, controls:&runtime::OriginalControls, owner: &str, id: &str) -> Option<(String, ClientModifiers)> {
++        let mut registrations = controls.keys.iter().filter(|(o,r)| o == owner && r.id == id);
+         let (_,reg) = registrations.next()?;
+         if registrations.next().is_some() || reg.modifiers.bits & !7 != 0 { return None; }
+         // The old launcher stored keys but not saved SDK modifier bindings.
+@@ -245,7 +245,7 @@
+   for recipe in &stations.brewing.recipes{e.add_id("minecraft:brewing",&recipe.id)?;}
+   if !recipes.custom.is_empty(){return Err("actual custom recipe tables unsupported".into());}Ok(e)
+  }
+- fn pe_original_live<R>(&self,p:&HostPublication,prep:&ClientPreparation,call:impl FnOnce(&LiveServices<'_>)->Result<R,String>)->Result<R,String>{
++ fn pe_original_live<R>(&self,p:&HostPublication,prep:&ClientPreparation,controls:&runtime::OriginalControls,call:impl FnOnce(&LiveServices<'_>)->Result<R,String>)->Result<R,String>{
+   let epoch=self.pe_original_epoch().ok_or("actual world epoch absent")?;
+   let renderer=self.renderer.as_ref().ok_or("actual renderer unavailable")?;
+   let batch=HudBatch::new([renderer.config.width,renderer.config.height]);
+@@ -267,7 +267,7 @@
+   let name=|e:EntityRef|self.native_entity_name(self.pe_original_old_entity(e)?);
+   let living=|e:EntityRef|self.native_living(self.pe_original_old_entity(e)?).map(|_|LivingRef::new(e));
+   let hand=|l:LivingRef,h:Hand|{let v=self.native_living(self.pe_original_old_entity(l.entity())?)?;let h=match h{Hand::Main=>horizon_client::first_person::Hand::Main,Hand::Off=>horizon_client::first_person::Hand::Off,_=>return None};self.native_living_hand_item(v,h)};
+-  let binding=|owner:&str,id:&str|self.hpe_original_key_binding(owner,id);
++  let binding=|owner:&str,id:&str|self.hpe_original_key_binding(controls,owner,id);
+   let key_down=|key:&str|self.hpe_original_physical_down(key);
+   let tooltip=|stack:&OldStack,advanced:bool,creative:bool|self.hpe_original_tooltip(stack,advanced,creative);
+   let default_component=|id:&str,component:&str|{self.items().get(id)?;prototype_component(self.pack.item_renderer.models.prototypes.get(id)?.get(component)?)};
+@@ -283,7 +283,7 @@
+    MountedResource::Absent=>None,
+    MountedResource::Unprojected=>{resource_unavailable.set(true);None}
+   };
+-  let setting=|owner:&str,key:&str|{let spec=api::__private::setting(owner,key)?;Some(spec.read(prep.settings.raw(owner,key).as_deref()))};
++  let setting=|owner:&str,key:&str|{let spec=controls.setting(owner,key)?;Some(spec.read(prep.settings.raw(owner,key).as_deref()))};
+   // Same immutable, private owner snapshot as the other SDK settings readers.
+   // An absent raw value is None; the guest applies its registered default itself.
+   let waila_raw_setting=|o:&str,k:&str|prep.settings.raw(o,k);
+@@ -310,7 +310,7 @@
+     tooltip:&tooltip,text_string:&literal_string,default_component:&default_component,burn_time:&burn_time,compost_chance:&compost_chance};
+   let live=LiveServices{items:self.items(),original,playing:self.screen==Screen::Playing&&self.title.is_none()&&self.player.is_some()&&!self.remote_loading(),target,
+     hover_name:&hover_name,translate:&translate,millis:&millis,entity_name:&name,living:&living,hand:&hand,
+-    resource:&resource,setting:&setting,owner_settings:&prep.settings,data:&prep.data,resource_digest:p.resource_digest()};
++    resource:&resource,setting:&setting,controls,owner_settings:&prep.settings,data:&prep.data,resource_digest:p.resource_digest()};
+   let result=call(&live)?;if resource_unavailable.get(){return Err("unprojected actual resource request".into());}Ok(result)
+  }
+ }
+@@ -418,9 +418,9 @@
+  pub(crate) fn pe_original_clear_input(&self){if let Ok(mut s)=self.pe_original_state.try_borrow_mut(){if let Some(w)=s.world.as_mut(){w.input.clear();}}}
+  pub(crate) fn pe_original_note_key(&self,name:&str,pressed:bool){
+   if !pressed{return;}let mut s=match self.pe_original_state.try_borrow_mut(){Ok(s)=>s,Err(_)=>return};
+-  let Some(w)=s.world.as_mut()else{return;};if !w.ready||!w.native.current(self){return;}
+-  let binding=|owner:&str,id:&str|self.hpe_original_key_binding(owner,id);
+-  w.input.note_key(&w.publication,name,ClientModifiers::new(super::glfw_modifiers(self.modifiers)),self.screen==Screen::Playing,&binding);
++  let Some(controls)=s.registered.as_ref().map(|r|r.controls.clone())else{return};let controls=controls.as_ref();let Some(w)=s.world.as_mut()else{return;};if !w.ready||!w.native.current(self){return;}
++  let binding=|owner:&str,id:&str|self.hpe_original_key_binding(controls,owner,id);
++  w.input.note_key(&w.publication,controls,name,ClientModifiers::new(super::glfw_modifiers(self.modifiers)),self.screen==Screen::Playing,&binding);
+  }
+  pub(crate) fn pe_original_terminal_fault(&self,code:&'static str){
+   let _=self.pe_original_cancel_prelive();
+@@ -554,7 +554,10 @@
+   // Original UI layers activate only after actual first world Post.
+   Ok(true)
+  }
+- pub(crate) fn pe_original_with_host<R>(&self,f:impl FnOnce(&mut TypedHost<'_>)->Result<R,String>)->Result<Option<R>,String>{self.pe_original_host_inner(None,f)}
++ pub(crate) fn pe_original_with_host<R>(&self,f:impl FnOnce(&api::__private::OriginalDispatch,&mut TypedHost<'_>)->Result<R,String>)->Result<Option<R>,String>{
++  let Some(owner)=self.pe_original_state.try_borrow().map_err(|_|"actual dispatch generation reentry")?.registered.as_ref().map(|r|r.sdk.clone())else{return Ok(None)};
++  self.pe_original_host_inner(None,|host|owner.with_original_dispatch(|d|f(d,host))?)
++ }
+  /// Same actual live host and generation/frame authority, but this is the
+  /// owner-thread slice of one already-reserved Post, not another event.
+  pub(super) fn pe_original_with_mixed_live_post<R>(&self,serial:u64,f:impl FnOnce(&mut TypedHost<'_>)->Result<R,String>)->Result<Option<R>,String>{self.pe_original_host_inner(Some(serial),f)}
+@@ -563,16 +566,16 @@
+   let s=&mut *cell;
+   if s.suspended||s.fault.is_some(){return Ok(None);}
+   if s.prelive.worker_pending(){s.prelive.cancel();return Err("original SDK event overtook actual preparation".into());}
+-  let Some(prep)=s.prep.clone()else{return Ok(None);};let Some(w)=s.world.as_mut()else{return Ok(None);};
++  let Some(prep)=s.prep.clone()else{return Ok(None);};let Some(registered)=s.registered.clone()else{return Ok(None);};let Some(w)=s.world.as_mut()else{return Ok(None);};
+   if !w.ready{return Ok(None);}if !w.native.current(self){return Err("stale actual world publication".into());}
+   if let Some(serial)=post_slice{
+    if !prep.mixed_waila_jei||!s.prelive.mixed_live_slice_allowed(serial){return Err("actual mixed live Post slice is not reserved".into())}
+   }else{s.prelive.dispatch_serial()?;}
+-  let result=runtime::frame(w.stamp,w.native.epoch.get(),w.native.digest,|permit|self.pe_original_live(&w.publication,&prep,|live|{
++  let result=runtime::frame(w.stamp,w.native.epoch.get(),w.native.digest,|permit|self.pe_original_live(&w.publication,&prep,&registered.controls,|live|{
+    let _phase=api::__private::PhaseOwner::scope(api::__private::ModPhase::World);
+    let mut host=TypedHost::acquire(&w.publication,live,&permit,&mut w.input)?;
+    let value=f(&mut host)?;
+-   if w.publication.owners().iter().any(|owner|sdk_wasm::refusal(owner).is_some()){return Err("original guest runtime stopped".into());}
++   if w.publication.owners().iter().any(|owner|registered.sdk.refusal(owner).is_some()){return Err("original guest runtime stopped".into());}
+    Ok(value)
+   }))??;
+   Ok(Some(result))
+--- a/crates/horizon-client/src/game/pe_original_prelive.rs
++++ b/crates/horizon-client/src/game/pe_original_prelive.rs
+@@ -179,7 +179,7 @@
+    s.world.as_ref().is_some_and(|w|w.ready)
+   };
+   if prep{
+-   let result=self.pe_original_with_host(|host|{api::dispatch_client_tick_pre(host);Ok(())})?;
++   let result=self.pe_original_with_host(|dispatch,host|{dispatch.dispatch_client_tick_pre(host);Ok(())})?;
+    if result.is_none(){return Err("actual client Pre host missing".into());}
+   }else{
+    self.pe_original_title_tick(true)?;
+@@ -215,7 +215,7 @@
+   if !already{log::info!("Horizon PE first local original Post: direct={direct} manual={manual} prelive={eligible}");}
+   if !eligible{
+    PROCESS_WORLD_POST_SEEN.with(|seen|seen.set(true));
+-   let result=self.pe_original_with_host(|host|{api::dispatch_client_tick_post(host);Ok(())})?;
++   let result=self.pe_original_with_host(|dispatch,host|{dispatch.dispatch_client_tick_post(host);Ok(())})?;
+    if result.is_none(){return Err("actual ordinary Post host missing".into());}
+    self.pe_original_state.try_borrow_mut().map_err(|_|"actual post receipt")?.prelive.first_world_post_done=true;
+    if !already{self.pe_original_activate_admitted_ui()?;}
+@@ -241,8 +241,8 @@
+   let work=s.prelive.gate.reserve(actual,bounds).map_err(fmt)?;
+   s.prelive.stage_started=true;
+   PROCESS_USED_PRELIVE.with(|used|used.set(true));
+-  let mut sdk=if mixed_waila_jei{sdk_wasm::HpeInitialTickPermit::begin_mixed(work.cancel_flag(),work.deadline())?}
+-   else{sdk_wasm::HpeInitialTickPermit::begin(work.cancel_flag(),work.deadline())?};
++  let owner=s.registered.as_ref().ok_or("missing authentic original publication")?.sdk.clone();
++  let mut sdk=owner.begin_initial(work.cancel_flag(),work.deadline())?;
+   drop(s);
+   // Actual integrated-server pause and owner-thread first Post slice share
+   // one native reservation. No subsequent real event can occur on this stack.
+--- a/crates/horizon-client/src/game/pe_original_ui.rs
++++ b/crates/horizon-client/src/game/pe_original_ui.rs
+@@ -41,13 +41,13 @@
+   let Some(key)=state::ScreenKey::new(view.id,view.menu,self.remote_menu_id(),view.slots,view.rect)else{return Vec::new();};
+   self.pe_original_ui.borrow().exclusions(stamp,&key)
+  }
+- fn pe_original_screen_call<R>(&self,old:&NativeScreenView<'_>,f:impl FnOnce(&mut TypedHost<'_>,&ScreenView<'_>)->Result<R,String>)->Result<Option<R>,String>{
++ fn pe_original_screen_call<R>(&self,old:&NativeScreenView<'_>,f:impl FnOnce(&api::__private::OriginalDispatch,&mut TypedHost<'_>,&ScreenView<'_>)->Result<R,String>)->Result<Option<R>,String>{
+   if self.pe_original_world_stamp().is_none()||!matches!(old.id,"inventory"|"creative"){return Ok(None);}
+   state::ScreenKey::new(old.id,old.menu,self.remote_menu_id(),old.slots,old.rect).ok_or("invalid actual screen geometry")?;
+   if !old.mouse.into_iter().all(|n|n.is_finite())||!old.partial_tick.is_finite(){return Err("invalid actual screen input geometry".into());}
+   let title=old.title.map(pe_original_draw::title).transpose().map_err(|_|"unrepresentable actual screen title")?;
+   let view:ScreenView<'_>=api::__private::built::ScreenView{id:old.id,menu:old.menu,title:title.as_ref(),rect:old.rect,slots:old.slots,mouse:old.mouse,partial_tick:old.partial_tick}.into();
+-  self.pe_original_with_host(|host|f(host,&view))
++  self.pe_original_with_host(|dispatch,host|f(dispatch,host,&view))
+  }
+  fn pe_original_fault_ui(&self,code:&'static str){self.pe_original_ui_reset();self.pe_original_terminal_fault(code);}
+ 
+@@ -58,7 +58,7 @@
+   let Some(stamp)=self.pe_original_world_stamp()else{return Ok(());};
+   let key=state::ScreenKey::new(old.id,old.menu,self.remote_menu_id(),old.slots,old.rect).ok_or("actual screen exclusion key invalid")?;
+   let mut areas=Vec::new();
+-  if self.pe_original_screen_call(old,|host,view|{api::dispatch_screen_exclusion_areas(host,view,&mut areas);Ok(())})?.is_some(){
++  if self.pe_original_screen_call(old,|dispatch,host,view|{dispatch.dispatch_screen_exclusion_areas(host,view,&mut areas);Ok(())})?.is_some(){
+    if self.pe_original_world_stamp()!=Some(stamp){return Err("screen generation changed while collecting exclusions".into());}
+    self.pe_original_ui.borrow_mut().update_exclusions(stamp,key,areas).map_err(str::to_owned)?;
+   }
+@@ -80,8 +80,8 @@
+    // Preserve the actual native container rectangle and all other owners' dimensions.
+    draw.observe_search(height);
+   }
+-  let result=self.pe_original_screen_call(old,|host,view|{
+-   if foreground{api::dispatch_screen_render_foreground(host,&mut draw,view);}else{api::dispatch_screen_render_post(host,&mut draw,view);}
++  let result=self.pe_original_screen_call(old,|dispatch,host,view|{
++   if foreground{dispatch.dispatch_screen_render_foreground(host,&mut draw,view);}else{dispatch.dispatch_screen_render_post(host,&mut draw,view);}
+    draw.validate()
+   });
+   match result{Ok(Some(()))=>{
+@@ -96,10 +96,10 @@
+   },Ok(None)=>{},Err(_)=>{drop(draw);self.pe_original_fault_ui(if foreground{"SCREEN_FOREGROUND"}else{"SCREEN_POST"});}}
+  }
+  pub(super) fn pe_original_screen_init(&self,old:&NativeScreenView<'_>){
+-  if self.pe_original_screen_call(old,|host,view|{api::dispatch_screen_init_post(host,view);Ok(())}).is_err(){self.pe_original_fault_ui("SCREEN_INIT_POST");}
++  if self.pe_original_screen_call(old,|dispatch,host,view|{dispatch.dispatch_screen_init_post(host,view);Ok(())}).is_err(){self.pe_original_fault_ui("SCREEN_INIT_POST");}
+  }
+  pub(super) fn pe_original_screen_close(&self,old:&NativeScreenView<'_>){
+-  let result=self.pe_original_screen_call(old,|host,view|{api::dispatch_screen_closing(host,view);Ok(())});
++  let result=self.pe_original_screen_call(old,|dispatch,host,view|{dispatch.dispatch_screen_closing(host,view);Ok(())});
+   self.pe_original_ui.borrow_mut().screen_closed();
+   if result.is_err(){self.pe_original_fault_ui("SCREEN_CLOSING");}
+  }
+@@ -174,15 +174,15 @@
+   let press=if let Input::Press(b,_)=&event{Some(*b)}else{None};
+   let release=matches!(&event,Input::Release(..));
+   let mut claimed=false;
+-  let result=self.pe_original_screen_call(old,|host,view|{
++  let result=self.pe_original_screen_call(old,|dispatch,host,view|{
+    match event{
+-    Input::Press(b,m)=>api::dispatch_screen_mouse_button_pressed_pre(host,view,b,m,&mut claimed),
+-    Input::Release(b,m)=>api::dispatch_screen_mouse_button_released_pre(host,view,b,m,&mut claimed),
+-    Input::Drag(b,d,m)=>api::dispatch_screen_mouse_dragged_pre(host,view,b,d,m,&mut claimed),
+-    Input::Scroll(d,m)=>api::dispatch_screen_mouse_scrolled_pre(host,view,d,m,&mut claimed),
+-    Input::Key(k,r,m)=>api::dispatch_screen_key_pressed_pre(host,view,k,r,m,&mut claimed),
+-    Input::KeyRelease(k,m)=>api::dispatch_screen_key_released_pre(host,view,k,m,&mut claimed),
+-    Input::Char(c,m)=>{let mut field=None;api::dispatch_screen_char_typed_pre(host,view,c,m,&mut field,&mut claimed);},
++    Input::Press(b,m)=>dispatch.dispatch_screen_mouse_button_pressed_pre(host,view,b,m,&mut claimed),
++    Input::Release(b,m)=>dispatch.dispatch_screen_mouse_button_released_pre(host,view,b,m,&mut claimed),
++    Input::Drag(b,d,m)=>dispatch.dispatch_screen_mouse_dragged_pre(host,view,b,d,m,&mut claimed),
++    Input::Scroll(d,m)=>dispatch.dispatch_screen_mouse_scrolled_pre(host,view,d,m,&mut claimed),
++    Input::Key(k,r,m)=>dispatch.dispatch_screen_key_pressed_pre(host,view,k,r,m,&mut claimed),
++    Input::KeyRelease(k,m)=>dispatch.dispatch_screen_key_released_pre(host,view,k,m,&mut claimed),
++    Input::Char(c,m)=>{let mut field=None;dispatch.dispatch_screen_char_typed_pre(host,view,c,m,&mut field,&mut claimed);},
+    }
+    Ok(())
+   });
+@@ -223,29 +223,29 @@
+  pub(super) fn pe_waila_actual_debug(&self){
+   if !self.pe_original_ui_active(){return}
+   let Some(id)=self.pe_waila_registered_debug_probe()else{return};
+-  if self.pe_original_with_host(|host|{
+-   let mut lines=Vec::new();api::dispatch_debug_entry_lines(host,&id,&mut lines);
++  if self.pe_original_with_host(|dispatch,host|{
++   let mut lines=Vec::new();dispatch.dispatch_debug_entry_lines(host,&id,&mut lines);
+    if !lines.is_empty(){return Err("unexpected Waila probe lines".into())}Ok(())
+   }).is_err(){self.pe_original_fault_ui("WAILA_DEBUG");}
+  }
+  pub(super) fn pe_original_frame_post(&self,batch:&mut HudBatch,hidden:bool,focused:bool){
+   if !self.pe_original_ui_active()||self.pe_waila_registered_debug_probe().is_none(){return;}
+   let mut draw=OriginalDraw::new(self,batch);
+-  match self.pe_original_with_host(|host|{api::dispatch_gui_render_post(host,&mut draw,hidden,focused);draw.validate()}){
++  match self.pe_original_with_host(|dispatch,host|{dispatch.dispatch_gui_render_post(host,&mut draw,hidden,focused);draw.validate()}){
+    Ok(Some(()))=>draw.commit(),Ok(None)=>{},Err(_)=>{drop(draw);self.pe_original_fault_ui("GUI_RENDER_POST");}
+   }
+  }
+  pub(super) fn pe_original_gui_pre(&self,batch:&mut HudBatch,layer:&str,canceled:&mut bool){
+   if !self.pe_original_ui_active()||self.ui.hide_gui{return;}
+   let mut draw=OriginalDraw::new(self,batch);let mut claimed=*canceled;
+-  match self.pe_original_with_host(|host|{api::dispatch_gui_layer_pre(host,layer,&mut draw,&mut claimed);draw.validate()}){
++  match self.pe_original_with_host(|dispatch,host|{dispatch.dispatch_gui_layer_pre(host,layer,&mut draw,&mut claimed);draw.validate()}){
+    Ok(Some(()))=>{draw.commit();*canceled|=claimed;},Ok(None)=>{},Err(_)=>{drop(draw);self.pe_original_fault_ui("HUD_LAYER_PRE");}
+   }
+  }
+  pub(super) fn pe_original_gui_post(&self,batch:&mut HudBatch,layer:&str){
+   if !self.pe_original_ui_active()||self.ui.hide_gui{return;}
+   let mut draw=OriginalDraw::new(self,batch);
+-  match self.pe_original_with_host(|host|{api::dispatch_gui_layer_post(host,layer,&mut draw);draw.validate()}){
++  match self.pe_original_with_host(|dispatch,host|{dispatch.dispatch_gui_layer_post(host,layer,&mut draw);draw.validate()}){
+    Ok(Some(()))=>draw.commit(),Ok(None)=>{},Err(_)=>{drop(draw);self.pe_original_fault_ui("HUD_LAYER_POST");}
+   }
+  }
+@@ -258,7 +258,7 @@
+    if !self.pe_original_ui_active(){return;}
+    if !canceled{
+     let mut draw=OriginalDraw::new(self,batch);
+-    match self.pe_original_with_host(|host|{api::dispatch_gui_layer_draw(host,&layer,&mut draw);draw.validate()}){
++    match self.pe_original_with_host(|dispatch,host|{dispatch.dispatch_gui_layer_draw(host,&layer,&mut draw);draw.validate()}){
+      Ok(Some(()))=>draw.commit(),Ok(None)=>return,Err(_)=>{drop(draw);self.pe_original_fault_ui("HUD_LAYER_DRAW");return;}
+     }
+    }
+--- a/crates/horizon-client/src/pe_original_runtime/host.rs
++++ b/crates/horizon-client/src/pe_original_runtime/host.rs
+@@ -43,6 +43,7 @@
+  pub resource:&'a dyn Fn(PackType,&Identifier)->Option<Vec<u8>>,
+  /// Actual owner-specific resolved registered setting, never another owner's state.
+  pub setting:&'a dyn Fn(&str,&str)->Option<SettingValue>,
++ pub controls:&'a super::OriginalControls,
+  pub owner_settings:&'a super::jei_settings::OwnerSettings,
+  /// Preloaded complete scoped data directories; omitted owner means unavailable,
+  /// not an invented empty filesystem. No synchronous filesystem I/O in hooks.
+@@ -179,12 +180,12 @@
+ impl InputState{
+  pub fn new(p:&HostPublication)->Self{Self{stamp:p.stamp,clicks:BTreeMap::new()}}
+  pub fn clear(&mut self){self.clicks.clear();}
+- pub fn note_key(&mut self,p:&HostPublication,name:&str,mods:ClientModifiers,playing:bool,binding:&dyn Fn(&str,&str)->Option<(String,ClientModifiers)>){
++ pub fn note_key(&mut self,p:&HostPublication,controls:&super::OriginalControls,name:&str,mods:ClientModifiers,playing:bool,binding:&dyn Fn(&str,&str)->Option<(String,ClientModifiers)>){
+   if self.stamp!=p.stamp||!playing{self.clear();return;}
+-  for(owner,k)in api::__private::key_mappings(){
+-   if !p.owners.contains(*owner)||k.context==KeyConflictContext::Gui{continue;}
++  for(owner,k)in &controls.keys{
++   if !p.owners.contains(owner)||k.context==KeyConflictContext::Gui{continue;}
+    let Some((key,required))=binding(owner,&k.id)else{continue;};if required.bits!=mods.bits||key!=name{continue;}
+-   let n=self.clicks.entry(((*owner).to_owned(),k.id.clone())).or_default();*n=(*n+1).min(32);
++   let n=self.clicks.entry((owner.clone(),k.id.clone())).or_default();*n=(*n+1).min(32);
+   }
+  }
+  fn consume(&mut self,owner:&str,id:&str)->bool{
+@@ -238,7 +239,7 @@
+  fn variant_cache(&self)->Option<&VariantCache>{self.publication.variants.as_ref()}
+  fn own_setting(&self,key:&str)->Option<SettingValue>{
+   let owner=api::content::crash::current_native_mod()?;if !self.publication.owners.contains(owner){return None;}
+-  api::__private::setting(owner,key)?;(self.live.setting)(owner,key)
++  self.live.controls.setting(owner,key)?;(self.live.setting)(owner,key)
+  }
+  fn waila(&self)->Option<&OriginalLive<'_>>{let o=self.original()?;
+   (o.exact_waila_reads&&api::content::crash::current_native_mod()==Some(super::waila_read::OWNER)).then_some(o)
+@@ -415,14 +416,14 @@
+ impl ConfigHost for TypedHost<'_>{
+  fn setting(&self,own:&str,key:&str)->Option<String>{let o=self.original()?;
+   if own==super::jei_settings::JEI && self.publication.owners.contains(own) && self.live.owner_settings.has_jei() && api::content::crash::current_native_mod()==Some(own){
+-   api::__private::setting(own,key)?;return self.live.owner_settings.raw(own,key)
+-  }
+-  super::waila_read::owner_setting(o.exact_waila_reads,api::content::crash::current_native_mod(),own,key,|o,k|api::__private::setting(o,k).is_some(),o.waila_raw_setting)}
++   self.live.controls.setting(own,key)?;return self.live.owner_settings.raw(own,key)
++  }
++  super::waila_read::owner_setting(o.exact_waila_reads,api::content::crash::current_native_mod(),own,key,|o,k|self.live.controls.setting(o,k).is_some(),o.waila_raw_setting)}
+  fn set_setting(&self,own:&str,key:&str,value:&str){
+   // Owner and registered key derive from the active native hook + publication,
+   // not from the untrusted guest strings. No callbacks are fired by this API.
+   if self.publication.owners.contains(own) {
+-   self.live.owner_settings.write(api::content::crash::current_native_mod(),own,key,value,api::__private::setting);
++   self.live.owner_settings.write(api::content::crash::current_native_mod(),own,key,value,|o,k|self.live.controls.setting(o,k));
+   }
+  }
+  fn data_files(&self)->&'static dyn ConfigFiles{&DATA}fn config_files(&self)->&'static dyn ConfigFiles{&CONFIG_DENIED}}
+--- a/crates/horizon-client/src/pe_original_runtime/loading.rs
++++ b/crates/horizon-client/src/pe_original_runtime/loading.rs
+@@ -159,7 +159,7 @@
+ /// Keep first loaded stage alive even after runtime faults. Exactly one
+ /// non-clone LoadPermit can invoke the real SDK's MODULES publication.
+ pub(crate) struct PreparedOriginal{
+- pub(crate) loaded:sdk_wasm::Loaded,pub(crate) startup:sdk_package::selection::StartupPackages,
++ pub(crate) loaded:Option<sdk_wasm::HpeOriginalPreparation>,pub(crate) startup:sdk_package::selection::StartupPackages,
+  pub(crate) pins:BTreeMap<String,HpeRegistryPin>,pub(crate) identity:PackageSetIdentity,
+  pub(crate) identity_material:Vec<u8>,pub(crate) access:HpeHostAccess,
+  packages:Vec<PathBuf>,stage:PathBuf,
+@@ -249,14 +249,14 @@
+     confirm_current_install(&snapshot,r)?;
+     check_pinned_package(&idx,r,package_path)?;
+    }
+-   sdk_wasm::hpe_load_mobile_installed(&launch,&stage,&std_bytes,STD_SHA,&pins,access.clone())
++   sdk_wasm::hpe_prepare_mobile_original(&launch,&stage,&std_bytes,STD_SHA,&pins,access.clone())
+   })?;
+-  if !loaded.refused.is_empty()||loaded.mods.len()!=pins.len(){return Err("one or more exact original code packages refused by the SDK".into());}
++  if loaded.manifests().len()!=pins.len(){return Err("one or more exact original code packages refused by the SDK".into());}
+   // Compile-time check: the actual unloaded SDK frame stack must be Send to
+   // cross the background-worker handoff, never invent unsafe Send here.
+   fn require_send<T:Send>(_:&T){}
+   require_send(&loaded);require_send(&startup);
+-  Ok(PreparedOriginal{loaded,startup,pins,identity,identity_material,access,packages,stage,assets,asset_pack,data,settings,_staging:Arc::new(_staging)})
++  Ok(PreparedOriginal{loaded:Some(loaded),startup,pins,identity,identity_material,access,packages,stage,assets,asset_pack,data,settings,_staging:Arc::new(_staging)})
+  })();
+  (ticket,identity,result)
+ }
+--- a/crates/horizon-client/src/pe_original_runtime/mod.rs
++++ b/crates/horizon-client/src/pe_original_runtime/mod.rs
+@@ -34,8 +34,28 @@
+ use host_assets::ClientResources;
+ use owner_data::OwnerData;
+ 
++pub(crate) struct OriginalControls {
++ pub(crate) keys:Vec<(String,api::KeyRegistration)>,
++ settings: BTreeMap<String,BTreeMap<String,api::SettingSpec>>,
++}
++impl OriginalControls{
++ pub(crate) fn setting(&self,owner:&str,key:&str)->Option<&api::SettingSpec>{self.settings.get(owner)?.get(key)}
++ fn named(parts:&api::__private::PreparedOriginalParts,owners:&BTreeSet<String>)->Result<Self,String>{
++  let mut settings=BTreeMap::new();let mut keys=Vec::new();let mut unique=BTreeSet::new();
++  for &(id,ref s) in parts.settings(){
++   if !owners.contains(id)||settings.entry(id.to_owned()).or_insert_with(BTreeMap::new).insert(s.key.clone(),s.clone()).is_some(){return Err("duplicate or foreign setting registration".into())}
++  }
++  for &(id,ref k) in parts.key_mappings(){
++   if !owners.contains(id)||!unique.insert((id,k.id.as_str())){return Err("duplicate or foreign key registration".into())}
++   keys.push((id.to_owned(),k.clone()));
++  }
++  Ok(Self{keys,settings})
++ }
++}
+ #[derive(Clone)]
+ pub(crate) struct Registered {
++ pub(crate) sdk:Arc<sdk_wasm::HpeOriginalPublication>,
++ pub(crate) controls:Arc<OriginalControls>,
+  pub(crate) process_id:ProcessIdentity,
+  pub(crate) owners:BTreeSet<String>,
+  pub(crate) layers:LayerPlan,
+@@ -161,7 +181,7 @@
+   p.register_once(id,process_id,|loaded|{
+    let result=(||->Result<Registered,String>{
+     let mut inventory=Vec::new();let mut owners=BTreeSet::new();let mut display=Vec::new();
+-    for manifest in &loaded.loaded.manifests{
++    for manifest in loaded.loaded.as_ref().ok_or("scoped preparation already consumed")?.manifests(){
+      if !owners.insert(manifest.id.clone())||!loaded.pins.contains_key(&manifest.id)||!manifest.properties.is_empty()||!manifest.jar.is_empty(){
+       return Err("unsupported or ambiguous original registration metadata".into());
+      }
+@@ -173,33 +193,29 @@
+      inventory.push(PackageInfo::new(manifest.id.clone(),manifest.version.clone(),PackageKind::Code,side,namespaces,vec![]));
+     }
+     if owners.len()!=loaded.pins.len()||owners.is_empty(){return Err("complete original dispatch inventory mismatch".into());}
+-    loaded.loaded.initialize(&inventory).map_err(|_|"actual original SDK initialization refused")?;
+-    api::__private::install(std::mem::take(&mut loaded.loaded.mods).into());
+-    api::__private::install_packages(&inventory,&[]);
+     use std::os::unix::ffi::OsStrExt;
+-    api::__private::install_registration_data(api::__private::RegistrationData::new(
+-      tables,loaded.settings.registration.clone(),api::InstanceDirectory::Unix(loaded.private_stage().as_os_str().as_bytes().to_vec()),
+-      api::RuntimeEnvironment::new(api::Dist::Client,"26.3".into(),"Horizon PE 0.24.38".into(),false)));
++    let data=api::__private::RegistrationData::new(tables,loaded.settings.registration.clone(),api::InstanceDirectory::Unix(loaded.private_stage().as_os_str().as_bytes().to_vec()),api::RuntimeEnvironment::new(api::Dist::Client,"26.3".into(),"Horizon PE 0.24.38".into(),false));
+     let rules:Vec<_>=horizon_client_core::gamerules::available_rules(false).collect();
+     let category=|id:&str|rules.iter().any(|r|r.category==id.strip_prefix("minecraft:").unwrap_or(id));
+     let position=|id:&str|rules.iter().position(|r|r.name==id.strip_prefix("minecraft:").unwrap_or(id)).and_then(|i|u32::try_from(i).ok());
+     let schema=api::__private::RuleSchema{category:&category,position:&position,rule_count:rules.len().try_into().map_err(|_|"rule count")?};
+-    api::__private::install_parts(api::__private::mods(),&schema,|_|false).map_err(|_|"original registration/Parts refused")?;
++    let sdk=loaded.loaded.take().ok_or("scoped original preparation already spent")?.initialize_and_register(inventory,data,&schema,|_|false)?;
++    let controls=Arc::new(sdk.with_original_parts(|p|OriginalControls::named(p,&owners))??);
+     host::complete_legacy_registries(items,registry,behaviours,facts)?;
+     let layers={
+      let _phase=api::__private::PhaseOwner::scope(api::__private::ModPhase::Registration);
+-     api::hpe_collect_owned_gui_layers(&RegistrationContext::new())?
++     sdk.with_original_dispatch(|d|d.collect_gui_layers(&RegistrationContext::new()))??
+     };
+     let waila_debug_probe=if loading::exact_waila_reads(&loaded.pins){
+      let _phase=api::__private::PhaseOwner::scope(api::__private::ModPhase::Registration);
+-     let mut entries=Vec::new();api::dispatch_register_debug_entries(&RegistrationContext::new(),&mut entries);
++     let mut entries=Vec::new();sdk.with_original_dispatch(|d|d.dispatch_register_debug_entries(&RegistrationContext::new(),&mut entries))?;
+      if entries.len()!=1||entries[0].id!="gearbox_waila:panel_probe"||entries[0].group!=api::DebugGroup::Position{return Err("original Waila debug registration differs".into());}
+      Some(entries.remove(0).id)
+     }else{None};
+-    if layers.iter().any(|(owner,_)|!owners.contains(owner))||owners.iter().any(|owner|sdk_wasm::refusal(owner).is_some()){
++    if layers.iter().any(|(owner,_)|!owners.contains(owner))||owners.iter().any(|owner|sdk.refusal(owner).is_some()){
+      return Err("original registration stopped or foreign owner".into());
+     }
+-    Ok(Registered{process_id,owners,display:Arc::new(display),layers:LayerPlan::new(layers)?,waila_debug_probe})
++    Ok(Registered{sdk,controls,process_id,owners,display:Arc::new(display),layers:LayerPlan::new(layers)?,waila_debug_probe})
+    })();
+    result.map_err(|e|{why=Some(e);()})
+   }).map_err(|e|why.unwrap_or_else(||reason(e)))?;

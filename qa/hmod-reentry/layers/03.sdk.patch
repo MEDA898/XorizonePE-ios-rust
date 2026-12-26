@@ -1,0 +1,52 @@
+--- a/crates/horizon-mod-wasm/src/hpe_generation_guard.rs
++++ b/crates/horizon-mod-wasm/src/hpe_generation_guard.rs
+@@ -67,6 +67,7 @@
+         if self.active_posts.fetch_add(1,Ordering::SeqCst)!=0{self.prior.store(true,Ordering::SeqCst)}
+         Some(Post{owner:self,completed:false})
+     }
++    pub(super) fn retired(&self)->bool {self.phase.load(Ordering::SeqCst)==RETIRED}
+     pub(super) fn retire(&self)->bool {
+         if self.legacy{return false} self.phase.store(RETIRED,Ordering::SeqCst); self.stop_groups();
+         self.ordinary.load(Ordering::SeqCst)==0 && self.active_posts.load(Ordering::SeqCst)==0 && !self.permit_live.load(Ordering::SeqCst)
+--- a/crates/horizon-mod-wasm/src/lib.rs
++++ b/crates/horizon-mod-wasm/src/lib.rs
+@@ -853,6 +853,7 @@
+     /// Checks SDK-owned calls, Store frames, held objects, and pending or prepared tokens.
+     /// A true result does not certify external world/renderer/worker joins or authorize replacement.
+     /// A false result keeps this owner in the retired state; poll after real owner-thread cleanup.
++    pub fn retired(&self)->bool{self.owner.retired()}
+     pub fn revoke(&self)->bool{self.owner.retire() && self.modules.iter().all(|(_,m)|m.hpe_observed_drained())}
+ }
+ #[cfg(all(feature="hpe-scoped-original",feature="mobile-wasmi"))]
+@@ -1082,13 +1083,28 @@
+                     { module.subscribed = boundary::subscriptions_of("wasm mod", names); }
+                     checked.push(module);
+                 }
+-                Ok(checked)
++                #[cfg(all(feature="hpe-scoped-original",feature="mobile-wasmi"))]
++                let scoped=access.as_ref().is_some_and(|access|access.hpe_owner.is_some());
++                #[cfg(not(all(feature="hpe-scoped-original",feature="mobile-wasmi")))]
++                let scoped=false;
++                // All member labels must succeed before publishing even the first proxy.
++                // This is the platform's pre-existing 4096-entry bounded static-string policy;
++                // only labels persist, never mod data/authority/Store/registry addresses.
++                let mut named=Vec::with_capacity(checked.len());
++                for (module,&idx) in checked.into_iter().zip(&indices){
++                    let id=packages[idx].manifest.id.as_str();
++                    let name:&'static str=if scoped{match id{
++                        "jei_horizon"=>"jei_horizon","jade_horizon"=>"jade_horizon","gearbox_waila"=>"gearbox_waila",
++                        _=>mod_api::wire::intern(id).map_err(|e|Refusal::Runtime(format!("mod identity storage refused: {e:?}")))?,
++                    }}else{Box::leak(id.to_owned().into_boxed_str())};
++                    named.push((module,name));
++                }
++                Ok(named)
+             });
+         match result {
+             Ok(mods) => {
+-                for (module, i) in mods.into_iter().zip(indices) {
++                for ((module,id), i) in mods.into_iter().zip(indices) {
+                     let manifest = packages[i].manifest.clone();
+-                    let id = Box::leak(manifest.id.clone().into_boxed_str());
+                     loaded.modules.push(module.clone());
+                     loaded
+                         .mods
