@@ -33,12 +33,13 @@ def hashes(path):
 def verify_hashes(root,receipt):
  for n,d in receipt.items():require((root/n).is_file() and not (root/n).is_symlink() and sha(root/n)==d,'exact R7 hash drift '+n)
 def verify_source_bundle():
- p=HERE/'sdk-source';wanted={'sdk-tracked.patch','hpe-native-initial-sdk-merged-r7.patch','sdk-exact-preimages.txt','sdk-exact-merged.txt','initial-member-owner.patch','waila-mixed-native-sdk.patch','waila-mixed-native-sdk-files.json'}|{'modules/'+m for m in MODULES};require(set(PINS['files'])==wanted,'unexpected bundle entries')
+ p=HERE/'sdk-source';wanted={'sdk-tracked.patch','hpe-native-initial-sdk-merged-r7.patch','sdk-exact-preimages.txt','sdk-exact-merged.txt','initial-member-owner.patch','waila-mixed-native-sdk.patch','waila-mixed-native-sdk-files.json','jei-settings-native.patch','jei-settings-native-files.json'}|{'modules/'+m for m in MODULES};require(set(PINS['files'])==wanted,'unexpected bundle entries')
  actual={str(f.relative_to(p)) for f in p.rglob('*') if f.is_file()};require(actual==wanted,'unexpected source file')
  for name,digest in PINS['files'].items():
   f=p/name;require(not f.is_symlink() and f.is_file() and sha(f)==digest,'source digest mismatch '+name)
  require(sha(HERE/'r6-reference.Cargo.lock')==PINS['r6_lock_sha256'],'reference lock drift')
  waila_receipt(p)
+ jei_settings_receipt(p)
  hashes(p/'sdk-exact-preimages.txt');hashes(p/'sdk-exact-merged.txt')
  return p
 def waila_receipt(p):
@@ -66,6 +67,31 @@ def verify_apply_waila(root,p):
  r=(root/'crates/horizon-mod-wasm/src/mobile_runtime.rs').read_text()
  require('if layout != *mod_api::wire::LAYOUT {' in r and 'built: layout,' in r and 'game: *mod_api::wire::LAYOUT,' in r,'current guest global transport equality lost')
  require('if closed_legacy && matches!(name,HPE_LEGACY_READ|HPE_LEGACY_WRITE)' in r and 'legacy mod attempted a retired system clipboard operation; stopped' in r and 'Profile::check(&name,&table,&imported)' in r,'reviewed legacy strict linked profile/trap absent')
+
+def jei_settings_receipt(p):
+ review=PINS['jei_settings_review'];patch=p/'jei-settings-native.patch';manifest=p/'jei-settings-native-files.json'
+ require(sha(patch)==review['patch_sha256'] and sha(manifest)==review['file_receipt_sha256'],'reviewed JEI settings overlay digest differs')
+ rows=json.loads(manifest.read_text());name='crates/horizon-mod-wasm/src/mobile_runtime.rs'
+ require(set(rows)=={name} and set(rows[name])=={'before','after'} and all(isinstance(d,str) and re.fullmatch('[a-f0-9]{64}',d) for d in rows[name].values()),'JEI settings native path/receipt differs')
+ require(rows[name]['before']==waila_receipt(p)[name]['after'],'JEI settings overlay is not based on exact mixed Waila image')
+ return rows
+
+def verify_apply_jei_settings(root,p):
+ rows=jei_settings_receipt(p);name=next(iter(rows));f=root/name;row=rows[name];patch=p/'jei-settings-native.patch'
+ stats=git(root,'apply','--numstat',str(patch)).splitlines()
+ require(len(stats)==1,'JEI settings overlay path count differs')
+ a,b,rel=stats[0].split('\t');require(a.isdecimal() and b.isdecimal() and rel==name,'unexpected JEI settings patch path/binary')
+ require(f.is_file() and not f.is_symlink() and sha(f)==row['before'],'JEI settings native preimage differs')
+ apply(root,patch)
+ verify_hashes(root,{name:row['after']})
+ # Reconfirm the prior strict transport/member/trap guards after this native
+ # overlay; the Waila pre/post receipt itself remains immutable and verified.
+ r=f.read_text();review=PINS['jei_settings_review']
+ require('if layout != *mod_api::wire::LAYOUT {' in r and 'built: layout,' in r and 'game: *mod_api::wire::LAYOUT,' in r,'current guest global transport equality lost')
+ require('if closed_legacy && matches!(name,HPE_LEGACY_READ|HPE_LEGACY_WRITE)' in r and 'legacy mod attempted a retired system clipboard operation; stopped' in r and 'Profile::check(&name,&table,&imported)' in r,'reviewed legacy strict linked profile/trap absent')
+ require(review['exact_guest_member_sha256'] in r and PINS['sdk_std_sha256'] in r and 'guest.name=="libjei_horizon.so"' in r and 'stdlib.name=="libstd.so"' in r,'exact JEI member group guards absent')
+ require('self.reviewed_jei_settings && exact_jei && !closed_legacy && matches!(key,"Host::setting"|"Host::set_setting")' in r and 'self.bind_member(key,closed_legacy,false)' in r,'reviewed JEI settings admission drift')
+ require('p.reviewed_jei_group(members)' in r and 'policy.bind_member(key,closed_legacy,exact_jei)' in r,'exact actual linked member group absent')
 
 def verify_checkout(root,pristine):
  require(root.name=='hpe-sdk','SDK must be sibling hpe-sdk')
@@ -119,6 +145,7 @@ def apply_exact(root,p):
  apply(root,p/'initial-member-owner.patch')
  require(sha(member)==repair['post_sha256'],'initial member owner repair postimage drift')
  verify_apply_waila(root,p)
+ verify_apply_jei_settings(root,p)
  return {n:sha(root/n) for n in sorted(TRACKED|ADDED)}
 def expected_bytes(root,p):
  # Replay exact patches independently on the tracked source bytes from the
@@ -138,7 +165,7 @@ def stage(root,receipt):
  result={'schema':1,'sdk_commit':PINS['sdk_commit'],'pins_sha256':sha(HERE/'pins.json'),'files':expected}
  with receipt.open('x') as out:out.write(json.dumps(result,sort_keys=True,indent=2)+'\n')
  verify_staged(root,receipt)
- print('SDK SOURCE STAGED exact R7 + Build65 + reviewed mixed Waila hashes; native-only owner isolation; no guest/codec changes')
+ print('SDK SOURCE STAGED exact R7 + Build65 + reviewed mixed Waila + exact native JEI settings hashes; native-only owner isolation; no guest/codec changes')
 def verify_staged(root,receipt):
  p=verify_source_bundle();verify_checkout(root,False);verify_feature_pin(root)
  result=json.loads(receipt.read_text());require(result['schema']==1 and result['sdk_commit']==PINS['sdk_commit'] and result['pins_sha256']==sha(HERE/'pins.json'),'staged source receipt mismatch')

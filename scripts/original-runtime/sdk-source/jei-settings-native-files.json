@@ -1,0 +1,6 @@
+{
+  "crates/horizon-mod-wasm/src/mobile_runtime.rs": {
+    "after": "921918da1d61576e8c4d00442d334fe6e2184bb64e8f89756c17646b1f229578",
+    "before": "2dd6568f68b8fdab7edf6f276cbd2353b82114a0cee36878baa9b9d6de1fe613"
+  }
+}

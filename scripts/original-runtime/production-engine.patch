@@ -366,7 +366,29 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          game_cpu,
          renderer_cpu,
          root,
-@@ -21763,6 +21826,8 @@
+@@ -21105,15 +21168,17 @@
+ /// the next starts read them from one file (#1961).
+ fn write_prepared_files(root: PathBuf) {
+     use horizon_core::prepared_files;
+-    if prepared_files::open(&root).is_some() || !root.join("horizon-resources.json").is_file() {
+-        return;
+-    }
++    let reservation = match prepared_files::MissingWrite::reserve(&root) {
++        Ok(Some(ticket)) => ticket,
++        Ok(None) => return,
++        Err(e) => { log::info!("Horizon: {} not written: {e}", prepared_files::FILE_NAME); return; }
++    };
+     let spawned = std::thread::Builder::new()
+         .name("Prepared data file".into())
+         .spawn(move || {
+             horizon_threads::idle_current();
+             let started = Instant::now();
+-            match prepared_files::write(&root) {
++            match reservation.write() {
+                 Ok(()) => log::info!(
+                     "Horizon: wrote {} in {} ms",
+                     prepared_files::FILE_NAME,
+@@ -21763,6 +21828,8 @@
  
  /// The loading screen's state while the worker loads the resources.
  struct Loading {
@@ -375,7 +397,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
      window: Option<Arc<Window>>,
      renderer: Option<Renderer>,
      /// The boot screen's atlas, until the pack's GUI atlas replaces it.
-@@ -21795,10 +21860,22 @@
+@@ -21795,10 +21862,22 @@
  /// world renderer anyway (a hidden window may never be asked to redraw).
  const TITLE_FRAME_WAIT: Duration = Duration::from_secs(1);
  impl Loading {
@@ -398,7 +420,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          self.title_drawn
              || self.menu.pending.is_some()
              || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
-@@ -21900,6 +21977,7 @@
+@@ -21900,6 +21979,7 @@
          if self.window.as_ref().is_none_or(|w| w.id() != id) {
              return;
          }
@@ -406,7 +428,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          follow_keymap(&mut event);
          if let Err(error) = self.menu_event(event_loop, event) {
              self.error = Some(error);
-@@ -21982,7 +22060,7 @@
+@@ -21982,7 +22062,7 @@
          };
          let mut batch = HudBatch::new(size);
          self.draw_menu(&mut batch);
@@ -415,7 +437,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          let mut frame = loading_frame(&batch);
          frame.yaw = self.panorama_rotation.update(
              self.started.elapsed().as_secs_f32(),
-@@ -21990,7 +22068,7 @@
+@@ -21990,7 +22070,7 @@
          );
          if let Some(renderer) = &mut self.renderer {
              match renderer.render(&frame) {
@@ -424,7 +446,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
                      self.title_drawn = true;
                      self.menu.perf.title_shown()
                  }
-@@ -22007,7 +22085,16 @@
+@@ -22007,7 +22087,16 @@
              );
          }
      }
@@ -442,7 +464,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          let handoff_at = Instant::now();
          let mut options = self.options.take().ok_or("loading already finished")?;
          options.resources = loaded.root.clone();
-@@ -22077,6 +22164,15 @@
+@@ -22077,6 +22166,15 @@
              game.world_renderer_ready = true;
              game.fullscreen = self.fullscreen;
              game.panorama_rotation = self.panorama_rotation;
@@ -458,7 +480,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
              self.menu.handoff(&mut game);
              game.apply_settings();
              game.previous = Instant::now();
-@@ -22323,12 +22419,16 @@
+@@ -22323,12 +22421,16 @@
      vanilla_root: PathBuf,
      pack_error: Option<String>,
      started: Instant,
@@ -476,7 +498,7 @@ diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.
          window: None,
          renderer: None,
          boot: horizon_client::hud::HudAtlas::boot(),
-@@ -22361,7 +22461,7 @@
+@@ -22361,7 +22463,7 @@
      pack_error: Option<String>,
      started: Instant,
  ) -> Result<()> {
@@ -948,7 +970,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_draw.rs b/crates/horizon
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_draw.rs
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,150 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Native bounded DrawContext, using actual old Game HudBatch and atlas.
 +//! No fixture IDs, synthesized geometry, remote resources, or guest changes.
@@ -970,13 +992,17 @@ new file mode 100644
 + game:&'a Game<'g>,batch:&'b mut HudBatch,clips:Vec<[f32;4]>,
 + calls:Cell<usize>,bytes:Cell<usize>,failed:Cell<bool>,
 + start:usize,prior_blends:Vec<(std::ops::Range<u32>,Blend)>,
-+ profile_start:usize,committed:bool,search:Option<search::Capture>,
++ profile_start:usize,committed:bool,search:Option<search::Capture>,search_height:Option<f32>,
 +}
 +impl<'a,'g,'b> OriginalDraw<'a,'g,'b>{
 + pub(super) fn new(game:&'a Game<'g>,batch:&'b mut HudBatch)->Self{
-+  Self{game,start:batch.vertices.len(),prior_blends:batch.blends.clone(),profile_start:batch.inline_profiles.len(),batch,clips:Vec::new(),calls:Cell::new(0),bytes:Cell::new(0),failed:Cell::new(false),committed:false,search:None}
++  Self{game,start:batch.vertices.len(),prior_blends:batch.blends.clone(),profile_start:batch.inline_profiles.len(),batch,clips:Vec::new(),calls:Cell::new(0),bytes:Cell::new(0),failed:Cell::new(false),committed:false,search:None,search_height:None}
 + }
-+ pub(super) fn observe_search(&mut self){self.search=Some(search::Capture::default());}
++ pub(super) fn observe_search(&mut self,height:f32){self.search=Some(search::Capture::default());self.search_height=Some(height);}
++ fn actual_size(&self)->[f32;2]{
++  let h=if api::content::crash::current_native_mod()==Some(search::OWNER){self.search_height.unwrap_or(self.batch.height)}else{self.batch.height};
++  [self.batch.width,h]
++ }
 + pub(super) fn committed_search(&self)->Option<search::Widget>{if !self.committed{return None;}self.search.as_ref()?.result()}
 + fn admit(&self,ops:usize,bytes:usize)->bool{
 +  let c=self.calls.get().saturating_add(ops);let b=self.bytes.get().saturating_add(bytes);
@@ -1035,7 +1061,7 @@ new file mode 100644
 + for t in lines{let mut old=OldText::empty();literal(t,&Style::default(),0,&mut nodes,&mut bytes,&mut old)?;t.validate()?;out.push((old,u32::MAX));}Ok((out,bytes))
 +}
 +impl DrawContext for OriginalDraw<'_,'_,'_>{
-+ fn size(&self)->[f32;2]{[self.batch.width,self.batch.height]}
++ fn size(&self)->[f32;2]{self.actual_size()}
 + fn fill(&mut self,r:[f32;4],argb:u32){if !self.admit(1,0)||!rect(r){return;}let start=self.batch.vertices.len();self.game.native_fill(self.batch,r,argb);self.clip_new(start);
 +  if argb==0xffff_ffff && self.clips.is_empty() && self.batch.vertices.len()>start
 +   && let Some(s)=self.search.as_mut() && s.may_have_edges()
@@ -1044,8 +1070,9 @@ new file mode 100644
 + fn fill_gradient(&mut self,r:[f32;4],top:u32,bottom:u32){if !self.admit(1,0){return;}gradient(self.batch,&self.game.gui.atlas,self.clips.last().copied(),r,top,bottom);self.account();}
 + fn sprite(&mut self,name:&str,src:[f32;4],dst:[f32;4],tint:Option<u32>)->bool{
 +  if !self.admit(1,name.len()){return false;}let mark=self.batch.vertices.len();let ok=sprite(self.batch,&self.game.gui.atlas,name,src,dst,tint);self.clip_new(mark);
-+  if name==search::SPRITE && let Some(s)=self.search.as_mut() && api::content::crash::current_native_mod()==Some(search::OWNER){
-+   s.sprite(src,dst,ok && self.batch.vertices.len()>mark && self.clips.is_empty(),[self.batch.width,self.batch.height,self.batch.scale]);
++  if name==search::SPRITE && api::content::crash::current_native_mod()==Some(search::OWNER){
++   let view=self.actual_size();
++   if let Some(s)=self.search.as_mut(){s.sprite(src,dst,ok && self.batch.vertices.len()>mark && self.clips.is_empty(),[view[0],view[1],self.batch.scale]);}
 +  }
 +  ok
 + }
@@ -1238,7 +1265,7 @@ new file mode 100644
 + fn own_setting(&self,key:&str)->Option<SettingValue>{
 +  if !self.settings{return self.unsupported();}
 +  let owner=api::content::crash::current_native_mod()?;if !self.resources.registered.owners.contains(owner){return None;}
-+  let spec=api::__private::setting(owner,key)?;Some(spec.read(self.resources.preparation.settings.get(owner).and_then(|v|v.get(key)).map(String::as_str)))
++  let spec=api::__private::setting(owner,key)?;Some(spec.read(self.resources.preparation.settings.raw(owner,key).as_deref()))
 + }
 +}
 +impl ItemsHost for ClientResourceHost<'_,'_>{
@@ -1745,7 +1772,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_lifecycle.rs b/crates/ho
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_lifecycle.rs
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,579 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Real old Game lifecycle and native read projections for the original-code
 +//! process owner. No lab offscreen/fixture/input automation or guest edits.
@@ -2030,10 +2057,10 @@ new file mode 100644
 +   MountedResource::Absent=>None,
 +   MountedResource::Unprojected=>{resource_unavailable.set(true);None}
 +  };
-+  let setting=|owner:&str,key:&str|{let spec=api::__private::setting(owner,key)?;Some(spec.read(prep.settings.get(owner).and_then(|v|v.get(key)).map(String::as_str)))};
++  let setting=|owner:&str,key:&str|{let spec=api::__private::setting(owner,key)?;Some(spec.read(prep.settings.raw(owner,key).as_deref()))};
 +  // Same immutable, private owner snapshot as the other SDK settings readers.
 +  // An absent raw value is None; the guest applies its registered default itself.
-+  let waila_raw_setting=|o:&str,k:&str|prep.settings.get(o)?.get(k).cloned();
++  let waila_raw_setting=|o:&str,k:&str|prep.settings.raw(o,k);
 +  let waila_width=|t:&Text|runtime::waila_read::measured_literal(t,|s|self.gui.atlas.font.width_text(&OldText::literal(s)));
 +  let waila_camera=||runtime::waila_read::camera(prep.exact_waila_reads,self.pe_waila_camera_stamp,p.stamp(),||self.native_camera());
 +  let waila_entity=|id|self.pe_waila_entity(id);
@@ -2057,7 +2084,7 @@ new file mode 100644
 +    tooltip:&tooltip,text_string:&literal_string,default_component:&default_component,burn_time:&burn_time,compost_chance:&compost_chance};
 +  let live=LiveServices{items:self.items(),original,playing:self.screen==Screen::Playing&&self.title.is_none()&&self.player.is_some()&&!self.remote_loading(),target,
 +    hover_name:&hover_name,translate:&translate,millis:&millis,entity_name:&name,living:&living,hand:&hand,
-+    resource:&resource,setting:&setting,data:&prep.data,resource_digest:p.resource_digest()};
++    resource:&resource,setting:&setting,owner_settings:&prep.settings,data:&prep.data,resource_digest:p.resource_digest()};
 +  let result=call(&live)?;if resource_unavailable.get(){return Err("unprojected actual resource request".into());}Ok(result)
 + }
 +}
@@ -2122,6 +2149,9 @@ new file mode 100644
 +pub(super) struct OriginalGameState{
 + prelive:prelive::PreLive,
 + prep:Option<ClientPreparation>,registered:Option<Registered>,launch:Option<LaunchToken>,
++ // Discard the result of an invalidated projection; keep its single slot
++ // until the worker has finished so repeated backgrounding cannot fan out work.
++ retiring_native:Option<mpsc::Receiver<Result<(HostPublication,Arc<[String]>),String>>>,
 + pending:Option<PendingWorld>,world:Option<ActiveWorld>,suspended:bool,login_notified:bool,fault:Option<&'static str>,
 +}
 +impl Game<'_>{
@@ -2198,11 +2228,30 @@ new file mode 100644
 +  if let Ok(mut s)=self.pe_original_state.try_borrow_mut(){if let Some(l)=s.launch.take(){let _=runtime::end_launch(l);}s.prep=None;s.registered=None;}
 + }
 + pub(super) fn pe_original_suspend(&self){
-+  self.pe_original_revoke_world(false);
-+  if let Ok(mut s)=self.pe_original_state.try_borrow_mut(){if let Some(l)=s.launch{if runtime::suspend(l).is_ok(){s.suspended=true;}}}
++  if self.pe_original_suspended(){return;}
++  if self.pe_original_native_only(){
++   // No guest callback in flight. Drop all world authority, but keep the
++   // real server pause and the SAME foreground budget. Never publish the
++   // old result, even if it completes while the application is suspended.
++   self.pe_original_ui_reset();
++   let Ok(mut s)=self.pe_original_state.try_borrow_mut() else{runtime::poison();return;};
++   if let Some(p)=s.pending.take(){debug_assert!(s.retiring_native.is_none());s.retiring_native=Some(p.receiver);}
++   s.world=None;
++  }else{
++   // In particular, a real first-Post worker is still canceled and poisoned.
++   self.pe_original_revoke_world(false);
++  }
++  let Ok(mut s)=self.pe_original_state.try_borrow_mut() else{runtime::poison();return;};
++  if let Some(l)=s.launch{
++   if runtime::suspend(l).is_ok(){s.suspended=true;}
++   else if s.fault.is_none(){s.fault=Some("INITIAL_PRELIVE_LIFECYCLE_OVERTAKE");runtime::poison();}
++  }
 + }
 + pub(super) fn pe_original_resume(&self){
-+  if let Ok(mut s)=self.pe_original_state.try_borrow_mut(){if s.suspended{if let Some(l)=s.launch{let _=runtime::resume(l);}s.suspended=false;}}
++  let Ok(mut s)=self.pe_original_state.try_borrow_mut() else{runtime::poison();return;};
++  if !s.suspended{return;}
++  if s.launch.is_some_and(|l|runtime::resume(l).is_ok()){s.suspended=false;}
++  else{s.suspended=false;s.fault=Some("INITIAL_PRELIVE_LIFECYCLE_OVERTAKE");runtime::poison();}
 + }
 + /// Called from actual client window tick, before any original guest callback.
 + /// Expensive detached projection runs off frame on native immutable Arc
@@ -2217,6 +2266,13 @@ new file mode 100644
 +  // Current old typed recipe adapter only proves a genuine baseline local
 +  // world; never substitute old baseline tables for synced/custom worlds.
 +  if self.integrated.is_none()||self.world_tables.is_some()||self.synced_recipes().is_some(){return Err("unsupported actual original-code world tables".into());}
++  if let Some(retired)=s.retiring_native.as_ref(){
++   match retired.try_recv(){
++    Err(mpsc::TryRecvError::Empty)=>return Ok(false),
++    Err(mpsc::TryRecvError::Disconnected)=>return Err("original native publication worker stopped".into()),
++    Ok(old)=>{drop(old?);s.retiring_native=None;}
++   }
++  }
 +  if s.world.as_ref().is_some_and(|w|!w.native.current(self))||s.pending.as_ref().is_some_and(|w|!w.native.current(self)){
 +   drop(s);self.pe_original_before_publication_change();return Ok(false);
 +  }
@@ -2300,7 +2356,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_prelive.rs b/crates/hori
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_prelive.rs
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,358 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Native first-real-world-Post preparation. Child of pe_original_lifecycle,
 +//! the only Game-thread owner of actual world/resource publications. This is
@@ -2322,6 +2378,11 @@ new file mode 100644
 +}
 +impl PreLive{
 + pub(super) fn pending(&self)->bool{self.native_wait||self.worker.is_some()}
++ // Only immutable native publication can be retired and rebuilt. An outstanding
++ // guest reservation is terminal on interruption, even before its receiver exists.
++ pub(super) fn native_only(&self)->bool{
++  self.native_wait&&self.worker.is_none()&&self.real_pre.is_none()&&(!self.stage_started||self.gate.admitted())
++ }
 + pub(super) fn worker_pending(&self)->bool{self.worker.is_some()}
 + pub(super) fn mixed_live_slice_allowed(&self,serial:u64)->bool{
 +  self.stage_started&&!self.native_wait&&!self.first_world_post_done&&self.worker.is_none()&&self.real_pre.is_none()&&self.serial==serial&&self.gate.permits_live_slice(serial)
@@ -2343,6 +2404,10 @@ new file mode 100644
 + }
 + fn start_pause(&mut self,paused:bool){if self.original_pause.is_none(){self.original_pause=Some(paused);}}
 +}
++// This native-only stage shares the existing monotonic iOS foreground clock of
++// the integrated world. Guest work below deliberately still uses its real wall
++// deadline, fuel, and one-shot gate.
++fn native_prep_now()->Instant{horizon_protocol::connection::local_clock::stamp(true,Instant::now())}
 +fn fmt(e:impl std::fmt::Debug)->String{format!("Оригинальные моды: {e:?}")}
 +// The first legitimate integrated-world admission can start from the startup
 +// Local command OR from an actual successful in-menu integrated connection.
@@ -2396,6 +2461,12 @@ new file mode 100644
 + pub(crate) fn pe_original_prelive_pending(&self)->bool{
 +  self.pe_original_state.try_borrow().map_or(true,|s|s.prelive.pending())
 + }
++ pub(crate) fn pe_original_suspended(&self)->bool{
++  self.pe_original_state.try_borrow().is_ok_and(|s|s.suspended)
++ }
++ pub(crate) fn pe_original_native_only(&self)->bool{
++  self.pe_original_state.try_borrow().is_ok_and(|s|s.prelive.native_only())
++ }
 + pub(crate) fn pe_original_keep_loading_splash(&self)->bool{
 +  self.pe_original_state.try_borrow().map_or(true,|s|s.prep.is_some()&&s.prelive.direct_local&&!s.prelive.first_world_post_done&&s.fault.is_none())
 + }
@@ -2426,7 +2497,9 @@ new file mode 100644
 +   let s=self.pe_original_state.try_borrow().map_err(|_|"original barrier reentry")?;
 +   if s.prep.is_none(){return Ok(false);}
 +   if s.fault.is_some(){return Err("original runtime already stopped".into());}
-+   if s.prelive.pending(){return Ok(true);}
++   // UIKit can deliver a final redraw after willResignActive. Suspended is
++   // not an incomplete projection: do not run hooks or arm its deadline.
++   if s.suspended||s.prelive.pending(){return Ok(true);}
 +  }
 +  if self.player.is_none(){return Ok(false);}
 +  if self.pe_original_player().is_none(){return Err("actual player identity not yet representable".into());}
@@ -2441,7 +2514,8 @@ new file mode 100644
 +  if self.pe_original_tick_prepare()?{return Ok(false);}
 +  {
 +   let mut s=self.pe_original_state.try_borrow_mut().map_err(|_|"original barrier reentry")?;
-+   s.prelive.native_wait=true;s.prelive.native_deadline=Some(Instant::now()+Duration::from_secs(10));
++   s.prelive.native_wait=true;
++   s.prelive.native_deadline=Some(native_prep_now()+Duration::from_secs(10));
 +  }
 +  self.pe_original_hold_native_progression()?;
 +  Ok(true)
@@ -2567,9 +2641,10 @@ new file mode 100644
 + /// network callback is allowed to overtake. Returns true if still waiting.
 + pub(crate) fn pe_original_poll_prelive(&mut self)->Result<bool,String>{
 +  let (native_wait,native_deadline)={let s=self.pe_original_state.try_borrow().map_err(|_|"original barrier reentry")?;
++    if s.suspended{return Ok(true);}
 +    (s.prelive.native_wait,s.prelive.native_deadline)};
 +  if native_wait{
-+   if native_deadline.is_none_or(|d|Instant::now()>=d){return Err("actual immutable native preparation deadline".into());}
++   if native_deadline.is_none_or(|d|native_prep_now()>=d){return Err("actual immutable native preparation deadline".into());}
 +   if !self.pe_original_tick_prepare()?{return Ok(true);}
 +   {let mut s=self.pe_original_state.try_borrow_mut().map_err(|_|"original barrier reentry")?;
 +    s.prelive.native_wait=false;s.prelive.native_deadline=None;}
@@ -2792,12 +2867,22 @@ diff --git a/crates/horizon-client/src/game/pe_original_search_ime.rs b/crates/h
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_search_ime.rs
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,246 @@
 +// SPDX-License-Identifier: MIT
 +//! Native editor focus for the original JEI search. We never keep a copy of
 +//! either draft. The real widget still receives real presses, keys and text.
 +pub(crate) const SPRITE: &str = "jei_horizon:gui/sprites/search_background";
 +pub(crate) const OWNER: &str = "jei_horizon";
++/// The system keyboard is above the game's Metal window, not inside it.
++/// Convert the observed UIKit screen-point occlusion using the same actual
++/// window scale and HudBatch GUI scale as touch and chat; no fixed device size.
++pub(crate) fn usable_height(height:f32,pixels_per_unit:f32,points:f64,window_scale:f64)->f32{
++ if !height.is_finite()||height<=0.||!pixels_per_unit.is_finite()||pixels_per_unit<=0.
++    ||!points.is_finite()||points<=0.||!window_scale.is_finite()||window_scale<=0.{return height;}
++ let occlusion=(points*window_scale/f64::from(pixels_per_unit)).clamp(0.,f64::from(height));
++ (f64::from(height)-occlusion).max(0.).floor() as f32
++}
++fn near(a:f32,b:f32)->bool{(a-b).abs()<=0.001}
 +type Rect = [f32;4];
 +type Metrics = [f32;3]; // logical width/height and pixel scale of the actual draw
 +pub(crate) fn inside([x,y,w,h]: Rect,[px,py]:[f32;2])->bool{
@@ -2830,8 +2915,8 @@ new file mode 100644
 +   let (c,r)=(i%3,i/3);
 +   let col=self.slices[c];let row=self.slices[r*3];
 +   if a!=col[0]||w!=col[2]||b!=row[1]||h!=row[3]{return None;}
-+   if c!=0 {let p=self.slices[i-1];if a!=p[0]+p[2]{return None;}}
-+   if r!=0 {let p=self.slices[i-3];if b!=p[1]+p[3]{return None;}}
++   if c!=0 {let p=self.slices[i-1];if !near(a,p[0]+p[2]){return None;}}
++   if r!=0 {let p=self.slices[i-3];if !near(b,p[1]+p[3]){return None;}}
 +  }
 +  let [a,b,w,h]=self.slices[8];Some([x,y,a+w-x,b+h-y])
 + }
@@ -2839,7 +2924,7 @@ new file mode 100644
 + pub fn white_fill(&mut self,r:Rect){
 +  if let Some([x,y,w,h])=self.rect() {
 +    let order=[[x,y,w,1.],[x,y+h-1.,w,1.],[x,y,1.,h],[x+w-1.,y,1.,h]];
-+    if self.edges<4 && order[self.edges as usize]==r {self.edges+=1;}
++    if self.edges<4 && order[self.edges as usize].into_iter().zip(r).all(|(a,b)|near(a,b)) {self.edges+=1;}
 +  }
 + }
 + pub fn result(&self)->Option<Widget>{Some(Widget{rect:self.rect()?,focused:self.edges==4})}
@@ -2848,12 +2933,16 @@ new file mode 100644
 +pub(crate) enum Owner{ #[default] Quiet, Pending, Guest, Stock }
 +#[derive(Debug)]
 +pub(crate) struct Focus<K>{
-+ staged:Option<(K,Metrics,Widget)>,panel:Option<(K,Metrics,Widget)>,owner:Owner,reopen:bool,was_visible:bool,
++ staged:Option<(K,Metrics,Widget)>,panel:Option<(K,Metrics,Option<Widget>)>,
++ owner:Owner,reopen:bool,was_visible:bool,hidden:bool,
 +}
-+impl<K> Default for Focus<K>{fn default()->Self{Self{staged:None,panel:None,owner:Owner::Quiet,reopen:false,was_visible:false}}}
++impl<K> Default for Focus<K>{fn default()->Self{Self{staged:None,panel:None,owner:Owner::Quiet,reopen:false,was_visible:false,hidden:false}}}
 +impl<K:PartialEq> Focus<K>{
 + pub fn owner(&self,key:&K,m:Metrics)->Option<Owner>{
 +  self.panel.as_ref().and_then(|(k,metrics,_)|(k==key && *metrics==m).then_some(self.owner))
++ }
++ pub fn hit(&self,key:&K,m:Metrics,pos:[f32;2])->bool{
++  self.owner(key,m).is_some() && self.panel.as_ref().is_some_and(|(_,_,w)|w.is_some_and(|w|inside(w.rect,pos)))
 + }
 + pub fn frame_begin(&mut self){self.staged=None;}
 + // Original JEI renders the same list in Foreground for plain inventory and
@@ -2865,32 +2954,46 @@ new file mode 100644
 +  self.commit(key,m,one);
 + }
 + fn commit(&mut self,key:K,m:Metrics,widget:Option<Widget>){
-+  let Some(w)=widget else{*self=Self::default();return;};
-+  if self.owner(&key,m).is_none(){*self=Self::default();}
++  if self.owner(&key,m).is_none(){
++   *self=Self::default();
++   if widget.is_none(){return;}
++  }
++  // The keyboard may temporarily leave too little room for the guest row,
++  // or JEI may close its overlay. No stale tap target and no implicit switch
++  // to the always-focused Creative tab's vanilla field.
 +  match self.owner {
-+   Owner::Pending|Owner::Guest => {self.owner=if w.focused {Owner::Guest} else {Owner::Quiet};},
++   Owner::Pending|Owner::Guest => {self.owner=if widget.is_some_and(|w|w.focused){Owner::Guest}else{Owner::Quiet};},
 +   _=>{}
 +  }
-+  self.panel=Some((key,m,w));
++  self.panel=Some((key,m,widget));
 + }
 + pub fn press(&mut self,key:&K,m:Metrics,pos:[f32;2],claimed:bool,stock_hit:bool){
 +  if self.owner(key,m).is_none(){return;}
-+  self.owner=if claimed && self.panel.as_ref().is_some_and(|(_,_,w)|inside(w.rect,pos)){
-+              if self.owner==Owner::Guest && self.was_visible {Owner::Quiet} else {Owner::Pending}
-+             }
++  self.owner=if claimed && self.hit(key,m,pos){Owner::Pending}
 +             else if !claimed && stock_hit {Owner::Stock}
 +             else {Owner::Quiet};
 +  self.reopen=matches!(self.owner,Owner::Pending|Owner::Stock);
-+  if self.reopen{self.was_visible=false;}
++  self.hidden=false;
++  self.was_visible=false;
 + }
-+ // Hide when UIKit itself dismissed the keyboard; don't reopen on each tick.
-+ // Another explicit tap can reopen it even when our old responder flag is true.
++ // Visibility and editor ownership are independent. Hiding via UIKit or the
++ // native icon must not erase the last real tap or let the stock editor win.
++ pub fn toggle(&mut self,key:&K,m:Metrics){
++  if matches!(self.owner(key,m),Some(Owner::Guest|Owner::Stock|Owner::Pending)){
++   self.hidden=!self.hidden;
++   self.reopen=!self.hidden;
++   self.was_visible=false;
++  }
++ }
++ pub fn hidden(&self,key:&K,m:Metrics)->Option<bool>{
++  self.owner(key,m).map(|o|self.hidden||o==Owner::Quiet)
++ }
 + pub fn ime(&mut self,key:&K,m:Metrics,stock:bool,visible:bool)->Option<(bool,bool)> {
 +  let owner=self.owner(key,m)?;
-+  if owner==Owner::Pending{return Some((visible,false));}
++  if owner==Owner::Pending{return Some((visible&&!self.hidden,false));}
 +  let requested=std::mem::take(&mut self.reopen);
-+  if !requested && self.was_visible && !visible{self.owner=Owner::Quiet;}
-+  let want=self.owner==Owner::Guest || (self.owner==Owner::Stock && stock);
++  if !requested && self.was_visible && !visible{self.hidden=true;}
++  let want=!self.hidden && (self.owner==Owner::Guest || (self.owner==Owner::Stock && stock));
 +  self.was_visible=want && visible;
 +  Some((want,requested && want && !visible))
 + }
@@ -2919,8 +3022,8 @@ new file mode 100644
 +  f.stage(true,1,M,w);assert_eq!(f.owner(&1,M),None);
 +  f.stage(false,1,M,None);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
 +  f.stage(true,1,M,None);f.stage(false,1,M,w);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
-+  f.stage(true,1,M,w);f.stage(false,1,M,w);assert_eq!(f.owner(&1,M),None);
-+  f.stage(true,1,M,w);f.frame_begin();f.stage(false,1,M,None);assert_eq!(f.owner(&1,M),None);
++  f.stage(true,1,M,w);f.stage(false,1,M,w);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));assert!(!f.hit(&1,M,CLICK));
++  f.stage(true,1,M,w);f.frame_begin();f.stage(false,1,M,None);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));assert!(!f.hit(&1,M,CLICK));
 +  f.stage(true,1,M,w);f.stage(false,2,M,None);assert_eq!(f.owner(&2,M),None);
 + }
 + #[test]fn capture_uses_actual_geometry_complete_grid_and_white_edges(){
@@ -2972,15 +3075,36 @@ new file mode 100644
 +  assert_eq!((stock.as_str(),guest.as_str()),("sto","jei"));
 +  assert_eq!(f.ime(&1,M,true,true),Some((true,false)));
 + }
-+ #[test]fn retap_hide_reopen_and_external_dismiss_do_not_erase_the_draft(){
++ #[test]fn icon_hide_reopen_and_external_dismiss_retain_the_last_editor(){
 +  let mut f=Focus::default();f.commit(1,M,draw(BOX,false).result());f.press(&1,M,CLICK,true,false);
 +  f.commit(1,M,draw(BOX,true).result());assert_eq!(f.ime(&1,M,true,false),Some((true,true)));
 +  assert_eq!(f.ime(&1,M,true,true),Some((true,false)));
-+  f.press(&1,M,CLICK,true,false);assert_eq!(f.ime(&1,M,true,true),Some((false,false)));
-+  f.press(&1,M,CLICK,true,false);f.commit(1,M,draw(BOX,true).result());
-+  assert_eq!(f.ime(&1,M,true,false),Some((true,true)));
++  f.toggle(&1,M);assert_eq!(f.ime(&1,M,true,true),Some((false,false)));assert_eq!(f.owner(&1,M),Some(Owner::Guest));
++  f.toggle(&1,M);assert_eq!(f.ime(&1,M,true,false),Some((true,true)));
 +  f.ime(&1,M,true,true);assert_eq!(f.ime(&1,M,true,false),Some((false,false)));
-+  f.commit(1,M,draw(BOX,true).result());assert_eq!(f.owner(&1,M),Some(Owner::Quiet));
++  f.commit(1,M,draw(BOX,true).result());assert_eq!(f.owner(&1,M),Some(Owner::Guest));
++  f.press(&1,M,CLICK,true,false);f.commit(1,M,draw(BOX,true).result());assert_eq!(f.ime(&1,M,true,false),Some((true,true)));
++ }
++ #[test]fn stock_icon_and_repeated_taps_never_switch_to_guest(){
++  let mut f=Focus::default();f.commit(1,M,draw(BOX,true).result());f.press(&1,M,[100.,50.],false,true);
++  f.ime(&1,M,true,true);f.toggle(&1,M);assert_eq!(f.ime(&1,M,true,true),Some((false,false)));
++  assert_eq!(f.owner(&1,M),Some(Owner::Stock));f.toggle(&1,M);
++  assert_eq!(f.ime(&1,M,true,false),Some((true,true)));assert_eq!(f.owner(&1,M),Some(Owner::Stock));
++ }
++ #[test]fn live_keyboard_geometry_and_visibility_are_independent(){
++  // 220 system points on a 3x surface with GUI scale 5 cover 132 GUI units.
++  assert_eq!(usable_height(241.,5.,220.,3.),109.);
++  assert_eq!(usable_height(201.,4.,220.,2.),91.);
++  assert_eq!(usable_height(241.,5.,0.,3.),241.);
++  assert_eq!(usable_height(241.,5.,f64::NAN,3.),241.);
++  assert_eq!(usable_height(241.,5.,600.,3.),0.);
++  let mut f=Focus::default();f.commit(1,M,draw(BOX,false).result());f.press(&1,M,CLICK,true,false);
++  f.commit(1,M,draw([BOX[0],60.,BOX[2],BOX[3]],true).result());
++  assert_eq!(f.owner(&1,M),Some(Owner::Guest));assert!(!f.hit(&1,M,CLICK));assert!(f.hit(&1,M,[323.,65.]));
++  // Losing the displayed panel while selecting it never silently redirects
++  // a keyboard commit to the vanilla Creative tab's always-focused input.
++  f.commit(1,M,None);assert_eq!(f.owner(&1,M),Some(Owner::Quiet));assert_eq!(f.ime(&1,M,true,true),Some((false,false)));
++  f.press(&1,M,[101.,42.],false,true);assert_eq!(f.owner(&1,M),Some(Owner::Stock));
 + }
 + #[test]fn stale_screen_viewport_tab_or_world_cannot_reopen_old_editor(){
 +  let mut f=Focus::default();f.commit(1,M,draw(BOX,false).result());f.press(&1,M,CLICK,true,false);
@@ -2994,7 +3118,7 @@ diff --git a/crates/horizon-client/src/game/pe_original_ui.rs b/crates/horizon-c
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/game/pe_original_ui.rs
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,314 @@
 +// SPDX-License-Identifier: MIT
 +//! Actual production original-code UI callbacks. Each call obtains the one
 +//! generation-scoped native host permit; no separate global mod session,
@@ -3068,7 +3192,15 @@ new file mode 100644
 +  let stamp=self.pe_original_world_stamp();
 +  let key=if cfg!(target_os="ios"){Self::pe_search_key(old,self.remote_menu_id())}else{None};
 +  let mut draw=OriginalDraw::new(self,batch);
-+  if key.is_some(){draw.observe_search();}
++  if key.is_some(){
++   #[cfg(target_os="ios")]
++   let height=state::search::usable_height(metrics[1],metrics[2],horizon_client::screen_keyboard::height_points(),self.window.as_ref().map_or(1.,|w|w.scale_factor()));
++   #[cfg(not(target_os="ios"))]
++   let height=metrics[1];
++   // JEI itself computes its real bottom search row from DrawContext.size.
++   // Preserve the actual native container rectangle and all other owners' dimensions.
++   draw.observe_search(height);
++  }
 +  let result=self.pe_original_screen_call(old,|host,view|{
 +   if foreground{api::dispatch_screen_render_foreground(host,&mut draw,view);}else{api::dispatch_screen_render_post(host,&mut draw,view);}
 +   draw.validate()
@@ -3125,6 +3257,24 @@ new file mode 100644
 +  let mut ui=self.pe_original_ui.borrow_mut();if !ui.current(stamp){return None;}
 +  ui.search.ime(&key,m,stock,visible)
 + }
++ /// A real touch on either currently rendered text field must bypass the
++ /// alternative relative inventory cursor, while all slot/drag paths remain unchanged.
++ #[cfg(target_os="ios")]
++ pub(super) fn pe_search_direct_touch(&self,batch:&HudBatch,pos:[f32;2])->bool{
++  let Some(stamp)=self.pe_original_world_stamp()else{return false;};
++  let Some(view)=self.screen_view_now()else{return false;};
++  let Some(k)=Self::pe_search_key(&view,self.remote_menu_id())else{return false;};
++  let m=[batch.width,batch.height,batch.scale];
++  let ui=self.pe_original_ui.borrow();
++  if !ui.current(stamp)||ui.search.owner(&k,m).is_none(){return false;}
++  let guest=ui.search.hit(&k,m,pos);drop(ui);
++  guest||self.pad_targets().iter().any(|t|t.kind==horizon_client::widgets::Kind::Field&&inside(t.rect,pos))
++ }
++ #[cfg(target_os="ios")]
++ pub(super) fn pe_search_is_hidden(&self)->Option<bool>{
++  let stamp=self.pe_original_world_stamp()?;let (k,m)=self.pe_search_scope(&self.screen_view_now()?)?;
++  let ui=self.pe_original_ui.borrow();if !ui.current(stamp){return None;} ui.search.hidden(&k,m)
++ }
 + pub(super) fn pe_original_screen_input(&self,old:&NativeScreenView<'_>,event:Input<'_>,canceled:&mut bool){
 +  let Some(stamp)=self.pe_original_world_stamp()else{return;};
 +  let owned_release=if let Input::Release(b,_)=&event{self.pe_original_ui.borrow_mut().pointer_released(stamp,*b)}else{false};
@@ -3166,7 +3316,11 @@ new file mode 100644
 +       t.kind==horizon_client::widgets::Kind::Field && inside(t.rect,old.mouse));
 +     let mut ui=self.pe_original_ui.borrow_mut();
 +     ui.pointer_pressed(stamp,b,claimed);
-+     if b==0 && let Some((k,m))=&scope{ui.search.press(k,*m,old.mouse,claimed,stock_hit);}
++     if b==0 && let Some((k,m))=&scope{
++      let before=ui.search.owner(k,*m);
++      ui.search.press(k,*m,old.mouse,claimed,stock_hit);
++      if before!=ui.search.owner(k,*m){horizon_client::preedit::set_preedit(None);}
++     }
 +    }
 +    // Never "fall through" to another draft on a rejected/delayed commit.
 +    if editor==Some(Owner::Guest)&&(character||edit_key){*canceled=true;}
@@ -3246,9 +3400,9 @@ new file mode 100644
 +  if self.title.is_some()||self.screen_over_playing()||self.remote_loading()||!matches!(self.screen,Screen::Inventory|Screen::Creative){return None;}
 +  // Called with a live world borrow: use the installed UI generation's
 +  // captured panel, never recursively borrow the WorldRuntime here.
-+  if let Some(view)=self.screen_view_now() && let Some(key)=Self::pe_search_key(&view,self.remote_menu_id())
-+   && self.pe_original_ui.borrow().search.owner(&key,[batch.width,batch.height,batch.scale]).is_some(){return None;}
-+  let a=self.pe_ime_button(batch);(a.w>0.&&a.h>0.).then_some([a.x,a.y,a.w,a.h])
++  let inline=self.screen_view_now().and_then(|v|Self::pe_search_key(&v,self.remote_menu_id())).is_some_and(|key|
++      self.pe_original_ui.borrow().search.owner(&key,[batch.width,batch.height,batch.scale]).is_some());
++  let a=self.pe_ime_button_for_inline(batch,inline);(a.w>0.&&a.h>0.).then_some([a.x,a.y,a.w,a.h])
 + }
 + #[cfg(target_os="ios")]
 + pub(super) fn pe_original_manual_ime_active(&self)->bool{
@@ -3257,16 +3411,23 @@ new file mode 100644
 + #[cfg(target_os="ios")]
 + pub(super) fn pe_original_keyboard_touch(&mut self,touch:&winit::event::Touch)->bool{
 +  use winit::event::TouchPhase;
-+  if !self.pe_original_keyboard_available()||self.text_field_focused(){return false;}
++  let inline=self.pe_search_now().is_some();
++  if !self.pe_original_keyboard_available()||(!inline&&self.text_field_focused()){return false;}
 +  let Some(stamp)=self.pe_original_world_stamp()else{return false;};
-+  let on=self.gui_scale().is_some_and(|batch|self.pe_ime_button(&batch).contains((touch.location.x as f32/batch.scale,touch.location.y as f32/batch.scale)));
++  let on=self.gui_scale().is_some_and(|batch|self.pe_ime_button_for_inline(&batch,inline).contains((touch.location.x as f32/batch.scale,touch.location.y as f32/batch.scale)));
 +  let phase=match touch.phase{TouchPhase::Started=>state::TouchPhase::Down,TouchPhase::Moved=>state::TouchPhase::Move,TouchPhase::Ended=>state::TouchPhase::Up,TouchPhase::Cancelled=>state::TouchPhase::Cancel};
 +  let route=self.pe_original_ui.borrow_mut().keyboard_touch(stamp,touch.id,phase,on);
 +  match route{
 +   state::KeyboardRoute::Pass=>false,state::KeyboardRoute::Consume=>true,state::KeyboardRoute::Toggle=>{
-+    let visible=self.ime_allowed&&horizon_client::screen_keyboard::height_points()>0.0;
-+    self.pe_original_ui.borrow_mut().set_manual_ime(stamp,!visible);
-+    if !visible{self.pe_soft_keyboard.field_tapped();}
++    if inline{
++     if let Some((key,m))=self.screen_view_now().and_then(|v|self.pe_search_scope(&v)){
++      self.pe_original_ui.borrow_mut().search.toggle(&key,m);
++     }
++    }else{
++     let visible=self.ime_allowed&&horizon_client::screen_keyboard::height_points()>0.0;
++     self.pe_original_ui.borrow_mut().set_manual_ime(stamp,!visible);
++     if !visible{self.pe_soft_keyboard.field_tapped();}
++    }
 +    self.sync_ime();true
 +   }
 +  }
@@ -3606,7 +3767,7 @@ diff --git a/crates/horizon-client/src/game/touch.rs b/crates/horizon-client/src
 +        #[cfg(not(feature="pe-original-code-runtime"))]
 +        let inline=false;
 +        #[cfg(feature="pe-original-code-runtime")]
-+        if !inline && self.pe_original_keyboard_touch(touch){return true;}
++        if self.pe_original_keyboard_touch(touch){return true;}
          use super::pe_soft_keyboard::{Phase, Route};
          let phase = match touch.phase { TouchPhase::Started => Phase::Down,
              TouchPhase::Moved => Phase::Move, TouchPhase::Ended => Phase::Up,
@@ -3627,18 +3788,57 @@ diff --git a/crates/horizon-client/src/game/touch.rs b/crates/horizon-client/src
          let safe = self.touch_safe(b.width, b.height, b.scale);
          // Keep a 44-point target despite the user's rendering/GUI scale.
          let factor = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32) / b.scale;
-@@ -93,7 +99,11 @@
+@@ -92,10 +98,32 @@
+     }
  
      #[cfg(target_os = "ios")]
++    pub(super) fn pe_ime_button_for_inline(&self,b:&HudBatch,inline:bool)->Area{
++        let mut a=self.pe_ime_button(b);
++        #[cfg(feature="pe-original-code-runtime")]
++        if inline {
++            // The original JEI navbar occupies GUI y=4..24. Keep its arrows
++            // tappable; the guest's real exclusion list reserves the icon.
++            let y=a.y.max(26.0);
++            let h=super::pe_original_ui_state::search::usable_height(b.height,b.scale,horizon_client::screen_keyboard::height_points(),self.window.as_ref().map_or(1.,|w|w.scale_factor()));
++            if y+a.h+20.0<=h{a.y=y;}
++        }
++        let _=inline;
++        a
++    }
++
++    #[cfg(target_os = "ios")]
      pub(super) fn pe_draw_ime_button(&self, b: &mut HudBatch) {
 +        #[cfg(feature="pe-original-code-runtime")]
-+        if self.pe_search_now().is_some(){return;}
++        let editor_hidden=self.pe_search_is_hidden();
++        #[cfg(not(feature="pe-original-code-runtime"))]
++        let editor_hidden:Option<bool>=None;
          let hidden = self.pe_soft_keyboard.hidden();
+-        if !hidden && !(self.ime_allowed && horizon_client::screen_keyboard::height_points() > 0.0) { return; }
+-        let a = self.pe_ime_button(b); if a.w <= 0.0 { return; }
 +        #[cfg(feature="pe-original-code-runtime")]
 +        let hidden=hidden||(self.pe_original_keyboard_available()&&!(self.ime_allowed&&horizon_client::screen_keyboard::height_points()>0.0));
-         if !hidden && !(self.ime_allowed && horizon_client::screen_keyboard::height_points() > 0.0) { return; }
-         let a = self.pe_ime_button(b); if a.w <= 0.0 { return; }
++        let hidden=editor_hidden.unwrap_or(hidden);
++        if editor_hidden.is_none()&&!hidden && !(self.ime_allowed && horizon_client::screen_keyboard::height_points() > 0.0) { return; }
++        let a = self.pe_ime_button_for_inline(b,editor_hidden.is_some()); if a.w <= 0.0 { return; }
          let atlas = &self.gui.atlas;
+         b.fill(atlas, a.x, a.y, a.w, a.h, 0xd8252630);
+         // Pixel keyboard and up/down chevron: no language/font/glyph dependency.
+@@ -344,6 +372,15 @@
+             }
+             self.last_input = Instant::now();
+             return Vec::new();
++        }
++        #[cfg(all(feature="pe-original-code-runtime",target_os="ios"))]
++        if touch.phase==TouchPhase::Started && self.pad.touch_mouse.finger().is_none()
++            && let Some(b)=self.gui_scale()
++            && self.pe_search_direct_touch(&b,[touch.location.x as f32/b.scale,touch.location.y as f32/b.scale]){
++            // Cancel an unfinished alternative-cursor gesture before claiming
++            // this real mouse pair; its later lift must not click an old slot.
++            super::voxel::clear_inventory_touch();
++            return self.pad.touch_mouse.translate(WindowEvent::Touch(touch));
+         }
+         if let Some(events) = self.pe_inventory_touch(&touch) { return events; }
+         self.pad.touch_mouse.translate(WindowEvent::Touch(touch))
 diff --git a/crates/horizon-client/src/game/voxel.rs b/crates/horizon-client/src/game/voxel.rs
 --- a/crates/horizon-client/src/game/voxel.rs
 +++ b/crates/horizon-client/src/game/voxel.rs
@@ -3729,14 +3929,28 @@ diff --git a/crates/horizon-client/src/game/voxel.rs b/crates/horizon-client/src
          match load(request) {
              Ok(mut app) => {
                  self.splash = true;
-@@ -670,6 +691,23 @@
+@@ -670,6 +691,37 @@
          }
      }
      fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
 +        #[cfg(feature="pe-original-code-runtime")]
 +        if let Some(App::Ready(owned))=&mut self.game {
++            // Suppress a final UIKit redraw before it reaches update_world
++            // and guest dispatch. Server-thread checkpointing is independent.
++            if matches!(&event,WindowEvent::RedrawRequested)&&owned.game(|split|split.host.pe_original_suspended()){return;}
 +            let (pending,loading)=owned.game(|split|(split.host.pe_original_prelive_pending(),split.host.pe_original_keep_loading_splash()||split.host.pe_original_manual_local_waiting()));
 +            if pending {
++                // In the native-only barrier focus/layout cannot invalidate an
++                // immutable CPU projection. No gameplay or guest input here.
++                if matches!(&event,WindowEvent::Focused(_)|WindowEvent::Resized(_)|WindowEvent::ScaleFactorChanged{..})
++                    && owned.game(|split|split.host.pe_original_native_only()){
++                    if matches!(event,WindowEvent::Focused(false)){
++                        owned.game(|split|split.host.pe_original_ui_focus_lost());
++                    }
++                    // Ordinary about_to_wait follows the actual window size
++                    // after the barrier. Do not dispatch synthetic key releases.
++                    return;
++                }
 +                if matches!(&event,WindowEvent::CloseRequested|WindowEvent::Destroyed|WindowEvent::Focused(false)|
 +                    WindowEvent::Resized(_)|WindowEvent::ScaleFactorChanged{..}) {
 +                    owned.game(|split|split.host.pe_original_terminal_fault("INITIAL_POST_WINDOW_CHANGED"));
@@ -3753,7 +3967,7 @@ diff --git a/crates/horizon-client/src/game/voxel.rs b/crates/horizon-client/src
          if (self.splash || benchmark_running()) && matches!(event, WindowEvent::Touch(_)) { return; }
          if benchmark_running() && matches!(event,
              WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } |
-@@ -678,9 +716,36 @@
+@@ -678,9 +730,39 @@
          if let Some(app) = &mut self.game { app.window_event(el,id,event); }
      }
      fn device_event(&mut self, el: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
@@ -3769,6 +3983,9 @@ diff --git a/crates/horizon-client/src/game/voxel.rs b/crates/horizon-client/src
 +        if RETURN.with(|flag|flag.get()){self.leave(el,None);return;}
 +        #[cfg(feature="pe-original-code-runtime")]
 +        if let Some(App::Ready(owned))=&mut self.game {
++            if owned.game(|split|split.host.pe_original_suspended()){
++                el.set_control_flow(ControlFlow::Wait);return;
++            }
 +            let waiting=owned.game(|split|{
 +                let result=split.host.pe_original_poll_prelive();
 +                if result.is_err(){split.host.pe_original_terminal_fault("INITIAL_POST_WORKER");}
@@ -3790,7 +4007,7 @@ diff --git a/crates/horizon-client/src/game/voxel.rs b/crates/horizon-client/src
          if let Some(result) = benchmark_result() {
              match result {
                  Ok(payload) => { self.leave(el,None); (ui().benchmark)(&payload); }
-@@ -711,17 +776,25 @@
+@@ -711,17 +793,25 @@
                      }
                  }
              } else if self.splash {
@@ -4240,7 +4457,7 @@ diff --git a/crates/horizon-client/src/pe_original_runtime/host.rs b/crates/hori
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/pe_original_runtime/host.rs
-@@ -0,0 +1,577 @@
+@@ -0,0 +1,589 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Unified native typed provider. No guest loading or SDK installation here.
 +//! The sole actual Game Runtime owns the publication, revokes its FramePermit
@@ -4286,6 +4503,7 @@ new file mode 100644
 + pub resource:&'a dyn Fn(PackType,&Identifier)->Option<Vec<u8>>,
 + /// Actual owner-specific resolved registered setting, never another owner's state.
 + pub setting:&'a dyn Fn(&str,&str)->Option<SettingValue>,
++ pub owner_settings:&'a super::jei_settings::OwnerSettings,
 + /// Preloaded complete scoped data directories; omitted owner means unavailable,
 + /// not an invented empty filesystem. No synchronous filesystem I/O in hooks.
 + pub data:&'a Arc<OwnerData>,
@@ -4655,7 +4873,18 @@ new file mode 100644
 +}
 +impl MenusClientHost for TypedHost<'_>{fn local_player(&self)->Option<PlayerRef>{self.original()?.player.filter(|p|p.entity().epoch()==self.original().unwrap().epoch)}}
 +impl ConfigHost for TypedHost<'_>{
-+ fn setting(&self,own:&str,key:&str)->Option<String>{let o=self.original()?;super::waila_read::owner_setting(o.exact_waila_reads,api::content::crash::current_native_mod(),own,key,|o,k|api::__private::setting(o,k).is_some(),o.waila_raw_setting)}
++ fn setting(&self,own:&str,key:&str)->Option<String>{let o=self.original()?;
++  if own==super::jei_settings::JEI && self.publication.owners.contains(own) && self.live.owner_settings.has_jei() && api::content::crash::current_native_mod()==Some(own){
++   api::__private::setting(own,key)?;return self.live.owner_settings.raw(own,key)
++  }
++  super::waila_read::owner_setting(o.exact_waila_reads,api::content::crash::current_native_mod(),own,key,|o,k|api::__private::setting(o,k).is_some(),o.waila_raw_setting)}
++ fn set_setting(&self,own:&str,key:&str,value:&str){
++  // Owner and registered key derive from the active native hook + publication,
++  // not from the untrusted guest strings. No callbacks are fired by this API.
++  if self.publication.owners.contains(own) {
++   self.live.owner_settings.write(api::content::crash::current_native_mod(),own,key,value,api::__private::setting);
++  }
++ }
 + fn data_files(&self)->&'static dyn ConfigFiles{&DATA}fn config_files(&self)->&'static dyn ConfigFiles{&CONFIG_DENIED}}
 +impl ScreensClientHost for TypedHost<'_>{
 + fn screen_exclusion(&self)->Vec<[f32;4]>{self.live.original.exclusions.to_vec()}
@@ -5246,11 +5475,111 @@ new file mode 100644
 + #[test]fn malformed_marker_cannot_be_cleared_on_retry(){let d=Dir::new();let mark=d.0.join("pending");fs::write(&mark,b"unexpected").unwrap();assert!(Pending::exists(&mark).unwrap());assert!(Pending::begin(mark.clone()).is_err());assert_eq!(fs::read(&mark).unwrap(),b"unexpected");}
 +
 +}
+diff --git a/crates/horizon-client/src/pe_original_runtime/jei_settings.rs b/crates/horizon-client/src/pe_original_runtime/jei_settings.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/pe_original_runtime/jei_settings.rs
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: LGPL-3.0-or-later
++//! Live settings for the reviewed original JEI release. All owners retain their
++//! immutable registration snapshot. JEI's stored JSON is the existing launcher
++//! file, not a second shadow file. Writes do not fire setting_changed (SDK ABI).
++use super::owner_data::{Root, replace, WRITE_LIMIT};
++use sdk_api::{SettingKind, SettingSpec, SettingValue};
++use std::{collections::BTreeMap, path::PathBuf, sync::{Arc, Mutex}};
++
++pub(crate) const JEI: &str = "jei_horizon";
++pub(super) fn reviewed(owner: &str, version: &str, digest: &str) -> bool {
++    (owner, version, digest) == (JEI, "0.4.9", "30e9d7532e99ca50617d391f623fb956cc17bcabd3e4d0fdce14eedcd81e309f")
++}
++type Row = BTreeMap<String, String>;
++#[derive(Clone, Default)]
++pub(crate) struct OwnerSettings {
++    pub(super) registration: BTreeMap<String, Row>,
++    jei: Option<Arc<Jei>>,
++}
++struct Jei { root: Root, state: Mutex<Values> }
++struct Values { table: Row, bytes: Option<Vec<u8>> }
++
++fn canonical(spec: &SettingSpec, raw: &str) -> Option<String> {
++    // SettingSpec::read returns the *default* on bad input, unsuitable for
++    // validating a write. Parse exactly the four official kinds instead.
++    if raw.len() > 4096 { return None }
++    let raw = raw.trim();
++    let value = match &spec.kind {
++        SettingKind::Toggle { .. } => SettingValue::Toggle(raw.parse().ok()?),
++        SettingKind::Choice { .. } => SettingValue::Choice(raw.parse().ok()?),
++        SettingKind::Range { .. } => SettingValue::Range(raw.parse().ok()?),
++        SettingKind::Color { .. } => {
++            let hex = raw.strip_prefix('#')?;
++            if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {return None}
++            SettingValue::Color(u32::from_str_radix(hex, 16).ok()?)
++        }
++        _ => return None,
++    };
++    spec.store(value) // SDK checks choice indices, range bounds/finite, colour.
++}
++impl OwnerSettings {
++    pub(super) fn enable_jei(&mut self, root: PathBuf, table: Row, bytes: Option<Vec<u8>>) -> Result<(), String> {
++        self.jei = Some(Arc::new(Jei {root: Root::open(root)?, state: Mutex::new(Values {table, bytes})}));
++        Ok(())
++    }
++    pub(super) fn has_jei(&self) -> bool { self.jei.is_some() }
++    pub(super) fn same_live(&self, other: &Self) -> bool {
++        match (&self.jei, &other.jei) {
++            (None, None) => true,
++            (Some(a), Some(b)) if Arc::ptr_eq(a,b) => true,
++            (Some(a), Some(b)) => {
++                let (Ok(x), Ok(y)) = (a.state.try_lock(), b.state.try_lock()) else {return false};
++                a.root.same(&b.root) && x.bytes == y.bytes && x.table == y.table
++            }
++            _ => false,
++        }
++    }
++    pub(crate) fn raw(&self, owner: &str, key: &str) -> Option<String> {
++        if owner == JEI && let Some(live) = &self.jei {
++            return live.state.lock().ok()?.table.get(key).cloned();
++        }
++        self.registration.get(owner)?.get(key).cloned()
++    }
++    pub(crate) fn write<'s>(
++        &self, caller: Option<&str>, requested: &str, key: &str, raw: &str,
++        registered: impl FnOnce(&str, &str) -> Option<&'s SettingSpec>,
++    ) {
++        // SDK's void method requires a no-op on a foreign or unregistered
++        // key. A failed disk write must not advance any typed/raw read.
++        if caller != Some(JEI) || requested != JEI || key.len() > 64 || raw.len() > 4096 {return}
++        let Some(live) = &self.jei else {return};
++        let Some(spec) = registered(JEI, key).filter(|s| s.key == key) else {return};
++        let Some(value) = canonical(spec, raw) else {return};
++        if let Err(why) = live.set(key, value) {
++            eprintln!("original JEI setting not stored: {why}");
++        }
++    }
++}
++impl Jei {
++    fn set(&self, key: &str, value: String) -> Result<(), &'static str> {
++        let mut state = self.state.try_lock().map_err(|_| "busy")?;
++        if state.table.get(key) == Some(&value) {return Ok(())}
++        if state.table.len() == 256 && !state.table.contains_key(key) {return Err("key count limit")}
++        let mut next = state.table.clone();
++        next.insert(key.to_owned(), value);
++        let bytes = serde_json::to_vec(&next).map_err(|_|"invalid value")?;
++        if bytes.len() > WRITE_LIMIT {return Err("size limit")}
++        // Fixed filename, descriptor-relative nofollow, compare with exact
++        // previously read bytes, then atomic rename. Never accept guest paths.
++        replace(&self.root, "jei_horizon.json", state.bytes.as_deref(), &bytes)
++            .map_err(|_| "file changed or could not be written")?;
++        state.table = next;
++        state.bytes = Some(bytes);
++        Ok(())
++    }
++}
 diff --git a/crates/horizon-client/src/pe_original_runtime/loading.rs b/crates/horizon-client/src/pe_original_runtime/loading.rs
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/pe_original_runtime/loading.rs
-@@ -0,0 +1,329 @@
+@@ -0,0 +1,384 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Source draft: actual SDK7ec3f5b original-package admission worker. Not
 +//! wired/enabled until production typed host and iOS are verified. No lab
@@ -5289,16 +5618,43 @@ new file mode 100644
 + };check().unwrap_or(false)
 +}
 +fn read_small(path:&Path,cap:u64)->Result<Vec<u8>,String>{let m=path.symlink_metadata().map_err(err)?;if !m.is_file()||m.len()==0||m.len()>cap{return Err("invalid bounded file".into());}let mut b=Vec::new();regular_exact(path,m.len())?.take(cap+1).read_to_end(&mut b).map_err(err)?;if b.len() as u64!=m.len()||b.len() as u64>cap{return Err("file changed".into());}Ok(b)}
++/// Unlike signed package blobs, an owner's private settings may never be
++/// a hard-link alias to a different file under the app container.
++fn read_settings_json(path:&Path,len:u64)->Result<Vec<u8>,String>{
++ const CAP:u64=256<<10;if len==0||len>CAP{return Err("owner setting size".into());}
++ let file=regular_exact(path,len)?;
++ #[cfg(unix)]{use std::os::unix::fs::MetadataExt;if file.metadata().map_err(err)?.nlink()!=1{return Err("owner setting alias".into());}}
++ let mut b=Vec::new();file.take(CAP+1).read_to_end(&mut b).map_err(err)?;
++ if b.len() as u64!=len{return Err("owner setting changed".into());}Ok(b)
++}
 +fn private_subdir(s:&VerifiedRuntimeRegistry,name:&str)->Result<PathBuf,String>{let p=s.state_dir().join(name);fs::create_dir_all(&p).map_err(err)?;if p.canonicalize().ok().as_deref()!=Some(p.as_path())||!p.symlink_metadata().is_ok_and(|m|m.is_dir()){return Err("unsafe runtime private directory".into());}Ok(p)}
-+fn expected_index(raw:&[u8],r:&Receipt)->Result<Index,String>{if !r.valid(){return Err("invalid original-package selection".into());}let v:Value=serde_json::from_slice(raw).map_err(err)?;if v["schema"]!=1{return Err("unsupported signed index schema".into());}let projects=v["projects"].as_array().ok_or("projects absent")?;let revoked=v["revoked"].as_array().ok_or("revocations absent")?;
++fn expected_index(v:&Value,r:&Receipt)->Result<Index,String>{if !r.valid(){return Err("invalid original-package selection".into());}if v["schema"]!=1{return Err("unsupported signed index schema".into());}let projects=v["projects"].as_array().ok_or("projects absent")?;let revoked=v["revoked"].as_array().ok_or("revocations absent")?;
 + if revoked.iter().any(|a|a["sha256"].as_str()==Some(r.sha256.as_str())||(a["id"]==r.id&&a["sha256"].is_null())){return Err("original package revoked".into());}
 + let mut matches=projects.iter().filter(|p|p["id"]==r.id);let mut p=matches.next().ok_or("project absent")?.clone();if matches.next().is_some()||p["kind"]!="mod"{return Err("duplicate/non-mod project".into());}
 + let mut versions=p["versions"].as_array().ok_or("versions absent")?.iter().filter(|s|s["version"]==r.version&&s["file"]["sha256"]==r.sha256);let version=versions.next().ok_or("version/hash absent in signed registry")?;
 + if versions.next().is_some()||version["game"]!="26.3"||version["api"]!="0.2"||!version["api_level"].is_null()||version["requires"].as_array().is_some_and(|v|!v.is_empty())||version["native_binaries"].as_array().is_some_and(|v|!v.is_empty())||version["file"]["size"].as_u64()!=Some(r.size)||!version["file"]["name"].as_str().is_some_and(|s|s.ends_with(".hmod")){return Err("incompatible descriptor".into());}
 + p["versions"]=serde_json::json!([version]);let idx=Index::parse(&serde_json::json!({"schema":1,"generated":v["generated"],"projects":[p],"revoked":revoked}).to_string()).map_err(err)?;
 + let p=idx.projects.first().ok_or("SDK ignored project")?;let v=p.versions.first().ok_or("SDK ignored version")?;if p.id!=r.id||v.version!=r.version||v.file.sha256!=r.sha256||v.file.size!=r.size{return Err("SDK parsed different descriptor".into());}Ok(idx)}
++// Parse the exact authenticated JSON once per locked verification scope, not
++// once per archive (or twice for an installed source and its private copy).
++// Return only the bounded SDK descriptors. The large raw DOM is dropped
++// before copying, hashing, inflating or interpreting any of the packages.
++fn expected_indices<'a>(raw:&[u8],rows:impl IntoIterator<Item=&'a Receipt>)->Result<Vec<Index>,String>{
++ let v:Value=serde_json::from_slice(raw).map_err(err)?;
++ rows.into_iter().map(|r|expected_index(&v,r)).collect()
++}
 +fn archive_envelope(path:&Path,size:u64)->Result<(),String>{let mut z=zip::ZipArchive::new(regular_exact(path,size)?).map_err(err)?;if z.len()==0||z.len()>24_000{return Err("archive member count outside mobile bound".into());}let mut total=0u64;let mut names=BTreeSet::new();for i in 0..z.len(){let f=z.by_index(i).map_err(err)?;let name=f.name().map_err(err)?.into_owned();if f.enclosed_name().is_none()||name.contains('\\')||name.chars().any(char::is_control)||!names.insert(name.to_ascii_lowercase()){return Err("unsafe/duplicate archive member".into());}if name.eq_ignore_ascii_case("horizon-native.json")||(name.eq_ignore_ascii_case("horizon-mod.toml")&&f.size()>65_536){return Err("native bundle or oversized manifest".into());}if f.unix_mode().is_some_and(|m|{let t=m&0o170000;t!=0&&t!=0o100000&&t!=0o040000}){return Err("special archive file".into());}if f.is_dir(){continue;}total=total.checked_add(f.size()).ok_or("archive size overflow")?;if total>128*1024*1024||f.size()>32*1024*1024{return Err("uncompressed archive exceeds mobile bound".into());}}Ok(())}
-+fn check_package(raw:&[u8],r:&Receipt,p:&Path)->Result<(),String>{let idx=expected_index(raw,r)?;let project=idx.projects.first().ok_or("SDK rejected project")?;let version=project.versions.first().ok_or("SDK rejected version")?;archive_envelope(p,r.size)?;index::check_file(&idx,project,version,p).map_err(err)?;let package=Package::read(p).map_err(err)?;let m=&package.manifest;if m.id!=r.id||m.version!=r.version||m.api!="0.2"||m.wasm.is_none()||m.native.is_some()||!m.jar.is_empty()||!m.internals.is_empty()||!m.properties.is_empty()||m.wasm_memory_mib.is_some_and(|n|n>128)||!matches!(&m.side,sdk_package::manifest::Side::Both|sdk_package::manifest::Side::Client){return Err("original WASM package is incompatible with the mobile host".into());}let _=package.wasm(p).map_err(err)?;Ok(())}
++fn check_package(raw:&[u8],r:&Receipt,p:&Path)->Result<(),String>{
++ if !r.valid(){return Err("invalid original-package selection".into());}
++ let mut descriptors=expected_indices(raw,std::iter::once(r))?;
++ let idx=descriptors.pop().ok_or("SDK rejected descriptor")?;
++ check_pinned_package(&idx,r,p)
++}
++fn check_pinned_package(idx:&Index,r:&Receipt,p:&Path)->Result<(),String>{
++ let project=idx.projects.first().ok_or("SDK rejected project")?;
++ let version=project.versions.first().ok_or("SDK rejected version")?;
++ if !r.valid()||idx.projects.len()!=1||project.versions.len()!=1||project.id!=r.id||version.version!=r.version||version.file.sha256!=r.sha256||version.file.size!=r.size{return Err("SDK parsed different descriptor".into());}
++ archive_envelope(p,r.size)?;index::check_file(idx,project,version,p).map_err(err)?;let package=Package::read(p).map_err(err)?;let m=&package.manifest;if m.id!=r.id||m.version!=r.version||m.api!="0.2"||m.wasm.is_none()||m.native.is_some()||!m.jar.is_empty()||!m.internals.is_empty()||!m.properties.is_empty()||m.wasm_memory_mib.is_some_and(|n|n>128)||!matches!(&m.side,sdk_package::manifest::Side::Both|sdk_package::manifest::Side::Client){return Err("original WASM package is incompatible with the mobile host".into());}let _=package.wasm(p).map_err(err)?;Ok(())}
 +fn installed_path(s:&VerifiedRuntimeRegistry,r:&Receipt)->Result<PathBuf,String>{if !r.valid(){return Err("invalid receipt".into());}let p=s.documents().join("horizon-mods");if p.canonicalize().ok().as_deref()!=Some(p.as_path())||!p.symlink_metadata().is_ok_and(|m|m.is_dir()){return Err("unsafe mods folder".into());}Ok(p.join(r.installed_name()))}
 +fn receipt_dir(documents:&Path)->Result<Option<PathBuf>,String>{let root=documents.canonicalize().map_err(err)?;let p=root.parent().ok_or("invalid app root")?.join("Library").join("Application Support").join("HorizonRegistryV2").join("original-code-consent-v1");match p.symlink_metadata(){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Ok(m) if m.is_dir()=>(),_=>return Err("unsafe receipt directory".into())}if p.canonicalize().ok().as_deref()!=Some(p.as_path()){return Err("unsafe receipt directory".into());}Ok(Some(p))}
 +fn receipts(documents:&Path,enabled:&BTreeSet<String>)->Result<Vec<Receipt>,String>{let Some(dir)=receipt_dir(documents)?else{return Ok(vec![]);};let mut out=Vec::new();let mut total=0u64;for id in enabled{if !index::valid_id(id)||id=="orbital"{continue;}if pending_at(&dir,id)?{return Err("Установка оригинального мода не завершена. Повтори установку или удали его.".into());}let p=dir.join(format!("{id}.json"));match p.symlink_metadata(){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue,Err(e)=>return Err(err(e)),Ok(_)=>()};let r:Receipt=serde_json::from_slice(&read_small(&p,MAX_RECEIPT)?).map_err(err)?;if !r.valid()||r.id!=*id{return Err("receipt identity differs".into());}total=total.checked_add(r.size).ok_or("total overflow")?;if out.len()>=MAX_PACKAGES||total>MAX_TOTAL{return Err("code packages exceed mobile bound".into());}out.push(r);}Ok(out)}
@@ -5308,12 +5664,12 @@ new file mode 100644
 +/// Complete bounded private owner snapshots, prepared off the UI/render
 +/// thread. Only actual enabled consented owners are read. No guest-supplied
 +/// filesystem path, no symlinks, no read of other application data.
-+pub(crate) type OwnerSettings=BTreeMap<String,BTreeMap<String,String>>;
++pub(crate) use super::jei_settings::OwnerSettings;
 +fn owner_snapshots(snapshot:&VerifiedRuntimeRegistry,pins:&BTreeMap<String,HpeRegistryPin>)->Result<(Arc<OwnerData>,OwnerSettings,[u8;32]),String>{
 + use sdk_api::ConfigPath;
 + let data_dir=private_subdir(snapshot,"original-code-data-v1")?;
 + let settings_dir=private_subdir(snapshot,"original-code-settings-v1")?;
-+ let mut data=BTreeMap::new();let mut settings=BTreeMap::new();let mut fingerprint=Sha256::new();
++ let mut data=BTreeMap::new();let mut settings=OwnerSettings::default();let mut fingerprint=Sha256::new();
 + fn field(h:&mut Sha256,b:&[u8])->Result<(),String>{h.update(u32::try_from(b.len()).map_err(|_|"owner snapshot size")?.to_le_bytes());h.update(b);Ok(())}
 + for owner in pins.keys(){
 +  if !index::valid_id(owner){return Err("invalid snapshot owner".into());}
@@ -5343,20 +5699,29 @@ new file mode 100644
 +   }
 +  }
 +  let setting_path=settings_dir.join(format!("{owner}.json"));
-+  let values:BTreeMap<String,String>=match setting_path.symlink_metadata(){
-+   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>BTreeMap::new(),
-+   Ok(m) if m.is_file()&&m.len()>0&&m.len()<=256<<10=>serde_json::from_slice(&read_small(&setting_path,256<<10)?).map_err(err)?,
++  let raw=match setting_path.symlink_metadata(){
++   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
++   Ok(m) if m.is_file()&&m.len()>0&&m.len()<=256<<10=>Some(read_settings_json(&setting_path,m.len())?),
 +   _=>return Err("unsafe owner setting snapshot".into()),
 +  };
++  let values:BTreeMap<String,String>=raw.as_deref().map(serde_json::from_slice).transpose().map_err(err)?.unwrap_or_default();
 +  if values.len()>256||values.iter().any(|(k,v)|k.len()>128||!ConfigPath::is_valid_name(k)||v.len()>4096){return Err("owner setting bound".into());}
 +  field(&mut fingerprint,b"owner-v1")?;field(&mut fingerprint,owner.as_bytes())?;
 +  // Bulk data are mutable world values, not registration inputs. A reused
 +  // native process must match the freshly authenticated actual data snapshot
 +  // through OwnerData::same_snapshot before any callback can resume.
 +  field(&mut fingerprint,b"settings-v2/mutable-owned-data")?;
++  // Only the audited JEI 0.4.9 registers all settings unconditionally, and
++  // its registration has no setting reads. Reuse compares its live value
++  // snapshot and directory identity instead. Other pins stay immutable.
++  if pins.get(owner).is_some_and(|p|super::jei_settings::reviewed(owner,&p.version,&p.sha256)){
++   field(&mut fingerprint,b"live-jei-settings-v1")?;
++   settings.enable_jei(settings_dir.clone(),values.clone(),raw)?;
++  }else{
 +  fingerprint.update(u32::try_from(values.len()).map_err(|_|"owner settings count")?.to_le_bytes());
 +  for (key,value) in &values{field(&mut fingerprint,b"setting")?;field(&mut fingerprint,key.as_bytes())?;field(&mut fingerprint,value.as_bytes())?;}
-+  data.insert(owner.clone(),(root,seen,usize::try_from(total).map_err(err)?,files));settings.insert(owner.clone(),values);
++  }
++  data.insert(owner.clone(),(root,seen,usize::try_from(total).map_err(err)?,files));settings.registration.insert(owner.clone(),values);
 + }
 + Ok((Arc::new(OwnerData::new(data)?),settings,fingerprint.finalize().into()))
 +}
@@ -5371,7 +5736,7 @@ new file mode 100644
 +impl VerifiedSelection{
 + pub(crate) fn identity(&self)->PackageSetIdentity{self.identity}
 + pub(crate) fn packages(&self)->&[PathBuf]{&self.packages}
-+ pub(crate) fn data_matches(&self,current:&OwnerData)->bool{current.same_snapshot(&self.data)}
++ pub(crate) fn data_matches(&self,current:&PreparedOriginal)->bool{current.data.same_snapshot(&self.data)&&current.settings.same_live(&self.settings)}
 +}
 +/// Keep first loaded stage alive even after runtime faults. Exactly one
 +/// non-clone LoadPermit can invoke the real SDK's MODULES publication.
@@ -5401,8 +5766,9 @@ new file mode 100644
 +  let mut list=ModList::load(&stage);let mut pins=BTreeMap::new();let mut packages=Vec::new();
 +  let mut identity_material=b"HPE original-code set v1 / SDK7ec3f5b / Wasmi2.0.6 / ".to_vec();
 +  identity_material.extend_from_slice(STD_SHA.as_bytes());
-+  for r in selected{
-+   let dst=dir.join(r.installed_name());copy_original(&installed_path(&snapshot,&r)?,&dst,&r)?;check_package(raw,&r,&dst)?;
++  let descriptors=expected_indices(raw,selected.iter())?;
++  for (r,idx) in selected.into_iter().zip(descriptors){
++   let dst=dir.join(r.installed_name());copy_original(&installed_path(&snapshot,&r)?,&dst,&r)?;check_pinned_package(&idx,&r,&dst)?;
 +   packages.push(dst);
 +   for f in [&r.id,&r.version,&r.sha256]{identity_material.extend_from_slice(&u32::try_from(f.len()).map_err(|_|"identity too long")?.to_le_bytes());identity_material.extend_from_slice(f.as_bytes());}
 +   identity_material.extend_from_slice(&r.size.to_le_bytes());
@@ -5451,14 +5817,18 @@ new file mode 100644
 +  // binding any Waila-only name, even in a multiset.
 +  let access=HpeHostAccess::only(allowed.into_iter().map(str::to_owned));
 +  let access=if exact_waila_reads(&pins){access.with_reviewed_waila_reads()}else{access};
++  let access=if settings.has_jei(){access.with_reviewed_jei_settings()}else{access};
 +  let (loaded,startup)=snapshot.with_install_snapshot(|raw|{
-+   for package_path in &packages{
++   let rows=packages.iter().map(|package_path|->Result<Receipt,String>{
 +    let package=Package::read(package_path).map_err(err)?;let m=&package.manifest;
 +    let pin=pins.get(&m.id).ok_or("unexpected verified stage package")?;
 +    let size=package_path.symlink_metadata().map_err(err)?.len();
-+    let r=Receipt{schema:1,id:m.id.clone(),version:pin.version.clone(),sha256:pin.sha256.clone(),size};
-+    confirm_current_install(&snapshot,raw,&r)?;
-+    check_package(raw,&r,package_path)?;
++    Ok(Receipt{schema:1,id:m.id.clone(),version:pin.version.clone(),sha256:pin.sha256.clone(),size})
++   }).collect::<Result<Vec<_>,_>>()?;
++   let descriptors=expected_indices(raw,rows.iter())?;
++   for ((package_path,r),idx) in packages.iter().zip(rows.iter()).zip(descriptors){
++    confirm_current_install(&snapshot,r)?;
++    check_pinned_package(&idx,r,package_path)?;
 +   }
 +   sdk_wasm::hpe_load_mobile_installed(&launch,&stage,&std_bytes,STD_SHA,&pins,access.clone())
 +  })?;
@@ -5542,12 +5912,26 @@ new file mode 100644
 +  })();tx::rollback_all([a,b,c])
 + })
 +}
++// Cold authorization must reread the actual installed source, even though its
++// staged copy has already been checked. The loader executes only the private
++// copy. Rehash source bytes with an exact bounded non-aliased open; all full
++// signature/archive/manifest checks run on the private copy of that SAME
++// signed SHA-256 + size in the same locked verification scope. Do not twice
++// inflate/parse the same authenticated archive.
++fn check_exact_installed_bytes(p:&Path,r:&Receipt)->Result<(),String>{
++ if !r.valid(){return Err("invalid original receipt".into());}
++ let file=regular_exact(p,r.size)?;let mut h=Sha256::new();
++ let n=std::io::copy(&mut file.take(r.size+1),&mut h).map_err(err)?;
++ if n!=r.size||format!("{:x}",h.finalize())!=r.sha256{return Err("original installed package no longer matches signed hash".into());}Ok(())
++}
 +/// Called within INSTALL + signed with_snapshot just before actual loader.
 +/// A downloaded staging copy cannot outlive a deliberately revoked receipt.
-+fn confirm_current_install(s:&VerifiedRuntimeRegistry,raw:&[u8],r:&Receipt)->Result<(),String>{
++/// Caller MUST also run check_pinned_package on the actual private copy
++/// using the current signed descriptor for this exact same receipt.
++fn confirm_current_install(s:&VerifiedRuntimeRegistry,r:&Receipt)->Result<(),String>{
 + let dir=receipt_dir(s.documents())?.ok_or("original code install consent absent")?;
 + if !receipt_matches(&dir,r)?||!enabled_now(tx::read_optional(&prefs_path(s.documents()),PREF_CAP)?.as_deref(),&r.id)?{return Err("Согласие на запуск оригинального мода отозвано или установка не завершена.".into());}
-+ check_package(raw,r,&actual_installed(s.documents(),r)?)
++ check_exact_installed_bytes(&actual_installed(s.documents(),r)?,r)
 +}
 +/// Offline removal under the same caller-held INSTALL lock. It never grants
 +/// authority, never restores consent after user's explicit removal request.
@@ -5584,7 +5968,7 @@ diff --git a/crates/horizon-client/src/pe_original_runtime/mod.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/pe_original_runtime/mod.rs
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,214 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Single original-code process owner. No lab sessions or per-mod SDK Parts.
 +//! The real old Game supplies completed tables and frame-borrowed values.
@@ -5595,6 +5979,7 @@ new file mode 100644
 +pub(crate) mod install_transaction;
 +pub(crate) mod host_assets;
 +pub(crate) mod owner_data;
++pub(crate) mod jei_settings;
 +pub(crate) mod host;
 +pub(crate) mod waila_read;
 +mod waila_selection;
@@ -5653,7 +6038,7 @@ new file mode 100644
 +    // Data legitimately written through this exact live owner are reusable.
 +    // External edits, root replacement, or a stale snapshot still require
 +    // the existing safe restart. Never rebind the old SDK to new bytes.
-+    if !selection.as_ref().is_some_and(|s|s.data_matches(&loaded.data)){
++    if !selection.as_ref().is_some_and(|s|s.data_matches(loaded)){
 +     return Err(reason(activation::ActivationRefusal::RestartRequired));
 +    }
 +    Ok(AdmissionAction::Reuse(id))
@@ -5762,7 +6147,7 @@ new file mode 100644
 +    api::__private::install_packages(&inventory,&[]);
 +    use std::os::unix::ffi::OsStrExt;
 +    api::__private::install_registration_data(api::__private::RegistrationData::new(
-+      tables,loaded.settings.clone(),api::InstanceDirectory::Unix(loaded.private_stage().as_os_str().as_bytes().to_vec()),
++      tables,loaded.settings.registration.clone(),api::InstanceDirectory::Unix(loaded.private_stage().as_os_str().as_bytes().to_vec()),
 +      api::RuntimeEnvironment::new(api::Dist::Client,"26.3".into(),"Horizon PE 0.24.38".into(),false)));
 +    let rules:Vec<_>=horizon_client_core::gamerules::available_rules(false).collect();
 +    let category=|id:&str|rules.iter().any(|r|r.category==id.strip_prefix("minecraft:").unwrap_or(id));
@@ -5836,9 +6221,9 @@ new file mode 100644
 +  &&name.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b"_.-".contains(&c))
 +}
 +
-+struct Root{path:PathBuf,fd:File}
++pub(super) struct Root{path:PathBuf,fd:File}
 +impl Root{
-+ fn open(path:PathBuf)->Result<Self,String>{
++ pub(super) fn open(path:PathBuf)->Result<Self,String>{
 +  if path.canonicalize().ok().as_deref()!=Some(path.as_path()){return Err("unsafe owner data root".into());}
 +  let meta=path.symlink_metadata().map_err(|e|e.to_string())?;
 +  if !meta.is_dir(){return Err("owner root not directory".into());}
@@ -5857,7 +6242,7 @@ new file mode 100644
 +  }
 +  #[cfg(not(unix))]false
 + }
-+ fn same(&self,other:&Self)->bool{
++ pub(super) fn same(&self,other:&Self)->bool{
 +  #[cfg(unix)]{
 +   self.path==other.path&&self.current()&&other.current()
 +    &&self.fd.metadata().ok().zip(other.fd.metadata().ok()).is_some_and(|(a,b)|a.dev()==b.dev()&&a.ino()==b.ino())
@@ -5944,7 +6329,7 @@ new file mode 100644
 + Ok(Some(st))
 +}
 +#[cfg(unix)]
-+fn replace(root:&Root,name:&str,old:Option<&[u8]>,bytes:&[u8])->Result<(),E>{
++pub(super) fn replace(root:&Root,name:&str,old:Option<&[u8]>,bytes:&[u8])->Result<(),E>{
 + if !root.current(){return Err(E::NotOwned);}
 + let name=CString::new(name).map_err(ioe)?;
 + let before=checked_entry(root,&name)?;
@@ -5976,7 +6361,7 @@ new file mode 100644
 + tmp.committed=true;Ok(())
 +}
 +#[cfg(not(unix))]
-+fn replace(_: &Root,_:&str,_:Option<&[u8]>,_:&[u8])->Result<(),E>{Err(E::NotOwned)}
++pub(super) fn replace(_: &Root,_:&str,_:Option<&[u8]>,_:&[u8])->Result<(),E>{Err(E::NotOwned)}
 +#[cfg(test)]
 +mod tests{
 + use super::*;
@@ -7012,7 +7397,61 @@ diff --git a/crates/horizon-client/src/pe_registry_install.rs b/crates/horizon-c
 diff --git a/crates/horizon-core/src/prepared_files.rs b/crates/horizon-core/src/prepared_files.rs
 --- a/crates/horizon-core/src/prepared_files.rs
 +++ b/crates/horizon-core/src/prepared_files.rs
-@@ -201,6 +201,70 @@
+@@ -177,10 +177,50 @@
+     }
+ }
+ 
+-/// `root`'s file, opened once per process; `None` when it has no usable one.
++type Opened = Vec<(PathBuf, Option<Arc<PreparedFiles>>)>;
++static OPENED: Mutex<Opened> = Mutex::new(Vec::new());
++static ACTIVE_WRITES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
++
++/// An unpublished optimization for the immutable vanilla prepared root, not a game/mod permit.
++pub struct MissingWrite { canonical: PathBuf, requested: PathBuf }
++impl MissingWrite {
++    /// Reserve before spawning IO. Only one background writer for this directory in this process.
++    /// Returned None means disabled, cache ready or another writer already owns this work.
++    pub fn reserve(root: &Path) -> io::Result<Option<Self>> {
++        if std::env::var_os("HORIZON_NO_DATA_FILE").is_some() || !root.join(SOURCE).is_file() {
++            return Ok(None);
++        }
++        let canonical = fs::canonicalize(root)?;
++        {
++            let mut active = ACTIVE_WRITES.lock().unwrap_or_else(PoisonError::into_inner);
++            if active.contains(&canonical) { return Ok(None); }
++            active.push(canonical.clone());
++        }
++        let permit = Self { canonical, requested: root.into() };
++        // Recheck after gaining ownership: a preceding writer may just have published.
++        Ok(if open(&permit.canonical).is_some() { None } else { Some(permit) })
++    }
++
++    /// The caller's worker consumes this one-shot permit.
++    pub fn write(self) -> io::Result<()> {
++        write(&self.canonical)?;
++        forget_absent(&self.requested);
++        Ok(())
++    }
++}
++impl Drop for MissingWrite {
++    fn drop(&mut self) {
++        ACTIVE_WRITES.lock().unwrap_or_else(PoisonError::into_inner)
++            .retain(|root| root != &self.canonical);
++    }
++}
++fn forget_absent(root: &Path) {
++    OPENED.lock().unwrap_or_else(PoisonError::into_inner)
++        .retain(|(r, files)| files.is_some() || r != root);
++}
++
++/// `root`'s file, opened once per process; a newly published file invalidates an earlier miss.
+ pub fn open(root: &Path) -> Option<Arc<PreparedFiles>> {
+-    type Opened = Vec<(PathBuf, Option<Arc<PreparedFiles>>)>;
+-    static OPENED: Mutex<Opened> = Mutex::new(Vec::new());
+     let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
+     if let Some((_, files)) = opened.iter().find(|(r, _)| r == root) {
+         return files.clone();
+@@ -201,6 +241,70 @@
      files
  }
  
@@ -7083,7 +7522,7 @@ diff --git a/crates/horizon-core/src/prepared_files.rs b/crates/horizon-core/src
  /// The file holding `path` (a file or folder under a prepared root) and
  /// `path` from that root; `None` when no root above it has a usable file.
  pub fn find(path: &Path) -> Option<(Arc<PreparedFiles>, String)> {
-@@ -210,7 +274,7 @@
+@@ -210,7 +314,7 @@
          let rel = rel.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
          holds_folder(&rel).then_some(())?;
          Some((open(root)?, rel))
@@ -7092,7 +7531,49 @@ diff --git a/crates/horizon-core/src/prepared_files.rs b/crates/horizon-core/src
  }
  
  /// `path`'s bytes: from its prepared root's data file when that holds it,
-@@ -423,6 +487,42 @@
+@@ -279,9 +383,24 @@
+         + pad(source.len() as u64)
+         + (files.len() * ENTRY) as u64
+         + pad(pool_len as u64);
+-    let tmp = root.join(format!("{FILE_NAME}.{}.tmp", std::process::id()));
++    // Distinct writes (including an explicit developer-side rebuild) cannot truncate or
++    // unlink one another's temporary file. Stale files from an earlier process are not ours.
++    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++    let mut reserved = None;
++    for _ in 0..64 {
++        let serial = NEXT.fetch_update(std::sync::atomic::Ordering::Relaxed,
++            std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1))
++            .map_err(|_| io::Error::other("prepared-file write serial exhausted"))?;
++        let tmp = root.join(format!("{FILE_NAME}.{}.{serial}.tmp", std::process::id()));
++        match File::create_new(&tmp) {
++            Ok(f) => { reserved=Some((tmp,f)); break; }
++            Err(e) if e.kind()==io::ErrorKind::AlreadyExists => continue,
++            Err(e) => return Err(e),
++        }
++    }
++    let (tmp,file) = reserved.ok_or_else(||io::Error::other("unable to reserve prepared-file temporary name"))?;
+     let result = (|| {
+-        let mut out = BufWriter::new(File::create(&tmp)?);
++        let mut out = BufWriter::new(file);
+         out.write_all(&MAGIC)?;
+         out.write_all(&VERSION.to_le_bytes())?;
+         out.write_all(
+@@ -322,7 +441,13 @@
+         out.into_inner()
+             .map_err(io::IntoInnerError::into_error)?
+             .sync_all()?;
+-        fs::rename(&tmp, root.join(FILE_NAME))
++        if fs::read(root.join(SOURCE))? != source {
++            return Err(io::Error::other("preparation changed while writing"));
++        }
++        fs::rename(&tmp, root.join(FILE_NAME))?;
++        forget_absent(root);
++        if root != canonical { forget_absent(&canonical); }
++        Ok(())
+     })();
+     if result.is_err() {
+         let _ = fs::remove_file(&tmp);
+@@ -423,6 +548,42 @@
          root
      }
  
@@ -7135,6 +7616,66 @@ diff --git a/crates/horizon-core/src/prepared_files.rs b/crates/horizon-core/src
      /// Every file of its folders reads back as the folder has it; the sounds
      /// and the top-level tables are left to the folder.
      #[test]
+@@ -582,3 +743,59 @@
+         let _ = fs::remove_dir_all(&root);
+     }
+ }
++
++#[cfg(test)]
++mod hpe_reentry_tests {
++    use super::*;
++    use std::{sync::Barrier, thread};
++
++    fn fixture(tag: &str) -> PathBuf {
++        let path=std::env::temp_dir().join(format!("hpe-prepared-race-{}-{tag}",std::process::id()));
++        fs::create_dir(&path).unwrap();
++        fs::create_dir_all(path.join("data/demo")).unwrap();
++        fs::write(path.join(SOURCE),br#"{"client_sha256":"a"}"#).unwrap();
++        fs::write(path.join("data/demo/a"),vec![42u8;65536]).unwrap();
++        path
++    }
++
++    #[test]
++    fn exact_first_play_exit_replay_is_coalesced_and_published_after_initial_cache_miss() {
++        let root=fixture("first"); let alias=root.join(".");assert!(open(&root).is_none());
++        let ticket=MissingWrite::reserve(&root).unwrap().unwrap();
++        let other=fixture("second");
++        let concurrent=MissingWrite::reserve(&other).unwrap().unwrap();
++        thread::scope(|scope| {
++            let callers:Vec<_>=(0..24).map(|_|scope.spawn(||MissingWrite::reserve(&alias).unwrap().is_none())).collect();
++            for caller in callers {assert!(caller.join().unwrap());}
++        });
++        concurrent.write().unwrap();
++        ticket.write().unwrap();
++        assert!(MissingWrite::reserve(&root).unwrap().is_none());
++        assert_eq!(open(&root).unwrap().read("data/demo/a").unwrap().unwrap(),vec![42;65536]);
++        fs::remove_dir_all(&root).unwrap();fs::remove_dir_all(other).unwrap();
++    }
++
++    #[test]
++    fn canceled_spawn_and_failed_io_both_release_same_root_for_retry() {
++        let root=fixture("retry");
++        drop(MissingWrite::reserve(&root).unwrap().unwrap());
++        let ticket=MissingWrite::reserve(&root).unwrap().unwrap();
++        fs::remove_file(root.join(SOURCE)).unwrap();
++        assert_eq!(ticket.write().unwrap_err().kind(),io::ErrorKind::NotFound);
++        fs::write(root.join(SOURCE),b"new").unwrap();
++        MissingWrite::reserve(&root).unwrap().unwrap().write().unwrap();
++        assert!(open(&root).is_some());fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn explicit_parallel_writers_cannot_truncate_or_rename_each_others_file() {
++        let root=fixture("explicit");let barrier=Barrier::new(12);
++        thread::scope(|scope| {
++            let callers:Vec<_>=(0..12).map(|_|scope.spawn(||{barrier.wait();write(&root)})).collect();
++            for caller in callers {caller.join().unwrap().unwrap();}
++        });
++        assert_eq!(PreparedFiles::open(&root).unwrap().unwrap().read("data/demo/a").unwrap().unwrap(),vec![42;65536]);
++        assert!(!fs::read_dir(&root).unwrap().flatten().any(|e|e.file_name().to_string_lossy().ends_with(".tmp")));
++        fs::remove_dir_all(root).unwrap();
++    }
++}
 diff --git a/crates/horizon-items/src/lib.rs b/crates/horizon-items/src/lib.rs
 --- a/crates/horizon-items/src/lib.rs
 +++ b/crates/horizon-items/src/lib.rs

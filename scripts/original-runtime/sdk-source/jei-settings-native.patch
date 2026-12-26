@@ -1,0 +1,72 @@
+diff --git a/crates/horizon-mod-wasm/src/mobile_runtime.rs b/crates/horizon-mod-wasm/src/mobile_runtime.rs
+index 8fbaacc92673abc36280a7ea5abc82e3890b9320..469aadb63e9e2d833c09db24c1177e7e455a4c25 100644
+--- a/crates/horizon-mod-wasm/src/mobile_runtime.rs
++++ b/crates/horizon-mod-wasm/src/mobile_runtime.rs
+@@ -126,6 +126,7 @@
+ pub struct HpeHostAccess {
+     legacy_receipts: Arc<std::collections::BTreeMap<String,[u8;32]>>,
+     reviewed_waila_reads:bool,
++    reviewed_jei_settings:bool,
+     allowed: Option<Arc<std::collections::BTreeSet<String>>>,
+     observed: Arc<Mutex<std::collections::BTreeMap<String, Arc<AtomicU64>>>>,
+ }
+@@ -210,16 +211,24 @@
+     }
+     /// This flag cannot admit a mod or an import by itself. Binding also requires
+     /// the preexisting actual reviewed archive + guest member + exact std group.
++    pub fn with_reviewed_jei_settings(mut self)->Self{self.reviewed_jei_settings=true;self}
++    fn reviewed_jei_group(&self,members:&[Member<'_>])->bool{
++        use sha2::{Digest,Sha256};
++        let [stdlib,guest]=members else{return false;};
++        self.reviewed_jei_settings && stdlib.name=="libstd.so" && guest.name=="libjei_horizon.so"
++         && format!("{:x}",Sha256::digest(guest.module))=="3ec91dfb14e3d05834b80a70aaeac39b9a1206c715bb3df40e3ce81c3d182941"
++         && format!("{:x}",Sha256::digest(stdlib.module))=="3c647d91c7c943ffb65a31ec406392de328daa7a6d2779e44e71c3561068b7dc"
++    }
+     pub fn with_reviewed_waila_reads(mut self)->Self{self.reviewed_waila_reads=true;self}
+     /// For an adapter: deny every name not explicitly implemented.
+     pub fn only(implemented: impl IntoIterator<Item=String>) -> Self {
+-        Self { legacy_receipts:Default::default(),reviewed_waila_reads:false,allowed:Some(Arc::new(implemented.into_iter().collect())),
++        Self { legacy_receipts:Default::default(),reviewed_waila_reads:false,reviewed_jei_settings:false,allowed:Some(Arc::new(implemented.into_iter().collect())),
+             observed:Arc::new(Mutex::new(Default::default())) }
+     }
+     /// Isolated full official SDK host audit only, never a partial engine adapter.
+     #[cfg(any(test,feature="test-copy-probe"))]
+     pub fn complete_official_host_audit() -> Self {
+-        Self { legacy_receipts:Default::default(),reviewed_waila_reads:false,allowed:None, observed:Arc::new(Mutex::new(Default::default())) }
++        Self { legacy_receipts:Default::default(),reviewed_waila_reads:false,reviewed_jei_settings:false,allowed:None, observed:Arc::new(Mutex::new(Default::default())) }
+     }
+     pub fn observed(&self) -> std::collections::BTreeMap<String,u64> {
+         self.observed.lock().expect("probe access audit lock").iter().filter_map(|(key,count)| {
+@@ -229,10 +238,14 @@
+     }
+     fn bind(&self,key:&str) -> anyhow::Result<HpeBoundImport> {self.bind_for(key,false)}
+     fn bind_for(&self,key:&str,closed_legacy:bool) -> anyhow::Result<HpeBoundImport> {
++        self.bind_member(key,closed_legacy,false)
++    }
++    fn bind_member(&self,key:&str,closed_legacy:bool,exact_jei:bool)->anyhow::Result<HpeBoundImport>{
+         let calls=self.observed.lock().map_err(|_|anyhow::Error::msg("host access audit poisoned"))?
+             .entry(key.to_owned()).or_insert_with(||Arc::new(AtomicU64::new(0))).clone();
+         let base=self.allowed.as_ref().is_none_or(|names|names.contains(key));
+-        let allowed=crate::waila_legacy::mixed::import_allowed(base,self.reviewed_waila_reads,closed_legacy,key);
++        let allowed=crate::waila_legacy::mixed::import_allowed(base,self.reviewed_waila_reads,closed_legacy,key)
++          || (self.reviewed_jei_settings && exact_jei && !closed_legacy && matches!(key,"Host::setting"|"Host::set_setting"));
+         Ok(HpeBoundImport{name:Arc::from(key),allowed,reviewed_waila_group:self.reviewed_waila_reads&&closed_legacy,calls})
+     }
+ }
+@@ -1180,6 +1193,7 @@
+         let limits = Limits::new(group.join("+").into(), memory_mib);
+         let mut state=State::new(limits);
+         state.hpe_access=access;
++        let exact_jei=state.hpe_access.as_ref().is_some_and(|p|p.reviewed_jei_group(members));
+         let closed_legacy=state.hpe_access.as_ref().is_some_and(|p|p.legacy_closed_profile(members));
+         let mut store = Store::new(engine,state);
+         store.limiter(|state| &mut state.limits);
+@@ -1225,7 +1239,7 @@
+                         Ok(id) => {
+                             imported.insert(key.to_owned());
+                             let gate=match store.data().hpe_access.as_ref() {
+-                                Some(policy)=>match policy.bind_for(key,closed_legacy) {
++                                Some(policy)=>match policy.bind_member(key,closed_legacy,exact_jei) {
+                                     Ok(gate)=>Some(gate),
+                                     Err(_)=>{
+                                         unlinked.get_or_insert(Refusal::Runtime("mobile host policy refused import binding".into()));
