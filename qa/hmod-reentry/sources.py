@@ -2,7 +2,7 @@
 The signed verifier is materialized by content-verified directory-source replacement,
 so Cargo cannot re-fetch its excluded documentation through a full Git checkout.
 """
-import os,sys,stat,subprocess,re,shutil,json,tomllib,hashlib
+import os,sys,stat,subprocess,re,shutil,json,tomllib,hashlib,posixpath
 from pathlib import Path,PurePosixPath
 PINS={
 'host':('MEDA898/XorizonePE-ios-rust','49af54e1509336fb5d1b164261fa2b548943307c'),
@@ -20,6 +20,18 @@ COMMON_ROOT={'Cargo.toml','Cargo.lock','LICENSE','THIRD_PARTY_NOTICES.md','READM
 HOST=('scripts/','patches/','ios/','tests/','supabase/','experiments/','src/','docs/','licenses/')
 HOST_ROOT={'Cargo.toml','Cargo.lock','LICENSE','.gitignore','.gitattributes','.github/workflows/horizon-pe-rc40.yml'}
 SIGNER='crates/horizon-release-sign/'
+# Build-time documentation-data is text, not an external media/archive payload.
+DOC_TEXT={'.csv','.tsv','.json','.jsonl','.md','.txt','.rs','.toml','.yaml','.yml'}
+DOC_CSV='docs/modpacks/atm10-mods.csv'
+DOC_PINS={
+ 'engine':{DOC_CSV:'ceee3e5d7ad797fc992f396de822ba7c36cbd850'},
+ 'orbital':{DOC_CSV:'ceee3e5d7ad797fc992f396de822ba7c36cbd850'},
+ 'sdk':{DOC_CSV:'dc631d0a0fc5825e80913574ff1fe91c68bfa108','docs/anticheat.md':'ec6ae116f79dc242ca379155858b3795323a71aa','docs/parity/random-chance-seeded.jsonl':'077a93b2d93d8c2a10ba71e0e4b02b2a3fbad39d'}}
+# Exact pre-existing archive fixtures referenced only by cfg(test) modules.
+TEST_ONLY_OMISSIONS={
+ ('crates/cargo-horizon-mod/src/sdk_fetch/tests.rs','crates/horizon-mod-package/src/sdk/fixture.tar.xz'),
+ *(('crates/horizon-mod-package/src/sdk/tests.rs','crates/horizon-mod-package/src/sdk/'+n+'.tar.xz') for n in ('fixture','bomb','link','escape'))}
+
 def check(ok,why):
  if not ok:raise RuntimeError(why)
 def git(tree,*args):
@@ -39,7 +51,7 @@ def selected(kind,n):
  parts=PurePosixPath(n).parts;suffix=PurePosixPath(n).suffix.lower()
  if kind=='signer':return n=='Cargo.toml' or n.startswith(SIGNER)
  if kind=='host':return n in HOST_ROOT or n.startswith(HOST)
- return n in COMMON_ROOT or n.startswith(COMMON)
+ return n in COMMON_ROOT or n.startswith(COMMON) or (n.startswith('docs/') and suffix in DOC_TEXT)
 def plan(kind,rows):
  wanted={}
  for n,(mode,typ,digest) in rows.items():
@@ -58,6 +70,8 @@ def plan(kind,rows):
  if kind!='host' and kind!='signer':
   check('Cargo.toml' in wanted and 'Cargo.lock' in wanted and any(n.startswith('crates/') for n in wanted) and 'tools/ci/rust-version' in wanted if kind=='sdk' else 'Cargo.toml' in wanted and 'Cargo.lock' in wanted and any(n.startswith('crates/') for n in wanted),'missing required source root')
  if kind=='signer':check('Cargo.toml' in wanted and SIGNER+'src/lib.rs' in wanted,'missing signed verifier source')
+ for n,d in DOC_PINS.get(kind,{}).items():
+  check(n in wanted and wanted[n][1]==d,'required text-data Git blob mismatch: '+n)
  return wanted
 def checkout(tree,kind,receipt):
  repo,rev=PINS[kind];check(not tree.exists() and not receipt.exists(),'fresh source-only checkout required')
@@ -75,6 +89,7 @@ def checkout(tree,kind,receipt):
  # Intentional lazy acquisition occurs ONLY for the selected blobs.
  subprocess.run(['git','-C',str(tree),'checkout','-q','--detach','FETCH_HEAD'],check=True,env=os.environ|{'GIT_LFS_SKIP_SMUDGE':'1'})
  verify(tree,wanted)
+ if kind in ('engine','orbital','sdk','signer'):audit_includes(tree,kind,rows,wanted)
  receipt.write_text(json.dumps({'rev':rev,'kind':kind,'files':wanted},sort_keys=True))
  print('SPARSE_SOURCE_GIT_BLOBS_VERIFIED',kind,len(wanted),rev)
 def verify(tree,wanted):
@@ -87,6 +102,51 @@ def verify(tree,wanted):
    p=Path(d)/x;n=p.relative_to(tree).as_posix();check(n in wanted and p.is_file() and not p.is_symlink(),'unplanned checkout materialized: '+n)
    check(wanted[n][1]==blob(p.read_bytes()),'source Git blob mismatch: '+n);got[n]=wanted[n]
  check(got==wanted,'checkout missing source files')
+def audit_includes(tree,kind,rows,wanted):
+ # Scan all selected Rust files, including build scripts. Verify every
+ # static tracked include plus CARGO_MANIFEST_DIR concatenation. Generated
+ # OUT_DIR and macro/template references are logged; no fake files injected.
+ counts={'static':0,'generated':0,'macro_or_template':0,'test_archive':0,'unresolved_template':0,'build_scripts':0,'path_attributes':0}
+ calls=re.compile(r'\binclude(?:_bytes|_str)?!\s*[({\[]')
+ direct=re.compile(r'\s*"([^"\n]+)"')
+ manifest=re.compile(r'\s*concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"\n]+)"\s*\)',re.S)
+ def require_path(src,dst):
+  if dst not in rows:
+   # Generated source templates in string literals/tests can name paths
+   # generated only at run/build time. Do not fetch anything on this evidence.
+   counts['unresolved_template']+=1
+   print('QA_INCLUDE_UNTRACKED_TEMPLATE_OR_GENERATED',kind,src,dst)
+   return
+  counts['static']+=1
+  if (src,dst) in TEST_ONLY_OMISSIONS:
+   check(dst not in wanted,'test archive unexpectedly materialized')
+   counts['test_archive']+=1;return
+  check(dst in wanted and (tree/dst).is_file(),'tracked compile include missing from safe plan: '+src+' -> '+dst)
+ for n in sorted(wanted):
+  p=tree/n
+  if p.suffix!='.rs':continue
+  if p.name=='build.rs':counts['build_scripts']+=1
+  text=p.read_text()
+  for m in re.finditer(r'#\s*\[\s*path\s*=\s*"([^"\n]+)"\s*\]',text):
+   target=posixpath.normpath(posixpath.join(posixpath.dirname(n),m[1]))
+   if target in rows:
+    check(target in wanted and (tree/target).is_file(),'tracked path attribute omitted: '+n+' -> '+target)
+    counts['path_attributes']+=1
+  for m in calls.finditer(text):
+   line_start=text.rfind('\n',0,m.start())+1
+   if re.match(r'^\s*//',text[line_start:m.start()]):continue
+   expr=text[m.end():m.end()+1024]
+   a=direct.match(expr)
+   if a:
+    require_path(n,posixpath.normpath(posixpath.join(posixpath.dirname(n),a[1])));continue
+   a=manifest.match(expr)
+   if a:
+    cur=PurePosixPath(n).parent
+    while str(cur)!='.' and str(cur/'Cargo.toml') not in wanted:cur=cur.parent
+    require_path(n,posixpath.normpath(posixpath.join(str(cur),a[1].lstrip('/'))));continue
+   if re.match(r'\s*concat!\s*\(\s*env!\s*\(\s*"OUT_DIR"',expr):counts['generated']+=1
+   else:counts['macro_or_template']+=1
+ print('QA_TRACKED_COMPILE_INPUTS_VERIFIED',kind,json.dumps(counts,sort_keys=True))
 def copy_std(tree,receipt,dst):
  r=json.loads(receipt.read_text());check(r['rev']==PINS['sdk'][1] and r['kind']=='sdk' and git(tree,'rev-parse','HEAD').decode().strip()==r['rev'],'wrong std source')
  wanted=r['files'];verify(tree,wanted);check(dst.is_dir() and not any(dst.iterdir()),'private std tree not empty')

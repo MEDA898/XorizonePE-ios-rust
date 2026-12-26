@@ -5,7 +5,7 @@ umask 077
 export PYTHONDONTWRITEBYTECODE=1 GIT_TERMINAL_PROMPT=0 RUSTUP_TOOLCHAIN=1.99.1 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 CARGO_PROFILE_FAST_DEBUG=0 CARGO_PROFILE_FAST_OPT_LEVEL=1 CARGO_PROFILE_FAST_CODEGEN_UNITS=24
 unset GITHUB_TOKEN GH_TOKEN SSH_AUTH_SOCK CARGO_REGISTRIES_CRATES_IO_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
 q=$(cd "$(dirname "$0")" && pwd); report="$GITHUB_WORKSPACE/qa-report"; mkdir -p "$report"; printf 'Horizon native Build71 + experimental generation ownership; not an IPA\n' > "$report/result.txt"
-base_sha=7703ac7aca392dc55462a26d2f6330dcd71569ee
+base_sha=ac5467c16694773f86b51d9b52ba4dfcb95ee559
 [[ "$GITHUB_REPOSITORY" = MEDA898/XorizonePE-ios-rust && "$GITHUB_REF" = refs/heads/horizon-pe-02437-build59-account-default && "$GITHUB_EVENT_NAME" = push ]]
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$HPE_BEFORE" = "$base_sha" && "$GITHUB_SHA" != "$HPE_BEFORE" ]]
 [[ "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^)" = "$base_sha" ]]

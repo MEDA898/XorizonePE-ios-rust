@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   six-actual-play-transitions:
-    if: github.repository == 'MEDA898/XorizonePE-ios-rust' && github.event.before == '7703ac7aca392dc55462a26d2f6330dcd71569ee' && !github.event.deleted && !github.event.forced
+    if: github.repository == 'MEDA898/XorizonePE-ios-rust' && github.event.before == 'ac5467c16694773f86b51d9b52ba4dfcb95ee559' && !github.event.deleted && !github.event.forced
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -18,7 +18,7 @@ jobs:
       GIT_TERMINAL_PROMPT: '0'
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - name: Fetch only the exact public test additions and their two pinned parents (no token)
+      - name: Fetch only the exact public test additions and their three pinned parents (no token)
         shell: bash
         run: |
           set -euo pipefail
@@ -27,7 +27,7 @@ jobs:
           git remote add origin https://github.com/MEDA898/XorizonePE-ios-rust.git
           git config remote.origin.promisor true
           git config remote.origin.partialclonefilter blob:none
-          git fetch -q --no-tags --filter=blob:none --depth=3 origin "$GITHUB_SHA"
+          git fetch -q --no-tags --filter=blob:none --depth=4 origin "$GITHUB_SHA"
           test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
           git sparse-checkout init --no-cone
           printf '%s\n' '/qa/hmod-reentry/**' '/.github/workflows/hpe-original-mod-reentry-linux.yml' | git sparse-checkout set --no-cone --stdin

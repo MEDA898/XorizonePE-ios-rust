@@ -1,0 +1,8 @@
+{
+  ".github/workflows/hpe-original-mod-reentry-linux.yml": "d21c42bf17a6c5af63d58569c9bc48d4cb76161b57a3f5f9c2aa064045a9fa42",
+  "qa/hmod-reentry/DOCS-INPUTS.md": "429e743dec13339ebcc75208d3fceee638add8cb6f97adbd5d0553a94ea860f6",
+  "qa/hmod-reentry/RUN": "643b9435ea672a5eb1715b59cc3356d7d8fd4db8763705a6bf3c0f9275b1e10c",
+  "qa/hmod-reentry/qa.sh": "5eae8677bb09449b83f0e63dd11d23a143ed14ec492b73066158f959a959eed2",
+  "qa/hmod-reentry/sources.py": "067c8a811a20ea965907f2c77ac086029d3a7ca576df09327c76759e7d058af7",
+  "qa/hmod-reentry/verify.py": "023f1152629efa1e5fd263160d83da45b42097ebd4b047f36955cef3b61795c2"
+}
