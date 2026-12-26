@@ -1,0 +1,132 @@
+diff --git a/ios/Host.swift b/ios/Host.swift
+--- a/ios/Host.swift
++++ b/ios/Host.swift
+@@ -363,6 +363,9 @@
+                atlasBudget: GameAtlasBudget, benchmark: Bool = false) {
+         guard LauncherUpdateGate.shared.permitsLaunch, !starting, let window = launcherWindow,
+               let controller = window.rootViewController as? LauncherController else { return }
++        // Save the actual home before starting/splash obscures it. This passive
++        // backing covers the gap when Rust hides its Metal window on Quit.
++        HPELauncherReturnCover.shared.arm(behind: window)
+         benchmarkResult = nil
+         benchmarkLive = nil
+         benchmarkThermalStart = benchmark ? ProcessInfo.processInfo.thermalState : nil
+@@ -435,8 +438,11 @@
+         launcherWindow = window
+     }
+     window.windowLevel = .normal
++    HPELauncherReturnCover.shared.revealing(window)
+     window.makeKeyAndVisible()
+     applyLauncherOrientation()
++    window.layoutIfNeeded()
++    HPELauncherReturnCover.shared.liveLauncherPresented(window)
+ }
+ 
+ // The same controller class also hosts the live benchmark. Only the visible
+diff --git a/ios/HPELauncherReturnCover.swift b/ios/HPELauncherReturnCover.swift
+new file mode 100644
+--- /dev/null
++++ b/ios/HPELauncherReturnCover.swift
+@@ -0,0 +1,102 @@
++import UIKit
++
++/// In normal play the game stays the only interactive window. A single bitmap
++/// under it survives the engine releasing its surface, joining its workers and
++/// returning to UIKit. Do not retain the launcher's live SwiftUI graph in-game.
++@MainActor final class HPELauncherReturnCover: NSObject {
++    static let shared = HPELauncherReturnCover()
++    private final class PassiveWindow: UIWindow {
++        override var canBecomeKey: Bool { false }
++    }
++    private final class StaticHome: UIViewController {
++        override var prefersStatusBarHidden: Bool { true }
++    }
++    private var cover: PassiveWindow?
++    private weak var destination: UIWindow?
++    private var display: CADisplayLink?
++    private var frames = 0
++
++    func arm(behind source: UIWindow) {
++        clear()
++        let box = source.bounds
++        guard !source.isHidden, box.width > 0, box.height > 0,
++              let home = source.rootViewController?.viewIfLoaded else { return }
++        let window: PassiveWindow
++        if let scene = source.windowScene { window = PassiveWindow(windowScene: scene) }
++        else { window = PassiveWindow(frame: source.frame) }
++        window.frame = source.frame
++        window.windowLevel = .normal - 1
++        window.isUserInteractionEnabled = false
++        window.accessibilityElementsHidden = true
++
++        let format = UIGraphicsImageRendererFormat()
++        // At most 1152 px on the long edge; never allocate a native 3x camera
++        // frame or keep multiple captures. Capture only the app-owned home.
++        format.scale = min(source.screen.scale, 1152 / max(box.width, box.height))
++        format.opaque = true
++        var complete = false
++        var frame: UIImage?
++        // Don't capture keyboards, sheets, or system windows. A failed
++        // snapshot uses shipped artwork; it doesn't introduce a black screen.
++        if source.rootViewController?.presentedViewController == nil &&
++            UIApplication.shared.applicationState == .active {
++            let bitmap = UIGraphicsImageRenderer(size: box.size, format: format).image { _ in
++                complete = home.drawHierarchy(in: CGRect(origin: .zero, size: box.size),
++                                              afterScreenUpdates: false)
++            }
++            if complete { frame = bitmap }
++        }
++        let picture = UIImageView(image: frame ?? Artwork.image(
++            box.width >= box.height ? "SplashLandscape" : "SplashPortrait"))
++        picture.backgroundColor = UIColor(red: 0.13, green: 0.18, blue: 0.30, alpha: 1)
++        picture.contentMode = .scaleAspectFill
++        picture.clipsToBounds = true
++        let controller = StaticHome()
++        controller.view = picture
++        window.rootViewController = controller
++        window.isHidden = false // deliberately never take key status from winit
++        cover = window
++    }
++
++    /// The engine calls the existing show/failure hook only AFTER safe teardown.
++    /// Bring the already-committed home frame over the new, not-yet-drawn root.
++    func revealing(_ launcher: UIWindow) {
++        guard let cover else { return }
++        // The original host also supports the pre-scene UIApplication lifecycle.
++        // If a fresh window doesn't yet own a scene, restore the original one.
++        if launcher.windowScene == nil, let scene = cover.windowScene {
++            launcher.windowScene = scene
++        }
++        if cover.windowScene !== launcher.windowScene { clear(); return }
++        cover.windowLevel = .normal + 0.5
++        destination = launcher
++    }
++
++    func liveLauncherPresented(_ launcher: UIWindow) {
++        guard cover != nil, destination === launcher else { return }
++        display?.invalidate()
++        frames = 0
++        let link = CADisplayLink(target: self, selector: #selector(displayTick(_:)))
++        display = link
++        link.add(to: .main, forMode: .common)
++    }
++
++    @objc private func displayTick(_ link: CADisplayLink) {
++        guard display === link else { return } // stale delivery from a previous Play
++        guard let launcher = destination, !launcher.isHidden else { clear(); return }
++        // The first callback can still be in the layout/transaction which
++        // revealed the new root. Cross one full screen refresh, not a timer.
++        frames += 1
++        if frames >= 2 { clear() }
++    }
++
++    private func clear() {
++        display?.invalidate()
++        display = nil
++        destination = nil
++        frames = 0
++        cover?.isHidden = true
++        cover?.rootViewController = nil
++        cover = nil
++    }
++}
