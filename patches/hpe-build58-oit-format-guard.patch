@@ -1,0 +1,176 @@
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -11977,7 +11977,11 @@
+             "block/destroy_oit_stage_8",
+             "block/destroy_oit_stage_9",
+         ];
+-        let names = if self.settings.improved_transparency {
++        let names = if self
++            .renderer
++            .as_ref()
++            .is_some_and(Renderer::improved_transparency_available_and_on)
++        {
+             &DESTROY_STAGES_OIT
+         } else {
+             &DESTROY_STAGES
+diff --git a/crates/horizon-client-render/src/gfx/oit.rs b/crates/horizon-client-render/src/gfx/oit.rs
+--- a/crates/horizon-client-render/src/gfx/oit.rs
++++ b/crates/horizon-client-render/src/gfx/oit.rs
+@@ -33,10 +33,86 @@
+     adapter.features() & wgpu::Features::FLOAT32_BLENDABLE
+ }
+ 
+-pub fn supported(device: &wgpu::Device) -> bool {
+-    device
+-        .features()
+-        .contains(wgpu::Features::FLOAT32_BLENDABLE)
++/// Check the specific targets the renderer will create. Metal can advertise
++/// FLOAT32_BLENDABLE without allowing blending on the four-channel format.
++pub fn supported(adapter: &wgpu::Adapter, device: &wgpu::Device) -> bool {
++    supports_targets(
++        device.features(),
++        adapter.get_texture_format_features(BOUNDS_FORMAT),
++        adapter.get_texture_format_features(COEFFICIENT_FORMAT),
++    )
++}
++
++fn supports_targets(
++    features: wgpu::Features,
++    bounds: wgpu::TextureFormatFeatures,
++    coefficient: wgpu::TextureFormatFeatures,
++) -> bool {
++    use wgpu::{TextureFormatFeatureFlags as Flags, TextureUsages as Usages};
++    let read_write = Usages::TEXTURE_BINDING | Usages::RENDER_ATTACHMENT;
++    features.contains(wgpu::Features::FLOAT32_BLENDABLE)
++        && bounds
++            .allowed_usages
++            .contains(read_write | Usages::COPY_SRC | Usages::COPY_DST)
++        && bounds.flags.contains(Flags::BLENDABLE)
++        && coefficient.allowed_usages.contains(read_write)
++        && coefficient.flags.contains(Flags::BLENDABLE)
++}
++
++#[cfg(test)]
++mod capability_tests {
++    use super::*;
++    use wgpu::{
++        Features, TextureFormatFeatureFlags as Flags, TextureFormatFeatures, TextureUsages as Usages,
++    };
++
++    fn good() -> TextureFormatFeatures {
++        TextureFormatFeatures {
++            allowed_usages: Usages::TEXTURE_BINDING
++                | Usages::RENDER_ATTACHMENT
++                | Usages::COPY_SRC
++                | Usages::COPY_DST,
++            flags: Flags::BLENDABLE,
++        }
++    }
++
++    #[test]
++    fn metal_float32_bit_alone_does_not_make_rgba32float_blendable() {
++        let mut bounds = good();
++        bounds.flags.remove(Flags::BLENDABLE);
++        let features =
++            Features::FLOAT32_BLENDABLE | Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
++        assert!(!supports_targets(features, bounds, good()));
++    }
++
++    #[test]
++    fn both_targets_and_enabled_float32_retained_on_capable_devices() {
++        let mut coeff = good();
++        coeff.allowed_usages.remove(Usages::COPY_SRC | Usages::COPY_DST);
++        assert!(supports_targets(Features::FLOAT32_BLENDABLE, good(), coeff));
++        assert!(!supports_targets(Features::empty(), good(), coeff));
++        coeff.flags.remove(Flags::BLENDABLE);
++        assert!(!supports_targets(Features::FLOAT32_BLENDABLE, good(), coeff));
++    }
++
++    #[test]
++    fn missing_required_target_usage_falls_back() {
++        for usage in [
++            Usages::RENDER_ATTACHMENT,
++            Usages::TEXTURE_BINDING,
++            Usages::COPY_SRC,
++            Usages::COPY_DST,
++        ] {
++            let mut bounds = good();
++            bounds.allowed_usages.remove(usage);
++            assert!(!supports_targets(Features::FLOAT32_BLENDABLE, bounds, good()));
++        }
++        for usage in [Usages::RENDER_ATTACHMENT, Usages::TEXTURE_BINDING] {
++            let mut coeff = good();
++            coeff.allowed_usages.remove(usage);
++            assert!(!supports_targets(Features::FLOAT32_BLENDABLE, good(), coeff));
++        }
++    }
+ }
+ 
+ /// What a stage's pipelines write: `OIT_*_SNIPPET`'s colour targets.
+diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
+--- a/crates/horizon-client-render/src/gfx.rs
++++ b/crates/horizon-client-render/src/gfx.rs
+@@ -1467,6 +1467,8 @@
+     pub fullbright: bool,
+     /// The Improved transparency option (`GameRenderer.useImprovedTransparency`).
+     pub improved_transparency: bool,
++    /// Negotiated once when attaching or rebuilding this renderer's device.
++    oit_supported: bool,
+     /// Its passes and targets, made when first drawn with.
+     oit: Option<oit::Oit>,
+     /// Advance animated block textures (Horizon setting; vanilla always does).
+@@ -2585,6 +2587,7 @@
+         let offscreen = surface
+             .is_none()
+             .then(|| Self::offscreen_target(&device, &config));
++        let oit_supported = oit::supported(&adapter, &device);
+         let wide_ok = draws_wide_frame(
+             device.features(),
+             adapter.get_texture_format_features(WIDE_FRAME),
+@@ -4768,6 +4771,7 @@
+             screenshot_halvings: 0,
+             gamma: 0.5,
+             improved_transparency: false,
++            oit_supported,
+             oit: None,
+             fullbright: false,
+             animated_textures: true,
+@@ -6348,6 +6352,11 @@
+             .map(entity_skin::EntitySkin::stored)
+     }
+ 
++    /// Effective OIT preference for this GPU. Never change the user's saved option.
++    pub fn improved_transparency_available_and_on(&self) -> bool {
++        self.improved_transparency && self.oit_supported
++    }
++
+     /// Whether the game may pose ordinary entity models on the GPU (`Frame::skin`).
+     /// Standard packs need every bridge stage; native packs, frame generation and
+     /// native observers of the CPU entity stream retain their existing fallback.
+@@ -6367,7 +6376,9 @@
+     /// where they are ordinary entity quads. On, `EntityBatch` sorts them into
+     /// its stages by the CPU vertices' `OIT_ENTITY` tag.
+     pub fn skins_tagged(&self) -> bool {
+-        self.skins_entities() && !self.improved_transparency && self.pack_post.is_none()
++        self.skins_entities()
++            && !self.improved_transparency_available_and_on()
++            && self.pack_post.is_none()
+     }
+ 
+     pub fn frame_generation_share(&self) -> Option<f32> {
+@@ -8478,11 +8489,11 @@
+         if let Some(hdr) = &mut self.hdr {
+             hdr.lighting = hdr_lighting && hdr.look;
+         }
+-        let oit_on = self.improved_transparency && !warp_on
++        let oit_on = self.improved_transparency_available_and_on()
++            && !warp_on
+             && !frame.title
+             && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
+-            && self.native.is_none()
+-            && oit::supported(&self.device);
++            && self.native.is_none();
+         let [
+             entity_quads,
+             text_quads,
