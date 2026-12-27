@@ -1,0 +1,531 @@
+diff --git a/ios/App.swift b/ios/App.swift
+index 18877c3d7a3eaf15560676fde6b67177cd2cdbf4..503626db55b98da77a4ba922dd00f8fe3d5efc78 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -36,6 +36,11 @@ struct Launcher:View {
+     @State private var announcedRelease: ReleaseAnnouncement?
+     @State private var releaseSheet: ReleaseAnnouncement?
+     @ObservedObject private var updateGate = LauncherUpdateGate.shared
++    @ObservedObject private var visualsAccess = VisualsTestAccess.shared
++    @AppStorage("hpe.visuals.announcement.1") private var hasSeenVisuals = false
++    private var showVisualsAnnouncement: Bool {
++        PanelLook.isRelease && visualsAccess.canUse && !hasSeenVisuals
++    }
+     @AppStorage("hpe.changelog.lastShownBuild") private var lastNotesBuild = 0
+     @AppStorage("ambientStyle") private var ambientStylePreference = ""
+     @AppStorage(Scenery.key) private var panoramaScenery:Scenery = .defaultScene
+@@ -345,8 +350,18 @@ struct Launcher:View {
+                 }
+             } else if !updateGate.checked {
+                 ProgressView(HPELocalize.text("Проверяем обновления…")).frame(maxWidth:.infinity,maxHeight:.infinity)
++            } else if showVisualsAnnouncement {
++                HorizonVisualsAnnouncement {
++                    hasSeenVisuals = true
++                }
+             } else { normalLauncher }
+         }
++        .safeAreaInset(edge:.top,spacing:0) {
++            if updateGate.required == nil && !showVisualsAnnouncement { VisualsTestUpdateBanner() }
++        }
++        .onAppear { visualsAccess.install(chatModel) }
++        .onChange(of:updateGate.checked) { _,_ in visualsAccess.releasePolicyChanged() }
++        .onChange(of:updateGate.required?.updatePolicy) { _,_ in visualsAccess.releasePolicyChanged() }
+         .task {
+             await checkReleaseAnnouncement()
+             while !Task.isCancelled {
+@@ -445,6 +460,7 @@ struct Launcher:View {
+     }
+ 
+     private var assistantHomeVisible: Bool {
++        if showVisualsAnnouncement { return false }
+         #if HPE_NATIVE_LEGACY
+         if legacyRoute != nil { return false }
+         #endif
+@@ -2184,6 +2200,9 @@ struct Launcher:View {
+         PanoramaChapterContent(chapter:.bedrock) {
+             HPEBedrockSettingsSection().id(PanelChapter.bedrock)
+         }
++        PanoramaChapterContent(chapter:.visuals) {
++            HorizonVisualsPreferences().id(PanelChapter.visuals)
++        }
+         if look == .panorama {
+             PanoramaChapterContent(chapter:.theme) {
+                 launcherViewCard
+diff --git a/ios/HorizonVisuals.swift b/ios/HorizonVisuals.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..37fb6f097aab17c41febc16f73ef63010fb975f6
+--- /dev/null
++++ b/ios/HorizonVisuals.swift
+@@ -0,0 +1,179 @@
++import SwiftUI
++
++/// The client opens the same switch in the private storage root prepared by HPEStorage.
++/// Profiles are managed in the game, independent of this launcher preference.
++private enum HorizonVisualsSwitch {
++    static var path: URL {
++        HPEStorage.runtime.appendingPathComponent("HorizonVisuals", isDirectory: true)
++            .appendingPathComponent("enabled")
++    }
++    static var isOn: Bool {
++        guard let text = try? String(contentsOf: path, encoding: .utf8) else { return true }
++        return text.trimmingCharacters(in: .whitespacesAndNewlines) != "0"
++    }
++    static func write(_ value: Bool) throws {
++        try FileManager.default.createDirectory(at: path.deletingLastPathComponent(),
++                                                withIntermediateDirectories: true)
++        try Data((value ? "1" : "0").utf8).write(to: path, options: .atomic)
++    }
++}
++
++struct HorizonVisualsPreferences: View {
++    @ObservedObject private var access = VisualsTestAccess.shared
++    @State private var enabled = HorizonVisualsSwitch.isOn
++    @State private var failed = false
++    private var ru: Bool { HPELocalize.language == "ru" }
++
++    var body: some View {
++        VStack(alignment: .leading, spacing: 8) {
++            Toggle(isOn: Binding(get: { enabled && access.canUse }, set: { value in
++                guard access.canUse else { return }
++                do {
++                    try HorizonVisualsSwitch.write(value)
++                    enabled = value
++                    failed = false
++                } catch {
++                    failed = true
++                }
++            })) {
++                Label("Horizon Visuals", systemImage: "sparkles")
++                    .font(.headline).foregroundStyle(.white)
++            }.tint(Color(red: 0.45, green: 0.41, blue: 0.96)).disabled(!access.canUse)
++            Text(access.notice).font(.caption).foregroundStyle(access.canUse ? .white : .orange)
++                .fixedSize(horizontal:false,vertical:true)
++            Text(ru ? "Эффекты, облик и HUD. Настройте их в мире, коснувшись кнопки H."
++                    : "Effects, cosmetics and HUD. Tap H in your world to customize them.")
++                .foregroundStyle(.white.opacity(0.78)).font(.subheadline)
++                .fixedSize(horizontal: false, vertical: true)
++            if failed {
++                Text(ru ? "Не удалось сохранить настройку." : "Couldn’t save this setting.")
++                    .font(.caption).foregroundStyle(.orange)
++            }
++        }
++        .padding(16).background(Frost(radius: 18))
++    }
++}
++
++private struct VisualsMonogram: Shape {
++    func path(in box: CGRect) -> Path {
++        var p = Path()
++        let vertices: [(CGFloat, CGFloat)] = [
++            (0.23,0.07),(0.43,0.07),(0.36,0.4),(0.64,0.4),
++            (0.71,0.07),(0.91,0.07),(0.73,0.92),(0.53,0.92),
++            (0.60,0.59),(0.32,0.59),(0.25,0.92),(0.05,0.92)
++        ]
++        p.addLines(vertices.map { CGPoint(x: box.minX + $0.0 * box.width, y: box.minY + $0.1 * box.height) })
++        p.closeSubpath()
++        p.addEllipse(in: CGRect(x: box.minX + 0.80 * box.width, y: box.minY + 0.77 * box.height,
++                                width: box.width * 0.15, height: box.height * 0.15))
++        return p
++    }
++}
++
++/// Appears as a root destination between the existing mandatory update gate
++/// and the normal launcher's installed-notes sequence. No extra sheet stack.
++struct HorizonVisualsAnnouncement: View {
++    let continueToNotes: () -> Void
++    @Environment(\.accessibilityReduceMotion) private var reduceMotion
++    @State private var settled = false
++    private var ru: Bool { HPELocalize.language == "ru" }
++    private let sky = Color(red: 0.035, green: 0.038, blue: 0.12)
++    private let ice = Color(red: 0.52, green: 0.93, blue: 1)
++    private let violet = Color(red: 0.41, green: 0.29, blue: 0.95)
++
++    private var backdrop: some View {
++        ZStack {
++            LinearGradient(colors: [sky, Color(red: 0.10, green: 0.11, blue: 0.30), sky],
++                           startPoint: .top, endPoint: .bottom)
++            Canvas { context, size in
++                for i in 1...124 {
++                    let x = CGFloat((i * 317) % 997) * size.width / 997
++                    let y = CGFloat((i * i * 73) % 811) * size.height / 811
++                    let d: CGFloat = i.isMultiple(of: 7) ? 2 : 1
++                    let point = CGRect(x: x, y: y, width: d, height: d)
++                    context.fill(Path(ellipseIn: point), with: .color(.white.opacity(0.32)))
++                }
++                for j in 0..<3 {
++                    let step = max(7, size.width / 92)
++                    let depth = CGFloat(j)
++                    for i in 0...Int(size.width / step) {
++                        let x = CGFloat(i) * step
++                        let wave = sin(Double(i) * 0.14 + Double(j)) + 0.6 * cos(Double(i) * 0.33)
++                        let height = (size.height * (0.17 - 0.045 * depth + CGFloat(wave) * 0.04) / step).rounded() * step
++                        let block = CGRect(x: x, y: size.height - height, width: step + 1, height: height)
++                        context.fill(Path(block), with: .color([violet, sky, Color.black][j].opacity(0.24)))
++                    }
++                }
++            }
++        }.ignoresSafeArea()
++    }
++
++    private func emblem(_ d: CGFloat) -> some View {
++        ZStack {
++            Circle().fill(RadialGradient(colors: [ice.opacity(0.65), violet.opacity(0.33), .clear],
++                                          center: .center, startRadius: 2, endRadius: d * 0.5))
++            ForEach(0..<3, id: \.self) { i in
++                Ellipse().stroke(LinearGradient(colors: [ice, .white.opacity(0.05), violet, .white],
++                                                startPoint: .leading, endPoint: .trailing), lineWidth: 1.2)
++                    .frame(width: d * 0.95, height: d * 0.42)
++                    .rotationEffect(.degrees(Double(i) * 21 - (settled ? 32 : 47)))
++            }
++            Circle().fill(LinearGradient(colors: [ice, violet, sky], startPoint: .topLeading, endPoint: .bottomTrailing))
++                .overlay(Circle().stroke(.white.opacity(0.94), lineWidth: 2))
++                .shadow(color: violet, radius: 22).frame(width: d * 0.55, height: d * 0.55)
++            VisualsMonogram().fill(.white).frame(width: d * 0.33, height: d * 0.33)
++        }
++        .frame(width: d, height: d).accessibilityHidden(true)
++    }
++
++    private func copy(_ compact: Bool) -> some View {
++        VStack(alignment: .leading, spacing: compact ? 10 : 17) {
++            Text(ru ? "НОВОЕ В HORIZON PE" : "NEW IN HORIZON PE")
++                .font(.caption.bold()).tracking(2.1).foregroundStyle(ice)
++            Text("Horizon Visuals")
++                .font(.system(size: compact ? 39 : 50, weight: .bold, design: .rounded))
++                .minimumScaleFactor(0.66).lineLimit(1).accessibilityAddTraits(.isHeader)
++            Text(ru ? "Зажгите северное сияние, примерьте крылья и соберите свой HUD. Попробуйте новый облик мира прямо в игре."
++                    : "Light up the sky with an aurora, try on wings and build your own HUD. Give your world a new look in game.")
++                .font(.body).foregroundStyle(.white.opacity(0.84))
++                .fixedSize(horizontal: false, vertical: true)
++            Button(action: continueToNotes) {
++                HStack {
++                    Text(ru ? "Продолжить" : "Continue").font(.headline)
++                    Spacer()
++                    Image(systemName: "arrow.right")
++                }.padding(.horizontal, 21).frame(minHeight: 54)
++                    .foregroundStyle(sky).background(.white, in: Capsule())
++            }.buttonStyle(.plain).padding(.top, compact ? 3 : 12)
++        }.foregroundStyle(.white).frame(maxWidth: 450, alignment: .leading)
++    }
++
++    var body: some View {
++        ZStack {
++            backdrop
++            GeometryReader { proxy in
++                let size = proxy.size
++                let wide = size.width > 610 && size.width > size.height
++                ScrollView {
++                    Group {
++                        if wide {
++                            HStack(spacing: 22) {
++                                emblem(min(size.width * 0.36, size.height * 0.84))
++                                copy(size.height < 440)
++                            }
++                        } else {
++                            VStack(spacing: 8) {
++                                emblem(min(size.width * 0.8, size.height * 0.40))
++                                copy(size.height < 680)
++                            }
++                        }
++                    }
++                    .padding(.horizontal, 26).padding(.vertical, 16)
++                    .frame(maxWidth: .infinity, minHeight: size.height)
++                }.scrollBounceBehavior(.basedOnSize)
++            }
++        }.onAppear {
++            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.85)) { settled = true }
++        }
++    }
++}
+diff --git a/ios/LauncherChatService.swift b/ios/LauncherChatService.swift
+index 922a040d7c9c89e412af34a1c91ebdfc86bec240..5e5d31dbb6b4ae0b471150b28a4ea385415fdcc3 100644
+--- a/ios/LauncherChatService.swift
++++ b/ios/LauncherChatService.swift
+@@ -561,12 +561,14 @@ private enum ChatKeychain {
+     private func keep(_ value:ChatSession) throws {
+         guard let transport else { throw ChatFailure.signature }
+         try ChatKeychain.write(value,service:transport.config.service)
++        let previousAccount=myID
+         session=value
+         if !signedIn {
+             guestFeed = .loading; profileResolved=false
+             beforePageID=nil; hasOlderPage=false; pageAvatarHD=[:]
+         }
+         signedIn=true
++        if previousAccount != myID { VisualsTestAccess.shared.accountChanged(self) }
+     }
+ 
+     private func access() async throws -> String {
+@@ -603,6 +605,7 @@ private enum ChatKeychain {
+         refresh=nil
+         if let transport { ChatKeychain.clear(transport.config.service) }
+         session=nil; signedIn=false; profile=nil; messages=[]; draft=""; problem=nil; note=nil
++        VisualsTestAccess.shared.accountChanged(self)
+         adminDenied=false; postingDenied=false; profileWrite=UUID()
+         guestFeed = .loading; feedIssue=nil; feedRequest=nil; feedRefreshing=false; profileResolved=false
+         pendingMessage=nil; lastAcknowledgedWrite=nil
+@@ -635,6 +638,13 @@ private enum ChatKeychain {
+         return try transport.decode(type,from:bytes)
+     }
+ 
++    private struct VisualsTestInput: Encodable { let p_build:Int; let p_version:String }
++    func visualsTestLease(build:Int,version:String) async throws -> VisualsTestLeaseReply {
++        // Existing authenticated, no-redirect transport; generation and token
++        // refresh checks are identical to the other account-owned RPC calls.
++        try await rpc("hpe_visuals_test_access_v1",body:VisualsTestInput(p_build:build,p_version:version),as:VisualsTestLeaseReply.self)
++    }
++
+     func gameInvite<T:Decodable>(_ action:String, ref:UUID, peer:UUID? = nil,
+                                   kind:String? = nil, route:String? = nil, id:Int64? = nil) async throws -> T {
+         try await rpc("game_invite",body:GameInput(p_action:action,p_ref:ref,p_peer:peer,
+diff --git a/ios/PanoramaWorkspace.swift b/ios/PanoramaWorkspace.swift
+index b1e8b44d550d860723dbdc610fdd91c24c8240e2..e5231c07e1f91ed31aa15364eb80f461d66e0a5f 100644
+--- a/ios/PanoramaWorkspace.swift
++++ b/ios/PanoramaWorkspace.swift
+@@ -3,6 +3,7 @@ import SwiftUI
+ // Settings use selection; other workspaces keep their existing scroll anchors.
+ enum PanelChapter: String {
+     case bedrock = "Bedrock-серверы"
++    case visuals = "Horizon Visuals"
+     case theme = "Вид и фон", display = "Запуск и экран", memory = "Память"
+     case benchmark = "Бенчмарк", about = "О приложении"
+     case layout = "Редактор HUD", inventory = "Инвентарь", camera = "Камера и HUD"
+@@ -14,6 +15,7 @@ enum PanelChapter: String {
+     var symbol: String {
+         switch self {
+         case .bedrock: "server.rack"
++        case .visuals: "sparkles.rectangle.stack"
+         case .theme: "photo.on.rectangle"
+         case .display: "rectangle.on.rectangle"
+         case .memory: "memorychip"
+@@ -38,7 +40,7 @@ extension Launcher.Page {
+     var chapters: [PanelChapter] {
+         switch self {
+         case .controls: [.hudControls,.actions,.inventory]
+-        case .settings: [.theme,.layout,.display,.memory,.benchmark,.bedrock,.about]
++        case .settings: [.visuals,.theme,.layout,.display,.memory,.benchmark,.bedrock,.about]
+         case .profile: [.player,.skin]
+         case .resources: [.package,.source]
+         case .news,.catalog,.assistant,.assistantDM: []
+diff --git a/ios/VisualsTestAccess.swift b/ios/VisualsTestAccess.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b8cedf24291e7055c65662738974b7aac261a7e
+--- /dev/null
++++ b/ios/VisualsTestAccess.swift
+@@ -0,0 +1,163 @@
++import Foundation
++import SwiftUI
++import UIKit
++
++// Not a settings/command entry point. No lease, JWT or backend credential is
++// written to profile files, preferences, logs, network mod APIs or Keychain.
++@_silgen_name("hpe_visuals_test_access_set_lease")
++private func nativeVisualsTestLease(_ milliseconds: UInt32) -> Int32
++
++@MainActor final class VisualsTestAccess: ObservableObject {
++    static let shared = VisualsTestAccess()
++    enum Status: Equatable {
++        case checking, signInRequired, allowed, denied, unavailable, updateRequired(Int?)
++    }
++    @Published private(set) var status: Status = .checking
++    private let build = Int(Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "") ?? 0
++    private let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
++    private weak var model: LauncherChatModel?
++    private var account: UUID?
++    private var generation = UUID()
++    private var job: Task<Void,Never>?
++    private var expiry: Task<Void,Never>?
++    private var lifecycle = [NSObjectProtocol]()
++    private var knownUpdate: Status?
++    private var shownUpdate: Status?
++
++    private init() {
++        // Static native state already defaults to deny. Revoke again explicitly.
++        _ = nativeVisualsTestLease(0)
++        let center = NotificationCenter.default
++        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
++            lifecycle.append(center.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
++                // UIKit posts these on the main queue. Close synchronously, before
++                // suspension, and invalidate any old in-flight response generation.
++                MainActor.assumeIsolated { self?.suspend() }
++            })
++        }
++        lifecycle.append(center.addObserver(forName:UIApplication.didBecomeActiveNotification,object:nil,queue:.main) { [weak self] _ in
++            MainActor.assumeIsolated { self?.restart() }
++        })
++    }
++    var canUse: Bool { status == .allowed }
++    var updateRequired: Bool { if case .updateRequired = status { return true }; return false }
++    private var ru: Bool { HPELocalize.language == "ru" }
++    var notice: String {
++        switch status {
++        case .checking: return ru ? "Проверяем доступ к тестовой сборке…" : "Checking access to the test build…"
++        case .signInRequired: return ru ? "Войдите в аккаунт Horizon PE, которому открыт тестовый доступ." : "Sign in to a Horizon PE account with test access."
++        case .allowed: return ru ? "Тестовый доступ подтверждён." : "Test access confirmed."
++        case .denied: return ru ? "У этого аккаунта нет доступа к этой тестовой сборке." : "This account has no access to this test build."
++        case .unavailable: return ru ? "Не удалось подтвердить доступ. Для Horizon Visuals нужен интернет." : "Access could not be verified. Horizon Visuals requires an internet connection."
++        case .updateRequired(let next):
++            if let next { return ru ? "Тестовая версия закрыта. Для Horizon Visuals требуется сборка \(next). Получите её у разработчика." : "This test version is closed. Horizon Visuals requires build \(next). Get it from the developer." }
++            return ru ? "Тестовая версия закрыта. Для Horizon Visuals нужна новая сборка от разработчика." : "This test version is closed. Get a new Horizon Visuals build from the developer."
++        }
++    }
++    var title: String { ru ? "Horizon Visuals: требуется обновление" : "Horizon Visuals: update required" }
++
++    func install(_ next: LauncherChatModel) {
++        if model !== next || account != next.myID || job == nil {
++            accountChanged(next)
++        }
++    }
++    func accountChanged(_ next: LauncherChatModel) {
++        if model !== next || account != next.myID { knownUpdate=nil; shownUpdate=nil }
++        model=next;account=next.myID
++        restart()
++    }
++    func releasePolicyChanged() { restart() }
++
++    private func close(_ state: Status) {
++        expiry?.cancel();expiry=nil
++        _ = nativeVisualsTestLease(0)
++        if status != state { status=state }
++    }
++    private func suspend() {
++        generation=UUID();job?.cancel();job=nil
++        close(knownUpdate ?? (account == nil ? .signInRequired : .checking))
++    }
++    private func restart() {
++        suspend()
++        guard UIApplication.shared.applicationState == .active,
++              let model, model.configured, let actor=model.myID, actor == account,
++              (1...1_000_000).contains(build), ReleaseAnnouncement.versionParts(version) != nil else {
++            if UIApplication.shared.applicationState == .active && account != nil { close(knownUpdate ?? .unavailable) }
++            return
++        }
++        let attempt=generation
++        job=Task { [weak self,weak model] in
++            guard let self,let model else { return }
++            while !Task.isCancelled && self.generation == attempt && self.account == actor && model.myID == actor
++                && UIApplication.shared.applicationState == .active {
++                // The ordinary global update gate remains authoritative; this
++                // scoped gate can never allow a globally disallowed launch.
++                guard LauncherUpdateGate.shared.permitsLaunch else {
++                    self.close(self.knownUpdate ?? .checking);return
++                }
++                let begin=ContinuousClock.now
++                do {
++                    let reply=try await model.visualsTestLease(build:self.build,version:self.version)
++                    try Task.checkCancellation()
++                    guard VisualsTestRequestGuard.accepts(attempt:attempt,generation:self.generation,
++                        actor:actor,expectedAccount:self.account,currentAccount:model.myID,
++                        active:UIApplication.shared.applicationState == .active,globallyAllowed:LauncherUpdateGate.shared.permitsLaunch) else { return }
++                    let elapsed=begin.duration(to:ContinuousClock.now).components
++                    let seconds=Double(elapsed.seconds) + Double(elapsed.attoseconds)/1.0e18
++                    let ms=min(45_001,Int((max(0,seconds)*1000).rounded(.up)))
++                    guard let decision=reply.validated(account:actor,build:self.build,version:self.version,elapsedMilliseconds:ms) else {
++                        self.close(self.knownUpdate ?? .unavailable)
++                        try await Task.sleep(for:.seconds(20));continue
++                    }
++                    switch decision {
++                    case .lease(let milliseconds):
++                        self.knownUpdate=nil;self.shownUpdate=nil
++                        self.expiry?.cancel();self.expiry=nil
++                        guard nativeVisualsTestLease(milliseconds)==1 else {self.close(.unavailable);break}
++                        if self.status != .allowed {self.status = .allowed}
++                        self.expiry=Task { [weak self] in
++                            do {try await Task.sleep(for:.milliseconds(Int64(milliseconds)))} catch {return}
++                            guard let self,self.generation==attempt,self.account==actor else {return}
++                            self.close(.unavailable)
++                        }
++                    case .denied:
++                        self.knownUpdate=nil;self.shownUpdate=nil;self.close(.denied)
++                    case .updateRequired(let replacement):
++                        let state=Status.updateRequired(replacement)
++                        self.knownUpdate=state;self.close(state);self.notifyInGame(state)
++                    }
++                } catch is CancellationError { return }
++                catch {
++                    guard self.generation==attempt && model.myID==actor && UIApplication.shared.applicationState == .active else {return}
++                    self.close(self.knownUpdate ?? .unavailable)
++                }
++                do {try await Task.sleep(for:.seconds(20))} catch {return}
++            }
++        }
++    }
++    private func notifyInGame(_ state: Status) {
++        guard shownUpdate != state,Feedback.shared.starting,
++              let root=UIApplication.shared.windows.first(where:{$0.isKeyWindow})?.rootViewController,
++              root.presentedViewController == nil else {return}
++        // No forced exit or deletion of a loaded world. The native lease is
++        // already revoked. The launcher's persistent banner remains afterward.
++        let alert=UIAlertController(title:title,message:notice,preferredStyle:.alert)
++        alert.addAction(UIAlertAction(title:ru ? "Понятно" : "OK",style:.default))
++        root.present(alert,animated:true)
++        shownUpdate=state
++    }
++}
++
++struct VisualsTestUpdateBanner: View {
++    @ObservedObject var access=VisualsTestAccess.shared
++    var body: some View {
++        if access.updateRequired {
++            VStack(alignment:.leading,spacing:4) {
++                Label(access.title,systemImage:"exclamationmark.triangle.fill").font(.headline)
++                Text(access.notice).font(.footnote).fixedSize(horizontal:false,vertical:true)
++            }.foregroundStyle(.white).padding(10).frame(maxWidth:.infinity,alignment:.leading)
++                .background(Color(red:0.35,green:0.13,blue:0.08))
++                .accessibilityAddTraits(.isHeader)
++        }
++    }
++}
+diff --git a/ios/VisualsTestAccessCore.swift b/ios/VisualsTestAccessCore.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..dedfaf365b448e808ec8d8bc4bc0e601c3378d63
+--- /dev/null
++++ b/ios/VisualsTestAccessCore.swift
+@@ -0,0 +1,48 @@
++import Foundation
++
++/// Authenticated RPC reply. This contains no reusable credential; it is kept
++/// in memory only. Account/build/version are echoed and must match exactly.
++struct VisualsTestLeaseReply: Decodable, Sendable {
++    enum Decision: String, Decodable, Sendable { case allowed, denied; case updateRequired = "update_required" }
++    let schema: Int
++    let account: UUID
++    let build: Int
++    let version: String
++    let decision: Decision
++    let lease_ms: Int
++    let replacement_build: Int?
++
++    enum Result: Equatable { case lease(UInt32), denied, updateRequired(Int?) }
++    static let maxLeaseMilliseconds = 45_000
++
++    func validated(account expectedAccount: UUID, build expectedBuild: Int,
++                   version expectedVersion: String, elapsedMilliseconds elapsed: Int) -> Result? {
++        guard schema == 1, account == expectedAccount, build == expectedBuild,
++              version == expectedVersion, (1...1_000_000).contains(build), elapsed >= 0 else { return nil }
++        switch decision {
++        case .allowed:
++            guard replacement_build == nil, (1...Self.maxLeaseMilliseconds).contains(lease_ms),
++                  elapsed < lease_ms else { return nil }
++            // Subtract the entire request duration, including auth refresh and
++            // network transit. A late response cannot extend server validity.
++            return .lease(UInt32(lease_ms - elapsed))
++        case .denied:
++            guard lease_ms == 0, replacement_build == nil else { return nil }
++            return .denied
++        case .updateRequired:
++            guard lease_ms == 0,
++                  replacement_build.map({ $0 > build && $0 <= 1_000_000 }) ?? true else { return nil }
++            return .updateRequired(replacement_build)
++        }
++    }
++}
++
++/// Shared response guard used by the real polling task and pure host tests.
++/// Any background transition, logout or account change advances generation.
++enum VisualsTestRequestGuard {
++    static func accepts(attempt: UUID, generation: UUID, actor: UUID,
++                        expectedAccount: UUID?, currentAccount: UUID?, active: Bool,
++                        globallyAllowed: Bool) -> Bool {
++        attempt == generation && expectedAccount == actor && currentAccount == actor && active && globallyAllowed
++    }
++}

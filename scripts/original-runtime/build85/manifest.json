@@ -1,0 +1,248 @@
+{
+  "build": "b51da4e500060536a72e2a7aea0f1d3f6e989cf8",
+  "launcher": "cba5b604db54136b6adfeb8fa72a93b4ccbfeee5",
+  "source80": "f94f39c4b44149c4e909e20f9bbbd4ace58dc711de2d5ba3087a5db34d07bb16",
+  "lock": "7b309ee4f9cb8486b8f6fdc5dc481a1aea9d71126ed264f7dcca60d319d2b36c",
+  "changes": {
+    "ios/AmbientDesign.swift": {
+      "before": "3f124a88e91fddb423a4eeb7b578d20ee013f6803d86af0a52dcb6860e3a7668",
+      "after": "da34b2f08cb2a295cd47d39d1f0286c4a806f1932ae9d7d1d1280dd86c750f92"
+    },
+    "ios/App.swift": {
+      "before": "be639869e40ae6fb1c20624751c4d1bf018cf8ad99dc39d3ab622a09483e74e7",
+      "after": "c4d66ee8ffb363d15b4a6c383e687511aaabe829a78d8e64a7df210e542017fd"
+    },
+    "ios/HPEGameViewport.swift": {
+      "before": "9127bcbb37970de04a567e29b3e91e0ab3ca168e9debaa34a88c4df5e9401777",
+      "after": "18318b543831db968424d5535e6f61156f7430fb52d95d419ab35b76713954dc"
+    },
+    "ios/HorizonVisuals.swift": {
+      "before": "5c00ec597ff15f2b3b065df2c574eaf5ccf711794d069935a30328d5764bb45c",
+      "after": "b6d5425a528e5d6c3bf6dcf91602492fcf565527e38516514016f350e95e08c9"
+    },
+    "ios/Host.swift": {
+      "before": "3fbf08b3a77981460e99b6c49c7dc34bfc8298796d4da92637c565f83740928b",
+      "after": "c48e026d9831d7ca56bb728fd907bbdcc10927402889a4ad97a5d00e533e2db2"
+    },
+    "ios/LauncherAssistantCore.swift": {
+      "before": "3da2fcb32425c73041d21707781427cc7167636b3e4096c32b25001d996538a2",
+      "after": "879fcba64feac4744ded664330a502e058851b8ea2bca77b44de01a4aec75df6"
+    },
+    "ios/LauncherLayout.swift": {
+      "before": "a79dc64a07fc5a038c05d0e66df7629ca86c4b248f0e6a74603233b44ebbe23f",
+      "after": "21eac8cc11a028e2133f36e0a47ea32d5ef0d8f15f3be01d8595746f14bd86a2"
+    },
+    "ios/LauncherVisualClock.swift": {
+      "before": "f3058d4d91688c7e99dd3d15d67adb5426c475df53f976df5ae71ae5e0fb1d5b",
+      "after": "52a8f25a891bdf5e5359c34bfe103359b2e9daa5c7553cf7c183db7c494754aa"
+    },
+    "ios/PanoramaHome.swift": {
+      "before": "872157158b9db867d41d30511845b028c98b84f268cb7a1de60a0d051e017ce8",
+      "after": "670ab3a651a8523e37e52d713f892a2103afc11ed75dfb9972b57f1c542bb3a3"
+    },
+    "ios/PanoramaStyle.swift": {
+      "before": "b2e84074e02b3e017cf0d5340d5421e3a79055ae5094b94a672c0ce3feda196e",
+      "after": "a353bf1827679061c37c389754ee1274568cf5478047d4a7d7f8a0a1de18933e"
+    },
+    "ios/VisualsTestAccess.swift": {
+      "before": "a8b2b4bc992195676b18c2de960114dd4842e74267e4f966b26671c00288f020",
+      "after": "f24f813190ca5e5bc96b2ea32e74b0ed2e131a3e69f9226a3a58d6394ff01f1c"
+    },
+    "tests/ios/GyroTests.swift": {
+      "before": "71dcccece2f706ccce847aa209169151dea51c472ae7e4a5eb168150195a9bd7",
+      "after": "fc2398eddb0e4d90269fee92cbd7de598a4d754675fb0756fdb75eb89e863a4a"
+    },
+    "engine/Cargo.lock": {
+      "before": "7b309ee4f9cb8486b8f6fdc5dc481a1aea9d71126ed264f7dcca60d319d2b36c",
+      "after": "ac0837a04bc0334e8458ec8b6f1a50a7f0b2959d94bafb4add6f15da95506e39"
+    },
+    "engine/crates/horizon-client-render/src/entity.wgsl": {
+      "before": "fc45020be78e477448a3456b392a5a334c393de67b24e7ba2b68eb4b004ae6b2",
+      "after": "68dcad397a2cf982bb54203e11c96f47ae1727600b47f104e2d05fdfedba02cb"
+    },
+    "engine/crates/horizon-client-render/src/gfx.rs": {
+      "before": "827df3055b5e5c6fe9729c372f2e79aad441edadffb65436062014f393f3e2fe",
+      "after": "28f4695e47d92db127d168a175cc8d499789b48030d22415b992863fe840b586"
+    },
+    "engine/crates/horizon-client-render/src/gfx/visuals.rs": {
+      "before": "74146b2f071fbf14ec27f4a96706dd9dc460416ee515c6541c14f1baf89fd716",
+      "after": "5217dadca3cd0703cad6122cebf3676dcc3b3d6fc4acd632eeaebe08628be370"
+    },
+    "engine/crates/horizon-client-render/src/gfx/visuals.wgsl": {
+      "before": "497a5cbe57ed3b15807b0bdd1db7d7be91db3823510bfd46ffed94dbc1922bf8",
+      "after": "325ba06c131b2731444ed5a229675aa90e2d4c71f2bdf7479e4300549e8b6ec9"
+    },
+    "engine/crates/horizon-client-render/src/terrain.wgsl": {
+      "before": "48e8a9f5594e037388a44bcecc083aa084622a325321d2c56be316cf93aa171b",
+      "after": "d4af6de6959729b305bbe0f9291099641912b3e44e4227e7b49e24ad30df4105"
+    },
+    "engine/crates/horizon-client/Cargo.toml": {
+      "before": "0675ea55949ebce65f5a3ad43d3af19d682afea84094cbaec33d6f3a16dc0832",
+      "after": "fea7de86236e6ef765653595d5b4fbfa079ad783f21eba514aa9412743a1f70c"
+    },
+    "engine/crates/horizon-client/src/game.rs": {
+      "before": "fe3f2307aa4cf537b4e6c6d0e44236a111c950dd6871cd7b11accaa52bef5be5",
+      "after": "812e913857a80df0ba52fa19b1f698a53d353ccc03d12a4909275efdf69340f0"
+    },
+    "engine/crates/horizon-client/src/game/control.rs": {
+      "before": "8d210b973b8f6ab3c5a66bd478868e9ea6faa88ab13c9189f1a55ecc8ff32e2b",
+      "after": "ae3fb17d1399eaab2d476f08a381be89fc942dffe6bec133bf686fd784e787fe"
+    },
+    "engine/crates/horizon-client/src/game/fov.rs": {
+      "before": "997b901b02b9410ebdb5694a7b1fd99efc0730add35006f0460eadf84c510702",
+      "after": "ceaccb86b52c01641f571d51363f6ba5b2df8385ede34b3d9ee95adebfc4b813"
+    },
+    "engine/crates/horizon-client/src/game/gyro.rs": {
+      "before": null,
+      "after": "c9434050aadd8d4bb5133e36b2e20506f6a982cc83bc16c38d0d01c7c93b2b28"
+    },
+    "engine/crates/horizon-client/src/game/perspective.rs": {
+      "before": "667b119db29576252fb7b8561d2632e1d3aa4d777ba60f4a7e86eb5459116640",
+      "after": "783a80c4698c4c8adc6764e257a91ec955f90b9642392935459cba5dd738062b"
+    },
+    "engine/crates/horizon-client/src/game/potions.rs": {
+      "before": "9d504ba0534f79a5a040d85e40649b14943847cb9691a2621c9dfe37ef45f460",
+      "after": "21339b8daa1f6496a988757d3041adc0ef6ff0ecf179649cf00b8e8198edb4ea"
+    },
+    "engine/crates/horizon-client/src/game/pvp.rs": {
+      "before": "5d31f60fea00c8d3965f44a8360e6eac824c853637e56148d7ac09584353f2e9",
+      "after": "8764914a2e70a87c8bc6ac39521269d5defaa4a10163f46c7540326132151149"
+    },
+    "engine/crates/horizon-client/src/game/remote.rs": {
+      "before": "0afa97d1bce2c4964656ca33576089ddc50aad82e67447fff35a53c86aac0214",
+      "after": "5b86b21265b7ea4737195a8f8e73b463977adf27f0049c1db92defbeb8f5f98c"
+    },
+    "engine/crates/horizon-client/src/game/render_tick.rs": {
+      "before": "3da68af24003f669f5fd9e0a539b4d9a9c765812ffdb75eab377c310710ba3ee",
+      "after": "b92d3ae2004953e67de336c0abf7bc22b53fea2f4e11a5b71f1b0db4c5917c7a"
+    },
+    "engine/crates/horizon-client/src/game/touch.rs": {
+      "before": "dfaf5c61066939ab70185c077dd1bc26ed036d4d2c4868d05700963e404134d4",
+      "after": "c419aaf524b1123194e7ab61d8e74a0efe0b9e3ec56945dd4a36111d5dad3802"
+    },
+    "engine/crates/horizon-client/src/game/visual_text.rs": {
+      "before": null,
+      "after": "eafba0ff9cbc5f5bdb163dbbb5922aa9a2ff9a4f4519653b6c3cf0be3fffe467"
+    },
+    "engine/crates/horizon-client/src/game/visuals/avatar.rs": {
+      "before": "ce0d45c0bdd89c67b8367d630167cb40c35386f7f8feb2e2c3b9aa1af2eda0dd",
+      "after": "d8523e84a49fe191cbe195e0f4ed4f69a2fed441986b4393cad512fc0261df55"
+    },
+    "engine/crates/horizon-client/src/game/visuals/block_tags.rs": {
+      "before": null,
+      "after": "96be0d0689d7a831492e2950ac1f97ea19a2d60b7d0ea7dcab95752c37ee8ad9"
+    },
+    "engine/crates/horizon-client/src/game/visuals/columns.rs": {
+      "before": null,
+      "after": "f0828797f788f0dde35f269220d55787e58f2ffddab24ccdbf40dcb151dd715e"
+    },
+    "engine/crates/horizon-client/src/game/visuals/config.rs": {
+      "before": "612599b65245c1fc20ac463bab1310fa08d7506a44581370d39ac84caa19bfac",
+      "after": "62a7742ce6d57d95ae4c0607d403b1df52d31e9b8e8a27af0eef4656cfdc663d"
+    },
+    "engine/crates/horizon-client/src/game/visuals/flight.rs": {
+      "before": null,
+      "after": "e73db5616e2d6205b7ca841c78aa32fcb651a940a1eac91f8a71556be61fb77f"
+    },
+    "engine/crates/horizon-client/src/game/visuals/icons.rs": {
+      "before": null,
+      "after": "e9a471157ee9976314e8255b13ae8092aacac2bc5d63586ef8991a515c61178e"
+    },
+    "engine/crates/horizon-client/src/game/visuals/impact.rs": {
+      "before": "260113643ccb90cf591c2ec5b0cb30979adb2d7963665394ca0de651b6e26137",
+      "after": "efcfdfb1aae814a0ab1bd752b286e3c249c2f6eac65174d26aba369cec1a30fd"
+    },
+    "engine/crates/horizon-client/src/game/visuals/instruments.rs": {
+      "before": "61ff5f5c219442385f7e4d0cd298f4d024ded0541e212785cc8dfcba9e3e1a05",
+      "after": "99d004a2f3c409fded7b001446d30802fdae37abafa56feffde971f408581b31"
+    },
+    "engine/crates/horizon-client/src/game/visuals/marker_math.rs": {
+      "before": null,
+      "after": "22c176dd7cda5bcd1b285b4868f81cf79714496f93292320151651394b76d379"
+    },
+    "engine/crates/horizon-client/src/game/visuals/markers.rs": {
+      "before": null,
+      "after": "f9f38a4e45978cd4e704dc7e844ea5ad6af07291fc778cd32974b26e2fbb491a"
+    },
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": {
+      "before": "efc7ddab66a0a9d37ac9c188836054c7caed3249597793897b8bd48888111679",
+      "after": "615551db8eb261bbf0a156b9f4e0887ae12bd79de0a84dda78561b56741d46c8"
+    },
+    "engine/crates/horizon-client/src/game/visuals/motes.rs": {
+      "before": null,
+      "after": "4c51120f32f4af3fd31c2fcba6e1c2a9f22f0685789648d7ec5c328fd13920dd"
+    },
+    "engine/crates/horizon-client/src/game/visuals/palette.rs": {
+      "before": null,
+      "after": "9f749d9439f88da4ceb9704074bd60ecc038593b099b8b1d942a8b2d671f631e"
+    },
+    "engine/crates/horizon-client/src/game/visuals/panels.rs": {
+      "before": "a9c33cd3262d3ca4a8a1859da926f882947ede19e3ab289ada6d4b1b53413461",
+      "after": "b31e6fa2f0dce8e20582b049b29aa69999a71c7d01548994b0d0db116d761e0b"
+    },
+    "engine/crates/horizon-client/src/game/visuals/regalia.rs": {
+      "before": "3ecfffcd60161683583a90499e45e31d47ff77f83e6648b893d79a6ebe24fc89",
+      "after": "a0c6d8c0b8a86aa4100de21ae60ffd975c5f1c66603406879ac8b0fa0feb3b46"
+    },
+    "engine/crates/horizon-client/src/game/visuals/scene.rs": {
+      "before": "06ccdc4692f702ee15a3c120ec5e3ba6cfdfc310f6fc86ee6e66ddf427232f4b",
+      "after": "28cba056170af2f9fcb9973e4bcdb0c98c04ae8b503e6a6528324bbdce9d7332"
+    },
+    "engine/crates/horizon-client/src/game/visuals/scripts.rs": {
+      "before": null,
+      "after": "771ec7cccb4c9559f047de7ea9e5145cf08ec5a86a97a2daeb4b648a3b596e8c"
+    },
+    "engine/crates/horizon-client/src/game/visuals/scripts/api.lua": {
+      "before": null,
+      "after": "3a99b9dd1572957dee5d03390510e80b7b2c8717b8fd9f31b3b6e0b8fff3b643"
+    },
+    "engine/crates/horizon-client/src/game/visuals/scripts/host.rs": {
+      "before": null,
+      "after": "e6e3ebb224c68a1482778de176e48e5087e3f93f637391927bdef76b6256556c"
+    },
+    "engine/crates/horizon-client/src/game/visuals/scripts/lua.wasm": {
+      "before": null,
+      "after": "f74349f822b1feab2ef6a32689bc3059a6e3419d6e9e2e5c865aece5ab366f2d"
+    },
+    "engine/crates/horizon-client/src/game/visuals/scripts/session.rs": {
+      "before": null,
+      "after": "7aeb074248281d40c3db40d3b79ab965e45b4e8ab9bf2ce259fb7dcdbc63236c"
+    },
+    "engine/crates/horizon-client/src/game/visuals/survey.rs": {
+      "before": null,
+      "after": "ba4e5f6ded2d73c52cffb6defa2fe2ed5e3cf0b6187ecfc0b15d6ae1124a5e3b"
+    },
+    "engine/crates/horizon-client/src/game/visuals/sword.rs": {
+      "before": "614a5375af114e3df5ce827d4b762fa8b629cd5937ed2dbb7d470e7a81a34933",
+      "after": "f265c2c88bc96b72d45c3d2651e568acab3a9944c7da599d1e0edb0bb4164fb0"
+    },
+    "engine/crates/horizon-client/src/game/visuals/sword_mesh.rs": {
+      "before": "acfb604b4e5d7d9a22c5432298f14c9ff19a032654eb0b2adf005920d040247f",
+      "after": "c0d62add78bbe9dea5002dcc6c7fd9eab45d8017273fff7974c2f2a0f3357c81"
+    },
+    "engine/crates/horizon-client/src/game/visuals/ui.rs": {
+      "before": "e9d64d6e9b2814814eb18c1557a18b6e588e012c2ed753291c7c8df13363c9cd",
+      "after": "4212517d6503be90307e31be6e5a1877b178b9ba226b150c1a208fa40d2a25f7"
+    },
+    "engine/crates/horizon-client/src/game/visuals/world_basis.rs": {
+      "before": null,
+      "after": "dde64d0ee34347c6fefeb5672f64b132aede9d49a63bc01e4f40fbc4b7ede78e"
+    },
+    "engine/crates/horizon-client/src/game/visuals/world_panel.rs": {
+      "before": null,
+      "after": "1f72a42344a197c7ef59473dcdfde147acc65868fc078041a98321449b4bc564"
+    },
+    "engine/crates/horizon-client/src/game/voxel.rs": {
+      "before": "ae7625408874f1875dc6fcb007f5609d6410fd971cd2f759e80ee52ad8eb8375",
+      "after": "0dc7c5ab0c6e9401eb8580523079a3c312fb407b5afba65b88271d14c7015f65"
+    },
+    "engine/crates/horizon-client/src/ios_ffi.rs": {
+      "before": "9aa11dfad560c44cfb0fc954457dd93a3ad2c7460ae14a8b74d70bcf23f5b2c4",
+      "after": "ca43c8b138289f1267b5345b7cf9e91d606ea3af195a32efc8c92002d6b1215e"
+    }
+  },
+  "patches": {
+    "host.patch": "839030178d37d9c2791501b4cd6a9d1559c0a4ffc0f5603ac3276988370e8971",
+    "engine.patch": "d5bef67829aa928f7b93c31ad09a00472937a37a3ce17c950bc729877a3d8809"
+  }
+}
