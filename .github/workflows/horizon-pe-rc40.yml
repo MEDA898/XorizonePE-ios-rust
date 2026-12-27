@@ -1,4 +1,4 @@
-name: Horizon PE 0.24.38 Horizon Visuals Internal iPhone Test build85
+name: Horizon PE 0.24.38 Horizon Visuals Internal iPhone Test build86
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: horizon-pe-build85-public-source-visuals
+  group: horizon-pe-build86-public-source-visuals
   cancel-in-progress: false
 jobs:
   ios-engine-bridge:
@@ -22,7 +22,7 @@ jobs:
       IPHONEOS_DEPLOYMENT_TARGET: '17.0'
       HPE_PUBLIC_RELEASE: '1'
       HPE_RELEASE_VERSION: '0.24.38'
-      HPE_RELEASE_BUILD: '85'
+      HPE_RELEASE_BUILD: '86'
       # Deliberate stop until reviewed source+lock+source/relink offer.
       # Internal-test authorization is NOT verified original JEI gameplay.
       HPE_RC60_JEI_GATE: 'integrated-source-lock-internal-test'
@@ -62,15 +62,30 @@ jobs:
             !*.mid
             !*.midi
             !**/music/**
-          fetch-depth: 30
+          fetch-depth: 31
       - name: Materialize reviewed historical source blobs without persisted credentials
         env:
           HPE_HISTORY_READ_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = cba5b604db54136b6adfeb8fa72a93b4ccbfeee5
+          test "$(git rev-parse HEAD^)" = 933b83556f4d3db20356cc9d78e75b2030b2e8b5
           test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/REVIEWED-BUILD-AND-RELINK.md scripts/original-runtime/build85/Lua-5.4.8-LICENSE.html scripts/original-runtime/build85/apply.py scripts/original-runtime/build85/catalog.patch scripts/original-runtime/build85/engine.patch scripts/original-runtime/build85/graph.py scripts/original-runtime/build85/host.patch scripts/original-runtime/build85/lua-source.zip scripts/original-runtime/build85/manifest.json scripts/original-runtime/build85/materialize.py scripts/original-runtime/build85/packaging.py scripts/original-runtime/build85/stage.py scripts/original-runtime/build85/stage85.json scripts/original-runtime/check_ready.py scripts/original-runtime/encrypt_visuals_ipa.sh scripts/original-runtime/production-lock.json scripts/original-runtime/source-offer.txt scripts/original-runtime/stage_build79.py scripts/original-runtime/stage_build80.py scripts/original-runtime/verify_release_graph.sh scripts/original-runtime/verify_scoped_abi.py scripts/original-runtime/visuals79/engine.patch scripts/original-runtime/visuals79/host.patch scripts/original-runtime/visuals79/source.json scripts/original-runtime/visuals79/source80.json | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build86/Lua-5.4.8-LICENSE.html scripts/original-runtime/build86/apply.py scripts/original-runtime/build86/catalog.patch scripts/original-runtime/build86/engine.patch scripts/original-runtime/build86/graph.py scripts/original-runtime/build86/host.patch scripts/original-runtime/build86/lua-source.zip scripts/original-runtime/build86/manifest.json scripts/original-runtime/build86/materialize.py scripts/original-runtime/build86/packaging.py scripts/original-runtime/build86/stage.py scripts/original-runtime/build86/stage86.json | LC_ALL=C sort)"
+          printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build86/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
+          printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build86/apply.py | shasum -a 256 -c -
+          printf '%s  %s\n' "945e890615e6d666db5ae2091b887d697c220b0ce23880dfd9e59175d3c7cf86" scripts/original-runtime/build86/catalog.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "3bf60b204d3bebfe51f05db44c52f5eb906a0a0e9ddc581df7e7e5f81955698e" scripts/original-runtime/build86/engine.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "034c2845a27bf80e61f3ffd7511d54bc1092bef115df32bc346242705dad27b1" scripts/original-runtime/build86/graph.py | shasum -a 256 -c -
+          printf '%s  %s\n' "931116b031e177ef437077dec720e02eba17300cc6c9ceef13f66023ef740603" scripts/original-runtime/build86/host.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "4873abad993b44755ce7ec6433109529106c29edd4bf31fc47938448448ba121" scripts/original-runtime/build86/lua-source.zip | shasum -a 256 -c -
+          printf '%s  %s\n' "b4d8a46de7e6c31f994124ed766dec5709dab718bd83f57233e3da7ba3a7f174" scripts/original-runtime/build86/manifest.json | shasum -a 256 -c -
+          printf '%s  %s\n' "40b898d55eb2ddb361e8bb22645a4dfde83aa06e44869e31904373f24957b11a" scripts/original-runtime/build86/materialize.py | shasum -a 256 -c -
+          printf '%s  %s\n' "7bc9cdb14cb24bbddfa80e3e62586eec0e932771662022b38379c79630fe179d" scripts/original-runtime/build86/packaging.py | shasum -a 256 -c -
+          printf '%s  %s\n' "2bb3f6d0277aaa41c9aeacd21350385d3140f8e2750c22e06075570d1fda4dff" scripts/original-runtime/build86/stage.py | shasum -a 256 -c -
+          printf '%s  %s\n' "547cb01d71518ed23a9943c3ce830c22e20d03da02d9e2eea0251957e7e98ca1" scripts/original-runtime/build86/stage86.json | shasum -a 256 -c -
+          test "$(git rev-parse HEAD^^)" = cba5b604db54136b6adfeb8fa72a93b4ccbfeee5
+          test "$(git rev-list --parents -n 1 HEAD^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^ HEAD^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/REVIEWED-BUILD-AND-RELINK.md scripts/original-runtime/build85/Lua-5.4.8-LICENSE.html scripts/original-runtime/build85/apply.py scripts/original-runtime/build85/catalog.patch scripts/original-runtime/build85/engine.patch scripts/original-runtime/build85/graph.py scripts/original-runtime/build85/host.patch scripts/original-runtime/build85/lua-source.zip scripts/original-runtime/build85/manifest.json scripts/original-runtime/build85/materialize.py scripts/original-runtime/build85/packaging.py scripts/original-runtime/build85/stage.py scripts/original-runtime/build85/stage85.json scripts/original-runtime/check_ready.py scripts/original-runtime/encrypt_visuals_ipa.sh scripts/original-runtime/production-lock.json scripts/original-runtime/source-offer.txt scripts/original-runtime/stage_build79.py scripts/original-runtime/stage_build80.py scripts/original-runtime/verify_release_graph.sh scripts/original-runtime/verify_scoped_abi.py scripts/original-runtime/visuals79/engine.patch scripts/original-runtime/visuals79/host.patch scripts/original-runtime/visuals79/source.json scripts/original-runtime/visuals79/source80.json | LC_ALL=C sort)"
           printf '%s  %s\n' "b5484a5d1709b8ace75376e9e649e28bfaed33720598314bdc9c6705b633ea62" scripts/original-runtime/REVIEWED-BUILD-AND-RELINK.md | shasum -a 256 -c -
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build85/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build85/apply.py | shasum -a 256 -c -
@@ -96,90 +111,90 @@ jobs:
           printf '%s  %s\n' "52584b89f3b19a8b82678b00388e8a1c93682b8d38bcb4c85ed2f380dd7d45b3" scripts/original-runtime/visuals79/host.patch | shasum -a 256 -c -
           printf '%s  %s\n' "6649250032878396a33ba8fdd94998a7484771dbc6b7c8932026f372a5410e38" scripts/original-runtime/visuals79/source.json | shasum -a 256 -c -
           printf '%s  %s\n' "f94f39c4b44149c4e909e20f9bbbd4ace58dc711de2d5ba3087a5db34d07bb16" scripts/original-runtime/visuals79/source80.json | shasum -a 256 -c -
-          python3 scripts/original-runtime/build85/materialize.py
+          python3 scripts/original-runtime/build86/materialize.py
       - name: Apply 21 verified existing layers plus assistant drag recovery
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^^)" = 99d279f50127da4836da35f3eb2452b34378b0dd
-          test "$(git rev-list --parents -n 1 HEAD^ | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD^^^)" = 99d279f50127da4836da35f3eb2452b34378b0dd
+          test "$(git rev-list --parents -n 1 HEAD^^ | awk '{print NF}')" = 2
           printf '%s  %s\n' "f8546d1dfcfd28eea9dd6a44cc670d04039e6dd75eeb08c915daf2e138f76f47" scripts/build78-cache-recovery-files.json | shasum -a 256 -c -
           python3 - <<'CACHE78'
           import hashlib,json,os,subprocess
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build78-cache-recovery-files.json').read_bytes());rows=doc['files']
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^')=='99d279f50127da4836da35f3eb2452b34378b0dd'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^')=='99d279f50127da4836da35f3eb2452b34378b0dd'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['version']==os.environ['HPE_RELEASE_VERSION']=='0.24.38'
-          assert doc['internal_test_build']==78 and os.environ['HPE_RELEASE_BUILD']=='85'
-          assert set(git('diff','--name-only','HEAD^^','HEAD^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build78-cache-recovery-files.json'}
+          assert doc['internal_test_build']==78 and os.environ['HPE_RELEASE_BUILD']=='86'
+          assert set(git('diff','--name-only','HEAD^^^','HEAD^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build78-cache-recovery-files.json'}
           for n,row in rows.items():
               p=Path(n);assert n.startswith('scripts/original-runtime/') and p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(Path.cwd().resolve())
-              data=subprocess.check_output(['git','show','HEAD^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD^:'+n)==row['after_blob']
-              before=subprocess.run(['git','rev-parse','--verify','HEAD^^:'+n],capture_output=True,text=True)
+              data=subprocess.check_output(['git','show','HEAD^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD^^:'+n)==row['after_blob']
+              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^:'+n],capture_output=True,text=True)
               assert before.returncode==0 and before.stdout.strip()==row['before_blob'] if row['before_blob'] else before.returncode!=0
           print('HPE_BUILD78_EXACT_RECOVERY_SOURCE_GATE_PASS')
           CACHE78
-          test "$(git rev-parse HEAD^^^)" = b973f09ab4e88e2748b6fa3b9dc4c93b506fd56b
-          test "$(git rev-list --parents -n 1 HEAD^^ | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD^^^^)" = b973f09ab4e88e2748b6fa3b9dc4c93b506fd56b
+          test "$(git rev-list --parents -n 1 HEAD^^^ | awk '{print NF}')" = 2
           printf '%s  %s\n' "226321995fedde2daaebc2f2ae95247186db6249e347b022ed07db32fbd5f9d6" scripts/build77-host-qa-files.json | shasum -a 256 -c -
           python3 - <<'HOST77'
           import hashlib,json,os,subprocess
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build77-host-qa-files.json').read_bytes());rows=doc['files']
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^')=='b973f09ab4e88e2748b6fa3b9dc4c93b506fd56b'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^')=='b973f09ab4e88e2748b6fa3b9dc4c93b506fd56b'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['version']==os.environ['HPE_RELEASE_VERSION']=='0.24.38'
-          assert doc['internal_test_build']==77 and os.environ['HPE_RELEASE_BUILD']=='85'
+          assert doc['internal_test_build']==77 and os.environ['HPE_RELEASE_BUILD']=='86'
           assert set(rows)=={'scripts/original-runtime/storage76/host_toolchain.py','scripts/original-runtime/storage76/test_storage.py','scripts/original-runtime/check_ready.py','scripts/original-runtime/verify_scoped_abi.py','scripts/original-runtime/production-lock.json'}
-          assert set(git('diff','--name-only','HEAD^^^','HEAD^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build77-host-qa-files.json'}
+          assert set(git('diff','--name-only','HEAD^^^^','HEAD^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build77-host-qa-files.json'}
           for n,row in rows.items():
               p=Path(n);assert p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(Path.cwd().resolve())
-              data=subprocess.check_output(['git','show','HEAD^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD^^:'+n)==row['after_blob']
-              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^:'+n],capture_output=True,text=True)
+              data=subprocess.check_output(['git','show','HEAD^^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD^^^:'+n)==row['after_blob']
+              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^^:'+n],capture_output=True,text=True)
               assert before.returncode==0 and before.stdout.strip()==row['before_blob'] if row['before_blob'] else before.returncode!=0
           print('HPE_BUILD77_EXACT_HOST_QA_SOURCE_GATE_PASS')
           HOST77
-          test "$(git rev-parse HEAD^^^^)" = 963121f84360cc6fc3889a280df7a4af48d13251
-          test "$(git rev-list --parents -n 1 HEAD^^^ | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD^^^^^)" = 963121f84360cc6fc3889a280df7a4af48d13251
+          test "$(git rev-list --parents -n 1 HEAD^^^^ | awk '{print NF}')" = 2
           printf '%s  %s\n' "715a804b63e64286e34f3f3fce3eaccc650a4dbcb85f4e5c1c7d549ad63c7de0" scripts/build76-atomic-files.json | shasum -a 256 -c -
           python3 - <<'ATOMIC76'
           import hashlib,json,os,subprocess
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build76-atomic-files.json').read_bytes());rows=doc['files']
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^')=='963121f84360cc6fc3889a280df7a4af48d13251'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^')=='963121f84360cc6fc3889a280df7a4af48d13251'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['version']==os.environ['HPE_RELEASE_VERSION']=='0.24.38'
-          assert doc['internal_test_build']==76 and os.environ['HPE_RELEASE_BUILD']=='85'
-          assert set(git('diff','--name-only','HEAD^^^^','HEAD^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build76-atomic-files.json'}
+          assert doc['internal_test_build']==76 and os.environ['HPE_RELEASE_BUILD']=='86'
+          assert set(git('diff','--name-only','HEAD^^^^^','HEAD^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build76-atomic-files.json'}
           for n,row in rows.items():
               p=Path(n);assert n.startswith('scripts/original-runtime/') and p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(Path.cwd().resolve())
-              data=subprocess.check_output(['git','show','HEAD^^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD^^^:'+n)==row['after_blob']
-              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^^:'+n],capture_output=True,text=True)
+              data=subprocess.check_output(['git','show','HEAD^^^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD^^^^:'+n)==row['after_blob']
+              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^:'+n],capture_output=True,text=True)
               assert before.returncode==0 and before.stdout.strip()==row['before_blob'] if row['before_blob'] else before.returncode!=0
           print('HPE_BUILD76_EXACT_ATOMIC_SOURCE_GATE_PASS')
           ATOMIC76
-          test "$(git rev-parse HEAD~5)" = 5a9ada870d8ee0e184d960a05620b01eddc97a62
-          test "$(git rev-parse HEAD~6)" = ee68146ba52a2c16a8f4a24b0e112cebb8819e5e
-          test "$(git rev-parse HEAD~7)" = e0f72cb0a08a59eb5a3ef818a20733b66cc66470
-          test "$(git rev-list --parents -n 1 HEAD^^^^ | awk '{print NF}')" = 2
-          test "$(git rev-list --parents -n 1 HEAD~5 | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD~6)" = 5a9ada870d8ee0e184d960a05620b01eddc97a62
+          test "$(git rev-parse HEAD~7)" = ee68146ba52a2c16a8f4a24b0e112cebb8819e5e
+          test "$(git rev-parse HEAD~8)" = e0f72cb0a08a59eb5a3ef818a20733b66cc66470
+          test "$(git rev-list --parents -n 1 HEAD^^^^^ | awk '{print NF}')" = 2
           test "$(git rev-list --parents -n 1 HEAD~6 | awk '{print NF}')" = 2
           test "$(git rev-list --parents -n 1 HEAD~7 | awk '{print NF}')" = 2
-          test "$(git rev-parse HEAD~8)" = 49291daa00f628c16bb94edf7861c4d74d9b2255
-          test "$(git rev-parse HEAD~9)" = 9f66cb3e93d2a8d08ea01cf8a92d08deaaca5b68
-          test "$(git rev-parse HEAD~10)" = ac5467c16694773f86b51d9b52ba4dfcb95ee559
-          test "$(git rev-parse HEAD~11)" = 7703ac7aca392dc55462a26d2f6330dcd71569ee
-          test "$(git rev-parse HEAD~12)" = 49af54e1509336fb5d1b164261fa2b548943307c
+          test "$(git rev-list --parents -n 1 HEAD~8 | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD~9)" = 49291daa00f628c16bb94edf7861c4d74d9b2255
+          test "$(git rev-parse HEAD~10)" = 9f66cb3e93d2a8d08ea01cf8a92d08deaaca5b68
+          test "$(git rev-parse HEAD~11)" = ac5467c16694773f86b51d9b52ba4dfcb95ee559
+          test "$(git rev-parse HEAD~12)" = 7703ac7aca392dc55462a26d2f6330dcd71569ee
+          test "$(git rev-parse HEAD~13)" = 49af54e1509336fb5d1b164261fa2b548943307c
           printf '%s  %s\n' "d3a2fb85d43c0913ccdeee4916a3d7da7241d2b90709e97249b6e4976a5bea1b" scripts/build72-qa-lineage.json | shasum -a 256 -c -
           python3 - <<'QA72'
           import json,subprocess
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           rows=json.loads(Path('scripts/build72-qa-lineage.json').read_text())
-          assert set(rows)=={git('rev-parse',f'HEAD~{n+1}') for n in range(7,11)}
+          assert set(rows)=={git('rev-parse',f'HEAD~{n+2}') for n in range(7,11)}
           for commit,files in rows.items():
               assert len(git('rev-list','--parents','-n','1',commit).split())==2
               assert set(git('diff','--name-only',commit+'^',commit).splitlines())==set(files)
@@ -194,16 +209,16 @@ jobs:
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build73-reentry-files.json').read_text())
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD~7')=='e0f72cb0a08a59eb5a3ef818a20733b66cc66470'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD~8')=='e0f72cb0a08a59eb5a3ef818a20733b66cc66470'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['internal_test_build']==73 and doc['version']=='0.24.38'
-          assert git('rev-parse','HEAD~6')=='ee68146ba52a2c16a8f4a24b0e112cebb8819e5e'
+          assert git('rev-parse','HEAD~7')=='ee68146ba52a2c16a8f4a24b0e112cebb8819e5e'
           rows=doc['files'];assert len(rows)==11
-          assert set(git('diff','--name-only','HEAD~7','HEAD~6').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build73-reentry-files.json'}
+          assert set(git('diff','--name-only','HEAD~8','HEAD~7').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build73-reentry-files.json'}
           for n,row in rows.items():
               assert n.startswith('scripts/original-runtime/')
-              v=subprocess.check_output(['git','show','HEAD~6:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD~6:'+n)==row['after_blob']
-              old=subprocess.run(['git','rev-parse','--verify','HEAD~7:'+n],capture_output=True,text=True)
+              v=subprocess.check_output(['git','show','HEAD~7:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD~7:'+n)==row['after_blob']
+              old=subprocess.run(['git','rev-parse','--verify','HEAD~8:'+n],capture_output=True,text=True)
               if row['before_blob'] is None:assert old.returncode!=0
               else:assert old.returncode==0 and old.stdout.strip()==row['before_blob']
           print('HPE_BUILD73_EXACT_HISTORICAL_ATOMIC_SOURCE_GATE_PASS')
@@ -215,15 +230,15 @@ jobs:
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build74-scoped-abi-files.json').read_text())
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD~6')=='ee68146ba52a2c16a8f4a24b0e112cebb8819e5e'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD~7')=='ee68146ba52a2c16a8f4a24b0e112cebb8819e5e'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['internal_test_build']==74 and doc['version']=='0.24.38'
           rows=doc['files'];assert len(rows)==9
-          assert set(git('diff','--name-only','HEAD~6','HEAD~5').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build74-scoped-abi-files.json'}
+          assert set(git('diff','--name-only','HEAD~7','HEAD~6').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build74-scoped-abi-files.json'}
           for n,row in rows.items():
               assert n.startswith('scripts/original-runtime/')
-              v=subprocess.check_output(['git','show','HEAD~5:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD~5:'+n)==row['after_blob']
-              old=subprocess.run(['git','rev-parse','--verify','HEAD~6:'+n],capture_output=True,text=True)
+              v=subprocess.check_output(['git','show','HEAD~6:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD~6:'+n)==row['after_blob']
+              old=subprocess.run(['git','rev-parse','--verify','HEAD~7:'+n],capture_output=True,text=True)
               if row['before_blob'] is None:assert old.returncode!=0
               else:assert old.returncode==0 and old.stdout.strip()==row['before_blob']
           print('HPE_BUILD74_EXACT_HISTORICAL_ATOMIC_SOURCE_GATE_PASS')
@@ -235,37 +250,37 @@ jobs:
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build75-native-input-files.json').read_text())
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^')=='5a9ada870d8ee0e184d960a05620b01eddc97a62'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^^')=='5a9ada870d8ee0e184d960a05620b01eddc97a62'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['internal_test_build']==75 and doc['version']=='0.24.38'
-          assert os.environ['HPE_RELEASE_BUILD']=='85' and os.environ['HPE_RELEASE_VERSION']=='0.24.38'
+          assert os.environ['HPE_RELEASE_BUILD']=='86' and os.environ['HPE_RELEASE_VERSION']=='0.24.38'
           rows=doc['files'];assert len(rows)==10
-          assert set(git('diff','--name-only','HEAD^^^^^','HEAD^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build75-native-input-files.json'}
+          assert set(git('diff','--name-only','HEAD^^^^^^','HEAD^^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build75-native-input-files.json'}
           for n,row in rows.items():
               assert n.startswith('scripts/original-runtime/')
               p=Path(n);assert p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(Path.cwd().resolve())
-              v=subprocess.check_output(['git','show','HEAD^^^^:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD^^^^:'+n)==row['after_blob']
-              old=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^:'+n],capture_output=True,text=True)
+              v=subprocess.check_output(['git','show','HEAD^^^^^:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD^^^^^:'+n)==row['after_blob']
+              old=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^^:'+n],capture_output=True,text=True)
               if row['before_blob'] is None:assert old.returncode!=0
               else:assert old.returncode==0 and old.stdout.strip()==row['before_blob']
           print('HPE_BUILD75_EXACT_ATOMIC_SOURCE_GATE_PASS')
           NATIVE75
           # Exact original integration, licence correction and tested build60 lineage.
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = e6fba665dddbbdc658c42a4475497617fbe6e8fc
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^)" = bbb385b3f3dce7d58a1eee836091f14663b5cff6
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^)" = c966d8669ce4690770016add8fbf5703089ea998
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^)" = a4c96cc7673ab917b71746169b526144b38899dd
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^)" = 6e888707f7e301af66786d873ed24e368cb6e726
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^)" = 3a97b95d8fda354d6cdbf965b65d2cea20ec45d0
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^)" = b7f19945f97d0e51d01b9fff1863e12613dcc22d
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^)" = 7cfe7bc0d8d47a0113dfadaf3e0c7b5cec2e3e38
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^)" = dead80e09260194d822b9aa2fc9d7d5fa7d84062
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^)" = da37d1560b5535157493b0da63bc2bbe991ec391
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^)" = 417c8db38e53dede30af50dd915d316c7996f9f7
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^)" = 339b555b63915a5567077d27fbd511eb7c5b229a
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^)" = e6fba665dddbbdc658c42a4475497617fbe6e8fc
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^)" = bbb385b3f3dce7d58a1eee836091f14663b5cff6
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^)" = c966d8669ce4690770016add8fbf5703089ea998
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^)" = a4c96cc7673ab917b71746169b526144b38899dd
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^)" = 6e888707f7e301af66786d873ed24e368cb6e726
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^)" = 3a97b95d8fda354d6cdbf965b65d2cea20ec45d0
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^)" = b7f19945f97d0e51d01b9fff1863e12613dcc22d
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^)" = 7cfe7bc0d8d47a0113dfadaf3e0c7b5cec2e3e38
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^)" = dead80e09260194d822b9aa2fc9d7d5fa7d84062
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^)" = da37d1560b5535157493b0da63bc2bbe991ec391
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^)" = 417c8db38e53dede30af50dd915d316c7996f9f7
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^)" = 339b555b63915a5567077d27fbd511eb7c5b229a
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
@@ -360,7 +375,7 @@ jobs:
       - name: Check assistant commands with offline fixtures
         run: |
           HPE_RELEASE_BUILD=80 python3 scripts/original-runtime/release_identity.py
-          python3 scripts/original-runtime/build85/stage.py identity "$PWD"
+          python3 scripts/original-runtime/build86/stage.py identity "$PWD"
           python3 scripts/candidate_assistant_config.py
           python3 scripts/test-candidate-assistant-config.py
           python3 scripts/test-settings-entry.py
@@ -2259,7 +2274,7 @@ jobs:
           export HPE_BUILD80_STAGE_RECEIPT="$RUNNER_TEMP/hpe-build80-stage.json"
           python3 scripts/original-runtime/stage_build80.py apply "$PWD/engine" "$HPE_SDK_STAGE_RECEIPT" "$HPE_REENTRY_STAGE_RECEIPT" "$HPE_BUILD75_STAGE_RECEIPT" "$HPE_BUILD75_WINIT_METADATA" "$HPE_BUILD76_STAGE_RECEIPT" "$HPE_BUILD78_STAGE_RECEIPT" "$HPE_BUILD80_STAGE_RECEIPT"
           python3 scripts/launcher-localization-tests/test-post-overlay.py "$PWD"
-          python3 scripts/original-runtime/build85/stage.py apply "$PWD"
+          python3 scripts/original-runtime/build86/stage.py apply "$PWD"
           xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI -target arm64-apple-ios17.0 -swift-version 5 -D HORIZON_SIGNED_REGISTRY -D HORIZON_GEMMA_CONTEXT_CANDIDATE -typecheck ios/*.swift
           python3 scripts/original-runtime/storage76/test_storage.py "$PWD/ios/hpe_storage_v1.c"
           python3 scripts/original-runtime/storage78/test_legacy_cache.py "$PWD/ios/hpe_storage_v1.c"
@@ -2295,9 +2310,9 @@ jobs:
           cargo test --locked --manifest-path engine/Cargo.toml -p horizon-mods --features index --test pe_content_install --test pe_candidates
           export HPE_ORIGINAL_RUNTIME_BUILD=1
           export HPE_ORIGINAL_METADATA="$RUNNER_TEMP/hpe-original-active-ios-metadata.json"
-          python3 scripts/original-runtime/build85/stage.py with-base "$PWD" bash scripts/original-runtime/verify_release_graph.sh "$PWD/engine" "$HPE_ORIGINAL_METADATA"
-          python3 scripts/original-runtime/build85/stage.py verify "$PWD"
-          python3 scripts/original-runtime/build85/graph.py active "$HPE_ORIGINAL_METADATA"
+          python3 scripts/original-runtime/build86/stage.py with-base "$PWD" bash scripts/original-runtime/verify_release_graph.sh "$PWD/engine" "$HPE_ORIGINAL_METADATA"
+          python3 scripts/original-runtime/build86/stage.py verify "$PWD"
+          python3 scripts/original-runtime/build86/graph.py active "$HPE_ORIGINAL_METADATA"
           # Actual combined Apple-target typecheck, including signed installer,
           # full old Game+Orbital+native SDK, BEFORE linking/package. Independent
           # actual rustc guard denies native Wasm compiler crates on the target;
@@ -2311,7 +2326,7 @@ jobs:
           python3 scripts/original-runtime/verify_ios_rustc_guard.py "$HPE_IOS_TARGET_RUSTC_LOG" check
           echo HPE_INTERNAL_IOS_FULL_TARGET_TYPECHECK_PASSED
           export HPE_IOS_TARGET_RUSTC_PHASE=package
-          HPE_INTERNAL_LEGACY=0 python3 scripts/original-runtime/build85/packaging.py package
+          HPE_INTERNAL_LEGACY=0 python3 scripts/original-runtime/build86/packaging.py package
           grep -Eq ' _horizon_gyro_sensor$' dist/defined.txt
           grep -Eq ' _hv_text_event$' dist/defined.txt
           grep -Eq ' _hpe_visuals_field$' dist/defined.txt
@@ -2327,12 +2342,12 @@ jobs:
           print(sys.argv[1], "Wasmtime", versions)
           assert versions == [os.environ["ORBITAL_WASMTIME"]]
           PY
-          python3 scripts/original-runtime/build85/stage.py with-base "$PWD" bash scripts/original-runtime/verify_release_graph.sh "$PWD/engine" "$HPE_ORIGINAL_METADATA"
-          python3 scripts/original-runtime/build85/stage.py verify "$PWD"
+          python3 scripts/original-runtime/build86/stage.py with-base "$PWD" bash scripts/original-runtime/verify_release_graph.sh "$PWD/engine" "$HPE_ORIGINAL_METADATA"
+          python3 scripts/original-runtime/build86/stage.py verify "$PWD"
           grep -Eq ' _hpe_storage_boot_v1$' dist/defined.txt
           grep -Eq ' _hpe_storage_prepare_v1$' dist/defined.txt
           grep -Eq ' _hpe_visuals_test_access_set_lease$' dist/defined.txt
-          python3 scripts/original-runtime/build85/packaging.py verify engine/target/aarch64-apple-ios/fast/horizon-client dist/Horizon-PE.ipa
+          python3 scripts/original-runtime/build86/packaging.py verify engine/target/aarch64-apple-ios/fast/horizon-client dist/Horizon-PE.ipa
           python3 - "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" <<'PY'
           import hashlib,json,os,plistlib,sys,zipfile
           from pathlib import Path
@@ -2346,8 +2361,8 @@ jobs:
               assert info["CFBundleIdentifier"]=="dev.horizonpe.ios.orbitalalpha"
               assert info["CFBundleDisplayName"]=="Horizon PE" and info["CFBundleExecutable"]=="HorizonPE"
               assert info["HorizonChatPublishableKey"].startswith("sb_publishable_") and info["HorizonChatPublishableKey"]==os.environ["HORIZON_CHAT_PUBLISHABLE_KEY"]
-              assert z.read(app+"Lua-5.4.8-LICENSE.html")==Path("scripts/original-runtime/build85/Lua-5.4.8-LICENSE.html").read_bytes()
-              assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="85"
+              assert z.read(app+"Lua-5.4.8-LICENSE.html")==Path("scripts/original-runtime/build86/Lua-5.4.8-LICENSE.html").read_bytes()
+              assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="86"
               assert info["CFBundleShortVersionString"]==os.environ["HPE_RELEASE_VERSION"]=="0.24.38"
               assert info["HorizonReleaseChannel"]=="release" and info["HorizonReleaseTelemetryEnabled"] is True
               assert info["HorizonReleaseNotesApproved"] is True
@@ -2394,21 +2409,21 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          python3 scripts/original-runtime/build85/stage.py with-base "$PWD" python3 scripts/launcher-localization-tests/test-post-overlay.py "$PWD" --ipa "$PWD/dist/Horizon-PE.ipa"
-          python3 scripts/original-runtime/build85/stage.py verify "$PWD"
-          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-build85.ipa
+          python3 scripts/original-runtime/build86/stage.py with-base "$PWD" python3 scripts/launcher-localization-tests/test-post-overlay.py "$PWD" --ipa "$PWD/dist/Horizon-PE.ipa"
+          python3 scripts/original-runtime/build86/stage.py verify "$PWD"
+          mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-build86.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - name: Encrypt the Visuals IPA to the owner before any artifact upload
         shell: bash
         env:
           HPE_VISUALS_AGE_RECIPIENT: 'age1ky4jj7nxnw6fdg60etyl3wktm6tgq47cjazyalws7erht4ag2ausnlh2am'
         run: |
-          bash scripts/original-runtime/encrypt_visuals_ipa.sh dist/Horizon-PE-0.24.38-build85.ipa dist/Horizon-PE-0.24.38-build85.ipa.age
-          test ! -e dist/Horizon-PE-0.24.38-build85.ipa
+          bash scripts/original-runtime/encrypt_visuals_ipa.sh dist/Horizon-PE-0.24.38-build86.ipa dist/Horizon-PE-0.24.38-build86.ipa.age
+          test ! -e dist/Horizon-PE-0.24.38-build86.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: Horizon-PE-0.24.38-build85-visuals-internal-test-iPhone-encrypted
-          path: dist/Horizon-PE-0.24.38-build85.ipa.age
+          name: Horizon-PE-0.24.38-build86-visuals-internal-test-iPhone-encrypted
+          path: dist/Horizon-PE-0.24.38-build86.ipa.age
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
