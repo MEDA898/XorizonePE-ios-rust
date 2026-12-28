@@ -1,0 +1,17 @@
+{
+  "files": {
+    "ios/App.swift": {
+      "after": "7abb5b60b91d73dd44d3cd9c61a064f35c592c907bb48ab7004f2ede4315b5a2",
+      "before": "51aa3061e08658edac4d8477ffe81f9547404186c24fb1255e646cde7b54155b"
+    },
+    "ios/HPELogDiagnostics.swift": {
+      "after": "0bb02acbd8f8caf7f99d8f53e755ef15dc3004b2e5488a064e9aad9c1f8523f0",
+      "before": "4f5025f9adff209f0a751f4bb6efbc6fd82ee47eb135eb79960b31a30666bc11"
+    },
+    "ios/HPELogDiagnosticsCore.swift": {
+      "after": "e46946f5a034df560373639d07b698a958ca948f6f8eb72b57052337376f3164",
+      "before": "d3870d164028346730903618ad6c3ce7cab77cc6783092610e29ee1336632a9c"
+    }
+  },
+  "patch_sha256": "ca8d18ee407a3cf41b3349e99d6894f278ff74524a8494da43662dbbfc3bcabe"
+}

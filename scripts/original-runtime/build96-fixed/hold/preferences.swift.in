@@ -1,0 +1,27 @@
+import Foundation
+// Host fixture, not SwiftUI. Keys, defaults and launch expression are extracted
+// from the actual patched file. Each invocation is a fresh OS process.
+let suite=CommandLine.arguments[1], action=CommandLine.arguments[2]
+let d=UserDefaults(suiteName:suite)!
+let key="__KEY__", legacy="hold"
+func require(_ v:Bool,_ message:String) { if !v { fatalError(message) } }
+func effective()->Bool { (d.object(forKey:key) as? Bool) ?? __DEFAULT__ }
+func launch(_ hold:Bool, _ delay:Double)->Int32 { __LAUNCH__ }
+switch action {
+case "seedFresh","seedOldOn","seedOldOff":
+ d.removePersistentDomain(forName:suite)
+ if action != "seedFresh" { d.set(action=="seedOldOn",forKey:legacy) }
+ d.set(730.0,forKey:"delay"); d.set("Bedrock",forKey:"peTouchProfile");d.set(false,forKey:"sentinel")
+case "off":
+ require(!effective() && launch(effective(),d.double(forKey:"delay"))==0,"OFF and engine delay 0")
+case "enable":d.set(true,forKey:key)
+case "on":
+ require(effective() && launch(effective(),d.double(forKey:"delay"))==730,"persisted ON uses saved threshold")
+case "disable":d.set(false,forKey:key)
+case "clean":d.removePersistentDomain(forName:suite)
+default:fatalError("unknown scenario")
+}
+if action != "clean" {
+ require(d.double(forKey:"delay")==730 && d.string(forKey:"peTouchProfile")=="Bedrock" && d.object(forKey:"sentinel") != nil && !d.bool(forKey:"sentinel"),"other settings intact")
+}
+_ = d.synchronize()

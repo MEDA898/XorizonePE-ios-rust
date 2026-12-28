@@ -1,0 +1,122 @@
+diff --git a/crates/horizon-client/src/game/visual_text.rs b/crates/horizon-client/src/game/visual_text.rs
+index 1c7275fe4e2460ab52ce6cf29040ba325d523f4a..97a171f221b2c09418dda3264d11cffc13cc4e4c 100644
+--- a/crates/horizon-client/src/game/visual_text.rs
++++ b/crates/horizon-client/src/game/visual_text.rs
+@@ -8,6 +8,29 @@ static HOST: OnceLock<Present> = OnceLock::new();
+ pub fn install(host: Present) {
+     let _ = HOST.set(host);
+ }
++// All native pointers and C calls belong to the executable's ios_ffi module.
++// This library only passes borrowed Rust text and value-only geometry to the
++// host; script workers cannot access these callbacks through the Lua API.
++#[cfg(target_os = "ios")]
++type Anchor = fn(u64, [f32; 4], bool);
++#[cfg(target_os = "ios")]
++type CopyScript = fn(&str, &str) -> bool;
++#[cfg(target_os = "ios")]
++static ANCHOR_HOST: OnceLock<Anchor> = OnceLock::new();
++#[cfg(target_os = "ios")]
++static COPY_SCRIPT_HOST: OnceLock<CopyScript> = OnceLock::new();
++#[cfg(target_os = "ios")]
++pub fn install_anchor(host: Anchor) {
++    let _ = ANCHOR_HOST.set(host);
++}
++#[cfg(target_os = "ios")]
++pub fn install_script_copy(host: CopyScript) {
++    let _ = COPY_SCRIPT_HOST.set(host);
++}
++#[cfg(target_os = "ios")]
++pub(super) fn copy_script_source(title: &str, source: &str) -> bool {
++    COPY_SCRIPT_HOST.get().is_some_and(|host| host(title, source))
++}
+ #[derive(Default)]
+ struct Mailbox {
+     serial: u64,
+@@ -94,13 +117,9 @@ pub(super) fn fractions([x,y,w,h]:[f32;4], [sw,sh]:[f32;2]) -> Option<[f32;4]> {
+ pub(super) fn anchor(id:u64, rect:[f32;4], size:[f32;2], world:bool) {
+     let Some([x,y,w,h])=fractions(rect,size) else{return};
+     if !MAIL.with_borrow(|m|m.current==Some(id)) {return}
+-    #[cfg(target_os="ios")]
+-    {
+-        unsafe extern "C" {
+-            fn hpe_visuals_anchor(id:u64,x:f32,y:f32,w:f32,h:f32,world:i32);
+-        }
+-        // Value-only bridge. UIKit checks thread, active token and owner view.
+-        unsafe {hpe_visuals_anchor(id,x,y,w,h,world as i32);}
++    #[cfg(target_os = "ios")]
++    if let Some(host) = ANCHOR_HOST.get() {
++        host(id, [x, y, w, h], world);
+     }
+     #[cfg(not(target_os="ios"))]
+     let _=(x,y,w,h,world);
+diff --git a/crates/horizon-client/src/game/visuals/scripts.rs b/crates/horizon-client/src/game/visuals/scripts.rs
+index a3ac0c21910ca143516e73ca8de705f7806978c8..f91f51f65e2a00b3475877bcd7764b28364efe74 100644
+--- a/crates/horizon-client/src/game/visuals/scripts.rs
++++ b/crates/horizon-client/src/game/visuals/scripts.rs
+@@ -69,15 +69,9 @@ pub(crate) enum Command {
+ // User-visible copies are not an executable search path.
+ #[cfg(target_os="ios")]
+ fn save_source_copy(p:&Package)->bool {
+-    use std::{ffi::{CString,c_char,c_int,c_void},os::unix::ffi::OsStrExt};
+-    unsafe extern "C" {
+-        fn hpe_user_files_v1(home:*const c_char,kind:c_int,title:*const c_char,bytes:*const c_void,size:usize)->c_int;
+-    }
+-    let Some(home)=std::env::var_os("HOME") else{return false};
+     let title=p.title.trim_start_matches('.').replace(':',"-");
+     let title=if title.is_empty(){"Script"}else{&title};
+-    let (Ok(h),Ok(t))=(CString::new(home.as_bytes()),CString::new(title)) else{return false};
+-    unsafe { hpe_user_files_v1(h.as_ptr(),1,t.as_ptr(),p.source.as_ptr().cast(),p.source.len())==0 }
++    crate::game::visual_text::copy_script_source(title, &p.source)
+ }
+ impl Desk {
+     pub(crate) fn clear(&mut self) {
+diff --git a/crates/horizon-client/src/ios_ffi.rs b/crates/horizon-client/src/ios_ffi.rs
+index bb4f41edf92668c85d13eefee6af971bea350e56..b454a605bfa22b2fb751505e229fa9a38ca2fafa 100644
+--- a/crates/horizon-client/src/ios_ffi.rs
++++ b/crates/horizon-client/src/ios_ffi.rs
+@@ -26,7 +26,12 @@ fn read_game_viewport(window: &winit::window::Window) -> Option<[f64;10]> {
+ 
+ pub fn install() {
+     #[cfg(target_os="ios")] voxel::install_viewport_reader(read_game_viewport);
+-    #[cfg(target_os="ios")] horizon_client::game::visual_text::install(present_visual_field);
++    #[cfg(target_os = "ios")]
++    {
++        horizon_client::game::visual_text::install(present_visual_field);
++        horizon_client::game::visual_text::install_anchor(anchor_visual_field);
++        horizon_client::game::visual_text::install_script_copy(copy_visual_script_source);
++    }
+     voxel::install(
+         || unsafe { voxel_present() },
+         || unsafe { voxel_close() },
+@@ -476,6 +481,31 @@ fn present_visual_field(id: u64, text: &str, kind: i32, ru: bool) -> bool {
+     unsafe { hpe_visuals_field(id, c.as_ptr(), kind, ru as i32) == 1 }
+ }
+ 
++#[cfg(target_os = "ios")]
++fn anchor_visual_field(id: u64, [x, y, w, h]: [f32; 4], world: bool) {
++    unsafe extern "C" {
++        fn hpe_visuals_anchor(id: u64, x: f32, y: f32, w: f32, h: f32, world: i32);
++    }
++    // SAFETY: this synchronous bridge passes only scalar values. UIKit validates
++    // the main thread, active token and owner view before accessing any UI.
++    unsafe { hpe_visuals_anchor(id, x, y, w, h, world as i32) }
++}
++
++#[cfg(target_os = "ios")]
++fn copy_visual_script_source(title: &str, source: &str) -> bool {
++    use std::{ffi::{c_int, c_void}, os::unix::ffi::OsStrExt};
++    unsafe extern "C" {
++        fn hpe_user_files_v1(home: *const c_char, kind: c_int, title: *const c_char,
++            bytes: *const c_void, size: usize) -> c_int;
++    }
++    let Some(home) = std::env::var_os("HOME") else { return false };
++    let (Ok(home), Ok(title)) = (CString::new(home.as_bytes()), CString::new(title)) else { return false };
++    // SAFETY: all pointers remain valid for this synchronous call and its exact
++    // byte length. The C host validates kind=1, names, bounds, completed
++    // migration, regular files and directory containment before copying.
++    unsafe { hpe_user_files_v1(home.as_ptr(), 1, title.as_ptr(), source.as_ptr().cast(), source.len()) == 0 }
++}
++
+ /// # Safety
+ /// The Swift sender keeps a terminated C string alive for this call only.
+ #[cfg(target_os="ios")]

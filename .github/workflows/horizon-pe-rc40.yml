@@ -62,15 +62,75 @@ jobs:
             !*.mid
             !*.midi
             !**/music/**
-          fetch-depth: 40
+          fetch-depth: 41
       - name: Materialize reviewed historical source blobs without persisted credentials
         env:
           HPE_HISTORY_READ_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 5c65cb36d18b6fe3f63934bfa6d1806ac615f5fc
+          test "$(git rev-parse HEAD^)" = 6e2bf7b59159bb0337af74f61fcd9e0eadc8f2ff
           test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build96/Lua-5.4.8-LICENSE.html scripts/original-runtime/build96/apply.py scripts/original-runtime/build96/c28-proof/BASE.md scripts/original-runtime/build96/c28-proof/C26.md scripts/original-runtime/build96/c28-proof/C27.md scripts/original-runtime/build96/c28-proof/README.md scripts/original-runtime/build96/c28-proof/assist26.sh scripts/original-runtime/build96/c28-proof/camera18.sh scripts/original-runtime/build96/c28-proof/from-c27/engine.patch scripts/original-runtime/build96/c28-proof/from-c27/manifest.json scripts/original-runtime/build96/c28-proof/heart25.sh scripts/original-runtime/build96/c28-proof/markers.sh scripts/original-runtime/build96/c28-proof/receipt.json scripts/original-runtime/build96/catalog.patch scripts/original-runtime/build96/diagnostics-privacy/README.md scripts/original-runtime/build96/diagnostics-privacy/manifest.json scripts/original-runtime/build96/diagnostics-privacy/source.patch scripts/original-runtime/build96/diagnostics-privacy/tests/OrdinaryConsentFixture.swift scripts/original-runtime/build96/diagnostics-privacy/tests/PrivacyFixture.swift scripts/original-runtime/build96/diagnostics-privacy/tests/verify_privacy.py scripts/original-runtime/build96/diagnostics-v5/README.md scripts/original-runtime/build96/diagnostics-v5/manifest.json scripts/original-runtime/build96/diagnostics-v5/source.patch scripts/original-runtime/build96/diagnostics-v5/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build96/diagnostics-v5/tests/native.rs scripts/original-runtime/build96/diagnostics-v5/tests/native_smoke.py scripts/original-runtime/build96/diagnostics-v5/tests/verify_consent_ui.py scripts/original-runtime/build96/diagnostics/host.patch scripts/original-runtime/build96/diagnostics/manifest.json scripts/original-runtime/build96/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build96/diagnostics/tests/verify_overlay.py scripts/original-runtime/build96/engine.patch scripts/original-runtime/build96/ffi.json scripts/original-runtime/build96/ffi.patch scripts/original-runtime/build96/ffi_smoke.py scripts/original-runtime/build96/funtime/pack.patch scripts/original-runtime/build96/funtime/source-receipt.json scripts/original-runtime/build96/graph.py scripts/original-runtime/build96/hold/README.md scripts/original-runtime/build96/hold/apply.py scripts/original-runtime/build96/hold/gesture.rs scripts/original-runtime/build96/hold/manifest.json scripts/original-runtime/build96/hold/preferences.swift.in scripts/original-runtime/build96/hold/source.patch scripts/original-runtime/build96/hold/test.py scripts/original-runtime/build96/host.patch scripts/original-runtime/build96/lua-source.zip scripts/original-runtime/build96/manifest.json scripts/original-runtime/build96/materialize.py scripts/original-runtime/build96/packaging.py scripts/original-runtime/build96/stage.py scripts/original-runtime/build96/stage96.json scripts/original-runtime/build96/touch/tests/Profile.swift scripts/original-runtime/build96/touch/tests/gap.rs scripts/original-runtime/build96/touch/tests/legacy_anchor.rs scripts/original-runtime/build96/touch/tests/run.py scripts/original-runtime/build96/touch/touch.patch | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build96-fixed/Lua-5.4.8-LICENSE.html scripts/original-runtime/build96-fixed/apply.py scripts/original-runtime/build96-fixed/c28-proof/BASE.md scripts/original-runtime/build96-fixed/c28-proof/C26.md scripts/original-runtime/build96-fixed/c28-proof/C27.md scripts/original-runtime/build96-fixed/c28-proof/README.md scripts/original-runtime/build96-fixed/c28-proof/assist26.sh scripts/original-runtime/build96-fixed/c28-proof/camera18.sh scripts/original-runtime/build96-fixed/c28-proof/from-c27/engine.patch scripts/original-runtime/build96-fixed/c28-proof/from-c27/manifest.json scripts/original-runtime/build96-fixed/c28-proof/heart25.sh scripts/original-runtime/build96-fixed/c28-proof/markers.sh scripts/original-runtime/build96-fixed/c28-proof/receipt.json scripts/original-runtime/build96-fixed/catalog.patch scripts/original-runtime/build96-fixed/diagnostics-privacy/README.md scripts/original-runtime/build96-fixed/diagnostics-privacy/manifest.json scripts/original-runtime/build96-fixed/diagnostics-privacy/source.patch scripts/original-runtime/build96-fixed/diagnostics-privacy/tests/OrdinaryConsentFixture.swift scripts/original-runtime/build96-fixed/diagnostics-privacy/tests/PrivacyFixture.swift scripts/original-runtime/build96-fixed/diagnostics-privacy/tests/verify_privacy.py scripts/original-runtime/build96-fixed/diagnostics-v5/README.md scripts/original-runtime/build96-fixed/diagnostics-v5/manifest.json scripts/original-runtime/build96-fixed/diagnostics-v5/source.patch scripts/original-runtime/build96-fixed/diagnostics-v5/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build96-fixed/diagnostics-v5/tests/native.rs scripts/original-runtime/build96-fixed/diagnostics-v5/tests/native_smoke.py scripts/original-runtime/build96-fixed/diagnostics-v5/tests/verify_consent_ui.py scripts/original-runtime/build96-fixed/diagnostics/host.patch scripts/original-runtime/build96-fixed/diagnostics/manifest.json scripts/original-runtime/build96-fixed/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build96-fixed/diagnostics/tests/verify_overlay.py scripts/original-runtime/build96-fixed/engine.patch scripts/original-runtime/build96-fixed/ffi.json scripts/original-runtime/build96-fixed/ffi.patch scripts/original-runtime/build96-fixed/ffi_smoke.py scripts/original-runtime/build96-fixed/funtime/pack.patch scripts/original-runtime/build96-fixed/funtime/source-receipt.json scripts/original-runtime/build96-fixed/graph.py scripts/original-runtime/build96-fixed/hold/README.md scripts/original-runtime/build96-fixed/hold/apply.py scripts/original-runtime/build96-fixed/hold/gesture.rs scripts/original-runtime/build96-fixed/hold/manifest.json scripts/original-runtime/build96-fixed/hold/preferences.swift.in scripts/original-runtime/build96-fixed/hold/source.patch scripts/original-runtime/build96-fixed/hold/test.py scripts/original-runtime/build96-fixed/host.patch scripts/original-runtime/build96-fixed/lua-source.zip scripts/original-runtime/build96-fixed/manifest.json scripts/original-runtime/build96-fixed/materialize.py scripts/original-runtime/build96-fixed/packaging.py scripts/original-runtime/build96-fixed/stage.py scripts/original-runtime/build96-fixed/stage96.json scripts/original-runtime/build96-fixed/touch/tests/Profile.swift scripts/original-runtime/build96-fixed/touch/tests/gap.rs scripts/original-runtime/build96-fixed/touch/tests/legacy_anchor.rs scripts/original-runtime/build96-fixed/touch/tests/run.py scripts/original-runtime/build96-fixed/touch/touch.patch | LC_ALL=C sort)"
+          printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build96-fixed/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
+          printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build96-fixed/apply.py | shasum -a 256 -c -
+          printf '%s  %s\n' "0a19d564bc2157ab9b6a556c8a4d9e0128a3e5d5487eea6dfa32049e307039cd" scripts/original-runtime/build96-fixed/c28-proof/BASE.md | shasum -a 256 -c -
+          printf '%s  %s\n' "62eb007e467d22e774fdd79ef64327a5d14e3c89b8bce264afbbe4ecc88f7b06" scripts/original-runtime/build96-fixed/c28-proof/C26.md | shasum -a 256 -c -
+          printf '%s  %s\n' "2245e255fdf9987d0d707f16b2091d60a143f0a9b3e395532fdbfcab16380d7a" scripts/original-runtime/build96-fixed/c28-proof/C27.md | shasum -a 256 -c -
+          printf '%s  %s\n' "398174ddb0ec6f60af09457aff757cd03142875ecc9e4953eae9e08e0f89785f" scripts/original-runtime/build96-fixed/c28-proof/README.md | shasum -a 256 -c -
+          printf '%s  %s\n' "6815445d4ea9b75a4c33a858051b1a811982be7da7cb62a254ea340bf7ac8bfc" scripts/original-runtime/build96-fixed/c28-proof/assist26.sh | shasum -a 256 -c -
+          printf '%s  %s\n' "c79cb07b19c49be3308f968e30d09207d3e5816d74913c599c980f5eaee1af86" scripts/original-runtime/build96-fixed/c28-proof/camera18.sh | shasum -a 256 -c -
+          printf '%s  %s\n' "81a0dab10504d54dab55e2951305b1a8b51e38b55cc402d50be83edf713c4106" scripts/original-runtime/build96-fixed/c28-proof/from-c27/engine.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "b5b4c9c38a33b532e69bb3ea4ddf165f5c8b89f7fda94e1f9903ab95318dddfe" scripts/original-runtime/build96-fixed/c28-proof/from-c27/manifest.json | shasum -a 256 -c -
+          printf '%s  %s\n' "db9c8a48c2c56ae4795875ab7dba34e9fbbd5cefb185a4ed2c76c0064d0c1950" scripts/original-runtime/build96-fixed/c28-proof/heart25.sh | shasum -a 256 -c -
+          printf '%s  %s\n' "ee3ab64c9d6e6a165465c7bb0325844b4048745850149471d0e1d2132e41316d" scripts/original-runtime/build96-fixed/c28-proof/markers.sh | shasum -a 256 -c -
+          printf '%s  %s\n' "72a0aeb7d6c03f5239bdeaf8f595eee0965e1715c5e68023b6eeecf7819a5ab9" scripts/original-runtime/build96-fixed/c28-proof/receipt.json | shasum -a 256 -c -
+          printf '%s  %s\n' "945e890615e6d666db5ae2091b887d697c220b0ce23880dfd9e59175d3c7cf86" scripts/original-runtime/build96-fixed/catalog.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "fd66e3ec20a92c9336be82d5174d58edb1f9713b66cd2d45331dc79c380eec16" scripts/original-runtime/build96-fixed/diagnostics-privacy/README.md | shasum -a 256 -c -
+          printf '%s  %s\n' "2ee0e012b4324c8458005bf94444e3b5e3fa14a94a2e6d6fa837bed065a5a0ba" scripts/original-runtime/build96-fixed/diagnostics-privacy/manifest.json | shasum -a 256 -c -
+          printf '%s  %s\n' "ca8d18ee407a3cf41b3349e99d6894f278ff74524a8494da43662dbbfc3bcabe" scripts/original-runtime/build96-fixed/diagnostics-privacy/source.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "276f9e454f60fc055088f2c4eee64d9eb8df93f7c7501f78eb471dfc4674a838" scripts/original-runtime/build96-fixed/diagnostics-privacy/tests/OrdinaryConsentFixture.swift | shasum -a 256 -c -
+          printf '%s  %s\n' "9e5fa382b826ccd4a6f2a3dbaef198e547d5ac3362c8b4baa2159b488010c2b8" scripts/original-runtime/build96-fixed/diagnostics-privacy/tests/PrivacyFixture.swift | shasum -a 256 -c -
+          printf '%s  %s\n' "415156499b8a96b9f2ff448e90d2269db7ccfd564c05a5bac0b390e20b5ab170" scripts/original-runtime/build96-fixed/diagnostics-privacy/tests/verify_privacy.py | shasum -a 256 -c -
+          printf '%s  %s\n' "8c940bd3b6264c6254f9e591f22f6d1030a4e3e7aee75827e6762f9a1d3350dd" scripts/original-runtime/build96-fixed/diagnostics-v5/README.md | shasum -a 256 -c -
+          printf '%s  %s\n' "7297be478c0f66184272d2e9829887cc659c61d4f38850a32c9eb1ded4d46e99" scripts/original-runtime/build96-fixed/diagnostics-v5/manifest.json | shasum -a 256 -c -
+          printf '%s  %s\n' "e93d740a72d4c61e237952c47f51d34daddde5b5233d7aeca871529cba862bfd" scripts/original-runtime/build96-fixed/diagnostics-v5/source.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "b4a3c8de584c3c9082d02e6f1512c96a0fc0c744de2f7c4ee2ef537988bb86ae" scripts/original-runtime/build96-fixed/diagnostics-v5/tests/DiagnosticCoreFixture.swift | shasum -a 256 -c -
+          printf '%s  %s\n' "d2fb0c15199a3c89881483bc78086c59c851bc0359cd782b80f9aff6aca604c6" scripts/original-runtime/build96-fixed/diagnostics-v5/tests/native.rs | shasum -a 256 -c -
+          printf '%s  %s\n' "840deeba3dd8255cd5164679a988a6ed938621f9275132b6cc08bf3020efab21" scripts/original-runtime/build96-fixed/diagnostics-v5/tests/native_smoke.py | shasum -a 256 -c -
+          printf '%s  %s\n' "602f94c6bcce8dd897b797b5ef49e9e5ad2296b9766ff6852747e7218e4e4654" scripts/original-runtime/build96-fixed/diagnostics-v5/tests/verify_consent_ui.py | shasum -a 256 -c -
+          printf '%s  %s\n' "5b1f8ad8fa9c76d935f00c635f4f20a5ca588c020e6346c3f5a629a01dac4473" scripts/original-runtime/build96-fixed/diagnostics/host.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "0c77b69edd29b78bdc5142a9ff3855178c47a21f2f8eae2e6f3d60056b115d94" scripts/original-runtime/build96-fixed/diagnostics/manifest.json | shasum -a 256 -c -
+          printf '%s  %s\n' "b2c131a673978a14d7f1a6de4228b9d6b189c18c178fbf81409f1fffcbc3ebde" scripts/original-runtime/build96-fixed/diagnostics/tests/DiagnosticCoreFixture.swift | shasum -a 256 -c -
+          printf '%s  %s\n' "1eb54eb78ae20ba6b3ebe76f398fd0af3500df516077d621a254ba21b4d3ff6a" scripts/original-runtime/build96-fixed/diagnostics/tests/verify_overlay.py | shasum -a 256 -c -
+          printf '%s  %s\n' "d6534b5f61e6880dbe482fa7f4a30d1383e7807dc4c348c33f0af23eef551be1" scripts/original-runtime/build96-fixed/engine.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "8c86e6e8ada74b80f246c9790e4b0cb2bfec188f16cecf441fe7b0e16491a329" scripts/original-runtime/build96-fixed/ffi.json | shasum -a 256 -c -
+          printf '%s  %s\n' "50bc9c7ac02e97bb2be5db2064b774ffde20c27137326758f47a96eca577f7d0" scripts/original-runtime/build96-fixed/ffi.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "15f66d4dd23e6b549fb12b5c69ab3fff2ece3af13448ae1fa54bfec8b2bcef61" scripts/original-runtime/build96-fixed/ffi_smoke.py | shasum -a 256 -c -
+          printf '%s  %s\n' "f0ac3e9e557a69f2584331845ee17976c47471d44b37750d9a2406bece7c94f3" scripts/original-runtime/build96-fixed/funtime/pack.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "a5e837b9b476c2da972cf8c5e7c9f1513404ba815e685b7290cb9cd12d656a18" scripts/original-runtime/build96-fixed/funtime/source-receipt.json | shasum -a 256 -c -
+          printf '%s  %s\n' "034c2845a27bf80e61f3ffd7511d54bc1092bef115df32bc346242705dad27b1" scripts/original-runtime/build96-fixed/graph.py | shasum -a 256 -c -
+          printf '%s  %s\n' "6fcf6eb8f40724474d3d4cff3c138dc4bd62bd8cad650904fd7e746f391ad00d" scripts/original-runtime/build96-fixed/hold/README.md | shasum -a 256 -c -
+          printf '%s  %s\n' "5f54b34efcda1ba46823affa39f16df6acb91c11bf2ba3c277bc90fa76918baf" scripts/original-runtime/build96-fixed/hold/apply.py | shasum -a 256 -c -
+          printf '%s  %s\n' "c3b5b5e3c5c034bfb4462ed578916bd90e1ed40ef3b9394545e5d2e057fa2589" scripts/original-runtime/build96-fixed/hold/gesture.rs | shasum -a 256 -c -
+          printf '%s  %s\n' "b6fbfcb01347119a03728d5e68428541918d0dfb52f45090cd7fa0b162889d6c" scripts/original-runtime/build96-fixed/hold/manifest.json | shasum -a 256 -c -
+          printf '%s  %s\n' "7ba8c1faa5ea316a7129e4808f4a8033eb7dd11dd53f9f8eb96765f0837075ac" scripts/original-runtime/build96-fixed/hold/preferences.swift.in | shasum -a 256 -c -
+          printf '%s  %s\n' "a2e600a8f755de25064a5c0ed42f78b3cd91ca0d5682a20d553ada4135372185" scripts/original-runtime/build96-fixed/hold/source.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "83f99ac38f2baf1845504c02cf6f16d9302cd268ef88f7f029ee81f8a1623499" scripts/original-runtime/build96-fixed/hold/test.py | shasum -a 256 -c -
+          printf '%s  %s\n' "d4a2fcb591673ad8e3db519e17b254a74cf64b2fdd952f9141a4fb45ffe5febb" scripts/original-runtime/build96-fixed/host.patch | shasum -a 256 -c -
+          printf '%s  %s\n' "4873abad993b44755ce7ec6433109529106c29edd4bf31fc47938448448ba121" scripts/original-runtime/build96-fixed/lua-source.zip | shasum -a 256 -c -
+          printf '%s  %s\n' "603c558ad212a5338d32da991a943af2bd137b713ecb658ba7257082c9c64448" scripts/original-runtime/build96-fixed/manifest.json | shasum -a 256 -c -
+          printf '%s  %s\n' "ed888f6c57b3ec1ff5774bd4c46ad3bd7d92bf6dd9e895834cf96fda2178b1cc" scripts/original-runtime/build96-fixed/materialize.py | shasum -a 256 -c -
+          printf '%s  %s\n' "d8827b53e2775ce60f08c41aa91ae091c9889a4afcbb004a938b8e73e4348890" scripts/original-runtime/build96-fixed/packaging.py | shasum -a 256 -c -
+          printf '%s  %s\n' "61c70673dfeb623d4e56d7ae716f7a5e12f1ef607335ec40e82b3790c7f46a70" scripts/original-runtime/build96-fixed/stage.py | shasum -a 256 -c -
+          printf '%s  %s\n' "494fad287ebc2589375b7c2a35d7ce36fcd86457b8d68aeb8127957a7603c79f" scripts/original-runtime/build96-fixed/stage96.json | shasum -a 256 -c -
+          printf '%s  %s\n' "16b6026bc705be32ab2bd093ea7f19bcb5691cfe6016b4a02a3289508c74e283" scripts/original-runtime/build96-fixed/touch/tests/Profile.swift | shasum -a 256 -c -
+          printf '%s  %s\n' "990ccc970b57573f91d692682aa80978f9810d1bb4e375044620711b12e4a849" scripts/original-runtime/build96-fixed/touch/tests/gap.rs | shasum -a 256 -c -
+          printf '%s  %s\n' "3c9199c5251aaf4e052cd81bb875b46cb6c874c84603fecdc2ea81a9972e5aae" scripts/original-runtime/build96-fixed/touch/tests/legacy_anchor.rs | shasum -a 256 -c -
+          printf '%s  %s\n' "5b658623ef267d4d6b9932dfc3d354698ef3ff7408c965288b3fb4865cb8d126" scripts/original-runtime/build96-fixed/touch/tests/run.py | shasum -a 256 -c -
+          printf '%s  %s\n' "7f3af8b8a979c11b973cfb3b9c073fae9a1818a56ea8e039c3e5a467bcb94e36" scripts/original-runtime/build96-fixed/touch/touch.patch | shasum -a 256 -c -
+          test "$(git rev-parse HEAD^^)" = 5c65cb36d18b6fe3f63934bfa6d1806ac615f5fc
+          test "$(git rev-list --parents -n 1 HEAD^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^ HEAD^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build96/Lua-5.4.8-LICENSE.html scripts/original-runtime/build96/apply.py scripts/original-runtime/build96/c28-proof/BASE.md scripts/original-runtime/build96/c28-proof/C26.md scripts/original-runtime/build96/c28-proof/C27.md scripts/original-runtime/build96/c28-proof/README.md scripts/original-runtime/build96/c28-proof/assist26.sh scripts/original-runtime/build96/c28-proof/camera18.sh scripts/original-runtime/build96/c28-proof/from-c27/engine.patch scripts/original-runtime/build96/c28-proof/from-c27/manifest.json scripts/original-runtime/build96/c28-proof/heart25.sh scripts/original-runtime/build96/c28-proof/markers.sh scripts/original-runtime/build96/c28-proof/receipt.json scripts/original-runtime/build96/catalog.patch scripts/original-runtime/build96/diagnostics-privacy/README.md scripts/original-runtime/build96/diagnostics-privacy/manifest.json scripts/original-runtime/build96/diagnostics-privacy/source.patch scripts/original-runtime/build96/diagnostics-privacy/tests/OrdinaryConsentFixture.swift scripts/original-runtime/build96/diagnostics-privacy/tests/PrivacyFixture.swift scripts/original-runtime/build96/diagnostics-privacy/tests/verify_privacy.py scripts/original-runtime/build96/diagnostics-v5/README.md scripts/original-runtime/build96/diagnostics-v5/manifest.json scripts/original-runtime/build96/diagnostics-v5/source.patch scripts/original-runtime/build96/diagnostics-v5/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build96/diagnostics-v5/tests/native.rs scripts/original-runtime/build96/diagnostics-v5/tests/native_smoke.py scripts/original-runtime/build96/diagnostics-v5/tests/verify_consent_ui.py scripts/original-runtime/build96/diagnostics/host.patch scripts/original-runtime/build96/diagnostics/manifest.json scripts/original-runtime/build96/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build96/diagnostics/tests/verify_overlay.py scripts/original-runtime/build96/engine.patch scripts/original-runtime/build96/ffi.json scripts/original-runtime/build96/ffi.patch scripts/original-runtime/build96/ffi_smoke.py scripts/original-runtime/build96/funtime/pack.patch scripts/original-runtime/build96/funtime/source-receipt.json scripts/original-runtime/build96/graph.py scripts/original-runtime/build96/hold/README.md scripts/original-runtime/build96/hold/apply.py scripts/original-runtime/build96/hold/gesture.rs scripts/original-runtime/build96/hold/manifest.json scripts/original-runtime/build96/hold/preferences.swift.in scripts/original-runtime/build96/hold/source.patch scripts/original-runtime/build96/hold/test.py scripts/original-runtime/build96/host.patch scripts/original-runtime/build96/lua-source.zip scripts/original-runtime/build96/manifest.json scripts/original-runtime/build96/materialize.py scripts/original-runtime/build96/packaging.py scripts/original-runtime/build96/stage.py scripts/original-runtime/build96/stage96.json scripts/original-runtime/build96/touch/tests/Profile.swift scripts/original-runtime/build96/touch/tests/gap.rs scripts/original-runtime/build96/touch/tests/legacy_anchor.rs scripts/original-runtime/build96/touch/tests/run.py scripts/original-runtime/build96/touch/touch.patch | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build96/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build96/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "0a19d564bc2157ab9b6a556c8a4d9e0128a3e5d5487eea6dfa32049e307039cd" scripts/original-runtime/build96/c28-proof/BASE.md | shasum -a 256 -c -
@@ -128,9 +188,9 @@ jobs:
           printf '%s  %s\n' "3c9199c5251aaf4e052cd81bb875b46cb6c874c84603fecdc2ea81a9972e5aae" scripts/original-runtime/build96/touch/tests/legacy_anchor.rs | shasum -a 256 -c -
           printf '%s  %s\n' "5b658623ef267d4d6b9932dfc3d354698ef3ff7408c965288b3fb4865cb8d126" scripts/original-runtime/build96/touch/tests/run.py | shasum -a 256 -c -
           printf '%s  %s\n' "7f3af8b8a979c11b973cfb3b9c073fae9a1818a56ea8e039c3e5a467bcb94e36" scripts/original-runtime/build96/touch/touch.patch | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^)" = 158e1b1d8ef21925c4b297a6ca8b809cf5c9c52f
-          test "$(git rev-list --parents -n 1 HEAD^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^ HEAD^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build95/Lua-5.4.8-LICENSE.html scripts/original-runtime/build95/apply.py scripts/original-runtime/build95/c28-proof/BASE.md scripts/original-runtime/build95/c28-proof/C26.md scripts/original-runtime/build95/c28-proof/C27.md scripts/original-runtime/build95/c28-proof/README.md scripts/original-runtime/build95/c28-proof/assist26.sh scripts/original-runtime/build95/c28-proof/camera18.sh scripts/original-runtime/build95/c28-proof/from-c27/engine.patch scripts/original-runtime/build95/c28-proof/from-c27/manifest.json scripts/original-runtime/build95/c28-proof/heart25.sh scripts/original-runtime/build95/c28-proof/markers.sh scripts/original-runtime/build95/c28-proof/receipt.json scripts/original-runtime/build95/catalog.patch scripts/original-runtime/build95/diagnostics-owner-retest/README.md scripts/original-runtime/build95/diagnostics-owner-retest/manifest.json scripts/original-runtime/build95/diagnostics-owner-retest/source.patch scripts/original-runtime/build95/diagnostics-owner-retest/tests/OwnerRetestFixture.swift scripts/original-runtime/build95/diagnostics-owner-retest/tests/verify_owner_retest.py scripts/original-runtime/build95/diagnostics-privacy/README.md scripts/original-runtime/build95/diagnostics-privacy/manifest.json scripts/original-runtime/build95/diagnostics-privacy/source.patch scripts/original-runtime/build95/diagnostics-privacy/tests/PrivacyFixture.swift scripts/original-runtime/build95/diagnostics-privacy/tests/verify_privacy.py scripts/original-runtime/build95/diagnostics-v5/README.md scripts/original-runtime/build95/diagnostics-v5/manifest.json scripts/original-runtime/build95/diagnostics-v5/source.patch scripts/original-runtime/build95/diagnostics-v5/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build95/diagnostics-v5/tests/native.rs scripts/original-runtime/build95/diagnostics-v5/tests/native_smoke.py scripts/original-runtime/build95/diagnostics-v5/tests/verify_consent_ui.py scripts/original-runtime/build95/diagnostics/host.patch scripts/original-runtime/build95/diagnostics/manifest.json scripts/original-runtime/build95/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build95/diagnostics/tests/verify_overlay.py scripts/original-runtime/build95/engine.patch scripts/original-runtime/build95/ffi.json scripts/original-runtime/build95/ffi.patch scripts/original-runtime/build95/ffi_smoke.py scripts/original-runtime/build95/funtime/pack.patch scripts/original-runtime/build95/funtime/source-receipt.json scripts/original-runtime/build95/graph.py scripts/original-runtime/build95/hold/README.md scripts/original-runtime/build95/hold/apply.py scripts/original-runtime/build95/hold/gesture.rs scripts/original-runtime/build95/hold/manifest.json scripts/original-runtime/build95/hold/preferences.swift.in scripts/original-runtime/build95/hold/source.patch scripts/original-runtime/build95/hold/test.py scripts/original-runtime/build95/host.patch scripts/original-runtime/build95/lua-source.zip scripts/original-runtime/build95/manifest.json scripts/original-runtime/build95/materialize.py scripts/original-runtime/build95/packaging.py scripts/original-runtime/build95/stage.py scripts/original-runtime/build95/stage95.json scripts/original-runtime/build95/touch/tests/Profile.swift scripts/original-runtime/build95/touch/tests/gap.rs scripts/original-runtime/build95/touch/tests/legacy_anchor.rs scripts/original-runtime/build95/touch/tests/run.py scripts/original-runtime/build95/touch/touch.patch | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^)" = 158e1b1d8ef21925c4b297a6ca8b809cf5c9c52f
+          test "$(git rev-list --parents -n 1 HEAD^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^ HEAD^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build95/Lua-5.4.8-LICENSE.html scripts/original-runtime/build95/apply.py scripts/original-runtime/build95/c28-proof/BASE.md scripts/original-runtime/build95/c28-proof/C26.md scripts/original-runtime/build95/c28-proof/C27.md scripts/original-runtime/build95/c28-proof/README.md scripts/original-runtime/build95/c28-proof/assist26.sh scripts/original-runtime/build95/c28-proof/camera18.sh scripts/original-runtime/build95/c28-proof/from-c27/engine.patch scripts/original-runtime/build95/c28-proof/from-c27/manifest.json scripts/original-runtime/build95/c28-proof/heart25.sh scripts/original-runtime/build95/c28-proof/markers.sh scripts/original-runtime/build95/c28-proof/receipt.json scripts/original-runtime/build95/catalog.patch scripts/original-runtime/build95/diagnostics-owner-retest/README.md scripts/original-runtime/build95/diagnostics-owner-retest/manifest.json scripts/original-runtime/build95/diagnostics-owner-retest/source.patch scripts/original-runtime/build95/diagnostics-owner-retest/tests/OwnerRetestFixture.swift scripts/original-runtime/build95/diagnostics-owner-retest/tests/verify_owner_retest.py scripts/original-runtime/build95/diagnostics-privacy/README.md scripts/original-runtime/build95/diagnostics-privacy/manifest.json scripts/original-runtime/build95/diagnostics-privacy/source.patch scripts/original-runtime/build95/diagnostics-privacy/tests/PrivacyFixture.swift scripts/original-runtime/build95/diagnostics-privacy/tests/verify_privacy.py scripts/original-runtime/build95/diagnostics-v5/README.md scripts/original-runtime/build95/diagnostics-v5/manifest.json scripts/original-runtime/build95/diagnostics-v5/source.patch scripts/original-runtime/build95/diagnostics-v5/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build95/diagnostics-v5/tests/native.rs scripts/original-runtime/build95/diagnostics-v5/tests/native_smoke.py scripts/original-runtime/build95/diagnostics-v5/tests/verify_consent_ui.py scripts/original-runtime/build95/diagnostics/host.patch scripts/original-runtime/build95/diagnostics/manifest.json scripts/original-runtime/build95/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build95/diagnostics/tests/verify_overlay.py scripts/original-runtime/build95/engine.patch scripts/original-runtime/build95/ffi.json scripts/original-runtime/build95/ffi.patch scripts/original-runtime/build95/ffi_smoke.py scripts/original-runtime/build95/funtime/pack.patch scripts/original-runtime/build95/funtime/source-receipt.json scripts/original-runtime/build95/graph.py scripts/original-runtime/build95/hold/README.md scripts/original-runtime/build95/hold/apply.py scripts/original-runtime/build95/hold/gesture.rs scripts/original-runtime/build95/hold/manifest.json scripts/original-runtime/build95/hold/preferences.swift.in scripts/original-runtime/build95/hold/source.patch scripts/original-runtime/build95/hold/test.py scripts/original-runtime/build95/host.patch scripts/original-runtime/build95/lua-source.zip scripts/original-runtime/build95/manifest.json scripts/original-runtime/build95/materialize.py scripts/original-runtime/build95/packaging.py scripts/original-runtime/build95/stage.py scripts/original-runtime/build95/stage95.json scripts/original-runtime/build95/touch/tests/Profile.swift scripts/original-runtime/build95/touch/tests/gap.rs scripts/original-runtime/build95/touch/tests/legacy_anchor.rs scripts/original-runtime/build95/touch/tests/run.py scripts/original-runtime/build95/touch/touch.patch | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build95/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build95/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "0a19d564bc2157ab9b6a556c8a4d9e0128a3e5d5487eea6dfa32049e307039cd" scripts/original-runtime/build95/c28-proof/BASE.md | shasum -a 256 -c -
@@ -192,9 +252,9 @@ jobs:
           printf '%s  %s\n' "3c9199c5251aaf4e052cd81bb875b46cb6c874c84603fecdc2ea81a9972e5aae" scripts/original-runtime/build95/touch/tests/legacy_anchor.rs | shasum -a 256 -c -
           printf '%s  %s\n' "5b658623ef267d4d6b9932dfc3d354698ef3ff7408c965288b3fb4865cb8d126" scripts/original-runtime/build95/touch/tests/run.py | shasum -a 256 -c -
           printf '%s  %s\n' "7f3af8b8a979c11b973cfb3b9c073fae9a1818a56ea8e039c3e5a467bcb94e36" scripts/original-runtime/build95/touch/touch.patch | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^^)" = 56370405dc96e9f89b9fcaa2c25c690f3e5373a8
-          test "$(git rev-list --parents -n 1 HEAD^^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^^ HEAD^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build94/Lua-5.4.8-LICENSE.html scripts/original-runtime/build94/apply.py scripts/original-runtime/build94/c28-proof/BASE.md scripts/original-runtime/build94/c28-proof/C26.md scripts/original-runtime/build94/c28-proof/C27.md scripts/original-runtime/build94/c28-proof/README.md scripts/original-runtime/build94/c28-proof/assist26.sh scripts/original-runtime/build94/c28-proof/camera18.sh scripts/original-runtime/build94/c28-proof/from-c27/engine.patch scripts/original-runtime/build94/c28-proof/from-c27/manifest.json scripts/original-runtime/build94/c28-proof/heart25.sh scripts/original-runtime/build94/c28-proof/markers.sh scripts/original-runtime/build94/c28-proof/receipt.json scripts/original-runtime/build94/catalog.patch scripts/original-runtime/build94/diagnostics-v5/README.md scripts/original-runtime/build94/diagnostics-v5/manifest.json scripts/original-runtime/build94/diagnostics-v5/source.patch scripts/original-runtime/build94/diagnostics-v5/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build94/diagnostics-v5/tests/native.rs scripts/original-runtime/build94/diagnostics-v5/tests/native_smoke.py scripts/original-runtime/build94/diagnostics-v5/tests/verify_consent_ui.py scripts/original-runtime/build94/diagnostics/host.patch scripts/original-runtime/build94/diagnostics/manifest.json scripts/original-runtime/build94/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build94/diagnostics/tests/verify_overlay.py scripts/original-runtime/build94/engine.patch scripts/original-runtime/build94/ffi.json scripts/original-runtime/build94/ffi.patch scripts/original-runtime/build94/ffi_smoke.py scripts/original-runtime/build94/funtime/pack.patch scripts/original-runtime/build94/funtime/source-receipt.json scripts/original-runtime/build94/graph.py scripts/original-runtime/build94/hold/README.md scripts/original-runtime/build94/hold/apply.py scripts/original-runtime/build94/hold/gesture.rs scripts/original-runtime/build94/hold/manifest.json scripts/original-runtime/build94/hold/preferences.swift.in scripts/original-runtime/build94/hold/source.patch scripts/original-runtime/build94/hold/test.py scripts/original-runtime/build94/host.patch scripts/original-runtime/build94/lua-source.zip scripts/original-runtime/build94/manifest.json scripts/original-runtime/build94/materialize.py scripts/original-runtime/build94/packaging.py scripts/original-runtime/build94/stage.py scripts/original-runtime/build94/stage94.json scripts/original-runtime/build94/touch/tests/Profile.swift scripts/original-runtime/build94/touch/tests/gap.rs scripts/original-runtime/build94/touch/tests/legacy_anchor.rs scripts/original-runtime/build94/touch/tests/run.py scripts/original-runtime/build94/touch/touch.patch | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^^)" = 56370405dc96e9f89b9fcaa2c25c690f3e5373a8
+          test "$(git rev-list --parents -n 1 HEAD^^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^^ HEAD^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build94/Lua-5.4.8-LICENSE.html scripts/original-runtime/build94/apply.py scripts/original-runtime/build94/c28-proof/BASE.md scripts/original-runtime/build94/c28-proof/C26.md scripts/original-runtime/build94/c28-proof/C27.md scripts/original-runtime/build94/c28-proof/README.md scripts/original-runtime/build94/c28-proof/assist26.sh scripts/original-runtime/build94/c28-proof/camera18.sh scripts/original-runtime/build94/c28-proof/from-c27/engine.patch scripts/original-runtime/build94/c28-proof/from-c27/manifest.json scripts/original-runtime/build94/c28-proof/heart25.sh scripts/original-runtime/build94/c28-proof/markers.sh scripts/original-runtime/build94/c28-proof/receipt.json scripts/original-runtime/build94/catalog.patch scripts/original-runtime/build94/diagnostics-v5/README.md scripts/original-runtime/build94/diagnostics-v5/manifest.json scripts/original-runtime/build94/diagnostics-v5/source.patch scripts/original-runtime/build94/diagnostics-v5/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build94/diagnostics-v5/tests/native.rs scripts/original-runtime/build94/diagnostics-v5/tests/native_smoke.py scripts/original-runtime/build94/diagnostics-v5/tests/verify_consent_ui.py scripts/original-runtime/build94/diagnostics/host.patch scripts/original-runtime/build94/diagnostics/manifest.json scripts/original-runtime/build94/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build94/diagnostics/tests/verify_overlay.py scripts/original-runtime/build94/engine.patch scripts/original-runtime/build94/ffi.json scripts/original-runtime/build94/ffi.patch scripts/original-runtime/build94/ffi_smoke.py scripts/original-runtime/build94/funtime/pack.patch scripts/original-runtime/build94/funtime/source-receipt.json scripts/original-runtime/build94/graph.py scripts/original-runtime/build94/hold/README.md scripts/original-runtime/build94/hold/apply.py scripts/original-runtime/build94/hold/gesture.rs scripts/original-runtime/build94/hold/manifest.json scripts/original-runtime/build94/hold/preferences.swift.in scripts/original-runtime/build94/hold/source.patch scripts/original-runtime/build94/hold/test.py scripts/original-runtime/build94/host.patch scripts/original-runtime/build94/lua-source.zip scripts/original-runtime/build94/manifest.json scripts/original-runtime/build94/materialize.py scripts/original-runtime/build94/packaging.py scripts/original-runtime/build94/stage.py scripts/original-runtime/build94/stage94.json scripts/original-runtime/build94/touch/tests/Profile.swift scripts/original-runtime/build94/touch/tests/gap.rs scripts/original-runtime/build94/touch/tests/legacy_anchor.rs scripts/original-runtime/build94/touch/tests/run.py scripts/original-runtime/build94/touch/touch.patch | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build94/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build94/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "0a19d564bc2157ab9b6a556c8a4d9e0128a3e5d5487eea6dfa32049e307039cd" scripts/original-runtime/build94/c28-proof/BASE.md | shasum -a 256 -c -
@@ -246,9 +306,9 @@ jobs:
           printf '%s  %s\n' "3c9199c5251aaf4e052cd81bb875b46cb6c874c84603fecdc2ea81a9972e5aae" scripts/original-runtime/build94/touch/tests/legacy_anchor.rs | shasum -a 256 -c -
           printf '%s  %s\n' "5b658623ef267d4d6b9932dfc3d354698ef3ff7408c965288b3fb4865cb8d126" scripts/original-runtime/build94/touch/tests/run.py | shasum -a 256 -c -
           printf '%s  %s\n' "7f3af8b8a979c11b973cfb3b9c073fae9a1818a56ea8e039c3e5a467bcb94e36" scripts/original-runtime/build94/touch/touch.patch | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^^^)" = af00f23cfb01cc1d15ade35acf4f6ee657abd752
-          test "$(git rev-list --parents -n 1 HEAD^^^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^^^ HEAD^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build93/Lua-5.4.8-LICENSE.html scripts/original-runtime/build93/apply.py scripts/original-runtime/build93/catalog.patch scripts/original-runtime/build93/diagnostics-v5/README.md scripts/original-runtime/build93/diagnostics-v5/manifest.json scripts/original-runtime/build93/diagnostics-v5/source.patch scripts/original-runtime/build93/diagnostics-v5/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build93/diagnostics-v5/tests/native.rs scripts/original-runtime/build93/diagnostics-v5/tests/native_smoke.py scripts/original-runtime/build93/diagnostics-v5/tests/verify_consent_ui.py scripts/original-runtime/build93/diagnostics/host.patch scripts/original-runtime/build93/diagnostics/manifest.json scripts/original-runtime/build93/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build93/diagnostics/tests/verify_overlay.py scripts/original-runtime/build93/engine.patch scripts/original-runtime/build93/ffi.json scripts/original-runtime/build93/ffi.patch scripts/original-runtime/build93/ffi_smoke.py scripts/original-runtime/build93/funtime/pack.patch scripts/original-runtime/build93/funtime/source-receipt.json scripts/original-runtime/build93/graph.py scripts/original-runtime/build93/host.patch scripts/original-runtime/build93/lua-source.zip scripts/original-runtime/build93/manifest.json scripts/original-runtime/build93/materialize.py scripts/original-runtime/build93/packaging.py scripts/original-runtime/build93/stage.py scripts/original-runtime/build93/stage93.json scripts/original-runtime/build93/touch/tests/Profile.swift scripts/original-runtime/build93/touch/tests/gap.rs scripts/original-runtime/build93/touch/tests/legacy_anchor.rs scripts/original-runtime/build93/touch/tests/run.py scripts/original-runtime/build93/touch/touch.patch | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^^^)" = af00f23cfb01cc1d15ade35acf4f6ee657abd752
+          test "$(git rev-list --parents -n 1 HEAD^^^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^^^ HEAD^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build93/Lua-5.4.8-LICENSE.html scripts/original-runtime/build93/apply.py scripts/original-runtime/build93/catalog.patch scripts/original-runtime/build93/diagnostics-v5/README.md scripts/original-runtime/build93/diagnostics-v5/manifest.json scripts/original-runtime/build93/diagnostics-v5/source.patch scripts/original-runtime/build93/diagnostics-v5/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build93/diagnostics-v5/tests/native.rs scripts/original-runtime/build93/diagnostics-v5/tests/native_smoke.py scripts/original-runtime/build93/diagnostics-v5/tests/verify_consent_ui.py scripts/original-runtime/build93/diagnostics/host.patch scripts/original-runtime/build93/diagnostics/manifest.json scripts/original-runtime/build93/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build93/diagnostics/tests/verify_overlay.py scripts/original-runtime/build93/engine.patch scripts/original-runtime/build93/ffi.json scripts/original-runtime/build93/ffi.patch scripts/original-runtime/build93/ffi_smoke.py scripts/original-runtime/build93/funtime/pack.patch scripts/original-runtime/build93/funtime/source-receipt.json scripts/original-runtime/build93/graph.py scripts/original-runtime/build93/host.patch scripts/original-runtime/build93/lua-source.zip scripts/original-runtime/build93/manifest.json scripts/original-runtime/build93/materialize.py scripts/original-runtime/build93/packaging.py scripts/original-runtime/build93/stage.py scripts/original-runtime/build93/stage93.json scripts/original-runtime/build93/touch/tests/Profile.swift scripts/original-runtime/build93/touch/tests/gap.rs scripts/original-runtime/build93/touch/tests/legacy_anchor.rs scripts/original-runtime/build93/touch/tests/run.py scripts/original-runtime/build93/touch/touch.patch | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build93/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build93/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "945e890615e6d666db5ae2091b887d697c220b0ce23880dfd9e59175d3c7cf86" scripts/original-runtime/build93/catalog.patch | shasum -a 256 -c -
@@ -282,9 +342,9 @@ jobs:
           printf '%s  %s\n' "3c9199c5251aaf4e052cd81bb875b46cb6c874c84603fecdc2ea81a9972e5aae" scripts/original-runtime/build93/touch/tests/legacy_anchor.rs | shasum -a 256 -c -
           printf '%s  %s\n' "5b658623ef267d4d6b9932dfc3d354698ef3ff7408c965288b3fb4865cb8d126" scripts/original-runtime/build93/touch/tests/run.py | shasum -a 256 -c -
           printf '%s  %s\n' "7f3af8b8a979c11b973cfb3b9c073fae9a1818a56ea8e039c3e5a467bcb94e36" scripts/original-runtime/build93/touch/touch.patch | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^^^^)" = b903adec836aaa1220cc4cadbee269da93e8b7d7
-          test "$(git rev-list --parents -n 1 HEAD^^^^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^^^^ HEAD^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build92/Lua-5.4.8-LICENSE.html scripts/original-runtime/build92/apply.py scripts/original-runtime/build92/catalog.patch scripts/original-runtime/build92/diagnostics/host.patch scripts/original-runtime/build92/diagnostics/manifest.json scripts/original-runtime/build92/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build92/diagnostics/tests/verify_overlay.py scripts/original-runtime/build92/engine.patch scripts/original-runtime/build92/ffi.json scripts/original-runtime/build92/ffi.patch scripts/original-runtime/build92/ffi_smoke.py scripts/original-runtime/build92/funtime/pack.patch scripts/original-runtime/build92/funtime/source-receipt.json scripts/original-runtime/build92/graph.py scripts/original-runtime/build92/host.patch scripts/original-runtime/build92/lua-source.zip scripts/original-runtime/build92/manifest.json scripts/original-runtime/build92/materialize.py scripts/original-runtime/build92/packaging.py scripts/original-runtime/build92/stage.py scripts/original-runtime/build92/stage92.json scripts/original-runtime/build92/touch/tests/Profile.swift scripts/original-runtime/build92/touch/tests/gap.rs scripts/original-runtime/build92/touch/tests/legacy_anchor.rs scripts/original-runtime/build92/touch/tests/run.py scripts/original-runtime/build92/touch/touch.patch | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^^^^)" = b903adec836aaa1220cc4cadbee269da93e8b7d7
+          test "$(git rev-list --parents -n 1 HEAD^^^^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^^^^ HEAD^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build92/Lua-5.4.8-LICENSE.html scripts/original-runtime/build92/apply.py scripts/original-runtime/build92/catalog.patch scripts/original-runtime/build92/diagnostics/host.patch scripts/original-runtime/build92/diagnostics/manifest.json scripts/original-runtime/build92/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build92/diagnostics/tests/verify_overlay.py scripts/original-runtime/build92/engine.patch scripts/original-runtime/build92/ffi.json scripts/original-runtime/build92/ffi.patch scripts/original-runtime/build92/ffi_smoke.py scripts/original-runtime/build92/funtime/pack.patch scripts/original-runtime/build92/funtime/source-receipt.json scripts/original-runtime/build92/graph.py scripts/original-runtime/build92/host.patch scripts/original-runtime/build92/lua-source.zip scripts/original-runtime/build92/manifest.json scripts/original-runtime/build92/materialize.py scripts/original-runtime/build92/packaging.py scripts/original-runtime/build92/stage.py scripts/original-runtime/build92/stage92.json scripts/original-runtime/build92/touch/tests/Profile.swift scripts/original-runtime/build92/touch/tests/gap.rs scripts/original-runtime/build92/touch/tests/legacy_anchor.rs scripts/original-runtime/build92/touch/tests/run.py scripts/original-runtime/build92/touch/touch.patch | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build92/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build92/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "945e890615e6d666db5ae2091b887d697c220b0ce23880dfd9e59175d3c7cf86" scripts/original-runtime/build92/catalog.patch | shasum -a 256 -c -
@@ -311,9 +371,9 @@ jobs:
           printf '%s  %s\n' "3c9199c5251aaf4e052cd81bb875b46cb6c874c84603fecdc2ea81a9972e5aae" scripts/original-runtime/build92/touch/tests/legacy_anchor.rs | shasum -a 256 -c -
           printf '%s  %s\n' "5b658623ef267d4d6b9932dfc3d354698ef3ff7408c965288b3fb4865cb8d126" scripts/original-runtime/build92/touch/tests/run.py | shasum -a 256 -c -
           printf '%s  %s\n' "7f3af8b8a979c11b973cfb3b9c073fae9a1818a56ea8e039c3e5a467bcb94e36" scripts/original-runtime/build92/touch/touch.patch | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^^^^^)" = 73d88c98118e94ddcd83fba94df4a0735a05b36d
-          test "$(git rev-list --parents -n 1 HEAD^^^^^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^^^^^ HEAD^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build91/Lua-5.4.8-LICENSE.html scripts/original-runtime/build91/apply.py scripts/original-runtime/build91/catalog.patch scripts/original-runtime/build91/diagnostics/host.patch scripts/original-runtime/build91/diagnostics/manifest.json scripts/original-runtime/build91/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build91/diagnostics/tests/verify_overlay.py scripts/original-runtime/build91/engine.patch scripts/original-runtime/build91/ffi.json scripts/original-runtime/build91/ffi.patch scripts/original-runtime/build91/ffi_smoke.py scripts/original-runtime/build91/funtime/pack.patch scripts/original-runtime/build91/funtime/source-receipt.json scripts/original-runtime/build91/graph.py scripts/original-runtime/build91/host.patch scripts/original-runtime/build91/lua-source.zip scripts/original-runtime/build91/manifest.json scripts/original-runtime/build91/materialize.py scripts/original-runtime/build91/packaging.py scripts/original-runtime/build91/stage.py scripts/original-runtime/build91/stage91.json scripts/original-runtime/build91/touch/tests/Profile.swift scripts/original-runtime/build91/touch/tests/gap.rs scripts/original-runtime/build91/touch/tests/legacy_anchor.rs scripts/original-runtime/build91/touch/tests/run.py scripts/original-runtime/build91/touch/touch.patch | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^^^^^)" = 73d88c98118e94ddcd83fba94df4a0735a05b36d
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^^^^^ HEAD^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build91/Lua-5.4.8-LICENSE.html scripts/original-runtime/build91/apply.py scripts/original-runtime/build91/catalog.patch scripts/original-runtime/build91/diagnostics/host.patch scripts/original-runtime/build91/diagnostics/manifest.json scripts/original-runtime/build91/diagnostics/tests/DiagnosticCoreFixture.swift scripts/original-runtime/build91/diagnostics/tests/verify_overlay.py scripts/original-runtime/build91/engine.patch scripts/original-runtime/build91/ffi.json scripts/original-runtime/build91/ffi.patch scripts/original-runtime/build91/ffi_smoke.py scripts/original-runtime/build91/funtime/pack.patch scripts/original-runtime/build91/funtime/source-receipt.json scripts/original-runtime/build91/graph.py scripts/original-runtime/build91/host.patch scripts/original-runtime/build91/lua-source.zip scripts/original-runtime/build91/manifest.json scripts/original-runtime/build91/materialize.py scripts/original-runtime/build91/packaging.py scripts/original-runtime/build91/stage.py scripts/original-runtime/build91/stage91.json scripts/original-runtime/build91/touch/tests/Profile.swift scripts/original-runtime/build91/touch/tests/gap.rs scripts/original-runtime/build91/touch/tests/legacy_anchor.rs scripts/original-runtime/build91/touch/tests/run.py scripts/original-runtime/build91/touch/touch.patch | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build91/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build91/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "945e890615e6d666db5ae2091b887d697c220b0ce23880dfd9e59175d3c7cf86" scripts/original-runtime/build91/catalog.patch | shasum -a 256 -c -
@@ -340,9 +400,9 @@ jobs:
           printf '%s  %s\n' "3c9199c5251aaf4e052cd81bb875b46cb6c874c84603fecdc2ea81a9972e5aae" scripts/original-runtime/build91/touch/tests/legacy_anchor.rs | shasum -a 256 -c -
           printf '%s  %s\n' "5b658623ef267d4d6b9932dfc3d354698ef3ff7408c965288b3fb4865cb8d126" scripts/original-runtime/build91/touch/tests/run.py | shasum -a 256 -c -
           printf '%s  %s\n' "7f3af8b8a979c11b973cfb3b9c073fae9a1818a56ea8e039c3e5a467bcb94e36" scripts/original-runtime/build91/touch/touch.patch | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^^^^^^)" = 1700d5e609fb01fb74f025648817ea82d0cb44cd
-          test "$(git rev-list --parents -n 1 HEAD^^^^^^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^^^^^^ HEAD^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build90/Lua-5.4.8-LICENSE.html scripts/original-runtime/build90/apply.py scripts/original-runtime/build90/catalog.patch scripts/original-runtime/build90/diagnostics/DiagnosticsTestFixture.swift scripts/original-runtime/build90/diagnostics/host.patch scripts/original-runtime/build90/diagnostics/manifest.json scripts/original-runtime/build90/diagnostics/prepare_diagnostics_config.py scripts/original-runtime/build90/diagnostics/test_config.py scripts/original-runtime/build90/diagnostics/verify_source.py scripts/original-runtime/build90/engine.patch scripts/original-runtime/build90/ffi.json scripts/original-runtime/build90/ffi.patch scripts/original-runtime/build90/ffi_smoke.py scripts/original-runtime/build90/graph.py scripts/original-runtime/build90/host.patch scripts/original-runtime/build90/lua-source.zip scripts/original-runtime/build90/manifest.json scripts/original-runtime/build90/materialize.py scripts/original-runtime/build90/packaging.py scripts/original-runtime/build90/stage.py scripts/original-runtime/build90/stage90.json | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^^^^^^)" = 1700d5e609fb01fb74f025648817ea82d0cb44cd
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^^^^^^ HEAD^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build90/Lua-5.4.8-LICENSE.html scripts/original-runtime/build90/apply.py scripts/original-runtime/build90/catalog.patch scripts/original-runtime/build90/diagnostics/DiagnosticsTestFixture.swift scripts/original-runtime/build90/diagnostics/host.patch scripts/original-runtime/build90/diagnostics/manifest.json scripts/original-runtime/build90/diagnostics/prepare_diagnostics_config.py scripts/original-runtime/build90/diagnostics/test_config.py scripts/original-runtime/build90/diagnostics/verify_source.py scripts/original-runtime/build90/engine.patch scripts/original-runtime/build90/ffi.json scripts/original-runtime/build90/ffi.patch scripts/original-runtime/build90/ffi_smoke.py scripts/original-runtime/build90/graph.py scripts/original-runtime/build90/host.patch scripts/original-runtime/build90/lua-source.zip scripts/original-runtime/build90/manifest.json scripts/original-runtime/build90/materialize.py scripts/original-runtime/build90/packaging.py scripts/original-runtime/build90/stage.py scripts/original-runtime/build90/stage90.json | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build90/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build90/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "945e890615e6d666db5ae2091b887d697c220b0ce23880dfd9e59175d3c7cf86" scripts/original-runtime/build90/catalog.patch | shasum -a 256 -c -
@@ -364,9 +424,9 @@ jobs:
           printf '%s  %s\n' "42eeede2b1736d76f334f30b61c0a67af0f2f3ebe27fcda2a48571ae64098f24" scripts/original-runtime/build90/packaging.py | shasum -a 256 -c -
           printf '%s  %s\n' "e75fe758ecb3b4e520dc618222b3243f73dd959db2f1b34a03fe94946b308858" scripts/original-runtime/build90/stage.py | shasum -a 256 -c -
           printf '%s  %s\n' "5aba79505f8482ea90eaed5899d9218b62b36ca8faddd8b74d45e209f13dcce0" scripts/original-runtime/build90/stage90.json | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^^^^^^^)" = b3e77f5715cbfcf6e93769c90bda2c78648c9d80
-          test "$(git rev-list --parents -n 1 HEAD^^^^^^^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^^^^^^^ HEAD^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build89/Lua-5.4.8-LICENSE.html scripts/original-runtime/build89/apply.py scripts/original-runtime/build89/catalog.patch scripts/original-runtime/build89/engine.patch scripts/original-runtime/build89/ffi.json scripts/original-runtime/build89/ffi.patch scripts/original-runtime/build89/ffi_smoke.py scripts/original-runtime/build89/graph.py scripts/original-runtime/build89/host.patch scripts/original-runtime/build89/lua-source.zip scripts/original-runtime/build89/manifest.json scripts/original-runtime/build89/materialize.py scripts/original-runtime/build89/packaging.py scripts/original-runtime/build89/stage.py scripts/original-runtime/build89/stage89.json | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^^^^^^^)" = b3e77f5715cbfcf6e93769c90bda2c78648c9d80
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^^^^^^^ HEAD^^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build89/Lua-5.4.8-LICENSE.html scripts/original-runtime/build89/apply.py scripts/original-runtime/build89/catalog.patch scripts/original-runtime/build89/engine.patch scripts/original-runtime/build89/ffi.json scripts/original-runtime/build89/ffi.patch scripts/original-runtime/build89/ffi_smoke.py scripts/original-runtime/build89/graph.py scripts/original-runtime/build89/host.patch scripts/original-runtime/build89/lua-source.zip scripts/original-runtime/build89/manifest.json scripts/original-runtime/build89/materialize.py scripts/original-runtime/build89/packaging.py scripts/original-runtime/build89/stage.py scripts/original-runtime/build89/stage89.json | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build89/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build89/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "945e890615e6d666db5ae2091b887d697c220b0ce23880dfd9e59175d3c7cf86" scripts/original-runtime/build89/catalog.patch | shasum -a 256 -c -
@@ -382,9 +442,9 @@ jobs:
           printf '%s  %s\n' "8d9dad51a92ffb90ef4600df5dcdf88a575b26f16bc2dcbbb06a03d4b39d8887" scripts/original-runtime/build89/packaging.py | shasum -a 256 -c -
           printf '%s  %s\n' "31561b88e52d89994a0ff21bb5c2091982a2066f644464c8cde6de67f520b50e" scripts/original-runtime/build89/stage.py | shasum -a 256 -c -
           printf '%s  %s\n' "ad494bf89121ae336d06599176865a2cb3f971171d0158ec3cf33004ca64ee4d" scripts/original-runtime/build89/stage89.json | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^^^^^^^^)" = 0c0b10642dce52638f6c43a46d9860e35becbfc1
-          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^^^^^^^^ HEAD^^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build88/Lua-5.4.8-LICENSE.html scripts/original-runtime/build88/apply.py scripts/original-runtime/build88/catalog.patch scripts/original-runtime/build88/engine.patch scripts/original-runtime/build88/graph.py scripts/original-runtime/build88/host.patch scripts/original-runtime/build88/lua-source.zip scripts/original-runtime/build88/manifest.json scripts/original-runtime/build88/materialize.py scripts/original-runtime/build88/packaging.py scripts/original-runtime/build88/stage.py scripts/original-runtime/build88/stage88.json | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^^^^^^^^)" = 0c0b10642dce52638f6c43a46d9860e35becbfc1
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^^^^^^^^ HEAD^^^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build88/Lua-5.4.8-LICENSE.html scripts/original-runtime/build88/apply.py scripts/original-runtime/build88/catalog.patch scripts/original-runtime/build88/engine.patch scripts/original-runtime/build88/graph.py scripts/original-runtime/build88/host.patch scripts/original-runtime/build88/lua-source.zip scripts/original-runtime/build88/manifest.json scripts/original-runtime/build88/materialize.py scripts/original-runtime/build88/packaging.py scripts/original-runtime/build88/stage.py scripts/original-runtime/build88/stage88.json | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build88/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build88/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "945e890615e6d666db5ae2091b887d697c220b0ce23880dfd9e59175d3c7cf86" scripts/original-runtime/build88/catalog.patch | shasum -a 256 -c -
@@ -397,9 +457,9 @@ jobs:
           printf '%s  %s\n' "f5f357c33dd332640dadd656bf8d1d856a0e27a6b878852703843c4f7945b50b" scripts/original-runtime/build88/packaging.py | shasum -a 256 -c -
           printf '%s  %s\n' "9f18746f43101b3b378cfa5763afffaeed2d4c5fbd9baea0ba167fac9e7971ea" scripts/original-runtime/build88/stage.py | shasum -a 256 -c -
           printf '%s  %s\n' "bb4da1df09c29f682dfa2c40a3a5796b183be3a5583002726edcf1d0958b713b" scripts/original-runtime/build88/stage88.json | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^^^^^^^^^)" = b3c98a3ea78c1234b9352f09730135e8922e064d
-          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^^^^^^^^^ HEAD^^^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build87/Lua-5.4.8-LICENSE.html scripts/original-runtime/build87/apply.py scripts/original-runtime/build87/catalog.patch scripts/original-runtime/build87/engine.patch scripts/original-runtime/build87/graph.py scripts/original-runtime/build87/host.patch scripts/original-runtime/build87/lua-source.zip scripts/original-runtime/build87/manifest.json scripts/original-runtime/build87/materialize.py scripts/original-runtime/build87/packaging.py scripts/original-runtime/build87/stage.py scripts/original-runtime/build87/stage87.json | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = b3c98a3ea78c1234b9352f09730135e8922e064d
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^^^^^^^^^ HEAD^^^^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build87/Lua-5.4.8-LICENSE.html scripts/original-runtime/build87/apply.py scripts/original-runtime/build87/catalog.patch scripts/original-runtime/build87/engine.patch scripts/original-runtime/build87/graph.py scripts/original-runtime/build87/host.patch scripts/original-runtime/build87/lua-source.zip scripts/original-runtime/build87/manifest.json scripts/original-runtime/build87/materialize.py scripts/original-runtime/build87/packaging.py scripts/original-runtime/build87/stage.py scripts/original-runtime/build87/stage87.json | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build87/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build87/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "945e890615e6d666db5ae2091b887d697c220b0ce23880dfd9e59175d3c7cf86" scripts/original-runtime/build87/catalog.patch | shasum -a 256 -c -
@@ -412,9 +472,9 @@ jobs:
           printf '%s  %s\n' "f9ae8b1cdf3a89bebd7057f8354e20158c04492b51c86ebc86b8b567a25f058c" scripts/original-runtime/build87/packaging.py | shasum -a 256 -c -
           printf '%s  %s\n' "a73f9ce2709b82d62436d0256787b7491d4e5edc9579b76c928d65e05e7fa68c" scripts/original-runtime/build87/stage.py | shasum -a 256 -c -
           printf '%s  %s\n' "85006c1394894ab156421143551c11f8310eddf89109033937e5f16f21d22c44" scripts/original-runtime/build87/stage87.json | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^^^^^^^^^^)" = 933b83556f4d3db20356cc9d78e75b2030b2e8b5
-          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^^^^^^^^^^ HEAD^^^^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build86/Lua-5.4.8-LICENSE.html scripts/original-runtime/build86/apply.py scripts/original-runtime/build86/catalog.patch scripts/original-runtime/build86/engine.patch scripts/original-runtime/build86/graph.py scripts/original-runtime/build86/host.patch scripts/original-runtime/build86/lua-source.zip scripts/original-runtime/build86/manifest.json scripts/original-runtime/build86/materialize.py scripts/original-runtime/build86/packaging.py scripts/original-runtime/build86/stage.py scripts/original-runtime/build86/stage86.json | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = 933b83556f4d3db20356cc9d78e75b2030b2e8b5
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^^^^^^^^^^ HEAD^^^^^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/build86/Lua-5.4.8-LICENSE.html scripts/original-runtime/build86/apply.py scripts/original-runtime/build86/catalog.patch scripts/original-runtime/build86/engine.patch scripts/original-runtime/build86/graph.py scripts/original-runtime/build86/host.patch scripts/original-runtime/build86/lua-source.zip scripts/original-runtime/build86/manifest.json scripts/original-runtime/build86/materialize.py scripts/original-runtime/build86/packaging.py scripts/original-runtime/build86/stage.py scripts/original-runtime/build86/stage86.json | LC_ALL=C sort)"
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build86/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build86/apply.py | shasum -a 256 -c -
           printf '%s  %s\n' "945e890615e6d666db5ae2091b887d697c220b0ce23880dfd9e59175d3c7cf86" scripts/original-runtime/build86/catalog.patch | shasum -a 256 -c -
@@ -427,9 +487,9 @@ jobs:
           printf '%s  %s\n' "7bc9cdb14cb24bbddfa80e3e62586eec0e932771662022b38379c79630fe179d" scripts/original-runtime/build86/packaging.py | shasum -a 256 -c -
           printf '%s  %s\n' "2bb3f6d0277aaa41c9aeacd21350385d3140f8e2750c22e06075570d1fda4dff" scripts/original-runtime/build86/stage.py | shasum -a 256 -c -
           printf '%s  %s\n' "547cb01d71518ed23a9943c3ce830c22e20d03da02d9e2eea0251957e7e98ca1" scripts/original-runtime/build86/stage86.json | shasum -a 256 -c -
-          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = cba5b604db54136b6adfeb8fa72a93b4ccbfeee5
-          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^ | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^^^^^^^^^^^^ HEAD^^^^^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/REVIEWED-BUILD-AND-RELINK.md scripts/original-runtime/build85/Lua-5.4.8-LICENSE.html scripts/original-runtime/build85/apply.py scripts/original-runtime/build85/catalog.patch scripts/original-runtime/build85/engine.patch scripts/original-runtime/build85/graph.py scripts/original-runtime/build85/host.patch scripts/original-runtime/build85/lua-source.zip scripts/original-runtime/build85/manifest.json scripts/original-runtime/build85/materialize.py scripts/original-runtime/build85/packaging.py scripts/original-runtime/build85/stage.py scripts/original-runtime/build85/stage85.json scripts/original-runtime/check_ready.py scripts/original-runtime/encrypt_visuals_ipa.sh scripts/original-runtime/production-lock.json scripts/original-runtime/source-offer.txt scripts/original-runtime/stage_build79.py scripts/original-runtime/stage_build80.py scripts/original-runtime/verify_release_graph.sh scripts/original-runtime/verify_scoped_abi.py scripts/original-runtime/visuals79/engine.patch scripts/original-runtime/visuals79/host.patch scripts/original-runtime/visuals79/source.json scripts/original-runtime/visuals79/source80.json | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = cba5b604db54136b6adfeb8fa72a93b4ccbfeee5
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^ | awk '{print NF}')" = 2
+          test "$(git diff --name-only HEAD^^^^^^^^^^^^^ HEAD^^^^^^^^^^^^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-rc40.yml scripts/original-runtime/REVIEWED-BUILD-AND-RELINK.md scripts/original-runtime/build85/Lua-5.4.8-LICENSE.html scripts/original-runtime/build85/apply.py scripts/original-runtime/build85/catalog.patch scripts/original-runtime/build85/engine.patch scripts/original-runtime/build85/graph.py scripts/original-runtime/build85/host.patch scripts/original-runtime/build85/lua-source.zip scripts/original-runtime/build85/manifest.json scripts/original-runtime/build85/materialize.py scripts/original-runtime/build85/packaging.py scripts/original-runtime/build85/stage.py scripts/original-runtime/build85/stage85.json scripts/original-runtime/check_ready.py scripts/original-runtime/encrypt_visuals_ipa.sh scripts/original-runtime/production-lock.json scripts/original-runtime/source-offer.txt scripts/original-runtime/stage_build79.py scripts/original-runtime/stage_build80.py scripts/original-runtime/verify_release_graph.sh scripts/original-runtime/verify_scoped_abi.py scripts/original-runtime/visuals79/engine.patch scripts/original-runtime/visuals79/host.patch scripts/original-runtime/visuals79/source.json scripts/original-runtime/visuals79/source80.json | LC_ALL=C sort)"
           printf '%s  %s\n' "b5484a5d1709b8ace75376e9e649e28bfaed33720598314bdc9c6705b633ea62" scripts/original-runtime/REVIEWED-BUILD-AND-RELINK.md | shasum -a 256 -c -
           printf '%s  %s\n' "3773a4900f3539c56aea9d6cd48d71c8751d495c4abc28472706bb9553d1493c" scripts/original-runtime/build85/Lua-5.4.8-LICENSE.html | shasum -a 256 -c -
           printf '%s  %s\n' "b1bba3a35a578d5f2efe0dd3ae3370ac1231c1de18de2ff85c056b32d63b4fd7" scripts/original-runtime/build85/apply.py | shasum -a 256 -c -
@@ -455,90 +515,90 @@ jobs:
           printf '%s  %s\n' "52584b89f3b19a8b82678b00388e8a1c93682b8d38bcb4c85ed2f380dd7d45b3" scripts/original-runtime/visuals79/host.patch | shasum -a 256 -c -
           printf '%s  %s\n' "6649250032878396a33ba8fdd94998a7484771dbc6b7c8932026f372a5410e38" scripts/original-runtime/visuals79/source.json | shasum -a 256 -c -
           printf '%s  %s\n' "f94f39c4b44149c4e909e20f9bbbd4ace58dc711de2d5ba3087a5db34d07bb16" scripts/original-runtime/visuals79/source80.json | shasum -a 256 -c -
-          python3 scripts/original-runtime/build96/materialize.py
+          python3 scripts/original-runtime/build96-fixed/materialize.py
       - name: Apply 21 verified existing layers plus assistant drag recovery
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = 99d279f50127da4836da35f3eb2452b34378b0dd
-          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^ | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^)" = 99d279f50127da4836da35f3eb2452b34378b0dd
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^^ | awk '{print NF}')" = 2
           printf '%s  %s\n' "f8546d1dfcfd28eea9dd6a44cc670d04039e6dd75eeb08c915daf2e138f76f47" scripts/build78-cache-recovery-files.json | shasum -a 256 -c -
           python3 - <<'CACHE78'
           import hashlib,json,os,subprocess
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build78-cache-recovery-files.json').read_bytes());rows=doc['files']
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^^^^^^^^^')=='99d279f50127da4836da35f3eb2452b34378b0dd'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^^^^^^^^^^')=='99d279f50127da4836da35f3eb2452b34378b0dd'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['version']==os.environ['HPE_RELEASE_VERSION']=='0.24.38'
           assert doc['internal_test_build']==78 and os.environ['HPE_RELEASE_BUILD']=='96'
-          assert set(git('diff','--name-only','HEAD^^^^^^^^^^^^^','HEAD^^^^^^^^^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build78-cache-recovery-files.json'}
+          assert set(git('diff','--name-only','HEAD^^^^^^^^^^^^^^','HEAD^^^^^^^^^^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build78-cache-recovery-files.json'}
           for n,row in rows.items():
               p=Path(n);assert n.startswith('scripts/original-runtime/') and p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(Path.cwd().resolve())
-              data=subprocess.check_output(['git','show','HEAD^^^^^^^^^^^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD^^^^^^^^^^^^:'+n)==row['after_blob']
-              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^^^^^^^^^:'+n],capture_output=True,text=True)
+              data=subprocess.check_output(['git','show','HEAD^^^^^^^^^^^^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD^^^^^^^^^^^^^:'+n)==row['after_blob']
+              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^^^^^^^^^^:'+n],capture_output=True,text=True)
               assert before.returncode==0 and before.stdout.strip()==row['before_blob'] if row['before_blob'] else before.returncode!=0
           print('HPE_BUILD78_EXACT_RECOVERY_SOURCE_GATE_PASS')
           CACHE78
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^)" = b973f09ab4e88e2748b6fa3b9dc4c93b506fd56b
-          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^^ | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^)" = b973f09ab4e88e2748b6fa3b9dc4c93b506fd56b
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^^^ | awk '{print NF}')" = 2
           printf '%s  %s\n' "226321995fedde2daaebc2f2ae95247186db6249e347b022ed07db32fbd5f9d6" scripts/build77-host-qa-files.json | shasum -a 256 -c -
           python3 - <<'HOST77'
           import hashlib,json,os,subprocess
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build77-host-qa-files.json').read_bytes());rows=doc['files']
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^^^^^^^^^^')=='b973f09ab4e88e2748b6fa3b9dc4c93b506fd56b'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^^^^^^^^^^^')=='b973f09ab4e88e2748b6fa3b9dc4c93b506fd56b'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['version']==os.environ['HPE_RELEASE_VERSION']=='0.24.38'
           assert doc['internal_test_build']==77 and os.environ['HPE_RELEASE_BUILD']=='96'
           assert set(rows)=={'scripts/original-runtime/storage76/host_toolchain.py','scripts/original-runtime/storage76/test_storage.py','scripts/original-runtime/check_ready.py','scripts/original-runtime/verify_scoped_abi.py','scripts/original-runtime/production-lock.json'}
-          assert set(git('diff','--name-only','HEAD^^^^^^^^^^^^^^','HEAD^^^^^^^^^^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build77-host-qa-files.json'}
+          assert set(git('diff','--name-only','HEAD^^^^^^^^^^^^^^^','HEAD^^^^^^^^^^^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build77-host-qa-files.json'}
           for n,row in rows.items():
               p=Path(n);assert p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(Path.cwd().resolve())
-              data=subprocess.check_output(['git','show','HEAD^^^^^^^^^^^^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD^^^^^^^^^^^^^:'+n)==row['after_blob']
-              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^^^^^^^^^^:'+n],capture_output=True,text=True)
+              data=subprocess.check_output(['git','show','HEAD^^^^^^^^^^^^^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD^^^^^^^^^^^^^^:'+n)==row['after_blob']
+              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^^^^^^^^^^^:'+n],capture_output=True,text=True)
               assert before.returncode==0 and before.stdout.strip()==row['before_blob'] if row['before_blob'] else before.returncode!=0
           print('HPE_BUILD77_EXACT_HOST_QA_SOURCE_GATE_PASS')
           HOST77
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^)" = 963121f84360cc6fc3889a280df7a4af48d13251
-          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^^^ | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^)" = 963121f84360cc6fc3889a280df7a4af48d13251
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^^^^ | awk '{print NF}')" = 2
           printf '%s  %s\n' "715a804b63e64286e34f3f3fce3eaccc650a4dbcb85f4e5c1c7d549ad63c7de0" scripts/build76-atomic-files.json | shasum -a 256 -c -
           python3 - <<'ATOMIC76'
           import hashlib,json,os,subprocess
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build76-atomic-files.json').read_bytes());rows=doc['files']
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^^^^^^^^^^^')=='963121f84360cc6fc3889a280df7a4af48d13251'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^^^^^^^^^^^^')=='963121f84360cc6fc3889a280df7a4af48d13251'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['version']==os.environ['HPE_RELEASE_VERSION']=='0.24.38'
           assert doc['internal_test_build']==76 and os.environ['HPE_RELEASE_BUILD']=='96'
-          assert set(git('diff','--name-only','HEAD^^^^^^^^^^^^^^^','HEAD^^^^^^^^^^^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build76-atomic-files.json'}
+          assert set(git('diff','--name-only','HEAD^^^^^^^^^^^^^^^^','HEAD^^^^^^^^^^^^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build76-atomic-files.json'}
           for n,row in rows.items():
               p=Path(n);assert n.startswith('scripts/original-runtime/') and p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(Path.cwd().resolve())
-              data=subprocess.check_output(['git','show','HEAD^^^^^^^^^^^^^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD^^^^^^^^^^^^^^:'+n)==row['after_blob']
-              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^^^^^^^^^^^:'+n],capture_output=True,text=True)
+              data=subprocess.check_output(['git','show','HEAD^^^^^^^^^^^^^^^:'+n]);assert len(data)==row['bytes'] and hashlib.sha256(data).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD^^^^^^^^^^^^^^^:'+n)==row['after_blob']
+              before=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^^^^^^^^^^^^:'+n],capture_output=True,text=True)
               assert before.returncode==0 and before.stdout.strip()==row['before_blob'] if row['before_blob'] else before.returncode!=0
           print('HPE_BUILD76_EXACT_ATOMIC_SOURCE_GATE_PASS')
           ATOMIC76
-          test "$(git rev-parse HEAD~16)" = 5a9ada870d8ee0e184d960a05620b01eddc97a62
-          test "$(git rev-parse HEAD~17)" = ee68146ba52a2c16a8f4a24b0e112cebb8819e5e
-          test "$(git rev-parse HEAD~18)" = e0f72cb0a08a59eb5a3ef818a20733b66cc66470
-          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^^^^ | awk '{print NF}')" = 2
-          test "$(git rev-list --parents -n 1 HEAD~16 | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD~17)" = 5a9ada870d8ee0e184d960a05620b01eddc97a62
+          test "$(git rev-parse HEAD~18)" = ee68146ba52a2c16a8f4a24b0e112cebb8819e5e
+          test "$(git rev-parse HEAD~19)" = e0f72cb0a08a59eb5a3ef818a20733b66cc66470
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^^^^^ | awk '{print NF}')" = 2
           test "$(git rev-list --parents -n 1 HEAD~17 | awk '{print NF}')" = 2
           test "$(git rev-list --parents -n 1 HEAD~18 | awk '{print NF}')" = 2
-          test "$(git rev-parse HEAD~19)" = 49291daa00f628c16bb94edf7861c4d74d9b2255
-          test "$(git rev-parse HEAD~20)" = 9f66cb3e93d2a8d08ea01cf8a92d08deaaca5b68
-          test "$(git rev-parse HEAD~21)" = ac5467c16694773f86b51d9b52ba4dfcb95ee559
-          test "$(git rev-parse HEAD~22)" = 7703ac7aca392dc55462a26d2f6330dcd71569ee
-          test "$(git rev-parse HEAD~23)" = 49af54e1509336fb5d1b164261fa2b548943307c
+          test "$(git rev-list --parents -n 1 HEAD~19 | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD~20)" = 49291daa00f628c16bb94edf7861c4d74d9b2255
+          test "$(git rev-parse HEAD~21)" = 9f66cb3e93d2a8d08ea01cf8a92d08deaaca5b68
+          test "$(git rev-parse HEAD~22)" = ac5467c16694773f86b51d9b52ba4dfcb95ee559
+          test "$(git rev-parse HEAD~23)" = 7703ac7aca392dc55462a26d2f6330dcd71569ee
+          test "$(git rev-parse HEAD~24)" = 49af54e1509336fb5d1b164261fa2b548943307c
           printf '%s  %s\n' "d3a2fb85d43c0913ccdeee4916a3d7da7241d2b90709e97249b6e4976a5bea1b" scripts/build72-qa-lineage.json | shasum -a 256 -c -
           python3 - <<'QA72'
           import json,subprocess
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           rows=json.loads(Path('scripts/build72-qa-lineage.json').read_text())
-          assert set(rows)=={git('rev-parse',f'HEAD~{n+12}') for n in range(7,11)}
+          assert set(rows)=={git('rev-parse',f'HEAD~{n+13}') for n in range(7,11)}
           for commit,files in rows.items():
               assert len(git('rev-list','--parents','-n','1',commit).split())==2
               assert set(git('diff','--name-only',commit+'^',commit).splitlines())==set(files)
@@ -553,16 +613,16 @@ jobs:
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build73-reentry-files.json').read_text())
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD~18')=='e0f72cb0a08a59eb5a3ef818a20733b66cc66470'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD~19')=='e0f72cb0a08a59eb5a3ef818a20733b66cc66470'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['internal_test_build']==73 and doc['version']=='0.24.38'
-          assert git('rev-parse','HEAD~17')=='ee68146ba52a2c16a8f4a24b0e112cebb8819e5e'
+          assert git('rev-parse','HEAD~18')=='ee68146ba52a2c16a8f4a24b0e112cebb8819e5e'
           rows=doc['files'];assert len(rows)==11
-          assert set(git('diff','--name-only','HEAD~18','HEAD~17').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build73-reentry-files.json'}
+          assert set(git('diff','--name-only','HEAD~19','HEAD~18').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build73-reentry-files.json'}
           for n,row in rows.items():
               assert n.startswith('scripts/original-runtime/')
-              v=subprocess.check_output(['git','show','HEAD~17:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD~17:'+n)==row['after_blob']
-              old=subprocess.run(['git','rev-parse','--verify','HEAD~18:'+n],capture_output=True,text=True)
+              v=subprocess.check_output(['git','show','HEAD~18:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD~18:'+n)==row['after_blob']
+              old=subprocess.run(['git','rev-parse','--verify','HEAD~19:'+n],capture_output=True,text=True)
               if row['before_blob'] is None:assert old.returncode!=0
               else:assert old.returncode==0 and old.stdout.strip()==row['before_blob']
           print('HPE_BUILD73_EXACT_HISTORICAL_ATOMIC_SOURCE_GATE_PASS')
@@ -574,15 +634,15 @@ jobs:
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build74-scoped-abi-files.json').read_text())
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD~17')=='ee68146ba52a2c16a8f4a24b0e112cebb8819e5e'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD~18')=='ee68146ba52a2c16a8f4a24b0e112cebb8819e5e'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['internal_test_build']==74 and doc['version']=='0.24.38'
           rows=doc['files'];assert len(rows)==9
-          assert set(git('diff','--name-only','HEAD~17','HEAD~16').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build74-scoped-abi-files.json'}
+          assert set(git('diff','--name-only','HEAD~18','HEAD~17').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build74-scoped-abi-files.json'}
           for n,row in rows.items():
               assert n.startswith('scripts/original-runtime/')
-              v=subprocess.check_output(['git','show','HEAD~16:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD~16:'+n)==row['after_blob']
-              old=subprocess.run(['git','rev-parse','--verify','HEAD~17:'+n],capture_output=True,text=True)
+              v=subprocess.check_output(['git','show','HEAD~17:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD~17:'+n)==row['after_blob']
+              old=subprocess.run(['git','rev-parse','--verify','HEAD~18:'+n],capture_output=True,text=True)
               if row['before_blob'] is None:assert old.returncode!=0
               else:assert old.returncode==0 and old.stdout.strip()==row['before_blob']
           print('HPE_BUILD74_EXACT_HISTORICAL_ATOMIC_SOURCE_GATE_PASS')
@@ -594,37 +654,37 @@ jobs:
           from pathlib import Path
           def git(*args):return subprocess.check_output(['git',*args],text=True).strip()
           doc=json.loads(Path('scripts/build75-native-input-files.json').read_text())
-          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^^^^^^^^^^^^')=='5a9ada870d8ee0e184d960a05620b01eddc97a62'
+          assert doc['schema']==1 and doc['base_commit']==git('rev-parse','HEAD^^^^^^^^^^^^^^^^^')=='5a9ada870d8ee0e184d960a05620b01eddc97a62'
           assert doc['branch']=='horizon-pe-02437-build59-account-default' and doc['internal_test_build']==75 and doc['version']=='0.24.38'
           assert os.environ['HPE_RELEASE_BUILD']=='96' and os.environ['HPE_RELEASE_VERSION']=='0.24.38'
           rows=doc['files'];assert len(rows)==10
-          assert set(git('diff','--name-only','HEAD^^^^^^^^^^^^^^^^','HEAD^^^^^^^^^^^^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build75-native-input-files.json'}
+          assert set(git('diff','--name-only','HEAD^^^^^^^^^^^^^^^^^','HEAD^^^^^^^^^^^^^^^^').splitlines())==set(rows)|{'.github/workflows/horizon-pe-rc40.yml','scripts/build75-native-input-files.json'}
           for n,row in rows.items():
               assert n.startswith('scripts/original-runtime/')
               p=Path(n);assert p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(Path.cwd().resolve())
-              v=subprocess.check_output(['git','show','HEAD^^^^^^^^^^^^^^^:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
-              assert git('rev-parse','HEAD^^^^^^^^^^^^^^^:'+n)==row['after_blob']
-              old=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^^^^^^^^^^^^:'+n],capture_output=True,text=True)
+              v=subprocess.check_output(['git','show','HEAD^^^^^^^^^^^^^^^^:'+n]);assert len(v)==row['bytes'] and hashlib.sha256(v).hexdigest()==row['sha256']
+              assert git('rev-parse','HEAD^^^^^^^^^^^^^^^^:'+n)==row['after_blob']
+              old=subprocess.run(['git','rev-parse','--verify','HEAD^^^^^^^^^^^^^^^^^:'+n],capture_output=True,text=True)
               if row['before_blob'] is None:assert old.returncode!=0
               else:assert old.returncode==0 and old.stdout.strip()==row['before_blob']
           print('HPE_BUILD75_EXACT_ATOMIC_SOURCE_GATE_PASS')
           NATIVE75
           # Exact original integration, licence correction and tested build60 lineage.
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^)" = e6fba665dddbbdc658c42a4475497617fbe6e8fc
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^)" = bbb385b3f3dce7d58a1eee836091f14663b5cff6
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^)" = c966d8669ce4690770016add8fbf5703089ea998
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = a4c96cc7673ab917b71746169b526144b38899dd
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 6e888707f7e301af66786d873ed24e368cb6e726
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 3a97b95d8fda354d6cdbf965b65d2cea20ec45d0
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = b7f19945f97d0e51d01b9fff1863e12613dcc22d
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 7cfe7bc0d8d47a0113dfadaf3e0c7b5cec2e3e38
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = dead80e09260194d822b9aa2fc9d7d5fa7d84062
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = da37d1560b5535157493b0da63bc2bbe991ec391
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 417c8db38e53dede30af50dd915d316c7996f9f7
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 339b555b63915a5567077d27fbd511eb7c5b229a
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
-          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^)" = e6fba665dddbbdc658c42a4475497617fbe6e8fc
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^)" = bbb385b3f3dce7d58a1eee836091f14663b5cff6
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = c966d8669ce4690770016add8fbf5703089ea998
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = a4c96cc7673ab917b71746169b526144b38899dd
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 6e888707f7e301af66786d873ed24e368cb6e726
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 3a97b95d8fda354d6cdbf965b65d2cea20ec45d0
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = b7f19945f97d0e51d01b9fff1863e12613dcc22d
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 7cfe7bc0d8d47a0113dfadaf3e0c7b5cec2e3e38
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = dead80e09260194d822b9aa2fc9d7d5fa7d84062
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = da37d1560b5535157493b0da63bc2bbe991ec391
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 417c8db38e53dede30af50dd915d316c7996f9f7
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 339b555b63915a5567077d27fbd511eb7c5b229a
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 34de48f08d0e97871329e3ab9904c0e7a6305c9d
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = 5ee31e2a1b5e430d06ed01a3887acfc78003c3a9
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^)" = f323d53dc855dab020ca5958169bba28a7afb246
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
@@ -719,7 +779,7 @@ jobs:
       - name: Check assistant commands with offline fixtures
         run: |
           HPE_RELEASE_BUILD=80 python3 scripts/original-runtime/release_identity.py
-          python3 scripts/original-runtime/build96/stage.py identity "$PWD"
+          python3 scripts/original-runtime/build96-fixed/stage.py identity "$PWD"
           python3 scripts/candidate_assistant_config.py
           python3 scripts/test-candidate-assistant-config.py
           python3 scripts/test-settings-entry.py
@@ -2619,27 +2679,27 @@ jobs:
           export HPE_BUILD80_STAGE_RECEIPT="$RUNNER_TEMP/hpe-build80-stage.json"
           python3 scripts/original-runtime/stage_build80.py apply "$PWD/engine" "$HPE_SDK_STAGE_RECEIPT" "$HPE_REENTRY_STAGE_RECEIPT" "$HPE_BUILD75_STAGE_RECEIPT" "$HPE_BUILD75_WINIT_METADATA" "$HPE_BUILD76_STAGE_RECEIPT" "$HPE_BUILD78_STAGE_RECEIPT" "$HPE_BUILD80_STAGE_RECEIPT"
           python3 scripts/launcher-localization-tests/test-post-overlay.py "$PWD"
-          python3 scripts/original-runtime/build96/stage.py apply "$PWD"
-          python3 scripts/original-runtime/build96/ffi_smoke.py "$PWD" rustc
-          python3 scripts/original-runtime/build96/stage.py with-v2 "$PWD" python3 scripts/original-runtime/build96/diagnostics/tests/verify_overlay.py "$PWD"
-          python3 scripts/original-runtime/build96/touch/tests/run.py "$PWD"
-          python3 scripts/original-runtime/build96/stage.py with-v2 "$PWD" swiftc -swift-version 5 -parse-as-library -D HORIZON_ANONYMOUS_DIAGNOSTICS ios/HPELogDiagnosticsCore.swift scripts/original-runtime/build96/diagnostics/tests/DiagnosticCoreFixture.swift -o "$RUNNER_TEMP/hpe-diagnostic-core-fixture"
+          python3 scripts/original-runtime/build96-fixed/stage.py apply "$PWD"
+          python3 scripts/original-runtime/build96-fixed/ffi_smoke.py "$PWD" rustc
+          python3 scripts/original-runtime/build96-fixed/stage.py with-v2 "$PWD" python3 scripts/original-runtime/build96-fixed/diagnostics/tests/verify_overlay.py "$PWD"
+          python3 scripts/original-runtime/build96-fixed/touch/tests/run.py "$PWD"
+          python3 scripts/original-runtime/build96-fixed/stage.py with-v2 "$PWD" swiftc -swift-version 5 -parse-as-library -D HORIZON_ANONYMOUS_DIAGNOSTICS ios/HPELogDiagnosticsCore.swift scripts/original-runtime/build96-fixed/diagnostics/tests/DiagnosticCoreFixture.swift -o "$RUNNER_TEMP/hpe-diagnostic-core-fixture"
           "$RUNNER_TEMP/hpe-diagnostic-core-fixture"
-          python3 scripts/original-runtime/build96/stage.py with-v5 "$PWD" python3 scripts/original-runtime/build96/diagnostics-v5/tests/native_smoke.py "$PWD" rustc
-          python3 scripts/original-runtime/build96/stage.py with-v5 "$PWD" python3 scripts/original-runtime/build96/diagnostics-v5/tests/verify_consent_ui.py "$PWD"
-          python3 scripts/original-runtime/build96/stage.py with-v5 "$PWD" swiftc -swift-version 5 -parse-as-library -D HORIZON_ANONYMOUS_DIAGNOSTICS ios/HPELogDiagnosticsCore.swift scripts/original-runtime/build96/diagnostics-v5/tests/DiagnosticCoreFixture.swift -o "$RUNNER_TEMP/hpe-diagnostic-v5-core-fixture"
+          python3 scripts/original-runtime/build96-fixed/stage.py with-v5 "$PWD" python3 scripts/original-runtime/build96-fixed/diagnostics-v5/tests/native_smoke.py "$PWD" rustc
+          python3 scripts/original-runtime/build96-fixed/stage.py with-v5 "$PWD" python3 scripts/original-runtime/build96-fixed/diagnostics-v5/tests/verify_consent_ui.py "$PWD"
+          python3 scripts/original-runtime/build96-fixed/stage.py with-v5 "$PWD" swiftc -swift-version 5 -parse-as-library -D HORIZON_ANONYMOUS_DIAGNOSTICS ios/HPELogDiagnosticsCore.swift scripts/original-runtime/build96-fixed/diagnostics-v5/tests/DiagnosticCoreFixture.swift -o "$RUNNER_TEMP/hpe-diagnostic-v5-core-fixture"
           "$RUNNER_TEMP/hpe-diagnostic-v5-core-fixture"
-          python3 scripts/original-runtime/build96/hold/test.py "$PWD/ios/App.swift" "$PWD/engine/crates/horizon-client-input/src/touch"
+          python3 scripts/original-runtime/build96-fixed/hold/test.py "$PWD/ios/App.swift" "$PWD/engine/crates/horizon-client-input/src/touch"
           echo HPE_BUILD96_HOLD_MINING_OPT_IN_ACTUAL_SOURCE_PASS
-          python3 scripts/original-runtime/build96/diagnostics-privacy/tests/verify_privacy.py "$PWD"
-          swiftc -swift-version 5 -parse-as-library -D HORIZON_ANONYMOUS_DIAGNOSTICS ios/HPELogDiagnosticsCore.swift scripts/original-runtime/build96/diagnostics-privacy/tests/PrivacyFixture.swift -o "$RUNNER_TEMP/hpe-diagnostic-privacy-fixture"
+          python3 scripts/original-runtime/build96-fixed/diagnostics-privacy/tests/verify_privacy.py "$PWD"
+          swiftc -swift-version 5 -parse-as-library -D HORIZON_ANONYMOUS_DIAGNOSTICS ios/HPELogDiagnosticsCore.swift scripts/original-runtime/build96-fixed/diagnostics-privacy/tests/PrivacyFixture.swift -o "$RUNNER_TEMP/hpe-diagnostic-privacy-fixture"
           "$RUNNER_TEMP/hpe-diagnostic-privacy-fixture"
           echo HPE_BUILD96_PRIVACY_METADATA_MINIMIZED_PASS
-          swiftc -swift-version 5 -parse-as-library ios/HPELogDiagnosticsCore.swift scripts/original-runtime/build96/diagnostics-privacy/tests/OrdinaryConsentFixture.swift -o "$RUNNER_TEMP/hpe-ordinary-consent-fixture"
+          swiftc -swift-version 5 -parse-as-library ios/HPELogDiagnosticsCore.swift scripts/original-runtime/build96-fixed/diagnostics-privacy/tests/OrdinaryConsentFixture.swift -o "$RUNNER_TEMP/hpe-ordinary-consent-fixture"
           "$RUNNER_TEMP/hpe-ordinary-consent-fixture"
           ! grep -Eq 'HPELogOwnerRetest|HORIZON_OWNER_DIAGNOSTICS_CONSENT_RETEST_B95' ios/App.swift ios/HPELogDiagnostics.swift ios/HPELogDiagnosticsCore.swift
           echo HPE_BUILD96_ORDINARY_ONE_TIME_CONSENT_NO_OWNER_RETEST_PASS
-          python3 scripts/original-runtime/build96/stage.py verify "$PWD"
+          python3 scripts/original-runtime/build96-fixed/stage.py verify "$PWD"
           xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI -target arm64-apple-ios17.0 -swift-version 5 -D HORIZON_SIGNED_REGISTRY -D HORIZON_GEMMA_CONTEXT_CANDIDATE -D HORIZON_ANONYMOUS_DIAGNOSTICS -typecheck ios/*.swift
           echo HPE_BUILD96_CONSENT_DIAGNOSTICS_APPLE_HOST_TYPECHECK_PASS
           python3 scripts/original-runtime/storage76/test_storage.py "$PWD/ios/hpe_storage_v1.c"
@@ -2676,9 +2736,9 @@ jobs:
           cargo test --locked --manifest-path engine/Cargo.toml -p horizon-mods --features index --test pe_content_install --test pe_candidates
           export HPE_ORIGINAL_RUNTIME_BUILD=1
           export HPE_ORIGINAL_METADATA="$RUNNER_TEMP/hpe-original-active-ios-metadata.json"
-          python3 scripts/original-runtime/build96/stage.py with-base "$PWD" bash scripts/original-runtime/verify_release_graph.sh "$PWD/engine" "$HPE_ORIGINAL_METADATA"
-          python3 scripts/original-runtime/build96/stage.py verify "$PWD"
-          python3 scripts/original-runtime/build96/graph.py active "$HPE_ORIGINAL_METADATA"
+          python3 scripts/original-runtime/build96-fixed/stage.py with-base "$PWD" bash scripts/original-runtime/verify_release_graph.sh "$PWD/engine" "$HPE_ORIGINAL_METADATA"
+          python3 scripts/original-runtime/build96-fixed/stage.py verify "$PWD"
+          python3 scripts/original-runtime/build96-fixed/graph.py active "$HPE_ORIGINAL_METADATA"
           # Actual combined Apple-target typecheck, including signed installer,
           # full old Game+Orbital+native SDK, BEFORE linking/package. Independent
           # actual rustc guard denies native Wasm compiler crates on the target;
@@ -2692,7 +2752,7 @@ jobs:
           python3 scripts/original-runtime/verify_ios_rustc_guard.py "$HPE_IOS_TARGET_RUSTC_LOG" check
           echo HPE_INTERNAL_IOS_FULL_TARGET_TYPECHECK_PASSED
           export HPE_IOS_TARGET_RUSTC_PHASE=package
-          HPE_INTERNAL_LEGACY=0 python3 scripts/original-runtime/build96/packaging.py package
+          HPE_INTERNAL_LEGACY=0 python3 scripts/original-runtime/build96-fixed/packaging.py package
           grep -Eq ' _horizon_gyro_sensor$' dist/defined.txt
           grep -Eq ' _hv_text_event$' dist/defined.txt
           grep -Eq ' _hpe_visuals_field$' dist/defined.txt
@@ -2708,14 +2768,14 @@ jobs:
           print(sys.argv[1], "Wasmtime", versions)
           assert versions == [os.environ["ORBITAL_WASMTIME"]]
           PY
-          python3 scripts/original-runtime/build96/stage.py with-base "$PWD" bash scripts/original-runtime/verify_release_graph.sh "$PWD/engine" "$HPE_ORIGINAL_METADATA"
-          python3 scripts/original-runtime/build96/stage.py verify "$PWD"
+          python3 scripts/original-runtime/build96-fixed/stage.py with-base "$PWD" bash scripts/original-runtime/verify_release_graph.sh "$PWD/engine" "$HPE_ORIGINAL_METADATA"
+          python3 scripts/original-runtime/build96-fixed/stage.py verify "$PWD"
           grep -Eq ' _hpe_storage_boot_v1$' dist/defined.txt
           grep -Eq ' _hpe_storage_prepare_v1$' dist/defined.txt
           grep -Eq ' _hpe_visuals_test_access_set_lease$' dist/defined.txt
           grep -Eq ' _hpe_diagnostic_event$' dist/defined.txt
           echo HPE_BUILD96_V5_DIAGNOSTICS_NATIVE_SWIFT_LINK_PASS
-          python3 scripts/original-runtime/build96/packaging.py verify engine/target/aarch64-apple-ios/fast/horizon-client dist/Horizon-PE.ipa
+          python3 scripts/original-runtime/build96-fixed/packaging.py verify engine/target/aarch64-apple-ios/fast/horizon-client dist/Horizon-PE.ipa
           python3 - "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" <<'PY'
           import hashlib,json,os,plistlib,sys,zipfile
           from pathlib import Path
@@ -2729,7 +2789,7 @@ jobs:
               assert info["CFBundleIdentifier"]=="dev.horizonpe.ios.orbitalalpha"
               assert info["CFBundleDisplayName"]=="Horizon PE" and info["CFBundleExecutable"]=="HorizonPE"
               assert info["HorizonChatPublishableKey"].startswith("sb_publishable_") and info["HorizonChatPublishableKey"]==os.environ["HORIZON_CHAT_PUBLISHABLE_KEY"]
-              assert z.read(app+"Lua-5.4.8-LICENSE.html")==Path("scripts/original-runtime/build96/Lua-5.4.8-LICENSE.html").read_bytes()
+              assert z.read(app+"Lua-5.4.8-LICENSE.html")==Path("scripts/original-runtime/build96-fixed/Lua-5.4.8-LICENSE.html").read_bytes()
               assert info["CFBundleVersion"]==os.environ["HPE_RELEASE_BUILD"]=="96"
               assert "HorizonVisualsIntroReleaseBuild" not in info, "Private build must not set public intro selector"
               assert not any(n.endswith("/HPEInternalDiagnosticsTest.plist") for n in z.namelist())
@@ -2785,8 +2845,8 @@ jobs:
               assert not any("orbital-smoke-control" in p for p in z.namelist())
           print("Candidate package verified structurally; in-game verification is separate")
           PY
-          python3 scripts/original-runtime/build96/stage.py with-base "$PWD" python3 scripts/launcher-localization-tests/test-post-overlay.py "$PWD" --ipa "$PWD/dist/Horizon-PE.ipa"
-          python3 scripts/original-runtime/build96/stage.py verify "$PWD"
+          python3 scripts/original-runtime/build96-fixed/stage.py with-base "$PWD" python3 scripts/launcher-localization-tests/test-post-overlay.py "$PWD" --ipa "$PWD/dist/Horizon-PE.ipa"
+          python3 scripts/original-runtime/build96-fixed/stage.py verify "$PWD"
           mv dist/Horizon-PE.ipa dist/Horizon-PE-0.24.38-build96.ipa
           cp "$HORIZON_ORBITAL_PACKAGES/content/orbital.hmod" dist/orbital-pe-content-0.5.20.1.hmod
       - name: Encrypt the Visuals IPA to the owner before any artifact upload
