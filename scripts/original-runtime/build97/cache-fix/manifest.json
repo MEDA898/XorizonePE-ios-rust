@@ -1,0 +1,33 @@
+{
+  "baseline_build": 96,
+  "baseline_host_commit": "24a5da1faf3495a79c458ae6bb5f58eec70c95cd",
+  "baseline_host_tree": "173f4e5f3b879559035c3a609c005d5f947a6bb2",
+  "engine_pin": "69462f01ee04c2d1040eb553fdbfc70217f71ff3",
+  "files": {
+    "engine/crates/horizon-client-render/src/packs.rs": {
+      "after": "48e8873155cc748ec6c4499e30d4cc57124a1760448b1f322f94d0d44c0926db",
+      "before": "7f6624f116cca1aaedb998d5b8a8e2e89356683a38d38a969edc362aed5ddf5d"
+    },
+    "engine/crates/horizon-client/src/game/packs.rs": {
+      "after": "6f84649b63120e0e7e567bcb3e2cb6c4a0bcaf94f7d348fc311f21396edd51a9",
+      "before": "cc573caf6aaedcac4ae6971a3a86344e17bd966c843cd6c8ce4e9bee3e37a854"
+    },
+    "engine/crates/horizon-client/src/ios_ffi.rs": {
+      "after": "ca49aa3e43205aa1ae1506df47586869a7bbb5480ec805ea9e385ce058c2f05d",
+      "before": "e7e343f980aac9e030593820b910d801eff6b6d34765ca11c2e9108f5240b601"
+    },
+    "engine/crates/horizon-client/src/server_packs/download.rs": {
+      "after": "6b7afe963c0cee9468056f6d8b591f077368a15d275801202d622b5d04995d66",
+      "before": "87727519deec9ccb0074b2e0087cbd0de19da0ca3f1cd6788f03430b9a47e26b"
+    },
+    "ios/Host.swift": {
+      "after": "b3f2e6891d58dcdf2dcada4851bad03dfa2ad7b31785badc06ceeef55cde7a35",
+      "before": "c43fed6f631bd916e9e69b87695c7e76bd5c3119d2c8df2fc684a1cefc471b29"
+    }
+  },
+  "folder_integration": "Separate overlay after this patch; no folder changes here",
+  "patch_sha256": "d7f6f53e847cc6e2d6e10917eb44b0ce1ef62d23ff46b70f174a0bd860fdf0b9",
+  "schema": 1,
+  "supersedes_patch": "138d6dc562a3a81046dca702544e924e70db0fdb1056e8faae6d29224b994a20",
+  "verified": "29 actual Rust loopback/state/parser tests including trusted iOS storage alias; native Foundation Swift URL policy and full Swift host source parse; no iOS link/runtime yet"
+}

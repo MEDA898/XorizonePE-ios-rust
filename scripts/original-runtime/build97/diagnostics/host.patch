@@ -1,0 +1,429 @@
+diff --git a/ios/App.swift b/ios/App.swift
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -347,7 +347,10 @@
+                            invertHorizontal:gyroInvertHorizontal,invertVertical:gyroInvertVertical,
+                            renderScale:renderScale,memoryProfile:memoryProfile,atlasBudget:atlasBudget,benchmark:benchmark)
+             if !benchmark && feedback.starting { GameFriends.shared.monitor(chatModel) }
+-        } catch {message=error.localizedDescription}
++        } catch {
++            if !benchmark { HPELogDiagnostics.shared.record(.launcherPreparationFailed) }
++            message=error.localizedDescription
++        }
+     }
+ 
+     var body: some View {
+@@ -372,6 +375,7 @@
+         .onAppear {
+             appIsActive = UIApplication.shared.applicationState == .active
+             visualsAccess.install(chatModel)
++            HPELogDiagnostics.shared.retryOnLauncherAppearance()
+         }
+         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+             appIsActive = false
+@@ -2562,6 +2566,8 @@
+                     Text(HPELocalize.text("Необязательно. После согласия сохраняется случайный код только для этого приложения на этом iPhone. Он может пережить переустановку; мы используем его вновь только с нового согласия. Если Связка ключей недоступна, код действует в этой установке. При выключении код сбрасывается; старый может учитываться до 180 дней. После входа гостевой сигнал не отправляется."))
+                         .font(.footnote).foregroundStyle(PanelLook.dim)
+                 }
++                Divider()
++                HPELogDiagnosticsControl()
+             }
+         }
+         Card {
+@@ -2570,6 +2576,10 @@
+             Link("Horizon PE  •  \(PanelLook.version)\(PanelLook.isRelease ? " Release" : "")",
+                  destination:URL(string:"https://github.com/MEDA898/XorizonePE-ios-rust")!)
+             Text(PanelLook.isRelease ? HPELocalize.text("Релиз") : HPELocalize.text("Альфа-релиз")).font(.caption).foregroundStyle(PanelLook.dim)
++            if !releaseTelemetryAvailable {
++                Divider()
++                HPELogDiagnosticsControl()
++            }
+         }
+     }
+ 
+diff --git a/ios/Host.swift b/ios/Host.swift
+--- a/ios/Host.swift
++++ b/ios/Host.swift
+@@ -517,6 +517,7 @@
+             MotionInput.shared.start(gyroscope && !benchmark,
+                                      invertHorizontal:invertHorizontal,invertVertical:invertVertical)
+             if nickname.withCString({ playWorld($0, benchmark ? 3 : 2, delay) }) == 0 {
++                if !benchmark { HPELogDiagnostics.shared.record(.engineRejectedStart) }
+                 showLauncher("Horizon не принял запрос запуска.")
+             }
+         }
+@@ -605,7 +606,13 @@
+ @_cdecl("voxel_failure")
+ public func failedLaunch(_ p: UnsafePointer<CChar>) {
+     let text = String(cString: p)
+-    DispatchQueue.main.async { showLauncher(text) }
++    DispatchQueue.main.async {
++        // Only a fixed classification; never pass the native diagnostic text.
++        if Feedback.shared.benchmarkThermalStart == nil {
++            HPELogDiagnostics.shared.record(.engineReportedFailure)
++        }
++        showLauncher(text)
++    }
+ }
+ 
+ struct GameBenchmarkResult: Identifiable {
+diff --git a/ios/HPELogDiagnostics.swift b/ios/HPELogDiagnostics.swift
+new file mode 100644
+--- /dev/null
++++ b/ios/HPELogDiagnostics.swift
+@@ -0,0 +1,173 @@
++import SwiftUI
++import UIKit
++import Darwin
++import CryptoKit
++
++// Public anonymous admission is protocol-bound work, NOT Apple App Attest.
++// Work is performed on a cancellable utility task; no UI blocking and no
++// persistent credential or installation identity. One bounded solve per launch.
++private enum HPELogProofSolver {
++    static func solve(_ challenge: HPELogChallenge) async -> String? {
++        let task = Task.detached(priority:.utility) { () -> String? in
++            var data = HPELogWork.prefix(challenge.challenge)
++            data.append(contentsOf: repeatElement(UInt8(48),count:8))
++            let start = data.count - 8
++            let digits = Array("0123456789abcdef".utf8)
++            let deadline = ContinuousClock.now.advanced(by:.seconds(10))
++            for n in 0..<HPELogChallenge.maximumAttempts {
++                if n & 255 == 0 && (Task.isCancelled || ContinuousClock.now >= deadline) { return nil }
++                for j in 0..<8 { data[start+j] = digits[(n >> ((7-j)*4)) & 15] }
++                let digest = SHA256.hash(data:data)
++                if HPELogWork.meets(Array(digest)) {
++                    return HPELogWork.proofString(n)
++                }
++            }
++            return nil
++        }
++        return await withTaskCancellationHandler {
++            await task.value
++        } onCancel: { task.cancel() }
++    }
++}
++
++@MainActor final class HPELogDiagnostics: ObservableObject {
++    static let shared = HPELogDiagnostics()
++    private let prefs = HPELogPreferences(defaults: .standard)
++    private let queue = HPELogQueue(defaults: .standard)
++    @Published private(set) var choice: HPELogChoice = .waitingConsent
++    // Default build is fail-closed. ONLY a separately reviewed authorized next
++    // ordinary build, after Worker configuration and Visuals acceptance, adds
++    // the compile flag. No shared key is embedded even when enabled.
++    private var reviewedReleaseEnabled: Bool {
++        #if HORIZON_ANONYMOUS_DIAGNOSTICS
++        return true
++        #else
++        return false
++        #endif
++    }
++    private var attemptedThisLaunch = false
++    private var job: Task<Void, Never>?
++    private var activeSession: URLSession?
++    private var epoch = UUID()
++    private init() {
++        choice = prefs.choice
++        if !choice.consented || !reviewedReleaseEnabled { queue.clear() }
++    }
++    var serviceReady: Bool { reviewedReleaseEnabled }
++    func setSwitch(_ value: Bool) {
++        prefs.setSwitch(value)
++        choice = prefs.choice
++        if !value {
++            epoch = UUID()
++            job?.cancel(); job = nil
++            activeSession?.invalidateAndCancel(); activeSession = nil
++            queue.clear()
++        }
++    }
++    func approveDisclosedConsent() {
++        guard serviceReady else { return }
++        prefs.approveDisclosedV1()
++        choice = prefs.choice
++    }
++    private func metadata() -> HPELogMetadata? {
++        var info = utsname()
++        guard uname(&info) == 0 else { return nil }
++        let family = withUnsafeBytes(of: &info.machine) { raw in
++            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
++        }
++        return .make(version: Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,
++                     buildText: Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String,
++                     model: family, ios: UIDevice.current.systemVersion)
++    }
++    func record(_ kind: HPELogKind) {
++        guard serviceReady, choice.consented, let metadata = metadata() else { return }
++        queue.record(kind: kind, metadata: metadata, now: Int64(Date().timeIntervalSince1970))
++    }
++    private func makeSession() -> URLSession {
++        let config = URLSessionConfiguration.ephemeral
++        config.httpCookieStorage = nil
++        config.httpShouldSetCookies = false
++        config.urlCache = nil
++        config.urlCredentialStorage = nil
++        config.requestCachePolicy = .reloadIgnoringLocalCacheData
++        config.timeoutIntervalForRequest = 12
++        config.timeoutIntervalForResource = 15
++        return URLSession(configuration: config, delegate: HPELogNoRedirect(), delegateQueue: nil)
++    }
++    private func request(_ request: URLRequest, using session: URLSession) async throws -> (Int, Data)? {
++        // Bound downloaded body before decoding; no logging of response text.
++        let (bytes,response) = try await session.bytes(for: request)
++        guard let http = response as? HTTPURLResponse, http.url == request.url else { return nil }
++        var data = Data()
++        for try await byte in bytes {
++            guard data.count < 2048, !Task.isCancelled else { return nil }
++            data.append(byte)
++        }
++        return (http.statusCode,data)
++    }
++    func retryOnLauncherAppearance() {
++        guard !attemptedThisLaunch, serviceReady, choice.consented else { return }
++        attemptedThisLaunch = true
++        let thisEpoch = epoch
++        job = Task { @MainActor in
++            let now = Int64(Date().timeIntervalSince1970)
++            let events = queue.read(now: now)
++            // Bound to at most one eligible report each launch.
++            guard var event = events.first(where: { $0.nextEligible <= now }),
++                  let challengeRequest = HPELogRequest.challenge(event:event),
++                  !Task.isCancelled, epoch == thisEpoch, choice.consented else { job = nil; return }
++            // Persist attempt before network I/O; no retry if OFF during await.
++            event.attempts += 1
++            event.nextEligible = now + min(86400, Int64(1 << (event.attempts-1))*3600)
++            queue.save(events.map { $0.id == event.id ? event : $0 })
++            let session = makeSession()
++            activeSession = session
++            defer { session.invalidateAndCancel(); if epoch == thisEpoch { activeSession = nil; job = nil } }
++            var terminal = false
++            do {
++                if let (status,data) = try await request(challengeRequest,using:session) {
++                    if status == 409 || status == 400 { terminal = true }
++                    if status == 201, !Task.isCancelled, epoch == thisEpoch, choice.consented,
++                       let challenge = HPELogChallenge.decode(data),
++                       let proof = await HPELogProofSolver.solve(challenge),
++                       !Task.isCancelled, epoch == thisEpoch, choice.consented,
++                       let report = HPELogRequest.make(event:event,challenge:challenge.challenge,proof:proof),
++                       let (done,_) = try await request(report,using:session) {
++                        // Duplicate/uncertain delivery is never resent under a new ID.
++                        terminal = done == 201 || done == 409 || done == 400
++                    }
++                }
++            } catch { /* No raw network errors are stored or echoed. */ }
++            guard !Task.isCancelled, epoch == thisEpoch, choice.consented else { return }
++            if terminal {
++                queue.markDelivered(id:event.id,now:Int64(Date().timeIntervalSince1970))
++            }
++        }
++    }
++}
++private final class HPELogNoRedirect: NSObject, URLSessionTaskDelegate {
++    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
++                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
++        completionHandler(nil)
++    }
++}
++struct HPELogDiagnosticsControl: View {
++    @ObservedObject private var model = HPELogDiagnostics.shared
++    private func copy(_ ru: String, _ en: String) -> String { HPELocalize.language == "ru" ? ru : en }
++    var body: some View {
++        Toggle(copy("Отчёты о логах", "Diagnostic reports"), isOn: Binding(
++            get: { model.choice.switchOn }, set: { model.setSwitch($0) }))
++            .accessibilityIdentifier("about.logDiagnostics")
++        Text(copy(
++            "Помощь в исправлении ошибок: после отдельного согласия автоматически при следующих запусках отправляются только тип технической ошибки, название известного участка кода, версия и сборка Horizon PE, модель iPhone и версия iOS. Не отправляются переписки, токены, имена, адреса серверов, полные логи или идентификаторы установки. Отчёт получает команда Horizon PE в закрытом Telegram-канале через защищённый сервер. Выключение удаляет очередь и прекращает будущую отправку; уже доставленные отчёты остаются у команды.",
++            "Help fix bugs: after separate consent, at subsequent launches only the technical error type, a known code location, Horizon PE version/build, iPhone model and iOS version are sent automatically. Chats, tokens, names, server addresses, full logs and installation identifiers are not sent. The Horizon PE team receives reports in a private Telegram channel via a secure server. Switching off clears the queue and stops future sending; delivered reports remain with the team."))
++            .font(.footnote).foregroundStyle(PanelLook.dim)
++        if model.choice.switchOn && !model.serviceReady {
++            Text(copy("Отправка ещё не доступна. Пока отчёты не собираются и не отправляются.",
++                      "Sending is not available yet. No reports are collected or sent."))
++                .font(.caption).foregroundStyle(PanelLook.dim)
++        } else if model.choice == .waitingConsent {
++            Button(copy("Разрешить отправку отчётов", "Allow sending reports")) { model.approveDisclosedConsent() }
++        }
++    }
++}
+diff --git a/ios/HPELogDiagnosticsCore.swift b/ios/HPELogDiagnosticsCore.swift
+new file mode 100644
+--- /dev/null
++++ b/ios/HPELogDiagnosticsCore.swift
+@@ -0,0 +1,177 @@
++import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
++
++// The default preference is ON, not consent. A new or upgraded installation
++// does not collect or transmit anything until the separately disclosed choice.
++enum HPELogChoice: String {
++    case waitingConsent, acceptedV1, off
++    var switchOn: Bool { self != .off }
++    var consented: Bool { self == .acceptedV1 }
++}
++struct HPELogPreferences {
++    static let key = "hpe.anonymousDiagnostics.choice.v1"
++    let defaults: UserDefaults
++    var choice: HPELogChoice {
++        guard let value = defaults.object(forKey: Self.key) else { return .waitingConsent }
++        guard let text = value as? String else { return .off }
++        return HPELogChoice(rawValue: text) ?? .off
++    }
++    func setSwitch(_ enabled: Bool) {
++        if enabled {
++            // Explicitly turning the preference on never restores old consent.
++            if choice == .off { defaults.set(HPELogChoice.waitingConsent.rawValue, forKey: Self.key) }
++        } else {
++            defaults.set(HPELogChoice.off.rawValue, forKey: Self.key)
++        }
++    }
++    func approveDisclosedV1() {
++        guard choice == .waitingConsent else { return }
++        defaults.set(HPELogChoice.acceptedV1.rawValue, forKey: Self.key)
++    }
++}
++enum HPELogKind: String, Codable, Equatable, CaseIterable {
++    case launcherPreparationFailed = "launcher_preparation_failed"
++    case engineRejectedStart = "engine_rejected_start"
++    case engineReportedFailure = "engine_reported_failure"
++    var symbol: String {
++        switch self {
++        case .launcherPreparationFailed: return "Launcher.launchGame"
++        case .engineRejectedStart: return "Feedback.start"
++        case .engineReportedFailure: return "failedLaunch"
++        }
++    }
++}
++struct HPELogMetadata: Codable, Equatable {
++    let version: String
++    let build: Int
++    let model: String
++    let ios: String
++    private init(version: String, build: Int, model: String, ios: String) {
++        self.version = version; self.build = build; self.model = model; self.ios = ios
++    }
++    static func make(version: String?, buildText: String?, model: String?, ios: String?) -> Self? {
++        guard let version, version.range(of: #"\A[0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,3}\z"#, options: .regularExpression) != nil,
++              let buildText, buildText.range(of: #"\A[0-9]{1,6}\z"#, options: .regularExpression) != nil,
++              let build = Int(buildText), (1...999999).contains(build),
++              let model, model.range(of: #"\AiPhone[0-9]{1,3},[0-9]{1,3}\z"#, options: .regularExpression) != nil,
++              let ios, ios.range(of: #"\A[0-9]{1,2}\.[0-9]{1,2}(\.[0-9]{1,3})?\z"#, options: .regularExpression) != nil else { return nil }
++        return .init(version: version, build: build, model: model, ios: ios)
++    }
++    var valid: Bool { Self.make(version: version, buildText: String(build), model: model, ios: ios) == self }
++}
++struct HPELogEvent: Codable, Equatable {
++    // Random one-event nonce, never account/serial/install ID. The server may
++    // use it only to suppress duplicate delivery for this report.
++    let id: String
++    let kind: HPELogKind
++    let metadata: HPELogMetadata
++    // Local bookkeeping only, not part of wire payload.
++    let created: Int64
++    var attempts: Int
++    var nextEligible: Int64
++    static func make(kind: HPELogKind, metadata: HPELogMetadata, now: Int64) -> Self {
++        Self(id: UUID().uuidString.lowercased(), kind: kind, metadata: metadata, created: now, attempts: 0, nextEligible: now)
++    }
++    var valid: Bool {
++        id.range(of: #"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z"#, options: .regularExpression) != nil &&
++        metadata.valid && created > 0 && (0...3).contains(attempts) && nextEligible >= created && nextEligible - created <= 7*86400
++    }
++    func wireData() -> Data? {
++        guard valid else { return nil }
++        // Closed allowlisted schema. No raw log text, URLs, paths, error.localizedDescription,
++        // crash memory, timestamps, account fields or install/device IDs.
++        let wire: [String: Any] = ["id": id, "kind": kind.rawValue, "symbol": kind.symbol,
++                                   "version": metadata.version, "build": metadata.build,
++                                   "model": metadata.model, "ios": metadata.ios]
++        guard let body = try? JSONSerialization.data(withJSONObject: wire), body.count <= 1024 else { return nil }
++        return body
++    }
++}
++struct HPELogQueue {
++    static let limit = 8, maxBytes = 16_384, lifetime: Int64 = 7*86400
++    static let key = "hpe.anonymousDiagnostics.queue.v1"
++    let defaults: UserDefaults
++    func clear() { defaults.removeObject(forKey: Self.key) }
++    func read(now: Int64) -> [HPELogEvent] {
++        guard let data = defaults.data(forKey: Self.key), data.count <= Self.maxBytes,
++              let decoded = try? JSONDecoder().decode([HPELogEvent].self, from: data) else { return [] }
++        return Array(decoded.filter { $0.valid && $0.created <= now && now - $0.created < Self.lifetime && $0.attempts < 3 }.suffix(Self.limit))
++    }
++    func save(_ events: [HPELogEvent]) {
++        guard !events.isEmpty else { clear(); return }
++        guard let data = try? JSONEncoder().encode(Array(events.suffix(Self.limit))), data.count <= Self.maxBytes else { clear(); return }
++        defaults.set(data, forKey: Self.key)
++    }
++    func markDelivered(id: String, now: Int64) {
++        save(read(now: now).filter { $0.id != id })
++    }
++    func record(kind: HPELogKind, metadata: HPELogMetadata, now: Int64) {
++        guard metadata.valid else { return }
++        var events = read(now: now)
++        // Collapse same classification and same metadata in a local 24-hour window.
++        if !events.contains(where: { $0.kind == kind && $0.metadata == metadata && now - $0.created < 86400 }) {
++            events.append(.make(kind: kind, metadata: metadata, now: now))
++        }
++        save(events)
++    }
++}
++// Exact protocol shared with the signed challenge Worker. Pure byte/nonce
++// checks are portable; SHA-256 itself uses Apple's CryptoKit on iOS.
++struct HPELogChallenge: Decodable, Sendable {
++    let ok: Bool
++    let challenge: String
++    let bits: Int
++    let expires: Int64
++    static let difficulty = 18
++    static let maximumAttempts = 1 << 20
++    static func validToken(_ token: String) -> Bool {
++        token.range(of: #"\A[A-Za-z0-9_-]{20,1024}\.[A-Za-z0-9_-]{43}\z"#, options: .regularExpression) != nil
++    }
++    static func decode(_ data: Data) -> Self? {
++        guard data.count <= 2048, let value = try? JSONDecoder().decode(Self.self, from: data),
++              value.ok, value.bits == difficulty, value.expires > 0, validToken(value.challenge)
++        else { return nil }
++        return value
++    }
++}
++enum HPELogWork {
++    static func proofString(_ n: Int) -> String? {
++        guard (0..<HPELogChallenge.maximumAttempts).contains(n) else { return nil }
++        let digits = Array("0123456789abcdef".utf8)
++        return String(decoding: (0..<8).reversed().map { digits[(n >> ($0*4)) & 15] }, as: UTF8.self)
++    }
++    static func meets(_ digest: [UInt8]) -> Bool {
++        digest.count == 32 && digest[0] == 0 && digest[1] == 0 && digest[2] & 0xc0 == 0
++    }
++    static func prefix(_ challenge: String) -> Data { Data(("HPE-release-pow-v1:" + challenge + ":").utf8) }
++}
++enum HPELogRequest {
++    // Candidate only; compile-gated until separately authorized.
++    static let endpoint = URL(string: "https://horizon-pe-logs.akulicevt.workers.dev/v1/report")!
++    static let challengeEndpoint = URL(string: "https://horizon-pe-logs.akulicevt.workers.dev/v1/challenge")!
++    private static func base(_ url: URL, body: Data) -> URLRequest {
++        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
++        request.httpMethod = "POST"
++        request.httpShouldHandleCookies = false
++        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
++        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
++        request.httpBody = body
++        return request
++    }
++    static func challenge(event: HPELogEvent) -> URLRequest? {
++        guard event.valid, let body = try? JSONSerialization.data(withJSONObject: ["id":event.id]), body.count <= 256 else { return nil }
++        return base(challengeEndpoint, body:body)
++    }
++    static func make(event: HPELogEvent, challenge: String, proof: String) -> URLRequest? {
++        guard HPELogChallenge.validToken(challenge),
++              proof.range(of: #"\A[0-9a-f]{8}\z"#, options: .regularExpression) != nil,
++              let n = Int(proof, radix: 16), HPELogWork.proofString(n) == proof,
++              let body = event.wireData() else { return nil }
++        var request = base(endpoint, body:body)
++        request.setValue("HPE-PoW " + challenge, forHTTPHeaderField: "Authorization")
++        request.setValue(proof, forHTTPHeaderField: "X-HPE-Proof")
++        return request
++    }
++}

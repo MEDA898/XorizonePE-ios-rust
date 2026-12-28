@@ -1,0 +1,12 @@
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -194,7 +194,8 @@
+     @State var message = ""
+     @State var report = ""
+     @AppStorage("landscapeGame") var landscape = true
+-    @AppStorage("hold") var hold = true
++    // Stable preference key: old installs start OFF once; later manual choices persist.
++    @AppStorage("hpe.touch.holdBreakOptIn") var hold = false
+     @AppStorage("delay") var delay = 420.0
+     enum Page: String, Identifiable {
+         case controls = "Управление", catalog = "Дополнения", profile = "Профиль"
