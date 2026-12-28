@@ -1,0 +1,140 @@
+diff --git a/ios/App.swift b/ios/App.swift
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -434,8 +434,8 @@
+             Button(diagnosticCopy("Включить", "Enable")) { diagnostics.resolveConsentPrompt(true) }
+         } message: {
+             Text(diagnosticCopy(
+-                "Отчёты об ошибках. Разрешить отправку технических сведений об ошибке, модели iPhone, версии iOS и приложения в закрытый Telegram-канал разработчика? Без чатов, полных логов, имён и адресов серверов. Выбор можно изменить в разделе «О приложении».",
+-                "Error reports. Allow sending technical error details, iPhone model, iOS and app version to the developer’s private Telegram channel? No chats, full logs, names or server addresses. You can change your choice in About."))
++                "Отчёты об ошибках. Разрешить отправку разработчику технических сведений об ошибках и версии Horizon PE?",
++                "Error reports. Allow sending technical error details and the Horizon PE version to the developer?"))
+         }
+         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+             appIsActive = false
+diff --git a/ios/HPELogDiagnostics.swift b/ios/HPELogDiagnostics.swift
+--- a/ios/HPELogDiagnostics.swift
++++ b/ios/HPELogDiagnostics.swift
+@@ -1,6 +1,4 @@
+ import SwiftUI
+-import UIKit
+-import Darwin
+ import CryptoKit
+ 
+ // Public anonymous admission is protocol-bound work, NOT Apple App Attest.
+@@ -53,6 +51,7 @@
+     private var epoch = UUID()
+     private init() {
+         choice = prefs.choice
++        queue.retireLegacy()
+         if !choice.retainQueue { queue.clear() }
+     }
+     var serviceReady: Bool { reviewedReleaseEnabled }
+@@ -80,14 +79,8 @@
+         }
+     }
+     private func metadata() -> HPELogMetadata? {
+-        var info = utsname()
+-        guard uname(&info) == 0 else { return nil }
+-        let family = withUnsafeBytes(of: &info.machine) { raw in
+-            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+-        }
+-        return .make(version: Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,
+-                     buildText: Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String,
+-                     model: family, ios: UIDevice.current.systemVersion)
++        .make(version: Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,
++              buildText: Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String)
+     }
+     func record(_ kind: HPELogKind, httpStatus: Int? = nil) {
+         guard serviceReady, choice.permits(kind), kind.accepts(httpStatus), let metadata = metadata() else { return }
+@@ -175,8 +168,8 @@
+     private func copy(_ ru: String, _ en: String) -> String { HPELocalize.language == "ru" ? ru : en }
+     var body: some View {
+         Text(copy(
+-            "Включая переключатель, вы разрешаете автоматически отправлять при следующих запусках только тип технической ошибки запуска, загрузки ресурсов и серверных пакетов, подключения или загрузки модов, код HTTP 400–599 (если применимо), название известного участка кода, версию и сборку Horizon PE, модель iPhone и версию iOS. Не отправляются переписки, токены, имена, адреса серверов, полные логи или идентификаторы установки. Отчёт получает команда Horizon PE в закрытом Telegram-канале через защищённый сервер. Выключение удаляет очередь и прекращает будущую отправку; уже доставленные отчёты остаются у команды.",
+-            "Turning this on allows the app to automatically send only the following information at subsequent launches: the technical error type (startup, resource and server-pack download/install, connection or mod loading), HTTP status 400–599 when applicable, a known code location, Horizon PE version/build, iPhone model and iOS version. Chats, tokens, names, server addresses, full logs and installation identifiers are not sent. The Horizon PE team receives reports in a private Telegram channel via a secure server. Switching off clears the queue and stops future sending; delivered reports remain with the team."))
++            "Включая переключатель, вы разрешаете автоматически отправлять при следующих запусках только тип технической ошибки запуска, загрузки ресурсов и серверных пакетов, подключения или загрузки модов, код HTTP 400–599 (если применимо), название известного участка кода, версию и сборку Horizon PE. Модель iPhone и версия iOS не считываются и не отправляются (в прежних служебных полях используются одинаковые заглушки). Не отправляются переписки, токены, имена, адреса серверов, полные логи или идентификаторы установки. Отчёт получает команда Horizon PE в закрытом Telegram-канале через защищённый сервер. Выключение удаляет очередь и прекращает будущую отправку; уже доставленные отчёты остаются у команды.",
++            "Turning this on allows the app to automatically send only the following information at subsequent launches: the technical error type (startup, resource and server-pack download/install, connection or mod loading), HTTP status 400–599 when applicable, a known code location, Horizon PE version/build. iPhone model and iOS version are not collected or sent (legacy fields carry fixed placeholders). Chats, tokens, names, server addresses, full logs and installation identifiers are not sent. The Horizon PE team receives reports in a private Telegram channel via a secure server. Switching off clears the queue and stops future sending; delivered reports remain with the team."))
+             .font(.footnote).foregroundStyle(PanelLook.dim)
+         Toggle(copy("Отчёты о логах", "Diagnostic reports"), isOn: Binding(
+             get: { model.serviceReady && model.choice.switchOn }, set: { model.setSwitch($0) }))
+diff --git a/ios/HPELogDiagnosticsCore.swift b/ios/HPELogDiagnosticsCore.swift
+--- a/ios/HPELogDiagnosticsCore.swift
++++ b/ios/HPELogDiagnosticsCore.swift
+@@ -114,20 +114,24 @@
+ struct HPELogMetadata: Codable, Equatable {
+     let version: String
+     let build: Int
++    // Fixed non-identifying sentinels only: the current backward-compatible
++    // Worker requires these two legacy string fields. No device or OS is read.
++    static let omittedModel = "iPhone0,0"
++    static let omittedOS = "0.0"
+     let model: String
+     let ios: String
+-    private init(version: String, build: Int, model: String, ios: String) {
+-        self.version = version; self.build = build; self.model = model; self.ios = ios
+-    }
+-    static func make(version: String?, buildText: String?, model: String?, ios: String?) -> Self? {
++    private init(version: String, build: Int) {
++        self.version = version; self.build = build
++        self.model = Self.omittedModel; self.ios = Self.omittedOS
++    }
++    static func make(version: String?, buildText: String?) -> Self? {
+         guard let version, version.range(of: #"\A[0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,3}\z"#, options: .regularExpression) != nil,
+               let buildText, buildText.range(of: #"\A[0-9]{1,6}\z"#, options: .regularExpression) != nil,
+-              let build = Int(buildText), (1...999999).contains(build),
+-              let model, model.range(of: #"\AiPhone[0-9]{1,3},[0-9]{1,3}\z"#, options: .regularExpression) != nil,
+-              let ios, ios.range(of: #"\A[0-9]{1,2}\.[0-9]{1,2}(\.[0-9]{1,3})?\z"#, options: .regularExpression) != nil else { return nil }
+-        return .init(version: version, build: build, model: model, ios: ios)
+-    }
+-    var valid: Bool { Self.make(version: version, buildText: String(build), model: model, ios: ios) == self }
++              let build = Int(buildText), (1...999999).contains(build) else { return nil }
++        return .init(version: version, build: build)
++    }
++    // Reject any decoded legacy/private metadata rather than transmitting it.
++    var valid: Bool { Self.make(version: version, buildText: String(build)) == self }
+ }
+ struct HPELogEvent: Codable, Equatable {
+     // Random one-event nonce, never account/serial/install ID. The server may
+@@ -153,7 +157,7 @@
+         // crash memory, timestamps, account fields or install/device IDs.
+         var wire: [String: Any] = ["id": id, "kind": kind.rawValue, "symbol": kind.symbol,
+                                    "version": metadata.version, "build": metadata.build,
+-                                   "model": metadata.model, "ios": metadata.ios]
++                                   "model": HPELogMetadata.omittedModel, "ios": HPELogMetadata.omittedOS]
+         if let httpStatus { wire["http_status"] = httpStatus }
+         guard let body = try? JSONSerialization.data(withJSONObject: wire), body.count <= 1024 else { return nil }
+         return body
+@@ -161,16 +165,20 @@
+ }
+ struct HPELogQueue {
+     static let limit = 8, maxBytes = 16_384, lifetime: Int64 = 7*86400
+-    static let key = "hpe.anonymousDiagnostics.queue.v1"
++    static let key = "hpe.anonymousDiagnostics.queue.v2.redacted"
++    static let retiredKey = "hpe.anonymousDiagnostics.queue.v1"
+     let defaults: UserDefaults
+-    func clear() { defaults.removeObject(forKey: Self.key) }
++    // Migration deletes only the old derived diagnostic queue. Original files
++    // in the user's logs and crash-reports directories are not opened or edited.
++    func retireLegacy() { defaults.removeObject(forKey: Self.retiredKey) }
++    func clear() { defaults.removeObject(forKey: Self.key); retireLegacy() }
+     func read(now: Int64) -> [HPELogEvent] {
+         guard let data = defaults.data(forKey: Self.key), data.count <= Self.maxBytes,
+               let decoded = try? JSONDecoder().decode([HPELogEvent].self, from: data) else { return [] }
+         return Array(decoded.filter { $0.valid && $0.created <= now && now - $0.created < Self.lifetime && $0.attempts < 3 }.suffix(Self.limit))
+     }
+     func save(_ events: [HPELogEvent]) {
+-        guard !events.isEmpty else { clear(); return }
++        guard !events.isEmpty, events.allSatisfy({ $0.valid }) else { clear(); return }
+         guard let data = try? JSONEncoder().encode(Array(events.suffix(Self.limit))), data.count <= Self.maxBytes else { clear(); return }
+         defaults.set(data, forKey: Self.key)
+     }
+@@ -226,6 +234,8 @@
+         request.httpMethod = "POST"
+         request.httpShouldHandleCookies = false
+         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
++        // Do not rely on the platform default CFNetwork/Darwin User-Agent.
++        request.setValue("HorizonPE-Diagnostics", forHTTPHeaderField: "User-Agent")
+         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+         request.httpBody = body
+         return request

@@ -1,0 +1,627 @@
+--- a/engine/crates/horizon-client/src/ios_ffi.rs
++++ b/engine/crates/horizon-client/src/ios_ffi.rs
+@@ -24,10 +24,17 @@
+     (unsafe {hpe_game_view_geometry72(ui.ui_view.as_ptr(), metrics.as_mut_ptr())}==1).then_some(metrics)
+ }
+ 
++#[cfg(target_os="ios")]
++fn report_diagnostic(kind: u32, status: u32) {
++    unsafe extern "C" { fn hpe_diagnostic_event(kind:u32,status:u32); }
++    // Swift marshals this numeric event onto its main actor.
++    unsafe { hpe_diagnostic_event(kind,status); }
++}
+ pub fn install() {
+     #[cfg(target_os="ios")] voxel::install_viewport_reader(read_game_viewport);
+     #[cfg(target_os = "ios")]
+     {
++        horizon_client::packs::hpe_diagnostics::install(report_diagnostic);
+         horizon_client::game::visual_text::install(present_visual_field);
+         horizon_client::game::visual_text::install_anchor(anchor_visual_field);
+         horizon_client::game::visual_text::install_script_copy(copy_visual_script_source);
+--- a/engine/crates/horizon-client/src/net.rs
++++ b/engine/crates/horizon-client/src/net.rs
+@@ -655,6 +655,7 @@
+     lan: bool,
+     recorder: &Arc<Mutex<Option<StudioRecorder>>>,
+ ) -> Result<Reason, Reason> {
++    let remote_connection = local.is_none();
+     let (host, port, mut c) = if let Some(pipe) = local {
+         (address.to_owned(), 0, Connection::local(pipe))
+     } else {
+@@ -677,7 +678,7 @@
+         };
+         let (mut c, host, port) =
+             connect_tcp(&host, port, address.starts_with(FRIEND), READ_TIMEOUT)
+-                .map_err(Reason::plain)?;
++                .map_err(|error| { crate::packs::hpe_diagnostics::emit(5,0); Reason::plain(error) })?;
+         if !address.starts_with(FRIEND)
+             && let Some(version) = older_server(address)
+         {
+@@ -687,7 +688,7 @@
+         (host, port, c)
+     };
+     *shared_counters.lock().unwrap() = Some(c.reader.counters.clone());
+-    let e = |e: horizon_protocol::Error| Reason::plain(connection_lost(e, lang));
++    let e = |e: horizon_protocol::Error| { if remote_connection && e.is_timed_out() { crate::packs::hpe_diagnostics::emit(6,0); } Reason::plain(connection_lost(e, lang)) };
+     c.send(
+         &handshake::Serverbound::Intention(handshake::Intention {
+             protocol: PROTOCOL_VERSION,
+--- a/engine/crates/horizon-client/src/pe_original_runtime/loading.rs
++++ b/engine/crates/horizon-client/src/pe_original_runtime/loading.rs
+@@ -277,6 +277,7 @@
+   require_send(&loaded);require_send(&startup);
+   Ok(PreparedOriginal{loaded:Some(loaded),startup,pins,identity,identity_material,access,packages,stage,assets,asset_pack,data,settings,_staging:Arc::new(_staging)})
+  })();
++ if result.is_err() { crate::packs::hpe_diagnostics::emit(7,0); }
+  (ticket,identity,result)
+ }
+ 
+--- a/engine/crates/horizon-client/src/server_packs/download.rs
++++ b/engine/crates/horizon-client/src/server_packs/download.rs
+@@ -200,7 +200,13 @@
+     max_size: u64,
+     progress: &Sender<Progress>,
+ ) -> Result<PathBuf, String> {
+-    download_file_within(dir, request, headers, max_size, progress, NET_TIMEOUT)
++    let mut status = None;
++    let result = download_file_within(dir, request, headers, max_size, progress, NET_TIMEOUT, &mut status);
++    if result.is_err() {
++        let (kind, code) = status.map_or((1,0), |value| (2,value));
++        crate::packs::hpe_diagnostics::emit(kind,code);
++    }
++    result
+ }
+ /// `download_file` with the connect and read timeout given.
+ fn download_file_within(
+@@ -210,6 +216,7 @@
+     max_size: u64,
+     progress: &Sender<Progress>,
+     timeout: std::time::Duration,
++    status: &mut Option<u32>,
+ ) -> Result<PathBuf, String> {
+     let target = request.sha1.as_ref().map(|sha1| dir.join(sha1));
+     if let (Some(target), Some(sha1)) = (&target, &request.sha1) {
+@@ -243,7 +250,7 @@
+         call = call.set(name, value);
+     }
+     let response = call.call().map_err(|e| match e {
+-        ureq::Error::Status(code, _) => format!("HTTP {code}"),
++        ureq::Error::Status(code, _) => { if (400..=599).contains(&code) { *status = Some(u32::from(code)); } format!("HTTP {code}") },
+         ureq::Error::Transport(t) => format!("HTTP transport: {:?}", t.kind()),
+     })?;
+     let size = response
+@@ -517,6 +524,7 @@
+             MAX_SIZE,
+             &channel().0,
+             std::time::Duration::from_millis(300),
++            &mut None,
+         );
+         assert!(result.is_err());
+         assert!(started.elapsed() < std::time::Duration::from_secs(10));
+--- a/engine/crates/horizon-client-render/src/packs.rs
++++ b/engine/crates/horizon-client-render/src/packs.rs
+@@ -1009,15 +1009,31 @@
+ // Safe, actionable categories only: no URL, player data, ZIP contents or paths.
+ // Preserve the game's normal ZIP reader, BOM/trailing-comment support, and
+ // existing format/overlay rules; never treat an HTTP response as a loaded pack.
++// Only fixed numeric classifications; no paths, URLs, identifiers or log text.
++pub mod hpe_diagnostics {
++    use std::sync::{Mutex, OnceLock};
++    static REPORTER: OnceLock<fn(u32, u32)> = OnceLock::new();
++    static SEEN: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
++    pub fn install(reporter: fn(u32, u32)) { let _ = REPORTER.set(reporter); }
++    pub fn emit(kind: u32, status: u32) {
++        if !matches!((kind,status), (2,400..=599) | (1|3|4|5|6|7,0)) { return; }
++        let Some(reporter) = REPORTER.get() else { return; };
++        let Ok(mut seen) = SEEN.lock() else { return; };
++        if seen.len() >= 64 || seen.contains(&(kind,status)) { return; }
++        seen.push((kind,status));
++        drop(seen);
++        reporter(kind,status);
++    }
++}
+ fn server_metadata(path: &Path) -> Result<serde_json::Value, &'static str> {
+-    let archive = Zip::open(path).map_err(|_| "unreadable ZIP")?;
++    let archive = Zip::open(path).map_err(|_| { hpe_diagnostics::emit(3,0); "unreadable ZIP" })?;
+     if !archive.contains("pack.mcmeta") {
+-        return Err("missing root pack.mcmeta");
+-    }
+-    let bytes = archive.read("pack.mcmeta").map_err(|_| "unreadable pack.mcmeta")?;
+-    let meta = parse_meta(&bytes).ok_or("invalid pack.mcmeta JSON")?;
++        hpe_diagnostics::emit(4,0); return Err("missing root pack.mcmeta");
++    }
++    let bytes = archive.read("pack.mcmeta").map_err(|_| { hpe_diagnostics::emit(4,0); "unreadable pack.mcmeta" })?;
++    let meta = parse_meta(&bytes).ok_or_else(|| { hpe_diagnostics::emit(4,0); "invalid pack.mcmeta JSON" })?;
+     if !meta.get("pack").is_some_and(|p| p.is_object()) {
+-        return Err("missing pack object");
++        hpe_diagnostics::emit(4,0); return Err("missing pack object");
+     }
+     Ok(meta)
+ }
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -26,6 +26,7 @@
+     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
+     @Environment(\.dynamicTypeSize) private var type
+     @ObservedObject var feedback = Feedback.shared
++    @ObservedObject private var diagnostics = HPELogDiagnostics.shared
+     @Environment(\.accessibilityReduceMotion) var reduce
+     @AppStorage("releaseNotice.cachedJSON") private var cachedReleaseJSON = ""
+     // A view can be recreated while the app process stays alive.
+@@ -44,8 +45,21 @@
+         visualsPresented = true
+     }
+     @AppStorage("hpe.visuals.announcement.1") private var hasSeenVisuals = false
++    // Existing private test packages omit this selector. A public release
++    // explicitly pins its single approved intro build; subsequent builds set 0.
++    private var visualsIntroBuildAllowed: Bool {
++        let raw = Bundle.main.object(forInfoDictionaryKey:"HorizonVisualsIntroReleaseBuild")
++        let approved = raw.map { $0 as? Int ?? 0 }
++        return HPELogLaunchOrder.introBuildAllowed(installed:PanelLook.build, approvedIntroBuild:approved)
++    }
++    private var visualsIntroEligible: Bool { PanelLook.isRelease && visualsIntroBuildAllowed && !hasSeenVisuals }
++    private var visualsIntroPending: Bool {
++        HPELogLaunchOrder.introPending(eligible:visualsIntroEligible,
++            accessChecking:visualsAccess.status == .checking, accessAllowed:visualsAccess.canUse)
++    }
+     private var showVisualsAnnouncement: Bool {
+-        PanelLook.isRelease && visualsAccess.canUse && !hasSeenVisuals && !launchBusy && !guiding && !showingChatAdmin && !editingLayout && page == nil && releaseSheet == nil
++        visualsIntroEligible && visualsAccess.canUse && !diagnostics.promptVisible && !launcherPageIsPresented &&
++        !launchBusy && !guiding && !showingChatAdmin && !editingLayout && page == nil && releaseSheet == nil
+     }
+     @AppStorage("hpe.changelog.lastShownBuild") private var lastNotesBuild = 0
+     @AppStorage("ambientStyle") private var ambientStylePreference = ""
+@@ -353,6 +367,33 @@
+         }
+     }
+ 
++    private var startupPresentationHostStable: Bool {
++        appIsActive && !launchBusy && !guiding && !showingChatAdmin && !editingLayout &&
++        !visualsPresented && !launcherPageIsPresented && page == nil && releaseSheet == nil &&
++        feedback.benchmarkResult == nil && message.isEmpty
++    }
++    private var startupUpdateReady: Bool { updateGate.checked && updateGate.required == nil }
++    private var installedNotesPending: Bool {
++        #if HORIZON_CATALOG_TEST
++        return false
++        #else
++        return PanelLook.isRelease && PanelLook.approvedReleaseNotes &&
++            InstalledNotes.due(installed:installedNotesBuild,lastShown:lastNotesBuild)
++        #endif
++    }
++    private var startupNotesHostReady: Bool {
++        HPELogLaunchOrder.notesReady(stable:startupPresentationHostStable && !diagnostics.promptVisible,
++            updateReady:startupUpdateReady, introPending:visualsIntroPending,
++            visualRoutePending:routeToVisuals, notesDue:installedNotesPending)
++    }
++    private var diagnosticPromptHostReady: Bool {
++        HPELogLaunchOrder.consentReady(stable:startupPresentationHostStable,
++            updateReady:startupUpdateReady, introPending:visualsIntroPending,
++            visualRoutePending:routeToVisuals, notesDue:installedNotesPending)
++    }
++    private func diagnosticCopy(_ ru: String, _ en: String) -> String {
++        HPELocalize.language == "ru" ? ru : en
++    }
+     var body: some View {
+         ZStack {
+             if let required = updateGate.required {
+@@ -375,7 +416,25 @@
+         .onAppear {
+             appIsActive = UIApplication.shared.applicationState == .active
+             visualsAccess.install(chatModel)
+-            HPELogDiagnostics.shared.retryOnLauncherAppearance()
++            presentInstalledNotesIfReady()
++            diagnostics.offerConsentPrompt(active: appIsActive, hostReady: diagnosticPromptHostReady)
++            diagnostics.retryOnLauncherAppearance()
++        }
++        .onChange(of:startupNotesHostReady) { _, ready in
++            if ready { presentInstalledNotesIfReady() }
++        }
++        .onChange(of:diagnosticPromptHostReady) { _, ready in
++            diagnostics.offerConsentPrompt(active: appIsActive, hostReady: ready)
++        }
++        .alert("Horizon PE",
++               isPresented: Binding(get: { diagnostics.promptVisible },
++                                    set: { if !$0 { diagnostics.dismissConsentPrompt() } })) {
++            Button(diagnosticCopy("Выключить", "Disable")) { diagnostics.resolveConsentPrompt(false) }
++            Button(diagnosticCopy("Включить", "Enable")) { diagnostics.resolveConsentPrompt(true) }
++        } message: {
++            Text(diagnosticCopy(
++                "Отчёты об ошибках. Разрешить отправку технических сведений об ошибке, модели iPhone, версии iOS и приложения в закрытый Telegram-канал разработчика? Без чатов, полных логов, имён и адресов серверов. Выбор можно изменить в разделе «О приложении».",
++                "Error reports. Allow sending technical error details, iPhone model, iOS and app version to the developer’s private Telegram channel? No chats, full logs, names or server addresses. You can change your choice in About."))
+         }
+         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+             appIsActive = false
+@@ -698,11 +757,7 @@
+ 
+     private func presentInstalledNotesIfReady() {
+         #if !HORIZON_CATALOG_TEST
+-        guard PanelLook.isRelease, PanelLook.approvedReleaseNotes,
+-              InstalledNotes.due(installed:installedNotesBuild,lastShown:lastNotesBuild),
+-              updateGate.checked, updateGate.required == nil, !launchBusy, !guiding,
+-              !showingChatAdmin, !editingLayout, releaseSheet == nil,
+-              feedback.benchmarkResult == nil, message.isEmpty, page == nil, !visualsPresented, !routeToVisuals else { return }
++        guard startupNotesHostReady else { return }
+         // Present the SAME dismissible destination used by the manual news button.
+         // Mark it seen only in the actual page's onAppear.
+         page = .news
+@@ -710,7 +765,7 @@
+     }
+ 
+     private var optionalPopupHostReady: Bool {
+-        appIsActive && assistantHomeVisible && !visualsPresented && !launcherPageIsPresented && !showingChatAdmin && !editingLayout
++        appIsActive && assistantHomeVisible && !visualsPresented && !launcherPageIsPresented && !showingChatAdmin && !editingLayout && !diagnostics.promptVisible && !visualsIntroPending && !routeToVisuals && !installedNotesPending
+     }
+ 
+     @MainActor private func presentPendingOptionalPopup() {
+--- a/ios/GameResources.swift
++++ b/ios/GameResources.swift
+@@ -102,7 +102,14 @@
+ }
+ 
+ private struct ResourceReleaseUnavailable: LocalizedError {
++    let status: Int
+     var errorDescription: String? { "GitHub не нашёл ZIP по ссылке. Используй импорт ZIP из Файлов." }
++}
++
++private struct ResourceHTTPStatusError: LocalizedError {
++    let status: Int
++    let detail: String
++    var errorDescription: String? { detail }
+ }
+ 
+ private final class ResourceDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+@@ -145,10 +152,10 @@
+             result=problem("Не удалось получить ZIP с GitHub.");return
+         }
+         if http.statusCode==404 || http.statusCode==410 {
+-            result = .failure(ResourceReleaseUnavailable()); return
++            result = .failure(ResourceReleaseUnavailable(status: http.statusCode)); return
+         }
+         guard http.statusCode==200 else {
+-            result=problem("GitHub не отдал ZIP. Проверь прямую ссылку на файл релиза. Если архив приватный, скачай его в Safari после входа и выбери «Импорт из Файлов».")
++            result = .failure(ResourceHTTPStatusError(status: http.statusCode, detail: "GitHub не отдал ZIP. Проверь прямую ссылку на файл релиза. Если архив приватный, скачай его в Safari после входа и выбери «Импорт из Файлов»."))
+             return
+         }
+         do {
+@@ -350,6 +357,7 @@
+ 
+     private func complete(_ id: UUID, _ error: Error?) {
+         guard identity == id else { return }
++        let failedPhase = phase
+         let cancelled = phase == .cancelling || error is CancellationError
+         phase = .idle; identity = nil; transfer = nil; request = nil
+         fraction = nil; detail = ""
+@@ -361,6 +369,16 @@
+         if cancelled {
+             notice = "Операция отменена. Данные игры не изменились."
+         } else if let error {
++            switch failedPhase {
++            case .downloading:
++                let status = (error as? ResourceReleaseUnavailable)?.status ?? (error as? ResourceHTTPStatusError)?.status
++                if let status, (400...599).contains(status) {
++                    HPELogDiagnostics.shared.record(.gameResourceHTTPError, httpStatus: status)
++                } else { HPELogDiagnostics.shared.record(.gameResourceDownloadFailed) }
++            case .checking, .unpacking, .installing:
++                HPELogDiagnostics.shared.record(.gameResourceUnpackFailed)
++            default: break
++            }
+             issue = (error as? Resources.Problem)?.detail ?? error.localizedDescription
+         } else {
+             notice = "Ресурсы игры загружены."
+--- a/ios/HPELogDiagnostics.swift
++++ b/ios/HPELogDiagnostics.swift
+@@ -35,6 +35,8 @@
+     private let prefs = HPELogPreferences(defaults: .standard)
+     private let queue = HPELogQueue(defaults: .standard)
+     @Published private(set) var choice: HPELogChoice = .waitingConsent
++    @Published private(set) var promptVisible = false
++    private var promptSession = HPELogConsentPromptSession()
+     // Default build is fail-closed. ONLY a separately reviewed authorized next
+     // ordinary build, after Worker configuration and Visuals acceptance, adds
+     // the compile flag. No shared key is embedded even when enabled.
+@@ -51,23 +53,31 @@
+     private var epoch = UUID()
+     private init() {
+         choice = prefs.choice
+-        if !choice.consented || !reviewedReleaseEnabled { queue.clear() }
++        if !choice.retainQueue { queue.clear() }
+     }
+     var serviceReady: Bool { reviewedReleaseEnabled }
++    func offerConsentPrompt(active: Bool, hostReady: Bool) {
++        guard serviceReady, promptSession.offer(choice: choice, active: active, hostReady: hostReady) else { return }
++        promptVisible = true
++    }
++    // A system dismissal is not consent, nor a persistently saved decision.
++    func dismissConsentPrompt() { promptVisible = false }
++    func resolveConsentPrompt(_ enabled: Bool) {
++        guard choice.needsScopeChoice else { return }
++        setSwitch(enabled)
++        if enabled { retryOnLauncherAppearance() }
++    }
+     func setSwitch(_ value: Bool) {
++        guard !value || serviceReady else { return }
+         prefs.setSwitch(value)
+         choice = prefs.choice
++        promptVisible = false
+         if !value {
+             epoch = UUID()
+             job?.cancel(); job = nil
+             activeSession?.invalidateAndCancel(); activeSession = nil
+             queue.clear()
+         }
+-    }
+-    func approveDisclosedConsent() {
+-        guard serviceReady else { return }
+-        prefs.approveDisclosedV1()
+-        choice = prefs.choice
+     }
+     private func metadata() -> HPELogMetadata? {
+         var info = utsname()
+@@ -79,9 +89,9 @@
+                      buildText: Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String,
+                      model: family, ios: UIDevice.current.systemVersion)
+     }
+-    func record(_ kind: HPELogKind) {
+-        guard serviceReady, choice.consented, let metadata = metadata() else { return }
+-        queue.record(kind: kind, metadata: metadata, now: Int64(Date().timeIntervalSince1970))
++    func record(_ kind: HPELogKind, httpStatus: Int? = nil) {
++        guard serviceReady, choice.permits(kind), kind.accepts(httpStatus), let metadata = metadata() else { return }
++        queue.record(kind: kind, metadata: metadata, now: Int64(Date().timeIntervalSince1970), httpStatus: httpStatus)
+     }
+     private func makeSession() -> URLSession {
+         let config = URLSessionConfiguration.ephemeral
+@@ -113,9 +123,9 @@
+             let now = Int64(Date().timeIntervalSince1970)
+             let events = queue.read(now: now)
+             // Bound to at most one eligible report each launch.
+-            guard var event = events.first(where: { $0.nextEligible <= now }),
++            guard var event = events.first(where: { $0.nextEligible <= now && choice.permits($0.kind) }),
+                   let challengeRequest = HPELogRequest.challenge(event:event),
+-                  !Task.isCancelled, epoch == thisEpoch, choice.consented else { job = nil; return }
++                  !Task.isCancelled, epoch == thisEpoch, choice.permits(event.kind) else { job = nil; return }
+             // Persist attempt before network I/O; no retry if OFF during await.
+             event.attempts += 1
+             event.nextEligible = now + min(86400, Int64(1 << (event.attempts-1))*3600)
+@@ -127,10 +137,10 @@
+             do {
+                 if let (status,data) = try await request(challengeRequest,using:session) {
+                     if status == 409 || status == 400 { terminal = true }
+-                    if status == 201, !Task.isCancelled, epoch == thisEpoch, choice.consented,
++                    if status == 201, !Task.isCancelled, epoch == thisEpoch, choice.permits(event.kind),
+                        let challenge = HPELogChallenge.decode(data),
+                        let proof = await HPELogProofSolver.solve(challenge),
+-                       !Task.isCancelled, epoch == thisEpoch, choice.consented,
++                       !Task.isCancelled, epoch == thisEpoch, choice.permits(event.kind),
+                        let report = HPELogRequest.make(event:event,challenge:challenge.challenge,proof:proof),
+                        let (done,_) = try await request(report,using:session) {
+                         // Duplicate/uncertain delivery is never resent under a new ID.
+@@ -138,11 +148,20 @@
+                     }
+                 }
+             } catch { /* No raw network errors are stored or echoed. */ }
+-            guard !Task.isCancelled, epoch == thisEpoch, choice.consented else { return }
++            guard !Task.isCancelled, epoch == thisEpoch, choice.permits(event.kind) else { return }
+             if terminal {
+                 queue.markDelivered(id:event.id,now:Int64(Date().timeIntervalSince1970))
+             }
+         }
++    }
++}
++// Numeric, closed boundary; no borrowing pointers or reading local log files.
++@_cdecl("hpe_diagnostic_event")
++public func hpeDiagnosticEvent(_ code: UInt32, _ status: UInt32) {
++    guard let kind = HPELogKind.native(code),
++          kind.accepts(status == 0 ? nil : Int(status)) else { return }
++    DispatchQueue.main.async {
++        HPELogDiagnostics.shared.record(kind, httpStatus: status == 0 ? nil : Int(status))
+     }
+ }
+ private final class HPELogNoRedirect: NSObject, URLSessionTaskDelegate {
+@@ -155,19 +174,23 @@
+     @ObservedObject private var model = HPELogDiagnostics.shared
+     private func copy(_ ru: String, _ en: String) -> String { HPELocalize.language == "ru" ? ru : en }
+     var body: some View {
++        Text(copy(
++            "Включая переключатель, вы разрешаете автоматически отправлять при следующих запусках только тип технической ошибки запуска, загрузки ресурсов и серверных пакетов, подключения или загрузки модов, код HTTP 400–599 (если применимо), название известного участка кода, версию и сборку Horizon PE, модель iPhone и версию iOS. Не отправляются переписки, токены, имена, адреса серверов, полные логи или идентификаторы установки. Отчёт получает команда Horizon PE в закрытом Telegram-канале через защищённый сервер. Выключение удаляет очередь и прекращает будущую отправку; уже доставленные отчёты остаются у команды.",
++            "Turning this on allows the app to automatically send only the following information at subsequent launches: the technical error type (startup, resource and server-pack download/install, connection or mod loading), HTTP status 400–599 when applicable, a known code location, Horizon PE version/build, iPhone model and iOS version. Chats, tokens, names, server addresses, full logs and installation identifiers are not sent. The Horizon PE team receives reports in a private Telegram channel via a secure server. Switching off clears the queue and stops future sending; delivered reports remain with the team."))
++            .font(.footnote).foregroundStyle(PanelLook.dim)
+         Toggle(copy("Отчёты о логах", "Diagnostic reports"), isOn: Binding(
+-            get: { model.choice.switchOn }, set: { model.setSwitch($0) }))
++            get: { model.serviceReady && model.choice.switchOn }, set: { model.setSwitch($0) }))
++            .disabled(!model.serviceReady)
+             .accessibilityIdentifier("about.logDiagnostics")
+-        Text(copy(
+-            "Помощь в исправлении ошибок: после отдельного согласия автоматически при следующих запусках отправляются только тип технической ошибки, название известного участка кода, версия и сборка Horizon PE, модель iPhone и версия iOS. Не отправляются переписки, токены, имена, адреса серверов, полные логи или идентификаторы установки. Отчёт получает команда Horizon PE в закрытом Telegram-канале через защищённый сервер. Выключение удаляет очередь и прекращает будущую отправку; уже доставленные отчёты остаются у команды.",
+-            "Help fix bugs: after separate consent, at subsequent launches only the technical error type, a known code location, Horizon PE version/build, iPhone model and iOS version are sent automatically. Chats, tokens, names, server addresses, full logs and installation identifiers are not sent. The Horizon PE team receives reports in a private Telegram channel via a secure server. Switching off clears the queue and stops future sending; delivered reports remain with the team."))
+-            .font(.footnote).foregroundStyle(PanelLook.dim)
+-        if model.choice.switchOn && !model.serviceReady {
++        if model.choice == .acceptedV1 && model.serviceReady {
++            Text(copy("Обновлён состав отчётов. Отправка приостановлена, пока вы не включите переключатель.",
++                      "Report scope has changed. Sending is paused until you turn the switch on."))
++                .font(.caption).foregroundStyle(PanelLook.dim)
++        }
++        if !model.serviceReady {
+             Text(copy("Отправка ещё не доступна. Пока отчёты не собираются и не отправляются.",
+                       "Sending is not available yet. No reports are collected or sent."))
+                 .font(.caption).foregroundStyle(PanelLook.dim)
+-        } else if model.choice == .waitingConsent {
+-            Button(copy("Разрешить отправку отчётов", "Allow sending reports")) { model.approveDisclosedConsent() }
+         }
+     }
+ }
+--- a/ios/HPELogDiagnosticsCore.swift
++++ b/ios/HPELogDiagnosticsCore.swift
+@@ -3,12 +3,16 @@
+ import FoundationNetworking
+ #endif
+ 
+-// The default preference is ON, not consent. A new or upgraded installation
+-// does not collect or transmit anything until the separately disclosed choice.
++// A switch is an effective consent state, never a default-on preference.
++// Old consent is preserved as a migration marker, but expanded scope remains
++// paused until the user actively enables the clearly disclosed new switch.
+ enum HPELogChoice: String {
+-    case waitingConsent, acceptedV1, off
+-    var switchOn: Bool { self != .off }
+-    var consented: Bool { self == .acceptedV1 }
++    case waitingConsent, acceptedV1, acceptedV2, off, offV2
++    var switchOn: Bool { self == .acceptedV2 }
++    var consented: Bool { switchOn }
++    var retainQueue: Bool { self == .acceptedV1 || self == .acceptedV2 }
++    var needsScopeChoice: Bool { self != .acceptedV2 && self != .offV2 }
++    func permits(_ kind: HPELogKind) -> Bool { consented }
+ }
+ struct HPELogPreferences {
+     static let key = "hpe.anonymousDiagnostics.choice.v1"
+@@ -18,28 +22,92 @@
+         guard let text = value as? String else { return .off }
+         return HPELogChoice(rawValue: text) ?? .off
+     }
++    // Called only by an explicit alert button or the disclosed About switch.
+     func setSwitch(_ enabled: Bool) {
+-        if enabled {
+-            // Explicitly turning the preference on never restores old consent.
+-            if choice == .off { defaults.set(HPELogChoice.waitingConsent.rawValue, forKey: Self.key) }
+-        } else {
+-            defaults.set(HPELogChoice.off.rawValue, forKey: Self.key)
+-        }
+-    }
+-    func approveDisclosedV1() {
+-        guard choice == .waitingConsent else { return }
+-        defaults.set(HPELogChoice.acceptedV1.rawValue, forKey: Self.key)
++        defaults.set((enabled ? HPELogChoice.acceptedV2 : HPELogChoice.offV2).rawValue, forKey: Self.key)
++    }
++}
++// Release metadata can pin the one intended public intro build. Absent
++// metadata preserves the existing private-test track; 0 explicitly disables.
++enum HPELogLaunchOrder {
++    static func introBuildAllowed(installed: Int, approvedIntroBuild: Int?) -> Bool {
++        guard let approvedIntroBuild else { return true }
++        return installed > 0 && approvedIntroBuild > 0 && installed == approvedIntroBuild
++    }
++    static func introPending(eligible: Bool, accessChecking: Bool, accessAllowed: Bool) -> Bool {
++        eligible && (accessChecking || accessAllowed)
++    }
++    static func notesReady(stable: Bool, updateReady: Bool, introPending: Bool,
++                           visualRoutePending: Bool, notesDue: Bool) -> Bool {
++        stable && updateReady && !introPending && !visualRoutePending && notesDue
++    }
++    static func consentReady(stable: Bool, updateReady: Bool, introPending: Bool,
++                             visualRoutePending: Bool, notesDue: Bool) -> Bool {
++        stable && updateReady && !introPending && !visualRoutePending && !notesDue
++    }
++}
++// Process-scoped presentation eligibility; no persisted decision on offer or
++// dismissal. New process retries a dismissed prompt, but never repeats a choice.
++struct HPELogConsentPromptSession {
++    private(set) var offered = false
++    mutating func offer(choice: HPELogChoice, active: Bool, hostReady: Bool) -> Bool {
++        guard active && hostReady && choice.needsScopeChoice && !offered else { return false }
++        offered = true
++        return true
+     }
+ }
+ enum HPELogKind: String, Codable, Equatable, CaseIterable {
+     case launcherPreparationFailed = "launcher_preparation_failed"
+     case engineRejectedStart = "engine_rejected_start"
+     case engineReportedFailure = "engine_reported_failure"
++    case serverPackDownloadFailed = "server_pack_download_failed"
++    case serverPackHTTPError = "server_pack_http_error"
++    case serverPackInvalidArchive = "server_pack_invalid_archive"
++    case serverPackInvalidMetadata = "server_pack_invalid_metadata"
++    case connectionFailed = "connection_failed"
++    case connectionTimedOut = "connection_timed_out"
++    case originalModLoadFailed = "original_mod_load_failed"
++    case gameResourceDownloadFailed = "game_resource_download_failed"
++    case gameResourceHTTPError = "game_resource_http_error"
++    case gameResourceUnpackFailed = "game_resource_unpack_failed"
++    var expanded: Bool {
++        switch self {
++        case .launcherPreparationFailed, .engineRejectedStart, .engineReportedFailure: return false
++        default: return true
++        }
++    }
++    var requiresHTTPStatus: Bool { self == .serverPackHTTPError || self == .gameResourceHTTPError }
++    func accepts(_ status: Int?) -> Bool {
++        if requiresHTTPStatus { return status.map { (400...599).contains($0) } ?? false }
++        return status == nil
++    }
++    static func native(_ code: UInt32) -> Self? {
++        switch code {
++        case 1: return .serverPackDownloadFailed
++        case 2: return .serverPackHTTPError
++        case 3: return .serverPackInvalidArchive
++        case 4: return .serverPackInvalidMetadata
++        case 5: return .connectionFailed
++        case 6: return .connectionTimedOut
++        case 7: return .originalModLoadFailed
++        default: return nil
++        }
++    }
+     var symbol: String {
+         switch self {
+         case .launcherPreparationFailed: return "Launcher.launchGame"
+         case .engineRejectedStart: return "Feedback.start"
+         case .engineReportedFailure: return "failedLaunch"
++        case .serverPackDownloadFailed: return "ServerPack.download"
++        case .serverPackHTTPError: return "ServerPack.download"
++        case .serverPackInvalidArchive: return "ServerPack.archive"
++        case .serverPackInvalidMetadata: return "ServerPack.metadata"
++        case .connectionFailed: return "Network.connect"
++        case .connectionTimedOut: return "Network.timeout"
++        case .originalModLoadFailed: return "OriginalRuntime.prepare"
++        case .gameResourceDownloadFailed: return "GameResources.download"
++        case .gameResourceHTTPError: return "GameResources.download"
++        case .gameResourceUnpackFailed: return "GameResources.install"
+         }
+     }
+ }
+@@ -67,24 +135,26 @@
+     let id: String
+     let kind: HPELogKind
+     let metadata: HPELogMetadata
++    let httpStatus: Int?
+     // Local bookkeeping only, not part of wire payload.
+     let created: Int64
+     var attempts: Int
+     var nextEligible: Int64
+-    static func make(kind: HPELogKind, metadata: HPELogMetadata, now: Int64) -> Self {
+-        Self(id: UUID().uuidString.lowercased(), kind: kind, metadata: metadata, created: now, attempts: 0, nextEligible: now)
++    static func make(kind: HPELogKind, metadata: HPELogMetadata, now: Int64, httpStatus: Int? = nil) -> Self {
++        Self(id: UUID().uuidString.lowercased(), kind: kind, metadata: metadata, httpStatus: httpStatus, created: now, attempts: 0, nextEligible: now)
+     }
+     var valid: Bool {
+         id.range(of: #"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z"#, options: .regularExpression) != nil &&
+-        metadata.valid && created > 0 && (0...3).contains(attempts) && nextEligible >= created && nextEligible - created <= 7*86400
++        metadata.valid && kind.accepts(httpStatus) && created > 0 && (0...3).contains(attempts) && nextEligible >= created && nextEligible - created <= 7*86400
+     }
+     func wireData() -> Data? {
+         guard valid else { return nil }
+         // Closed allowlisted schema. No raw log text, URLs, paths, error.localizedDescription,
+         // crash memory, timestamps, account fields or install/device IDs.
+-        let wire: [String: Any] = ["id": id, "kind": kind.rawValue, "symbol": kind.symbol,
++        var wire: [String: Any] = ["id": id, "kind": kind.rawValue, "symbol": kind.symbol,
+                                    "version": metadata.version, "build": metadata.build,
+                                    "model": metadata.model, "ios": metadata.ios]
++        if let httpStatus { wire["http_status"] = httpStatus }
+         guard let body = try? JSONSerialization.data(withJSONObject: wire), body.count <= 1024 else { return nil }
+         return body
+     }
+@@ -107,12 +177,12 @@
+     func markDelivered(id: String, now: Int64) {
+         save(read(now: now).filter { $0.id != id })
+     }
+-    func record(kind: HPELogKind, metadata: HPELogMetadata, now: Int64) {
+-        guard metadata.valid else { return }
++    func record(kind: HPELogKind, metadata: HPELogMetadata, now: Int64, httpStatus: Int? = nil) {
++        guard metadata.valid, kind.accepts(httpStatus) else { return }
+         var events = read(now: now)
+         // Collapse same classification and same metadata in a local 24-hour window.
+-        if !events.contains(where: { $0.kind == kind && $0.metadata == metadata && now - $0.created < 86400 }) {
+-            events.append(.make(kind: kind, metadata: metadata, now: now))
++        if !events.contains(where: { $0.kind == kind && $0.httpStatus == httpStatus && $0.metadata == metadata && now - $0.created < 86400 }) {
++            events.append(.make(kind: kind, metadata: metadata, now: now, httpStatus: httpStatus))
+         }
+         save(events)
+     }

@@ -1,0 +1,161 @@
+diff --git a/ios/App.swift b/ios/App.swift
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -392,6 +392,18 @@
+             updateReady:startupUpdateReady, introPending:visualsIntroPending,
+             visualRoutePending:routeToVisuals, notesDue:installedNotesPending)
+     }
++    private var diagnosticOwnerVerified: Bool {
++        // Profile data is fetched by the authenticated chat RPC, not a local
++        // nickname or client-side access flag. The owner role includes the
++        // matching session user identity and server-verified admin status.
++        chatModel.signedIn && chatModel.profileResolved && chatModel.managesPermissions &&
++            chatModel.profile?.user_id == chatModel.myID && chatModel.myID != nil
++    }
++    private func offerDiagnosticsIfReady() {
++        diagnostics.offerConsentPrompt(active: appIsActive, hostReady: diagnosticPromptHostReady)
++        diagnostics.offerOwnerRetest(active: appIsActive, hostReady: diagnosticPromptHostReady,
++                                     ownerVerified: diagnosticOwnerVerified)
++    }
+     private func diagnosticCopy(_ ru: String, _ en: String) -> String {
+         HPELocalize.language == "ru" ? ru : en
+     }
+@@ -418,20 +430,24 @@
+             appIsActive = UIApplication.shared.applicationState == .active
+             visualsAccess.install(chatModel)
+             presentInstalledNotesIfReady()
+-            diagnostics.offerConsentPrompt(active: appIsActive, hostReady: diagnosticPromptHostReady)
++            offerDiagnosticsIfReady()
+             diagnostics.retryOnLauncherAppearance()
+         }
+         .onChange(of:startupNotesHostReady) { _, ready in
+             if ready { presentInstalledNotesIfReady() }
+         }
+-        .onChange(of:diagnosticPromptHostReady) { _, ready in
+-            diagnostics.offerConsentPrompt(active: appIsActive, hostReady: ready)
++        .onChange(of:diagnosticPromptHostReady) { _, _ in
++            offerDiagnosticsIfReady()
++        }
++        .onChange(of:diagnosticOwnerVerified) { _, _ in
++            // The profile can resolve after What's New has already closed.
++            offerDiagnosticsIfReady()
+         }
+         .alert("Horizon PE",
+                isPresented: Binding(get: { diagnostics.promptVisible },
+                                     set: { if !$0 { diagnostics.dismissConsentPrompt() } })) {
+-            Button(diagnosticCopy("Выключить", "Disable")) { diagnostics.resolveConsentPrompt(false) }
+-            Button(diagnosticCopy("Включить", "Enable")) { diagnostics.resolveConsentPrompt(true) }
++            Button(diagnosticCopy("Выключить", "Disable")) { diagnostics.resolveConsentPrompt(false, ownerVerified: diagnosticOwnerVerified) }
++            Button(diagnosticCopy("Включить", "Enable")) { diagnostics.resolveConsentPrompt(true, ownerVerified: diagnosticOwnerVerified) }
+         } message: {
+             Text(diagnosticCopy(
+                 "Отчёты об ошибках. Разрешить отправку разработчику технических сведений об ошибках и версии Horizon PE?",
+diff --git a/ios/HPELogDiagnostics.swift b/ios/HPELogDiagnostics.swift
+--- a/ios/HPELogDiagnostics.swift
++++ b/ios/HPELogDiagnostics.swift
+@@ -32,6 +32,11 @@
+     static let shared = HPELogDiagnostics()
+     private let prefs = HPELogPreferences(defaults: .standard)
+     private let queue = HPELogQueue(defaults: .standard)
++    private let ownerRetest = HPELogOwnerRetest(defaults: .standard,
++        enabled: HPELogOwnerRetest.applies(privateFlag: HPELogOwnerRetest.privateBuildFlag,
++            installedBuild: Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String))
++    // Distinguish the already-resolved owner's extra modal from ordinary consent.
++    private var ownerRetestPrompt = false
+     @Published private(set) var choice: HPELogChoice = .waitingConsent
+     @Published private(set) var promptVisible = false
+     private var promptSession = HPELogConsentPromptSession()
+@@ -59,10 +64,23 @@
+         guard serviceReady, promptSession.offer(choice: choice, active: active, hostReady: hostReady) else { return }
+         promptVisible = true
+     }
++    func offerOwnerRetest(active: Bool, hostReady: Bool, ownerVerified: Bool) {
++        guard serviceReady, !promptVisible,
++              ownerRetest.offer(choice: choice, ownerVerified: ownerVerified, active: active, hostReady: hostReady) else { return }
++        ownerRetestPrompt = true
++        promptVisible = true
++    }
+     // A system dismissal is not consent, nor a persistently saved decision.
++    // B95's separate seen receipt prevents repeating the owner visual test;
++    // it does not resolve its gate. Normal prompt behavior is unchanged.
+     func dismissConsentPrompt() { promptVisible = false }
+-    func resolveConsentPrompt(_ enabled: Bool) {
+-        guard choice.needsScopeChoice else { return }
++    func resolveConsentPrompt(_ enabled: Bool, ownerVerified: Bool = false) {
++        if ownerRetestPrompt {
++            // Recheck the live verified profile at the explicit button tap.
++            guard ownerVerified else { ownerRetestPrompt = false; promptVisible = false; return }
++        } else {
++            guard choice.needsScopeChoice else { return }
++        }
+         setSwitch(enabled)
+         if enabled { retryOnLauncherAppearance() }
+     }
+@@ -70,6 +88,8 @@
+         guard !value || serviceReady else { return }
+         prefs.setSwitch(value)
+         choice = prefs.choice
++        ownerRetest.didChooseExplicitly()
++        ownerRetestPrompt = false
+         promptVisible = false
+         if !value {
+             epoch = UUID()
+@@ -83,7 +103,7 @@
+               buildText: Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String)
+     }
+     func record(_ kind: HPELogKind, httpStatus: Int? = nil) {
+-        guard serviceReady, choice.permits(kind), kind.accepts(httpStatus), let metadata = metadata() else { return }
++        guard serviceReady, ownerRetest.deliveryAllowed, choice.permits(kind), kind.accepts(httpStatus), let metadata = metadata() else { return }
+         queue.record(kind: kind, metadata: metadata, now: Int64(Date().timeIntervalSince1970), httpStatus: httpStatus)
+     }
+     private func makeSession() -> URLSession {
+@@ -109,7 +129,7 @@
+         return (http.statusCode,data)
+     }
+     func retryOnLauncherAppearance() {
+-        guard !attemptedThisLaunch, serviceReady, choice.consented else { return }
++        guard !attemptedThisLaunch, serviceReady, ownerRetest.deliveryAllowed, choice.consented else { return }
+         attemptedThisLaunch = true
+         let thisEpoch = epoch
+         job = Task { @MainActor in
+diff --git a/ios/HPELogDiagnosticsCore.swift b/ios/HPELogDiagnosticsCore.swift
+--- a/ios/HPELogDiagnosticsCore.swift
++++ b/ios/HPELogDiagnosticsCore.swift
+@@ -25,6 +25,37 @@
+     // Called only by an explicit alert button or the disclosed About switch.
+     func setSwitch(_ enabled: Bool) {
+         defaults.set((enabled ? HPELogChoice.acceptedV2 : HPELogChoice.offV2).rawValue, forKey: Self.key)
++    }
++}
++// Private B95 owner-only visual verification. Separate from canonical consent;
++// future release builds ignore these local test receipts. Never change the
++// saved normal choice on offer or dismissal. No report is queued or sent by
++// this private build until an explicit choice is recorded for it.
++struct HPELogOwnerRetest {
++    static let seenKey = "hpe.anonymousDiagnostics.ownerRetest.B95.seen"
++    static let resolvedKey = "hpe.anonymousDiagnostics.ownerRetest.B95.resolved"
++    let defaults: UserDefaults
++    let enabled: Bool
++    static func applies(privateFlag: Bool, installedBuild: String?) -> Bool {
++        privateFlag && installedBuild == "95"
++    }
++    static var privateBuildFlag: Bool {
++        #if HORIZON_OWNER_DIAGNOSTICS_CONSENT_RETEST_B95
++        return true
++        #else
++        return false
++        #endif
++    }
++    var deliveryAllowed: Bool { !enabled || defaults.bool(forKey: Self.resolvedKey) }
++    func offer(choice: HPELogChoice, ownerVerified: Bool, active: Bool, hostReady: Bool) -> Bool {
++        guard enabled && ownerVerified && active && hostReady && !choice.needsScopeChoice &&
++              !defaults.bool(forKey: Self.seenKey) && !defaults.bool(forKey: Self.resolvedKey) else { return false }
++        defaults.set(true, forKey: Self.seenKey)
++        return true
++    }
++    func didChooseExplicitly() {
++        guard enabled else { return }
++        defaults.set(true, forKey: Self.resolvedKey)
+     }
+ }
+ // Release metadata can pin the one intended public intro build. Absent
