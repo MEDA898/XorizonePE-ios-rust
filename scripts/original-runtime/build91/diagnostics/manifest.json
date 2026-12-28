@@ -1,0 +1,39 @@
+{
+  "baseline_build": 90,
+  "baseline_commit": "73d88c98118e94ddcd83fba94df4a0735a05b36d",
+  "baseline_stage_sha256": "5aba79505f8482ea90eaed5899d9218b62b36ca8faddd8b74d45e209f13dcce0",
+  "baseline_tree": "9da7cb4dc69fa1243d0781c3ebe7065da96b0b7c",
+  "host_files": {
+    "ios/App.swift": {
+      "after": "ee49bf6e050969c048caed6492987fc92340e80c53245ad013b0672ee393fd6d",
+      "before": "eb984d5448206cd1a3e66b9e3b48df1fde6c04bc5d931c037fedaf82f0ea3542"
+    },
+    "ios/HPELogDiagnostics.swift": {
+      "after": "c689b6ec8d3c65159e8ce3ddbed325522af5530211df4f553050131eb4eb0d7d",
+      "before": null
+    },
+    "ios/HPELogDiagnosticsCore.swift": {
+      "after": "a917679eeb80fabc86014dbdcab800ff61d8dd5fafab3d5420896405687759dc",
+      "before": null
+    },
+    "ios/Host.swift": {
+      "after": "c43fed6f631bd916e9e69b87695c7e76bd5c3119d2c8df2fc684a1cefc471b29",
+      "before": "c48e026d9831d7ca56bb728fd907bbdcc10927402889a4ad97a5d00e533e2db2"
+    }
+  },
+  "schema": 1,
+  "scope": "Build91 disabled ordinary diagnostics net overlay; B90 temporary UI retired entirely",
+  "sha256": {
+    "README.md": "1f7e2b380cfc2a7730862072d0d7ba177ca81dc54fd2c89f047b0b336af61f78",
+    "apply_stage.py": "73714acb19d01e2983c65748f12258e20b78477cbfefe21646179e36ee9edd58",
+    "derive_package.py": "f4e617100fe99ca5383f9fbb8ef28ab00e71c2c6598dab287ef89f5f6c3ab773",
+    "host.patch": "5b1f8ad8fa9c76d935f00c635f4f20a5ca588c020e6346c3f5a629a01dac4473",
+    "retire-b90-test-reference.patch": "01b71588100a4eb974aa9e2c4d93e71f249a973642bdb41938f1011856d87f2d",
+    "tests/DiagnosticCoreFixture.swift": "b2c131a673978a14d7f1a6de4228b9d6b189c18c178fbf81409f1fffcbc3ebde",
+    "tests/verify_overlay.py": "1eb54eb78ae20ba6b3ebe76f398fd0af3500df516077d621a254ba21b4d3ff6a",
+    "worker-draft.patch": "636058a447b64bd9d812920ecc30602ace38e040696dcc0d7664135796f009ce",
+    "worker/baseline.mjs": "11446321be092ac962ed32706733065d2247e0bc163af492c581a4740a16c94f",
+    "worker/candidate.mjs": "4aacb2c6e096268b355f9d25c59c01ab2c07bf832c1b75abb099449f97942e4b",
+    "worker/test.mjs": "e20d3a9c9c11d933d9bab03c1675a7976b5ef375c3ddc8bc701ca894f765d520"
+  }
+}
