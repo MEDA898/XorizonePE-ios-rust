@@ -1,0 +1,239 @@
+diff --git a/engine/crates/horizon-client/src/server_packs.rs b/engine/crates/horizon-client/src/server_packs.rs
+--- a/engine/crates/horizon-client/src/server_packs.rs
++++ b/engine/crates/horizon-client/src/server_packs.rs
+@@ -5,6 +5,8 @@
+ //! starts the downloads [`ServerPacks::tick`] asks for and reloads the
+ //! resources with [`ServerPacks::active`] when it asks for a reload.
+ pub mod download;
++#[cfg(target_os = "ios")]
++mod files_export;
+ 
+ use std::path::PathBuf;
+ 
+diff --git a/engine/crates/horizon-client/src/server_packs/download.rs b/engine/crates/horizon-client/src/server_packs/download.rs
+--- a/engine/crates/horizon-client/src/server_packs/download.rs
++++ b/engine/crates/horizon-client/src/server_packs/download.rs
+@@ -114,11 +114,18 @@
+             .name("download-queue".into())
+             .spawn(move || {
+                 for (requests, headers, progress) in todo {
+-                    if finished
+-                        .send(run(&dir, &requests, &headers, &progress))
+-                        .is_err()
+-                    {
++                    let batch = run(&dir, &requests, &headers, &progress);
++                    // Only accepted/validated private downloads may be exported.
++                    // Give the game its result first, so copying a large archive
++                    // cannot delay this batch's resource activation.
++                    #[cfg(target_os = "ios")]
++                    let exports: Vec<_> = batch.downloaded.iter().map(|(_, p)| p.clone()).collect();
++                    if finished.send(batch).is_err() {
+                         break;
++                    }
++                    #[cfg(target_os = "ios")]
++                    for path in exports {
++                        super::files_export::export_verified(&path);
+                     }
+                 }
+             })?;
+diff --git a/engine/crates/horizon-client/src/server_packs/files_export.rs b/engine/crates/horizon-client/src/server_packs/files_export.rs
+new file mode 100644
+--- /dev/null
++++ b/engine/crates/horizon-client/src/server_packs/files_export.rs
+@@ -0,0 +1,183 @@
++//! Read-only-to-the-game, per-installation Files exports of accepted server ZIPs.
++//! The downloader/renderer never reads exports. A user edit, rename or removal
++//! therefore cannot change an active pack or trusted private cache.
++//! Input is the private, already validated cache path from download::run.
++use rustix::{
++    fd::OwnedFd,
++    fs::{self as fd_fs, AtFlags, Mode, OFlags, RenameFlags},
++    io::Errno,
++};
++use sha1::{Digest, Sha1};
++use std::{
++    fs::File,
++    hash::{BuildHasher, RandomState},
++    io::{self, Read, Write},
++    os::unix::fs::MetadataExt,
++    path::Path,
++};
++
++const DIRECTORY: &str = "server-resourcepacks";
++const STAGING: &str = "server-pack-export-stage";
++const MAX_SIZE: u64 = 262_144_000;
++
++fn invalid() -> io::Error {
++    io::Error::new(io::ErrorKind::InvalidData, "invalid private server pack path or bytes")
++}
++
++fn open_dir(parent: &OwnedFd, child: &str) -> io::Result<OwnedFd> {
++    Ok(fd_fs::openat(
++        parent,
++        child,
++        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
++        Mode::empty(),
++    )?)
++}
++
++fn ensure_dir(parent: &OwnedFd, child: &str) -> io::Result<OwnedFd> {
++    match fd_fs::mkdirat(parent, child, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
++        Ok(()) | Err(Errno::EXIST) => open_dir(parent, child),
++        Err(e) => Err(e.into()),
++    }
++}
++
++// Components come from the actual cache naming scheme, never from a URL,
++// account name, display title, ZIP metadata, or incoming pack content.
++fn uuid_component(s: &str) -> bool {
++    s.len() == 36 && s.bytes().enumerate().all(|(i, b)| {
++        if matches!(i, 8 | 13 | 18 | 23) {
++            b == b'-'
++        } else {
++            b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
++        }
++    })
++}
++fn sha_component(s: &str) -> bool {
++    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
++}
++
++fn regular_unlinked(file: &File) -> io::Result<u64> {
++    let m = file.metadata()?;
++    if !m.is_file() || m.nlink() != 1 || m.len() == 0 || m.len() > MAX_SIZE {
++        return Err(invalid());
++    }
++    Ok(m.len())
++}
++
++// Export is allowed only after the actual game's validation; recheck byte
++// identity while copying to prevent a wrong cache object racing the exporter.
++fn copy_verified(source: &mut File, output: &mut File, expected_sha: &str) -> io::Result<()> {
++    let expected_len = regular_unlinked(source)?;
++    let mut sha = Sha1::new();
++    let mut copied = 0u64;
++    let mut buffer = [0u8; 64 * 1024];
++    loop {
++        let n = source.read(&mut buffer)?;
++        if n == 0 { break; }
++        copied += n as u64;
++        if copied > expected_len || copied > MAX_SIZE { return Err(invalid()); }
++        sha.update(&buffer[..n]);
++        output.write_all(&buffer[..n])?;
++    }
++    if copied != expected_len || format!("{:x}", sha.finalize()) != expected_sha {
++        return Err(invalid());
++    }
++    output.sync_all()?;
++    Ok(())
++}
++
++#[derive(Debug, PartialEq, Eq)]
++enum Exported {
++    Created,
++    Existing,
++}
++
++fn export_in(home: &Path, source: &Path) -> io::Result<Exported> {
++    let home = home.canonicalize()?;
++    let cache_path = home.join("Library/Caches/HorizonPE-v1/downloads");
++    // Legacy runtime's downloads alias is intentionally private. Determine
++    // the fixed cache object, then open every directory with no-follow FDs.
++    let actual = source.canonicalize()?;
++    let mut parts = actual.strip_prefix(&cache_path).map_err(|_| invalid())?.components();
++    let id = parts.next().and_then(|c| c.as_os_str().to_str()).ok_or_else(invalid)?;
++    let sha = parts.next().and_then(|c| c.as_os_str().to_str()).ok_or_else(invalid)?;
++    if parts.next().is_some() || !uuid_component(id) || !sha_component(sha) {
++        return Err(invalid());
++    }
++    let h = fd_fs::open(
++        &home,
++        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
++        Mode::empty(),
++    )?;
++    let docs = open_dir(&h, "Documents")?;
++    let public = ensure_dir(&docs, DIRECTORY)?;
++    // The content hash allows deduplication across servers with the same
++    // archive, so a validated cache hit does not make another large copy.
++    let final_name = format!("pack-{sha}.zip");
++    match fd_fs::statat(&public, final_name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
++        Ok(_) => return Ok(Exported::Existing), // never overwrite user objects
++        Err(Errno::NOENT) => (),
++        Err(e) => return Err(e.into()),
++    }
++
++    let lib = open_dir(&h, "Library")?;
++    let caches = open_dir(&lib, "Caches")?;
++    let private = open_dir(&caches, "HorizonPE-v1")?;
++    let downloads = open_dir(&private, "downloads")?;
++    let pack_id = open_dir(&downloads, id)?;
++    let mut input = File::from(fd_fs::openat(
++        &pack_id, sha,
++        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
++        Mode::empty(),
++    )?);
++    regular_unlinked(&input)?;
++    // The staging directory remains outside Documents and the active cache.
++    let staging = ensure_dir(&private, STAGING)?;
++    let nonce = RandomState::new().hash_one(std::time::Instant::now());
++    let mut temp = None;
++    for i in 0..32_u8 {
++        let name = format!(".hpe-pack-export-{nonce:016x}-{i:02x}.tmp");
++        match fd_fs::openat(
++            &staging, name.as_str(),
++            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
++            Mode::RUSR | Mode::WUSR,
++        ) {
++            Ok(fd) => { temp = Some((name, File::from(fd))); break; }
++            Err(Errno::EXIST) => (),
++            Err(e) => return Err(e.into()),
++        }
++    }
++    let (name, mut output) = temp.ok_or_else(invalid)?;
++    let result = (|| {
++        copy_verified(&mut input, &mut output, sha)?;
++        // Atomic no-overwrite rename. In rustix this maps to renameatx_np with
++        // RENAME_EXCL on iOS, not a hard link to the private cache inode.
++        match fd_fs::renameat_with(
++            &staging, name.as_str(),
++            &public, final_name.as_str(),
++            RenameFlags::NOREPLACE,
++        ) {
++            Ok(()) => {
++                let _ = fd_fs::fsync(&public);
++                Ok(Exported::Created)
++            }
++            Err(Errno::EXIST) => Ok(Exported::Existing),
++            Err(e) => Err(e.into()),
++        }
++    })();
++    // If rename succeeded the staging file is already gone; otherwise only
++    // this invocation's exclusive temporary file is unlinked.
++    drop(output);
++    let _ = fd_fs::unlinkat(&staging, name.as_str(), AtFlags::empty());
++    result
++}
++
++#[cfg(target_os = "ios")]
++pub(super) fn export_verified(path: &Path) {
++    // Don't report user paths, URLs, archive content, or identifiers.
++    // Export failure never changes the resource-pack protocol/activation.
++    if let Some(home) = std::env::var_os("HOME") {
++        if export_in(Path::new(&home), path).is_err() {
++            log::warn!("Horizon: local server pack Files export unavailable");
++        }
++    }
++}
+diff --git a/ios/hpe_storage_v1.c b/ios/hpe_storage_v1.c
+--- a/ios/hpe_storage_v1.c
++++ b/ios/hpe_storage_v1.c
+@@ -181,6 +181,9 @@
+    for(int i=0;owned[i];i++){step=owned[i];CHECKPOINT();if(transfer(f[1],step,f[4],step,phase)<0)goto bad;}
+  }
+  step=".layout-v1-complete";if(!complete){if(mkdirat(f[4],step,0700)<0||dir_sync(f[4])<0)goto bad;}
++ /* Server packs in Files are independent user exports, never an active runtime
++    alias. An existing user file/link at this optional path cannot block launch. */
++ {int d=dirat_fd(f[1],"server-resourcepacks",1);if(d>=0)close(d);}
+  step="runtime";if(change_cwd&&fchdir(f[4])<0)goto bad;
+  if(msg&&cap)msg[0]=0;
+  goto done;

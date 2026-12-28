@@ -1,0 +1,497 @@
+diff --git a/crates/horizon-client/src/game/control.rs b/crates/horizon-client/src/game/control.rs
+index 3ba3627c219d0d369f31bfb822e4a3223a5803a0..64ab036080004d989b3c7be72eb09c9913815855 100644
+--- a/crates/horizon-client/src/game/control.rs
++++ b/crates/horizon-client/src/game/control.rs
+@@ -509,9 +509,12 @@ impl Game<'_> {
+             }
+             "sculk" => Ok(Some(self.sculk_command(&words)?)),
+             // The real touch dispatcher, including finger identity and layout.
+-            // Only accessible on the local Linux harness in a private world.
++            // Linux harness. Network probes require explicit photo permission,
++            // an offscreen session and the touch test fixture.
+             #[cfg(target_os = "linux")]
+-            "touch-input" if self.work_permitted() => {
++            "touch-input" if self.work_permitted() || (self.options.offscreen
++                && std::env::var_os("HORIZON_TOUCH_LAB").is_some()
++                && self.private_photo_allowed() && self.screen==Screen::Playing) => {
+                 use winit::event::{DeviceId,Touch,TouchPhase};
+                 if words.len()>1 {
+                     let phase=match arg(1)?{
+@@ -1511,6 +1514,9 @@ impl Game<'_> {
+         });
+         if let Some(job)=self.work_status(){
+             status["visual_work"]=job;
++        }
++        if self.work_permitted() || (cfg!(target_os="linux") && self.options.offscreen
++            && self.private_photo_allowed()) {
+             status["visual_camera"]=json!({"mode":format!("{:?}",self.camera_type),
+                 "eye":self.view.eye,"at":self.view.position,"yaw":self.view.y_rot,"pitch":self.view.x_rot,
+                 "time":self.visuals.start_time_for_view(),"progress":self.visuals.camera_progress(),"orbit":self.visuals.angles(),"free":self.visuals.free_position(),"detached":self.visuals.detached()});
+diff --git a/crates/horizon-client/src/game/touch.rs b/crates/horizon-client/src/game/touch.rs
+index 9c2e2d5a6504b1f0c09f73d9bda790a8eda831f3..3f2bd7e6940d05bdc694a86008943251c725aa30 100644
+--- a/crates/horizon-client/src/game/touch.rs
++++ b/crates/horizon-client/src/game/touch.rs
+@@ -178,7 +178,13 @@ impl Game<'_> {
+         // Both hit testing and painting use the same filtered layout. Keep
+         // every item's geometry: ongoing fingers must retain their original
+         // stick centre, radius and key ownership through the transition.
+-        if self.moving_in_inventory() {
++        if self.visuals.free_position().is_some() && !self.pad.touch.editing() {
++            for item in &mut layout.items {
++                if !matches!(item.control,Control::Button(TouchButton::Chat|TouchButton::Pause|TouchButton::Edit)) {
++                    item.hidden=true;
++                }
++            }
++        } else if self.moving_in_inventory() {
+             for item in &mut layout.items {
+                 if !matches!(item.control, Control::Stick |
+                     Control::Button(TouchButton::Jump | TouchButton::Sneak)) {
+@@ -701,12 +707,13 @@ impl Game<'_> {
+         // The controller's toggle sneak flips sneaking itself on each press.
+         self.pad.touch.sneak_taps = true;
+         let frame = self.pad.touch.frame(&layout, Instant::now());
++        let photo=self.visuals.free_position().is_some();
+         let mut state = PadState {
+-            left: frame.stick,
++            left: if photo {[0.;2]} else {frame.stick},
+             ..PadState::default()
+         };
+         // F3 is the keyboard's: pressed and released as the key.
+-        let debug = frame.held.contains(&TouchButton::Debug);
++        let debug = !photo && frame.held.contains(&TouchButton::Debug);
+         if debug != self.pad.touch_debug {
+             self.pad.touch_debug = debug;
+             let id = super::pe_keys::DEBUG_ID;
+@@ -719,6 +726,7 @@ impl Game<'_> {
+             }
+         }
+         for held in frame.held {
++            if photo && !matches!(held,TouchButton::Chat|TouchButton::Pause) { continue; }
+             let button = match held.action() {
+                 Some(action) => self.settings.controller.binding(action),
+                 None if held == TouchButton::Pause => Some(Button::Start),
+@@ -739,7 +747,7 @@ impl Game<'_> {
+             );
+         }
+         if let Some(slot) = frame.slot
+-            && !self.spectator()
++            && !photo && !self.spectator()
+         {
+             self.hotbar_presses.push(slot);
+         }
+diff --git a/crates/horizon-client/src/game/visuals/config.rs b/crates/horizon-client/src/game/visuals/config.rs
+index 46e8a79570eeb854133de3b92bc01df3af146309..e71d0228f64b689a3bbd4ba7fb94d1263ffe6266 100644
+--- a/crates/horizon-client/src/game/visuals/config.rs
++++ b/crates/horizon-client/src/game/visuals/config.rs
+@@ -33,7 +33,7 @@ catalog! {
+  Swing 1 "Swing Animations" "Анимация рук" "Sword and fist" "Угол и скорость взмаха";
+  View 1 "View Model" "Модель рук" "Offsets and angles" "Положение и поворот";
+  Look 1 "Freelook" "Обзор" "Orbit while moving" "Сохраняет курс движения";
+- Free 1 "Freecam" "Полёт камеры" "Detach the camera in a private world" "Свободная камера в своём мире";
++ Free 1 "Freecam" "Полёт камеры" "Explore with a detached camera" "Свободная съёмка без движения персонажа";
+  Zoom 1 "Zoom" "Приближение" "Smooth magnification" "Плавный зум";
+  Aspect 1 "Aspect Ratio" "Пропорции" "Horizontal framing of the world and hand" "Пропорции игрового мира и рук без изменения интерфейса";
+  Fov 1 "Custom FOV" "Поле зрения" "Camera angle" "Угол обзора";
+@@ -195,6 +195,8 @@ pub struct Profile {
+     pub mods: BTreeMap<Fx, Settings>,
+     #[serde(default)]
+     pub marker_range_v2: bool,
++    #[serde(default)]
++    pub camera_speeds: bool,
+     pub world_menu: bool,
+     pub persistent: bool,
+     pub hidden_edge: bool,
+@@ -318,6 +320,7 @@ impl Default for Profile {
+                 Fx::Totem=>{s.flags[0]=true;s.value[0]=5./19.;s.value[1]=0.1;}
+                 Fx::Aura=>{s.flags[0]=true;s.value[0]=0.95;s.value[1]=0.36;s.value[2]=0.36;}
+                 Fx::Fly|Fx::WaterSpeed=>{s.flags[0]=true;s.value[0]=1.;}
++                Fx::Free=>{s.value[0]=0.21;s.value[2]=0.17;}
+                 Fx::FastPlace=>s.value[0]=1./9.,
+                 Fx::AirPlace=>s.value[0]=0.5,
+                 Fx::WorkHud=>{s.pos=[0.035,0.29,1.];s.on=true;}
+@@ -351,6 +354,7 @@ impl Default for Profile {
+             orb: [0.92, 0.125],
+             mods,
+             marker_range_v2:true,
++            camera_speeds:true,
+             world_menu: true,
+             persistent: false,
+             hidden_edge: true,
+@@ -395,6 +399,13 @@ impl Profile {
+         profile
+     }
+     pub fn sane(&mut self) {
++        if !self.camera_speeds {
++            if let Some(s)=self.mods.get_mut(&Fx::Free) {
++                s.value[0]=s.value[0].clamp(0.,1.)*0.25;
++                s.value[2]=s.value[0];
++            }
++            self.camera_speeds=true;
++        }
+         if !self.marker_range_v2 {
+             for key in [Fx::PlayerEsp,Fx::EntityEsp,Fx::Arrows,Fx::ItemTags] {
+                 if let Some(s)=self.mods.get_mut(&key) {
+diff --git a/crates/horizon-client/src/game/visuals/markers.rs b/crates/horizon-client/src/game/visuals/markers.rs
+index 9629098db00ed26d55ad76315ff6da8d7ed2f683..36809245a06bff56dd3d46bfaefd733c96fb7fee 100644
+--- a/crates/horizon-client/src/game/visuals/markers.rs
++++ b/crates/horizon-client/src/game/visuals/markers.rs
+@@ -470,7 +470,7 @@ impl State {
+         let players_ok = own || remote.is_some_and(|r| r.player_labels != Some(false));
+         let world_ok = own || grants & 2 != 0;
+         let tracked = own || grants & 1 != 0;
+-        let detached = self.detached();
++        let detached = self.free_position().is_some();
+         let Some(feet) = (if detached { Some(eye) } else { self.motion.feet }) else {return};
+         let [players, mobs, items, arrows] =
+             [Fx::PlayerEsp, Fx::EntityEsp, Fx::ItemTags, Fx::Arrows].map(|f| self.get(f));
+diff --git a/crates/horizon-client/src/game/visuals/mod.rs b/crates/horizon-client/src/game/visuals/mod.rs
+index e474dc5ead4d1afdeeaaf69e280201460fb6b309..d47fe19eba867159c90fc29ce1c9cba1965750c5 100644
+--- a/crates/horizon-client/src/game/visuals/mod.rs
++++ b/crates/horizon-client/src/game/visuals/mod.rs
+@@ -97,6 +97,7 @@ struct Motion {
+     returning: f32,
+     free_body: bool,
+     breadcrumbs: Vec<DVec3>,
++    trace_trimmed: bool,
+     stick: [f32; 2],
+     lift: f32,
+     zoom: f32,
+@@ -350,6 +351,9 @@ impl State {
+     pub(super) fn blended_free_position(&self, camera:[f64;3]) -> Option<[f64; 3]> {
+         let pos=DVec3::from_array(self.free_position()?);
+         let t=release_factor(self.motion.returning) as f64;
++        // When a very long curved trace was evicted, use an opaque
++        // shutter transition instead of cutting through unseen terrain.
++        if self.motion.trace_trimmed {return Some(if t<0.5 {pos.to_array()} else {camera})}
+         Some(photo::return_path(pos,&self.motion.breadcrumbs,DVec3::from_array(camera),t).to_array())
+     }
+     pub(super) fn drop_angle(&self, id: u32, seed: f32, ground: bool, flat: bool) -> f32 {
+@@ -793,6 +797,9 @@ impl Game<'_> {
+             v.motion.breadcrumbs.clear();
+             v.motion.returning = 0.;
+             v.motion.free_body = false;
++            v.motion.stick = [0.;2];
++            v.motion.trace_trimmed = false;
++            v.drags.retain(|_,d|!matches!(d.action,ui::Action::Stick|ui::Action::Lift(_)));
+             v.motion.lift = 0.;
+         }
+         if !can_look && (v.motion.blend > 0. || v.on(Fx::Look) || v.on(Fx::Zoom)) {
+@@ -815,7 +822,7 @@ impl Game<'_> {
+         let free = v.on(Fx::Free);
+         let look = v.on(Fx::Look);
+         let zoom = v.on(Fx::Zoom);
+-        let speed = if free { v.get(Fx::Free).value[0] } else { 0. };
++        let speed = v.get(Fx::Free).value;
+         let transition = 0.14+v.get(Fx::Free).value[1]*0.4;
+         let eye = pos+DVec3::Y*self.view.eye_height as f64;
+         let smooth = v.get(Fx::Look).value[1];
+@@ -849,34 +856,34 @@ impl Game<'_> {
+                 let last=DVec3::from_array(self.view.position);
+                 m.free=Some(if last.is_finite() && (m.returning>0. || last.distance_squared(eye)<144.) {last} else {eye});
+                 m.orbit=[self.view.y_rot,self.view.x_rot];
+-                if m.returning<=0.{m.breadcrumbs.clear();}
++                if m.returning<=0.{m.breadcrumbs.clear();m.trace_trimmed=false;}
+                 if let Some(at)=m.free{m.breadcrumbs.push(at);}
+                 m.free_time=0.;
+                 m.returning=0.;
+             }
+             m.free_time=(m.free_time+dt.min(1./30.)/transition).min(1.);
+-            let [x, y] = m.stick;
+-            let yaw = m.orbit[0].to_radians() as f64;
+-            let movement = DVec3::new(
+-                yaw.cos() * x as f64 - yaw.sin() * y as f64,
+-                m.lift as f64,
+-                yaw.sin() * x as f64 + yaw.cos() * y as f64,
+-            );
+-            if let Some(p) = &mut m.free {
+-                let step=dt.min(1./30.) * release_factor(m.free_time) * (2.+speed*12.);
+-                let delta=movement.clamp_length_max(1.) * step as f64;
++            if let Some(p)=&mut m.free {
++                let delta=photo::step(m.stick,m.lift,f64::from(m.orbit[0]).to_radians(),
++                    speed[0],speed[2],dt*release_factor(m.free_time));
+                 if delta.length_squared()>1e-12 {
+                     // The orbit is local. Only consult the client's currently loaded cells.
+                     let open=|point:DVec3|{
+                         let [x,y,z]=point.floor().as_ivec3().to_array();
+-                        if y<self.world.shape.min_y||y>=self.world.shape.max_y()||!self.world.loaded(x,z){return false}
++                        if y<self.world.shape.min_y||!self.world.loaded(x,z){return false}
++                        if y>=self.world.shape.max_y(){return point.y <= (self.world.shape.max_y() as f64 + 64.).max(eye.y+0.25)}
+                         if viewer{return true}
+                         let id=self.world.block(x,y,z);
+                         let facts=self.res.facts();
+                         facts.is_air(id)||matches!(&*facts.get(id).name,"minecraft:water"|"minecraft:bubble_column")
+                     };
+                     let next=photo::sweep(*p,delta,&open);
+-                    if next!=*p && m.breadcrumbs.len()<2048 && next.distance_squared(eye)<96.*96. {
++                    if next!=*p {
++                        // Never gate motion on distance to the avatar or a full
++                        // trace buffer. Keep the reverse trace bounded.
++                        if m.breadcrumbs.len()>=8192 {
++                            m.breadcrumbs.drain(..4096);
++                            m.trace_trimmed=true;
++                        }
+                         photo::remember(&mut m.breadcrumbs,*p,next);
+                         *p=next;
+                     }
+diff --git a/crates/horizon-client/src/game/visuals/photo.rs b/crates/horizon-client/src/game/visuals/photo.rs
+index 8799a4f7d41db2a2cfb217af618262d5316ee558..341cf45ffc57a6dbef43b933632e3d4aa6cff8d7 100644
+--- a/crates/horizon-client/src/game/visuals/photo.rs
++++ b/crates/horizon-client/src/game/visuals/photo.rs
+@@ -21,7 +21,12 @@ pub(super) fn track(prev: f32, next: f32) -> f32 {
+ // game integration
+ impl super::Game<'_> {
+     pub(in super::super) fn private_photo_allowed(&self) -> bool {
+-        self.work_permitted()
++        (self.work_permitted()
++            || (self.visuals.accessible()
++                && self
++                    .remote
++                    .as_ref()
++                    .is_some_and(|r| r.visual_permits & 4 != 0)))
+             && self.camera_mob().is_none()
+             && self.sleeping.is_none()
+             && self.riding.is_none()
+@@ -34,7 +39,7 @@ impl super::Game<'_> {
+ }
+ // path math
+ pub(super) fn sweep(start: DVec3, delta: DVec3, open: &impl Fn(DVec3) -> bool) -> DVec3 {
+-    let steps = (delta.length() / 0.078).ceil().clamp(1., 24.) as usize;
++    let steps = (delta.length() / 0.078).ceil().clamp(1., 80.) as usize;
+     let mut p = start;
+     // Axis separation permits sliding along an obstacle without tunnelling.
+     for _ in 0..steps {
+@@ -59,16 +64,47 @@ pub(super) fn sweep(start: DVec3, delta: DVec3, open: &impl Fn(DVec3) -> bool) -
+     }
+     p
+ }
++pub(super) fn speed(v: f32) -> f64 {
++    // Keep legacy presets (2...14) over the lower part of the control.
++    2. + 48. * f64::from(v.clamp(0., 1.))
++}
++pub(super) fn step(
++    stick: [f32; 2],
++    lift: f32,
++    yaw: f64,
++    horizontal: f32,
++    vertical: f32,
++    elapsed: f32,
++) -> DVec3 {
++    let [x, z] = stick.map(f64::from);
++    let (s, c) = yaw.sin_cos();
++    let tangent = DVec3::new(c * x - s * z, 0., s * x + c * z).clamp_length_max(1.);
++    (tangent * speed(horizontal) + DVec3::Y * f64::from(lift.clamp(-1., 1.)) * speed(vertical))
++        * f64::from(elapsed.clamp(0., 0.08))
++}
+ pub(super) fn remember(path: &mut Vec<DVec3>, p: DVec3, q: DVec3) {
+     if let Some(prev) = path.last() {
+         if p.distance_squared(*prev) < 1e-10 {
+             return;
+         }
+         let dp = (p - *prev).normalize_or_zero();
+-        if dp.dot((q - p).normalize_or_zero()) > 0.99995 && p.distance_squared(*prev) < 0.36 {
++        let next = (q - p).normalize_or_zero();
++        if dp.dot(next) > 0. && (p - *prev).cross(next).length_squared() < 1e-10 {
+             return;
+         }
+     }
++    // A repeated visit to the same point closes a loop. The return path
++    // can follow the earlier branch without crossing any new geometry.
++    if let Some(i) = path
++        .iter()
++        .enumerate()
++        .rev()
++        .take(48)
++        .find_map(|(i, a)| (a.distance_squared(p) < 1e-10).then_some(i))
++    {
++        path.truncate(i + 1);
++        return;
++    }
+     path.push(p);
+ }
+ pub(super) fn return_path(start: DVec3, route: &[DVec3], home: DVec3, t: f64) -> DVec3 {
+@@ -133,4 +169,38 @@ mod tests {
+         assert_eq!(return_path(end, &[a, bend], a, 0.5), bend);
+         assert_eq!(return_path(end, &[a, bend], a, 1.), a);
+     }
++
++    #[test]
++    fn long_descent_and_separate_rates() {
++        let mut p = DVec3::new(0., 212., 0.);
++        let mut path = vec![p];
++        for _ in 0..3600 {
++            let next = sweep(p, step([0.; 2], -1., 0., 0., 0.1, 1. / 120.), &|q| {
++                q.y >= 80.
++            });
++            if p != next {
++                remember(&mut path, p, next);
++            }
++            p = next;
++        }
++        assert!((80.12..80.20).contains(&p.y));
++        assert_eq!(path.len(), 1);
++        let d = step([1., 1.], 1., 0., 0., 1., 0.05);
++        assert!((d.y - 2.5).abs() < 1e-5);
++        assert!((d.x.hypot(d.z) - 0.10).abs() < 1e-5);
++        assert_eq!(step([0.; 2], 0., 1., 1., 1., 0.04), DVec3::ZERO);
++        assert_eq!(speed(0.125), 8.);
++    }
++    #[test]
++    fn no_tunnelling_at_fifty_and_no_cutting_corners() {
++        let p = DVec3::new(0., 1., 0.);
++        let d = step([1., 0.], 0., 0., 1., 0., 0.08);
++        let q = sweep(p, d, &|v| v.x < 1. || v.x >= 2.);
++        assert!(q.x > 0.78 && q.x <= 0.88);
++        let mut path = vec![p];
++        remember(&mut path, q, q + DVec3::Y);
++        assert_eq!(path, vec![p, q]);
++        remember(&mut path, p, q);
++        assert_eq!(path, vec![p]);
++    }
+ }
+diff --git a/crates/horizon-client/src/game/visuals/ui.rs b/crates/horizon-client/src/game/visuals/ui.rs
+index 027c135b2b573ea1f83cfabb689569fbc9a01186..80ddb78bf6d1f13cb2a432af8d8a4e014409d9e8 100644
+--- a/crates/horizon-client/src/game/visuals/ui.rs
++++ b/crates/horizon-client/src/game/visuals/ui.rs
+@@ -92,7 +92,7 @@ pub(super) enum Action {
+ }
+ use Action::*;
+ pub(super) struct Drag {
+-    action: Action,
++    pub(super) action: Action,
+     rect: Rect,
+     start: [f32; 2],
+     last: [f32; 2],
+@@ -193,7 +193,7 @@ fn params(f: Fx) -> &'static [(&'static str, &'static str)] {
+             ("Angle", "Угол"),
+         ],
+         Fx::Look => &[("Distance", "Дистанция"), ("Transition", "Длительность"), ("Rotation speed", "Скорость поворота")],
+-        Fx::Free => &[("Speed", "Скорость"), ("Transition", "Длительность")],
++        Fx::Free => &[("Horizontal", "По горизонтали"), ("Transition", "Длительность"), ("Vertical", "По вертикали")],
+         Fx::Zoom => &[("Zoom", "Кратность")],
+         Fx::Fov => &[("FOV", "Поле зрения")],
+         Fx::Sound | Fx::HurtSound => &[("Volume", "Громкость")],
+@@ -366,7 +366,7 @@ impl State {
+             Slide(Some(Fx::Clouds), 2) => format!("{:.2}×", val * 4.),
+             Slide(Some(Fx::Fog), 1) => format!("{:.0}m", 12. + 244. * val),
+             Slide(Some(Fx::Target), 0) => format!("{:.1}s", 1.5 + 5. * val),
+-            Slide(Some(Fx::Free), _) => format!("{:.0} m/s", 2. + 12. * val),
++            Slide(Some(Fx::Free), _) => format!("{:.1} m/s", photo::speed(val)),
+             Slide(Some(Fx::View), i) if (3..6).contains(&i) => {
+                 format!("{:.0}°", (val - 0.5) * 130.)
+             }
+@@ -458,7 +458,11 @@ impl State {
+         c.mark(x,y,21.5);
+         self.zone([x - 25., y - 25., 50., 50.], Open);
+         if self.on(Fx::Free) && self.motion.free.is_some() {
+-            self.stick(c, true)
++            self.stick(c)
++        }
++        if self.motion.trace_trimmed && self.motion.returning>0. {
++            let opacity=1.-ease(((self.motion.returning-0.5).abs()-0.15)/0.35);
++            c.panel([0.,0.,w,h],0.,[10,10,24,(opacity*255.).round() as u8],false)
+         }
+     }
+     fn rail_position(&self) -> f32 {
+@@ -1158,9 +1162,6 @@ impl State {
+             Second(f) => self.cfg_mut().set(f).accent = (self.get(f).accent + 1) % COLORS.len(),
+             Toggle(f) => {
+                 if f == Fx::Free && !allow_free && !self.on(f) {
+-                    self.notice = self
+-                        .tr("Photo mode unavailable", "Фоторежим недоступен")
+-                        .into();
+                     return;
+                 }
+                 let enable = !self.on(f);
+@@ -1490,8 +1491,8 @@ impl State {
+                 }
+             }
+             Stick => {
+-                let u = (x + w * 0.5 - at[0]) / (w * 0.35);
+-                let v = (y + h * 0.5 - at[1]) / (h * 0.35);
++                let u = (d.start[0] - at[0]) / 34.;
++                let v = (d.start[1] - at[1]) / 34.;
+                 let k = u.hypot(v).max(1.);
+                 self.motion.stick = [u / k, v / k];
+             }
+@@ -1499,29 +1500,27 @@ impl State {
+             _ => {}
+         }
+     }
+-    pub(super) fn stick(&self, c: &mut Canvas, free: bool) {
+-        let [w, h] = self.size;
+-        let [a, b] = self.motion.stick;
+-        let (x, y) = (69., h - 87.);
+-        let r = [x - 48., y - 48., 96., 96.];
+-        c.panel(r, 48., GLASS, true);
+-        c.panel(
+-            [x - 15. - a * 29., y - 15. - b * 29., 30., 30.],
+-            15.,
+-            ICE,
+-            true,
+-        );
+-        self.zone(r, Stick);
+-        if free {
+-            for i in [1, -1] {
+-                self.button(
+-                    c,
+-                    [w - 134., y - 21. - i as f32 * 27., 44., 44.],
+-                    if i > 0 { "↑" } else { "↓" },
+-                    Lift(i),
+-                    false,
+-                )
+-            }
++    fn stick(&self, c: &mut Canvas) {
++        let [w,h]=self.size;
++        let [sx,sy]=self.safe;
++        let [a,b]=self.motion.stick;
++        let anchor=self.drags.values().find(|d|d.action==Stick).map(|d|d.start);
++        let [x,y]=anchor.unwrap_or([sx+78.,h-sy-92.]);
++        c.panel([x-48.,y-48.,96.,96.],48.,GLASS,true);
++        c.panel([x-16.-a*30.,y-16.-b*30.,32.,32.],16.,ICE,true);
++        // This large catchment must never eclipse a bind or the opener.
++        self.zones.borrow_mut().insert(0,([sx,h*0.5,w*0.43-sx,h*0.5-sy],Stick));
++        for i in [1i8,-1] {
++            let sign=f32::from(i);
++            let (cx,cy)=(w-sx-100.,h-sy-112.-sign*37.);
++            let rect=[cx-31.,cy-31.,62.,62.];
++            let held=self.motion.lift==sign;
++            if held { c.glow(cx,cy,43.,self.accent(126)); }
++            c.panel(rect,31.,if held {self.accent(195)} else {GLASS},true);
++            for dx in [-12.,12.] {
++                c.line([cx+dx,cy+5.*sign],[cx,cy-6.*sign],3.5,[248,248,255,255]);
++            }
++            self.zone(rect,Lift(i));
+         }
+     }
+     pub(super) fn transfer_bar(&self, c: &mut Canvas) {
+@@ -2091,6 +2090,10 @@ impl Game<'_> {
+             let Some((r, a)) = zone.or_else(|| v.modal().then_some(([0.; 4], Nothing))) else {
+                 return false;
+             };
++            if matches!(a,Stick|Lift(_)) &&
++                (v.modal() || !v.on(Fx::Free) || v.drags.values().any(|d|d.action==a)) {
++                return true;
++            }
+             if v.mode==Mode::Edit{
+                 match a {
+                     Move(f,b,_)=>v.selected_hud=Some((f,b)),
+@@ -2120,7 +2123,9 @@ impl Game<'_> {
+         } else {
+             match d.action {
+                 Stick => v.motion.stick = [0.; 2],
+-                Lift(_) => v.motion.lift = 0.,
++                Lift(_) => v.motion.lift = v.drags.values().find_map(|d|match d.action {
++                    Lift(i)=>Some(f32::from(i)), _=>None
++                }).unwrap_or(0.),
+                 ColumnDrag(_) => {v.column_release();v.save();}
+                 Open if d.moved => v.save(),
+                 _ if phase == TouchPhase::Ended && !d.moved && contains(d.rect, at) => {
+@@ -2139,7 +2144,7 @@ impl Game<'_> {
+                         return true;
+                     }
+                     v.act(d.action, free, mark);
+-                    if matches!(d.action, Close | Open | Edit | Done | AddHud) {
++                    if matches!(d.action, Close | Open | Edit | Done | AddHud | Toggle(Fx::Free|Fx::Look)) {
+                         v.zones.get_mut().clear();
+                         v.drags.clear();
+                         v.motion.stick = [0.; 2];

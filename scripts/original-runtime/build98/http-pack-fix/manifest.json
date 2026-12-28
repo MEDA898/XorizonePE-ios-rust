@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "baseline_host_commit": "d1b18db974e74c8790b8d6a52f011dcaae92e854",
+  "baseline_host_tree": "82b6e7092d5f15c2b17a9792ff2baa2be053b1d1",
+  "build": 97,
+  "engine_pin": "69462f01ee04c2d1040eb553fdbfc70217f71ff3",
+  "patch_sha256": "0b9a7803afdf892f0bc7d851513d1b902d7c70e79a44262446b25bec30d83d18",
+  "files": {
+    "engine/crates/horizon-client-render/src/packs.rs": {
+      "before": "48e8873155cc748ec6c4499e30d4cc57124a1760448b1f322f94d0d44c0926db",
+      "after": "e7f2ea832a452235e638c5ec1e1f386042fd9fae3dd12d976b7bd6d2133cd71c"
+    },
+    "engine/crates/horizon-client/src/server_packs/download.rs": {
+      "before": "35212fca9086c1c652e9944d30228a5534af7d5a258b4379fd419b73f8ccb538",
+      "after": "54783a788cb4c7678826060f88c5eb719f679f5b7b1bcd34ab06d638c9fbaf89"
+    }
+  }
+}
