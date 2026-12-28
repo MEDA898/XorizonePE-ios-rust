@@ -1,0 +1,137 @@
+diff --git a/ios/App.swift b/ios/App.swift
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -2185,6 +2185,7 @@
+             case .resources: EmptyView()
+             }
+         }
++        .scrollDismissesKeyboard(item == .catalog ? .never : .automatic)
+     }
+ 
+     private var launcherViewCard: some View {
+diff --git a/ios/Catalog.swift b/ios/Catalog.swift
+--- a/ios/Catalog.swift
++++ b/ios/Catalog.swift
+@@ -1,4 +1,5 @@
+ import SwiftUI
++import UIKit
+ import UniformTypeIdentifiers
+ import CryptoKit
+ 
+@@ -390,6 +391,67 @@
+             throw CatalogError("Контрольная сумма файла не совпала.")
+         }
+         try save(download,as:file.filename,tab:tab)
++    }
++}
++
++// Use the native UITextField edit menu: long press, selection and paste are
++// handled by UIKit, not by a SwiftUI gesture or a direct clipboard read.
++private struct CatalogSearchEntry: UIViewRepresentable {
++    let placeholder: String
++    @Binding var text: String
++    @Environment(\.isEnabled) private var enabled
++
++    func makeCoordinator() -> Coordinator { Coordinator(self) }
++
++    func makeUIView(context: Context) -> UITextField {
++        let field = UITextField()
++        field.borderStyle = .none
++        field.textColor = .white
++        field.tintColor = .systemTeal
++        field.font = UIFont.preferredFont(forTextStyle: .body)
++        field.adjustsFontForContentSizeCategory = true
++        field.autocapitalizationType = .none
++        field.autocorrectionType = .no
++        field.spellCheckingType = .no
++        field.returnKeyType = .search
++        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
++        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        field.accessibilityIdentifier = "catalog-search"
++        field.delegate = context.coordinator
++        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
++        return field
++    }
++
++    func updateUIView(_ field: UITextField, context: Context) {
++        context.coordinator.parent = self
++        if field.isEnabled != enabled { field.isEnabled = enabled }
++        if field.attributedPlaceholder?.string != placeholder {
++            field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [
++                .foregroundColor: UIColor.white.withAlphaComponent(0.50)
++            ])
++        }
++        if field.accessibilityLabel != placeholder { field.accessibilityLabel = placeholder }
++        // Do not write identical text back or disrupt marked/IME text: doing so
++        // resets selection and can dismiss UIKit's edit menu during a long press.
++        if field.markedTextRange == nil && field.text != text { field.text = text }
++    }
++
++    @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
++        var parent: CatalogSearchEntry
++        init(_ value: CatalogSearchEntry) { parent = value }
++
++        @objc func changed(_ field: UITextField) {
++            guard field.markedTextRange == nil else { return }
++            let value = field.text ?? ""
++            if parent.text != value { parent.text = value }
++        }
++
++        func textFieldDidEndEditing(_ field: UITextField) { changed(field) }
++        func textFieldShouldReturn(_ field: UITextField) -> Bool {
++            changed(field)
++            field.resignFirstResponder()
++            return false
++        }
+     }
+ }
+ 
+@@ -584,7 +646,7 @@
+     var body: some View {
+         Group {
+             if look == .panorama {
+-                PanoramaWorkspace(title:Launcher.Page.catalog.rawValue,subtitle:"",close:{ dismiss() }) {
++                PanoramaWorkspace(title:Launcher.Page.catalog.rawValue,subtitle:"",keyboardDismissMode:.never,close:{ dismiss() }) {
+                     selector
+                 } content: {
+                     listings
+@@ -708,9 +770,8 @@
+             HStack(spacing:8) {
+                 HStack(spacing:7) {
+                     Image(systemName:"magnifyingglass").foregroundStyle(accent)
+-                    TextField(tab == .installed ? HPELocalize.text("Поиск в установленных") : HPELocalize.text("Поиск дополнений"),text:assistantQuery)
+-                        .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
+-                        .accessibilityIdentifier("catalog-search")
++                    CatalogSearchEntry(placeholder:tab == .installed ? HPELocalize.text("Поиск в установленных") : HPELocalize.text("Поиск дополнений"),text:assistantQuery)
++                        .frame(minHeight:36)
+                         .assistantEndpoint(.catalogSearch,beginAssistantSearch)
+                     if !query.isEmpty {
+                         Button { assistantQuery.wrappedValue="" } label:{Image(systemName:"xmark.circle.fill")}
+diff --git a/ios/PanoramaWorkspace.swift b/ios/PanoramaWorkspace.swift
+--- a/ios/PanoramaWorkspace.swift
++++ b/ios/PanoramaWorkspace.swift
+@@ -84,6 +84,7 @@
+     var chapters: [PanelChapter] = []
+     var switchesChapters = false
+     var closeEnabled = true
++    var keyboardDismissMode: ScrollDismissesKeyboardMode? = nil
+     var assistantRequest: LauncherAssistantControlRequest? = nil
+     var assistantDidReveal: (LauncherAssistantControlRequest, Bool) -> Void = { _,_ in }
+     @Environment(\.assistantPointer) private var pointer
+@@ -180,6 +181,7 @@
+                             })
+                             .frame(maxWidth:.infinity)
+                             .scrollBounceBehavior(.basedOnSize)
++                            .scrollDismissesKeyboard(keyboardDismissMode ?? .automatic)
+                         }
+                     }.frame(width:split ? sizes.railWidth : nil,alignment:.leading)
+                     ScrollView {
+@@ -196,7 +198,7 @@
+                     .frame(maxWidth:.infinity)
+                     .id(activeChapter)
+                     .scrollBounceBehavior(.basedOnSize)
+-                    .scrollDismissesKeyboard(.interactively)
++                    .scrollDismissesKeyboard(keyboardDismissMode ?? .interactively)
+                     .modifier(LauncherAssistantRevealScroll(request:guiding ? nil : assistantRequest,reader:scroll,onRevealed:assistantDidReveal))
+ 
+                 }
