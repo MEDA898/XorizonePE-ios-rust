@@ -1,0 +1,30 @@
+{
+  "baseline_build": 89,
+  "baseline_commit": "1700d5e609fb01fb74f025648817ea82d0cb44cd",
+  "baseline_stage_sha256": "ad494bf89121ae336d06599176865a2cb3f971171d0158ec3cf33004ca64ee4d",
+  "files": {
+    "ios/App.swift": {
+      "after": "5733de9dd9d88ecda5e3c270fa70621a00aaee610429e72e3381ae68a528185e",
+      "before": "eb984d5448206cd1a3e66b9e3b48df1fde6c04bc5d931c037fedaf82f0ea3542"
+    },
+    "ios/HPEInternalDiagnosticsTest.swift": {
+      "after": "419be6878a9bccb3c580fb848a022ec0de0049674d33300485cb1f1c8c363e36",
+      "before": null
+    },
+    "ios/HPEInternalDiagnosticsTestCore.swift": {
+      "after": "4faf9616d0c007329c1e01a8bdeaf1ff0123e7cf612ad6fb1172f8b61469ce12",
+      "before": null
+    }
+  },
+  "patch_sha256": "49d89e8fffd22f2c93d8a772e9358b04bdb4e75cf5825a5945203f1afd7fd189",
+  "schema": 1,
+  "scope": "Internal synthetic report test only; no real collection, no changes to analytics; next build only.",
+  "support_files_sha256": {
+    "CONSENT_AWARE_DIAGNOSTICS_PROPOSAL.md": "40c3a1972aaeef38d9548bc48ea100e8ca719c8c89eec84abe6541d2b584a0e3",
+    "DiagnosticsTestFixture.swift": "3236d4bf9d9a5e52f2aeac94c2e76e0ca41802677bb8936592393508bdcf275c",
+    "README.md": "c0ab7d1be6ebe94a2c8a94efbbc6e81bdf6186c9f10ffb0244676679773891b2",
+    "prepare_diagnostics_config.py": "0fafb5cbb20b8d5c290edfc627be4a0316b730ffc2f1e930f67126b2d4c617ec",
+    "test_config.py": "ba5ced43bba67a358aa0f798ea79463b7d819a0b7f2683a441a124db714743e7",
+    "verify_source.py": "e115d55b8355a47d34c8230111fa6ea3d6f73085fab0880554e8f3ef17343c85"
+  }
+}

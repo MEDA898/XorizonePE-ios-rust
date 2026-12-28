@@ -1,0 +1,235 @@
+diff --git a/ios/App.swift b/ios/App.swift
+index de2305b5944f2c096599e0c944b17f865aa67d69..bd4d4480f52e35a1e4c461d83ecba456714ba303 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -2570,6 +2570,9 @@ struct Launcher:View {
+             Link("Horizon PE  •  \(PanelLook.version)\(PanelLook.isRelease ? " Release" : "")",
+                  destination:URL(string:"https://github.com/MEDA898/XorizonePE-ios-rust")!)
+             Text(PanelLook.isRelease ? HPELocalize.text("Релиз") : HPELocalize.text("Альфа-релиз")).font(.caption).foregroundStyle(PanelLook.dim)
++            #if HORIZON_INTERNAL_DIAGNOSTICS_TEST && os(iOS)
++            HPEInternalDiagnosticsCheck()
++            #endif
+         }
+     }
+ 
+diff --git a/ios/HPEInternalDiagnosticsTest.swift b/ios/HPEInternalDiagnosticsTest.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..add8c1b6b3d1d68b352dcb6b4290a8dbb4229f3f
+--- /dev/null
++++ b/ios/HPEInternalDiagnosticsTest.swift
+@@ -0,0 +1,83 @@
++#if HORIZON_INTERNAL_DIAGNOSTICS_TEST && os(iOS)
++import SwiftUI
++import UIKit
++import Darwin
++
++// Only the explicitly enabled private internal test build can instantiate this UI.
++// No operation starts from init/onAppear/launch; the visible button is the sole trigger.
++@MainActor struct HPEInternalDiagnosticsCheck: View {
++    @State private var sending = false
++    @State private var result: HPEDiagnosticsTestTransport.Outcome?
++
++    private var ru: Bool { HPELocalize.language == "ru" }
++    private func tr(_ russian: String, _ english: String) -> String { ru ? russian : english }
++
++    private static func hardwareFamily() -> String? {
++        #if targetEnvironment(simulator)
++        return nil
++        #else
++        var info = utsname()
++        guard uname(&info) == 0 else { return nil }
++        let machine = Mirror(reflecting: info.machine).children.compactMap { $0.value as? Int8 }
++        let bytes = machine.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
++        return String(bytes: bytes, encoding: .utf8)
++        #endif
++    }
++    private static func payload() -> HPEDiagnosticsTestPayload? {
++        HPEDiagnosticsTestPayload.make(
++            version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
++            buildText: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
++            hardware: hardwareFamily(), systemVersion: UIDevice.current.systemVersion
++        )
++    }
++    var body: some View {
++        let payload = Self.payload()
++        let configuration = HPEDiagnosticsTestConfiguration.load()
++        let ready = payload != nil && configuration?.build == payload?.build && configuration != nil
++        VStack(alignment: .leading, spacing: 9) {
++            Divider()
++            Label(tr("Внутренний тест отчёта", "Internal report test"), systemImage: "checkmark.shield")
++                .font(.headline).accessibilityAddTraits(.isHeader)
++            Text(tr("По нажатию отправятся только четыре показанных поля. Реальные логи, ошибки и данные аккаунта не отправляются.",
++                    "Tapping sends only the four displayed fields. No real logs, errors or account data are sent."))
++                .font(.footnote).foregroundStyle(PanelLook.dim).fixedSize(horizontal: false, vertical: true)
++            if let payload {
++                Text("\(payload.version) · Build \(payload.build)\n\(payload.model) · iOS \(payload.ios)")
++                    .font(.caption.monospaced()).foregroundStyle(PanelLook.dim)
++            }
++            Button {
++                guard !sending, let payload, let configuration, configuration.build == payload.build else { return }
++                sending = true
++                result = nil
++                Task { @MainActor in
++                    let outcome = await HPEDiagnosticsTestTransport.send(payload: payload, configuration: configuration)
++                    result = outcome
++                    sending = false
++                }
++            } label: {
++                Label(tr("Проверить отправку отчёта", "Test report delivery"), systemImage: "paperplane")
++            }
++            .buttonStyle(.borderedProminent)
++            .disabled(!ready || sending)
++            .accessibilityIdentifier("about.internalDiagnosticsTest")
++            if !ready {
++                Text(tr("Тест не настроен для этой сборки или устройства.", "The test is not configured for this build or device."))
++                    .font(.footnote).foregroundStyle(PanelLook.dim)
++            } else if sending {
++                HStack { ProgressView(); Text(tr("Отправляю тест…", "Sending test…")).font(.footnote) }
++            } else if let result {
++                Text(status(result)).font(.footnote).foregroundStyle(PanelLook.dim)
++                    .accessibilityIdentifier("about.internalDiagnosticsTest.status")
++            }
++        }
++    }
++    private func status(_ outcome: HPEDiagnosticsTestTransport.Outcome) -> String {
++        switch outcome {
++        case .notConfigured: return tr("Тест не настроен.", "The test is not configured.")
++        case .networkFailure: return tr("Не удалось подтвердить отправку. Проверь соединение и повтори вручную.", "Delivery was not confirmed. Check the connection and retry manually.")
++        case .accepted(let code): return tr("Тест принят (HTTP \(code)).", "Test accepted (HTTP \(code)).")
++        case .rejected(let code): return tr("Тест отклонён (HTTP \(code)).", "Test rejected (HTTP \(code)).")
++        }
++    }
++}
++#endif
+diff --git a/ios/HPEInternalDiagnosticsTestCore.swift b/ios/HPEInternalDiagnosticsTestCore.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..242aed014f7602f972c18cfe017f11aad331395d
+--- /dev/null
++++ b/ios/HPEInternalDiagnosticsTestCore.swift
+@@ -0,0 +1,126 @@
++#if HORIZON_INTERNAL_DIAGNOSTICS_TEST
++import Foundation
++#if canImport(FoundationNetworking)
++import FoundationNetworking
++#endif
++
++// One test request, no real diagnostic/report data, no account or installation ID.
++// This entire file is excluded unless the private test compiler flag is present.
++struct HPEDiagnosticsTestPayload: Encodable, Equatable {
++    let version: String
++    let build: Int
++    let model: String
++    let ios: String
++
++    private init(version: String, build: Int, model: String, ios: String) {
++        self.version = version
++        self.build = build
++        self.model = model
++        self.ios = ios
++    }
++
++    static func make(version: String?, buildText: String?, hardware: String?, systemVersion: String) -> Self? {
++        guard version == "0.24.38", let buildText,
++              buildText.range(of: #"\A[0-9]{1,9}\z"#, options: .regularExpression) != nil,
++              let build = Int(buildText), build > 0,
++              let hardware, let model = model(for: hardware),
++              systemVersion.range(of: #"\A[0-9]{1,3}(\.[0-9]{1,3}){1,2}\z"#, options: .regularExpression) != nil
++        else { return nil }
++        return Self(version: "0.24.38", build: build, model: model, ios: systemVersion)
++    }
++
++    // A hardware family code is not a serial number or identifier of a person.
++    // Unknown future hardware remains its actual validated family code, never a guess.
++    static func model(for hardware: String) -> String? {
++        guard hardware.range(of: #"\AiPhone[0-9]{1,3},[0-9]{1,3}\z"#, options: .regularExpression) != nil else { return nil }
++        return [
++            "iPhone12,1": "iPhone 11", "iPhone12,3": "iPhone 11 Pro", "iPhone12,5": "iPhone 11 Pro Max",
++            "iPhone12,8": "iPhone SE (2nd generation)",
++            "iPhone13,1": "iPhone 12 mini", "iPhone13,2": "iPhone 12", "iPhone13,3": "iPhone 12 Pro", "iPhone13,4": "iPhone 12 Pro Max",
++            "iPhone14,2": "iPhone 13 Pro", "iPhone14,3": "iPhone 13 Pro Max", "iPhone14,4": "iPhone 13 mini", "iPhone14,5": "iPhone 13",
++            "iPhone14,6": "iPhone SE (3rd generation)", "iPhone14,7": "iPhone 14", "iPhone14,8": "iPhone 14 Plus",
++            "iPhone15,2": "iPhone 14 Pro", "iPhone15,3": "iPhone 14 Pro Max", "iPhone15,4": "iPhone 15", "iPhone15,5": "iPhone 15 Plus",
++            "iPhone16,1": "iPhone 15 Pro", "iPhone16,2": "iPhone 15 Pro Max",
++            "iPhone17,1": "iPhone 16 Pro", "iPhone17,2": "iPhone 16 Pro Max", "iPhone17,3": "iPhone 16", "iPhone17,4": "iPhone 16 Plus", "iPhone17,5": "iPhone 16e"
++        ][hardware] ?? hardware
++    }
++}
++
++// A temporary, build-scoped token is supplied through a private, encrypted IPA's
++// resource, not source, build arguments or persistent user preferences. The server
++// must revoke it when the one-device test is finished; it is not a durable secret.
++struct HPEDiagnosticsTestConfiguration {
++    let build: Int
++    private let token: String
++    private struct Resource: Decodable { let build: Int; let token: String }
++
++    static func load(bundle: Bundle = .main) -> Self? {
++        guard let url = bundle.url(forResource: "HPEInternalDiagnosticsTest", withExtension: "plist"),
++              let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
++              let size = values.fileSize, size > 0, size <= 4096,
++              let data = try? Data(contentsOf: url), data.count == size
++        else { return nil }
++        return decode(data)
++    }
++    static func decode(_ data: Data) -> Self? {
++        guard data.count <= 4096,
++              let resource = try? PropertyListDecoder().decode(Resource.self, from: data),
++              resource.build > 0, resource.token.utf8.count >= 24, resource.token.utf8.count <= 256,
++              resource.token.range(of: #"\A[A-Za-z0-9._~+/-]+=*\z"#, options: .regularExpression) != nil
++        else { return nil }
++        return Self(build: resource.build, token: resource.token)
++    }
++    fileprivate var authorization: String { "Bearer " + token }
++}
++
++enum HPEDiagnosticsTestTransport {
++    enum Outcome: Equatable { case notConfigured, networkFailure, accepted(Int), rejected(Int) }
++    private static let endpoint = URL(string: "https://horizon-pe-logs.akulicevt.workers.dev/v1/test")!
++
++    static func makeRequest(payload: HPEDiagnosticsTestPayload, configuration: HPEDiagnosticsTestConfiguration?) -> URLRequest? {
++        guard let configuration, configuration.build == payload.build,
++              let body = try? JSONEncoder().encode(payload), body.count <= 1024
++        else { return nil }
++        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
++        request.httpMethod = "POST"
++        request.httpShouldHandleCookies = false
++        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
++        request.setValue("application/json", forHTTPHeaderField: "Accept")
++        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
++        request.setValue(configuration.authorization, forHTTPHeaderField: "Authorization")
++        request.httpBody = body
++        return request
++    }
++
++    // Keep Authorization on the only approved origin/path, even if a response
++    // attempts to redirect. No cookies, caches, durable sessions or retries.
++    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
++        func urlSession(_ session: URLSession, task: URLSessionTask,
++                        willPerformHTTPRedirection response: HTTPURLResponse,
++                        newRequest request: URLRequest,
++                        completionHandler: @escaping (URLRequest?) -> Void) {
++            completionHandler(nil)
++        }
++    }
++
++    static func send(payload: HPEDiagnosticsTestPayload, configuration: HPEDiagnosticsTestConfiguration?) async -> Outcome {
++        guard let request = makeRequest(payload: payload, configuration: configuration) else { return .notConfigured }
++        let sessionConfiguration = URLSessionConfiguration.ephemeral
++        sessionConfiguration.httpCookieStorage = nil
++        sessionConfiguration.httpShouldSetCookies = false
++        sessionConfiguration.urlCache = nil
++        sessionConfiguration.urlCredentialStorage = nil
++        sessionConfiguration.requestCachePolicy = .reloadIgnoringLocalCacheData
++        sessionConfiguration.timeoutIntervalForRequest = 12
++        sessionConfiguration.timeoutIntervalForResource = 15
++        let session = URLSession(configuration: sessionConfiguration, delegate: NoRedirect(), delegateQueue: nil)
++        defer { session.finishTasksAndInvalidate() }
++        do {
++            let (_, response) = try await session.data(for: request)
++            guard let http = response as? HTTPURLResponse, http.url == endpoint else { return .networkFailure }
++            // Deliberately do not retain, display, parse, or log the response body.
++            return (200..<300).contains(http.statusCode) ? .accepted(http.statusCode) : .rejected(http.statusCode)
++        } catch { return .networkFailure }
++    }
++}
++#endif
