@@ -1,0 +1,559 @@
+diff --git a/engine/crates/horizon-client/assets/horizon/lang/en_us.json b/engine/crates/horizon-client/assets/horizon/lang/en_us.json
+--- a/engine/crates/horizon-client/assets/horizon/lang/en_us.json
++++ b/engine/crates/horizon-client/assets/horizon/lang/en_us.json
+@@ -797,6 +797,7 @@
+   "This button also does: %s": "This button also does: %s",
+   "horizon.pad.notice.connected.press": "Press to use it",
+   "horizon.touch.jump": "Jump",
++  "horizon.touch.friends": "Friends",
+   "horizon.touch.sneak": "Sneak",
+   "horizon.touch.attack": "Attack",
+   "horizon.touch.use": "Use",
+diff --git a/engine/crates/horizon-client/assets/horizon/lang/ru_ru.json b/engine/crates/horizon-client/assets/horizon/lang/ru_ru.json
+--- a/engine/crates/horizon-client/assets/horizon/lang/ru_ru.json
++++ b/engine/crates/horizon-client/assets/horizon/lang/ru_ru.json
+@@ -229,6 +229,7 @@
+   "No settings match.": "Нет подходящих настроек.",
+   "Shader Packs...": "Шейдерпаки...",
+   "horizon.touch.jump": "Прыжок",
++  "horizon.touch.friends": "Друзья",
+   "horizon.touch.sneak": "Красться",
+   "horizon.touch.attack": "Атака",
+   "horizon.touch.use": "Действие",
+diff --git a/engine/crates/horizon-client/src/game/pe_keys.rs b/engine/crates/horizon-client/src/game/pe_keys.rs
+--- a/engine/crates/horizon-client/src/game/pe_keys.rs
++++ b/engine/crates/horizon-client/src/game/pe_keys.rs
+@@ -1,6 +1,6 @@
+ //! A touch keeps its target until release/cancel, even outside its rectangle.
+ //! Physical keyboard and HUD sources share a single logical key transition.
+-use horizon_client_input::touch::{Area, Control, TouchSettings};
++use horizon_client_input::touch::{Area, Control, TouchSettings, SIZES, OPACITIES};
+ use std::collections::{HashMap, HashSet};
+ use std::hash::Hash;
+ 
+@@ -73,8 +73,8 @@
+                 label,
+                 x: number(x)?.clamp(0., 1.),
+                 y: number(y)?.clamp(0., 1.),
+-                size: number(size)?.clamp(0.5, 2.5),
+-                opacity: number(opacity)?.clamp(0.2, 1.),
++                size: number(size)?.clamp(SIZES.0, SIZES.1),
++                opacity: number(opacity)?.clamp(OPACITIES.0, OPACITIES.1),
+                 hidden,
+             })
+         })
+diff --git a/engine/crates/horizon-client/src/game/touch.rs b/engine/crates/horizon-client/src/game/touch.rs
+--- a/engine/crates/horizon-client/src/game/touch.rs
++++ b/engine/crates/horizon-client/src/game/touch.rs
+@@ -8,7 +8,7 @@
+ use super::*;
+ use horizon_client::gamepad::{Button, PadState};
+ use horizon_client_input::touch::{
+-    Area, Control, EditorButton, Layout, TouchButton, TouchSettings, icons,
++    Area, Control, EditorButton, Layout, TouchButton, TouchSettings, icons, OPACITIES, SIZES,
+ };
+ use winit::event::{Touch, TouchPhase};
+ 
+@@ -175,6 +175,15 @@
+         if !show_orbital {
+             layout.items.retain(|i| i.control != Control::Button(TouchButton::OrbitalWheel));
+         }
++        layout.place_friends(self.pad.touch.friends_placement(), self.pad.touch.editing(), |a| {
++            self.pad.pe_keys.buttons.iter().any(|b| {
++                let b_area = b.area(safe);
++                !b.hidden && a.x < b_area.x + b_area.w + 2.
++                    && b_area.x < a.x + a.w + 2.
++                    && a.y < b_area.y + b_area.h + 2.
++                    && b_area.y < a.y + a.h + 2.
++            })
++        });
+         // Both hit testing and painting use the same filtered layout. Keep
+         // every item's geometry: ongoing fingers must retain their original
+         // stick centre, radius and key ownership through the transition.
+@@ -709,7 +718,8 @@
+             self.draw_touch_editor(batch, &layout, view);
+             return;
+         }
+-        for item in layout.items.iter().filter(|i| !i.hidden) {
++        for item in &layout.items {
++            let Some(alpha) = pe_hud_alpha(item.hidden, item.opacity, false) else { continue; };
+             match item.control {
+                 Control::Button(button) => {
+                     let pressed = if !walking && button == TouchButton::Sneak && self.pad.touch.sneak_taps {
+@@ -717,14 +727,14 @@
+                     } else {
+                         self.pad.touch.pressed(button)
+                     };
+-                    draw_button(batch, atlas, button, item.area, item.opacity, pressed);
++                    draw_button(batch, atlas, button, item.area, alpha, pressed);
+                 }
+                 Control::Stick => {
+                     let r = layout.stick_radius;
+                     let (origin, knob, k) = match self.pad.touch.stick(&layout) {
+-                        Some((origin, knob)) => (origin, knob, item.opacity),
++                        Some((origin, knob)) => (origin, knob, alpha),
+                         // At rest it shows faintly where it sits.
+-                        None => (layout.stick_home, layout.stick_home, item.opacity * 0.6),
++                        None => (layout.stick_home, layout.stick_home, alpha * 0.6),
+                     };
+                     if super::pe_touch::bedrock() {
+                         for ((x,y),radius,alpha) in [(origin,r,k*0.55),(knob,r*0.48,k)] {
+@@ -737,7 +747,7 @@
+                     ring(batch, atlas, origin, r, faded(EDGE, k));
+                     disc(batch, atlas, knob, r * 0.4, faded(FACE_PRESSED, k));
+                 }
+-                Control::Hotbar => {}
++                Control::Hotbar | Control::Friends => {}
+             }
+         }
+         if walking {return}
+@@ -756,7 +766,7 @@
+         let atlas = &self.gui.atlas;
+         batch.fill(atlas, 0.0, 0.0, batch.width, batch.height, SHADE);
+         for item in &layout.items {
+-            let k = if item.hidden { 0.35 } else { item.opacity };
++            let Some(k) = pe_hud_alpha(item.hidden, item.opacity, true) else { continue; };
+             let a = item.area;
+             match item.control {
+                 Control::Button(button) => draw_button(batch, atlas, button, a, k, false),
+@@ -767,6 +777,7 @@
+                     ring(batch, atlas, home, layout.stick_radius, faded(EDGE, k));
+                 }
+                 Control::Hotbar => outline(batch, atlas, a, faded(EDGE, 0.8)),
++                Control::Friends => draw_friends_button(batch, atlas, a, k),
+             }
+             if item.hidden {
+                 outline(batch, atlas, a, HIDDEN_EDGE);
+@@ -971,10 +982,11 @@
+ 
+     fn pe_draw_keys(&self, batch: &mut HudBatch, safe: Area) {
+         let atlas = &self.gui.atlas;
+-        for b in self.pad.pe_keys.buttons.iter().filter(|b| !b.hidden || self.pad.pe_keys.editor) {
++        for b in &self.pad.pe_keys.buttons {
++            let Some(alpha) = pe_hud_alpha(b.hidden, b.opacity, self.pad.pe_keys.editor) else { continue; };
+             let a = b.area(safe);
+             let pressed = self.pad.pe_keys.held(b.key);
+-            let ink = pe_face(batch, atlas, a, if b.hidden { 0.35 } else { b.opacity }, pressed);
++            let ink = pe_face(batch, atlas, a, alpha, pressed);
+             if b.hidden { outline(batch, atlas, a, HIDDEN_EDGE); }
+             let text = fit(atlas, &b.label, a.w - 2.);
+             let width = HudBatch::text_width(atlas, &text);
+@@ -982,6 +994,22 @@
+             batch.text(atlas, &text, x - width / 2., y - 4., ink, false);
+         }
+     }
++}
++
++// Paint policy only. A 0% control is not hidden from input or selection.
++fn pe_hud_alpha(hidden: bool, opacity: f32, editing: bool) -> Option<f32> {
++    if editing {
++        Some(if hidden { 0.35 } else if opacity == 0.0 { 0.25 } else { opacity })
++    } else if hidden || opacity <= 0.0 {
++        None
++    } else {
++        Some(opacity)
++    }
++}
++
++// Hundredths preserve imported 5% slider values while avoiding float drift at zero.
++fn pe_key_step(value: f32, delta: f32, range: (f32, f32)) -> f32 {
++    (((value + delta) * 100.0).round() / 100.0).clamp(range.0, range.1)
+ }
+ 
+ fn pe_face(batch: &mut HudBatch, atlas: &HudAtlas, a: Area, k: f32, pressed: bool) -> u32 {
+@@ -1268,10 +1296,10 @@
+                 ResetScope::Custom(i) => {
+                     let Some(b) = self.pad.pe_keys.buttons.get_mut(i) else { return; };
+                     match action {
+-                        SizeLess => b.size = (b.size-0.1).max(0.5),
+-                        SizeMore => b.size = (b.size+0.1).min(2.5),
+-                        Fade => b.opacity = (b.opacity-0.1).max(0.2),
+-                        Opaque => b.opacity = (b.opacity+0.1).min(1.0),
++                        SizeLess => b.size = pe_key_step(b.size, -0.1, SIZES),
++                        SizeMore => b.size = pe_key_step(b.size, 0.1, SIZES),
++                        Fade => b.opacity = pe_key_step(b.opacity, -0.1, OPACITIES),
++                        Opaque => b.opacity = pe_key_step(b.opacity, 0.1, OPACITIES),
+                         Hide => b.hidden = !b.hidden,
+                         _ => {}
+                     }
+@@ -1299,7 +1327,7 @@
+                 if self.pad.touch.editor().and_then(|view| view.selected) != Some(control)
+                     || self.pad.pe_keys.live_selected.is_some() { return; }
+                 if let Some(mut native) = self.pad.touch.editor_draft().cloned() {
+-                    native.set(control, Default::default());
++                    native.set(control, control.default_placement());
+                     self.pad.touch.replace_editor_draft(native);
+                 }
+             }
+@@ -1447,74 +1475,33 @@
+     }
+ }
+ 
+-// Same safe coordinates for drawing and hit testing, including custom keys.
+-fn friend_tile(safe: Area, occupied: impl Fn(Area) -> bool) -> Option<Area> {
+-    for size in [24., 20., 16.] {
+-        let mut y = safe.y + 2.;
+-        while y + size <= safe.y + safe.h * 0.48 {
+-            let mut x = safe.x + safe.w - size - 2.;
+-            while x >= safe.x + 2. {
+-                let a = Area {
+-                    x,
+-                    y,
+-                    w: size,
+-                    h: size,
+-                };
+-                if !occupied(a) {
+-                    return Some(a);
+-                }
+-                x -= 4.;
+-            }
+-            y += 4.;
+-        }
+-    }
+-    None
+-}
+-
++// Paint and hit-test the same editable control. It is not a gamepad action.
+ impl Game<'_> {
+     fn pe_friend_tile(&self, layout: &Layout) -> Option<Area> {
+-        if self.pad.pe_keys.editor
+-            || self.screen_over_playing()
+-            || super::voxel::benchmark_running()
+-        {
++        if self.pad.pe_keys.editor || self.screen_over_playing() || super::voxel::benchmark_running() {
+             return None;
+         }
+-        friend_tile(layout.safe, |a| {
+-            let overlaps = |b: Area| {
+-                a.x < b.x + b.w + 2.
+-                    && b.x < a.x + a.w + 2.
+-                    && a.y < b.y + b.h + 2.
+-                    && b.y < a.y + a.h + 2.
+-            };
+-            overlaps(Area {
+-                x: layout.safe.x + 4.,
+-                y: layout.safe.y + 4.,
+-                w: 28.,
+-                h: 20.,
+-            }) || layout.items.iter().any(|i| !i.hidden && overlaps(i.area))
+-                || self
+-                    .pad
+-                    .pe_keys
+-                    .buttons
+-                    .iter()
+-                    .any(|b| !b.hidden && overlaps(b.area(layout.safe)))
+-        })
++        let item = layout.item(Control::Friends);
++        (!item.hidden).then_some(item.area)
+     }
+ 
+     fn pe_draw_friends(&self, batch: &mut HudBatch, layout: &Layout) {
+-        let Some(a) = self.pe_friend_tile(layout) else {
+-            return;
+-        };
+-        let atlas = &self.gui.atlas;
+-        let ink = pe_face(batch, atlas, a, 0.9, false);
+-        let u = a.w / 16.;
+-        for (x, y, w, h) in [
+-            (3., 4., 4., 4.),
+-            (9., 4., 4., 4.),
+-            (2., 9., 6., 4.),
+-            (9., 9., 5., 4.),
+-        ] {
+-            batch.fill(atlas, a.x + x * u, a.y + y * u, w * u, h * u, ink);
+-        }
+-    }
+-}
++        let Some(a) = self.pe_friend_tile(layout) else { return; };
++        let item = layout.item(Control::Friends);
++        let Some(k) = pe_hud_alpha(item.hidden, item.opacity, false) else { return; };
++        draw_friends_button(batch, &self.gui.atlas, a, k);
++    }
++}
++
++fn draw_friends_button(batch: &mut HudBatch, atlas: &HudAtlas, a: Area, k: f32) {
++    let ink = pe_face(batch, atlas, a, k, false);
++    let u = a.w / 16.;
++    for (x, y, w, h) in [
++        (3., 4., 4., 4.),
++        (9., 4., 4., 4.),
++        (2., 9., 6., 4.),
++        (9., 9., 5., 4.),
++    ] {
++        batch.fill(atlas, a.x + x * u, a.y + y * u, w * u, h * u, ink);
++    }
++}
+diff --git a/engine/crates/horizon-client-input/src/touch/controls/tests.rs b/engine/crates/horizon-client-input/src/touch/controls/tests.rs
+--- a/engine/crates/horizon-client-input/src/touch/controls/tests.rs
++++ b/engine/crates/horizon-client-input/src/touch/controls/tests.rs
+@@ -350,7 +350,7 @@
+     let l = t.layout(W, H, safe());
+     open_editor(&mut t, &l, now);
+     t.touch(&l, 1, Started, centre(&l, TouchButton::Use), now);
+-    for _ in 0..30 {
++    for _ in 0..((SIZES.1 - SIZES.0) / STEP).ceil() as usize + 2 {
+         let l = t.layout(W, H, safe());
+         t.touch(&l, 2, Started, toolbar(&l, EditorButton::Bigger), now);
+         t.touch(&l, 2, Started, toolbar(&l, EditorButton::Fainter), now);
+diff --git a/engine/crates/horizon-client-input/src/touch/controls.rs b/engine/crates/horizon-client-input/src/touch/controls.rs
+--- a/engine/crates/horizon-client-input/src/touch/controls.rs
++++ b/engine/crates/horizon-client-input/src/touch/controls.rs
+@@ -99,6 +99,8 @@
+     Button(TouchButton),
+     Stick,
+     Hotbar,
++    /// Opens the existing friends/invitation panel; not a virtual gamepad key.
++    Friends,
+ }
+ 
+ impl Control {
+@@ -107,7 +109,7 @@
+         TouchButton::PLACED
+             .into_iter()
+             .map(Control::Button)
+-            .chain([Control::Stick, Control::Hotbar])
++            .chain([Control::Stick, Control::Hotbar, Control::Friends])
+     }
+ 
+     fn key(self) -> &'static str {
+@@ -115,6 +117,7 @@
+             Self::Button(b) => b.key(),
+             Self::Stick => "stick",
+             Self::Hotbar => "hotbar",
++            Self::Friends => "friends",
+         }
+     }
+ 
+@@ -136,6 +139,15 @@
+             Self::Button(TouchButton::OrbitalWheel) => "key.keyboard.r",
+             Self::Stick => "horizon.touch.stick",
+             Self::Hotbar => "horizon.touch.hotbar",
++            Self::Friends => "horizon.touch.friends",
++        }
++    }
++
++    /// Friends had 90% opacity before it became customizable.
++    pub fn default_placement(self) -> Placement {
++        Placement {
++            opacity: if self == Self::Friends { 0.9 } else { 1.0 },
++            ..Placement::default()
+         }
+     }
+ 
+@@ -151,9 +163,9 @@
+ }
+ 
+ /// The smallest and largest size, as a multiple of the default.
+-pub const SIZES: (f32, f32) = (0.5, 2.5);
++pub const SIZES: (f32, f32) = (0.5, 5.0);
+ /// The faintest and fullest opacity.
+-pub const OPACITIES: (f32, f32) = (0.2, 1.0);
++pub const OPACITIES: (f32, f32) = (0.0, 1.0);
+ /// One press of a size or opacity button.
+ const STEP: f32 = 0.1;
+ 
+@@ -188,11 +200,11 @@
+ 
+ impl TouchSettings {
+     pub fn placement(&self, control: Control) -> Placement {
+-        self.placements.get(&control).copied().unwrap_or_default()
++        self.placements.get(&control).copied().unwrap_or_else(|| control.default_placement())
+     }
+ 
+     pub fn set(&mut self, control: Control, placement: Placement) {
+-        if placement == Placement::default() {
++        if placement == control.default_placement() {
+             self.placements.remove(&control);
+         } else {
+             self.placements.insert(control, placement);
+@@ -353,6 +365,7 @@
+             h: height,
+         };
+         for item in &mut layout.items {
++            if item.control == Control::Friends { continue; }
+             let p = settings.placement(item.control);
+             let size = if item.control.resizable() {
+                 p.size
+@@ -372,19 +385,59 @@
+             };
+             if item.control == Control::Stick && p.centre.is_none() && size == 1.0 {
+                 // The default stick area stays as it is: most of the left side.
++            } else if size > 2.5 {
++                // Older saved positions keep their original full-screen geometry.
++                // New oversize controls fit inside the usable screen instead of the notch.
++                let side = w.min(h).min(safe.w.max(0.0)).min(safe.h.max(0.0));
++                item.area = Area::around(centre, side, side).kept_in(safe);
+             } else {
+                 item.area = Area::around(centre, w, h).kept_in(screen);
+             }
+             item.opacity = p.opacity;
+             item.hidden = p.hidden;
+             if item.control == Control::Stick {
+-                layout.stick_radius = STICK_RADIUS * size;
++                layout.stick_radius = if size > 2.5 {
++                    (STICK_RADIUS * size).min(item.area.w / 4.4)
++                } else { STICK_RADIUS * size };
+                 if p.centre.is_some() || size != 1.0 {
+                     layout.stick_home = item.area.centre();
+                 }
+             }
+         }
++        layout.place_friends(settings.placement(Control::Friends), false, |_| false);
+         layout
++    }
++
++    /// Friends keeps its old automatic clear spot, unless the user moves it.
++    /// The extra exclusion lets the game preserve auto-positioning around custom keys.
++    /// Recompute after the caller filters unavailable controls.
++    pub fn place_friends(&mut self, p: Placement, editing: bool, occupied: impl Fn(Area) -> bool) {
++        let safe = self.safe;
++        let side_for = |side: f32| side.min(safe.w.max(0.0)).min(safe.h.max(0.0));
++        let overlaps = |a: Area, b: Area| {
++            a.x < b.x + b.w + 2. && b.x < a.x + a.w + 2.
++                && a.y < b.y + b.h + 2. && b.y < a.y + a.h + 2.
++        };
++        let reserved = Area { x: safe.x + 4., y: safe.y + 4., w: 28., h: 20. };
++        let anchor = if p.centre.is_none() {
++            friend_anchor(safe, |a| overlaps(a, reserved) || occupied(a)
++                || self.items.iter().any(|i| i.control != Control::Friends && !i.hidden && overlaps(a, i.area)))
++        } else { None };
++        let base = anchor.map_or(24., |a| a.w);
++        let side = side_for(base * p.size);
++        let centre = if let Some((x,y)) = p.centre {
++            (safe.x + x * safe.w, safe.y + y * safe.h)
++        } else if let Some(anchor) = anchor {
++            anchor.centre()
++        } else {
++            // Keep a discoverable tile in the editor even on a crowded HUD.
++            (safe.x + safe.w * 0.5, safe.y + safe.h * 0.36)
++        };
++        let hidden = p.hidden || (!editing && p == Control::Friends.default_placement() && anchor.is_none());
++        let item = self.items.iter_mut().find(|i| i.control == Control::Friends).expect("friends item");
++        item.area = Area::around(centre, side, side).kept_in(safe);
++        item.opacity = p.opacity;
++        item.hidden = hidden;
+     }
+ 
+     /// The default layout: action buttons in the bottom right, pause, chat,
+@@ -439,6 +492,7 @@
+             },
+             Control::Stick => stick,
+             Control::Hotbar => hotbar,
++            Control::Friends => Area { x: safe.x, y: safe.y, w: 24., h: 24. },
+         };
+         let items = Control::all()
+             .map(|control| Item {
+@@ -505,7 +559,7 @@
+     /// the hotbar over the stick's area.
+     pub fn control_at(&self, at: (f32, f32)) -> Option<Control> {
+         let rank = |c: Control| match c {
+-            Control::Button(_) => 0,
++            Control::Button(_) | Control::Friends => 0,
+             Control::Hotbar => 1,
+             Control::Stick => 2,
+         };
+@@ -515,6 +569,23 @@
+             .min_by_key(|i| rank(i.control))
+             .map(|i| i.control)
+     }
++}
++
++// Exact original automatic invitation-button search order and spacing.
++fn friend_anchor(safe: Area, occupied: impl Fn(Area) -> bool) -> Option<Area> {
++    for size in [24., 20., 16.] {
++        let mut y = safe.y + 2.;
++        while y + size <= safe.y + safe.h * 0.48 {
++            let mut x = safe.x + safe.w - size - 2.;
++            while x >= safe.x + 2. {
++                let a = Area { x, y, w: size, h: size };
++                if !occupied(a) { return Some(a); }
++                x -= 4.;
++            }
++            y += 4.;
++        }
++    }
++    None
+ }
+ 
+ /// The layout editor's toolbar.
+@@ -670,6 +741,10 @@
+         if self.editor.is_some() {
+             self.editor_button(EditorButton::Done);
+         }
++    }
++
++    pub fn friends_placement(&self) -> Placement {
++        self.editor.as_ref().map_or(&self.settings, |e| &e.draft).placement(Control::Friends)
+     }
+ 
+     pub fn editor_draft(&self) -> Option<&TouchSettings> {
+@@ -894,7 +969,7 @@
+                 EditorButton::Fainter => p.opacity = step(p.opacity, -STEP, OPACITIES),
+                 EditorButton::Stronger => p.opacity = step(p.opacity, STEP, OPACITIES),
+                 EditorButton::Hide if control.hideable() => p.hidden = !p.hidden,
+-                EditorButton::Reset => p = Placement::default(),
++                EditorButton::Reset => p = control.default_placement(),
+                 _ => {}
+             }
+             editor.draft.set(control, p);
+diff --git a/ios/TouchEditor.swift b/ios/TouchEditor.swift
+--- a/ios/TouchEditor.swift
++++ b/ios/TouchEditor.swift
+@@ -26,6 +26,7 @@
+         .init("edit","Редактор","✎",0.831,0.052,22), .init("debug","Отладка","F3",0.784,0.052,22),
+         .init("orbital_wheel","Orbital · R","R",0.737,0.052,22),
+         .init("inventory","Инвентарь","▦",0.693,0.962,22),
++        .init("friends",HPELocalize.text("Друзья"),"👥",0.95,0.19,24),
+         .init("hotbar","Хотбар","▢ ▢ ▢ ▢ ▢ ▢ ▢ ▢ ▢",0.5,0.962,22),
+         .init("stick","Джойстик","■",0.083,0.842,52)
+     ]
+@@ -216,11 +217,11 @@
+                 layout {
+                     HStack {
+                         Label("\(Int((placement.wrappedValue.size * 100).rounded()))%",systemImage:"arrow.up.left.and.arrow.down.right")
+-                        Slider(value: placement.size, in: 0.5...2.5, step:0.05).accessibilityLabel(HPELocalize.text("Размер"))
++                        Slider(value: placement.size, in: TouchPlacement.sizeRange, step:0.05).accessibilityLabel(HPELocalize.text("Размер"))
+                     }
+                     HStack {
+                         Label("\(Int((placement.wrappedValue.opacity * 100).rounded()))%",systemImage:"circle.lefthalf.filled")
+-                        Slider(value: placement.opacity, in: 0.2...1, step:0.05).accessibilityLabel(HPELocalize.text("Непрозрачность"))
++                        Slider(value: placement.opacity, in: TouchPlacement.opacityRange, step:0.05).accessibilityLabel(HPELocalize.text("Непрозрачность"))
+                     }
+                 }.font(.caption.monospacedDigit())
+             }
+@@ -274,7 +275,7 @@
+             .foregroundStyle(foreground)
+         let face = label.frame(width: w, height: h)
+             .background(background)
+-            .opacity(p.hidden ? 0.22 : p.opacity)
++            .opacity(p.hidden ? 0.22 : (p.opacity == 0 ? 0.25 : p.opacity))
+             .overlay(Rectangle().stroke(border, lineWidth: borderWidth))
+             .contentShape(Rectangle())
+         return face.accessibilityLabel(item.title)
+diff --git a/ios/TouchProfile.swift b/ios/TouchProfile.swift
+--- a/ios/TouchProfile.swift
++++ b/ios/TouchProfile.swift
+@@ -75,6 +75,8 @@
+ }
+ 
+ struct TouchPlacement {
++    static let sizeRange: ClosedRange<Double> = 0.5...5.0
++    static let opacityRange: ClosedRange<Double> = 0.0...1.0
+     var x = 0.5
+     var y = 0.5
+     var custom = false
+@@ -90,11 +92,12 @@
+     }
+ 
+     init(_ name: String, in text: String) {
++        if name == "friends" { opacity = 0.9 }
+         for line in text.split(whereSeparator: \.isNewline) {
+             guard let p = Self.fields(line, name), p.count == 5,
+                   let s = Double(p[2]), s.isFinite, let o = Double(p[3]), o.isFinite else { continue }
+-            size = min(2.5, max(0.5, s))
+-            opacity = min(1, max(0.2, o))
++            size = min(Self.sizeRange.upperBound, max(Self.sizeRange.lowerBound, s))
++            opacity = min(Self.opacityRange.upperBound, max(Self.opacityRange.lowerBound, o))
+             hidden = name != "edit" && name != "hotbar" && p[4] == "1"
+             custom = false
+             if let a = Double(p[0]), a.isFinite, let b = Double(p[1]), b.isFinite {

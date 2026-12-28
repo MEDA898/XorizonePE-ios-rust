@@ -1,0 +1,36 @@
+{
+  "origin_archive_sha256": "885769efb71a10e8c6ca199c31b43282df9da77a94e534803090b592b293f2e0",
+  "delta": {
+    "engine.patch": "81a0dab10504d54dab55e2951305b1a8b51e38b55cc402d50be83edf713c4106"
+  },
+  "files": {
+    "engine/crates/horizon-client/src/game/control.rs": [
+      "0b5b111294d4ec7f6646b056680deba82c41109305a11b2cc506a93a82856df7",
+      "3561ede36a057da4092ee10073c722ae37913ab988e331988935807ec74e58f0"
+    ],
+    "engine/crates/horizon-client/src/game/touch.rs": [
+      "183e187a42c891ff48e5178c94c1d79d548e6c970e642d9bc852c651ed7b5636",
+      "2a03b18de14d669c91519ce07697974dcdcc34f68c49951cb613a41bd90f7e09"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/config.rs": [
+      "3a27e6756024764252fa405c8842cd10850d88fe993a71bd9e666f876184bdf6",
+      "ddf6a7ea59f34695b4e9ce9cd7963964e780bce23327484fc7b19404931f1f04"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/markers.rs": [
+      "df48dae6e7a6b302f7b42ed14729ad8c6a7a48cc845228f4590da742c8826968",
+      "99619ebde6ca6a27a357fd65a599ddb0f2be76181c0ee399b9d191d088c9e8b9"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": [
+      "272840cfb027cf29a47b49bebdaa38ff3840626810fc7f35682277ff77c3a746",
+      "b58e370618e804b6b16ec6d5bac7d9390d3ab6c83acd894daf02e6839b15bedd"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/photo.rs": [
+      "e266f6262aeafc16bc48fa2454d3bf0d560e7ac79436703643a15c011bd5dcf4",
+      "22010e97c5b2795e4fc04d395a74337c757399956bceafbf1e5860f186b389ee"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/ui.rs": [
+      "5f897940f39565e764935b020e732cef1d20385e800bd9cf2786724c8ee6ac0e",
+      "307e970f044186409a6699663a5ed06857c3384880df37dc8f4e964150accbf2"
+    ]
+  }
+}

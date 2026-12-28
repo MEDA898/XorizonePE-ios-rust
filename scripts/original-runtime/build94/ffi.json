@@ -1,0 +1,19 @@
+{
+  "base": "C23 exact",
+  "files": {
+    "engine/crates/horizon-client/src/game/visual_text.rs": {
+      "after": "e4b889d2a6ddd3977571d8f889cab841ce53b86b0c8581c3a07bf91f0ddc9188",
+      "before": "b2986cd837d816aa2739de4db2ead204c9dd62ade35ee8ab6827cb2ea404f6d0"
+    },
+    "engine/crates/horizon-client/src/game/visuals/scripts.rs": {
+      "after": "8a6c013f04cb4bde83fb8a09aac51edc56da5cb71089731fe8eac557aa8cac28",
+      "before": "50af4d3182af5158be7d707d12169bff2f790a94fc82f767e46d19b72dc233b1"
+    },
+    "engine/crates/horizon-client/src/ios_ffi.rs": {
+      "after": "f21a4423e9d63284ad54b75164fa2d8264778bb94dca3131222005ddd87d05ed",
+      "before": "ca43c8b138289f1267b5345b7cf9e91d606ea3af195a32efc8c92002d6b1215e"
+    }
+  },
+  "patch_sha256": "50bc9c7ac02e97bb2be5db2064b774ffde20c27137326758f47a96eca577f7d0",
+  "schema": 1
+}

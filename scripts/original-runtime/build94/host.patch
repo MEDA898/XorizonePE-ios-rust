@@ -1,0 +1,2071 @@
+diff --git a/ios/AmbientDesign.swift b/ios/AmbientDesign.swift
+index 4350428d8f34aa992e0b0d5ca8bdd34cfd0a1adc..de57ee1124e63474a91b684e3240fccb7913c16f 100644
+--- a/ios/AmbientDesign.swift
++++ b/ios/AmbientDesign.swift
+@@ -205,6 +205,7 @@ private struct PanoramaMotionImage: View {
+         link = next
+     }
+     private func deliver(_ link: CADisplayLink) {
++        guard self.link === link else { return }
+         guard eligibleWindow() != nil else { stop(); return }
+         refreshLink()
+         onFrame?(link.targetTimestamp)
+@@ -227,8 +228,23 @@ private struct PanoramaMotionImage: View {
+         if let other = note.object as? UIScene { return other === window?.windowScene }
+         return true
+     }
+-    @objc private func pause(_ note: Notification) { if relevant(note) { stop() } }
+-    @objc private func resume(_ note: Notification) { if relevant(note) { refreshLink() } }
++    @objc private func pause(_ note: Notification) { if relevant(note) { activation &+= 1; stop() } }
++    private var activation: UInt = 0
++    func reconnect() {
++        // UIKit can announce the application before the associated window
++        // scene becomes eligible. Recreate the link on a common run-loop turn.
++        activation &+= 1
++        let token = activation
++        stop()
++        for delay in [0.0, 0.08, 0.32, 0.8] {
++            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
++                guard let self, self.activation == token, self.window != nil,
++                      self.enabled, self.link == nil else { return }
++                self.refreshLink()
++            }
++        }
++    }
++    @objc private func resume(_ note: Notification) { if relevant(note) { reconnect() } }
+     private func endObserving() {
+         guard observing else { return }
+         NotificationCenter.default.removeObserver(self)
+diff --git a/ios/App.swift b/ios/App.swift
+index 503626db55b98da77a4ba922dd00f8fe3d5efc78..06facb1dec37be1cd2e6ff0cc9f9f47be2441ab9 100644
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -37,9 +37,15 @@ struct Launcher:View {
+     @State private var releaseSheet: ReleaseAnnouncement?
+     @ObservedObject private var updateGate = LauncherUpdateGate.shared
+     @ObservedObject private var visualsAccess = VisualsTestAccess.shared
++    @State private var routeToVisuals = false
++    @State private var visualsPresented = false
++    private func showVisualsHome() {
++        guard !launchBusy, page == nil, releaseSheet == nil, updateGate.permitsLaunch else { return }
++        visualsPresented = true
++    }
+     @AppStorage("hpe.visuals.announcement.1") private var hasSeenVisuals = false
+     private var showVisualsAnnouncement: Bool {
+-        PanelLook.isRelease && visualsAccess.canUse && !hasSeenVisuals
++        PanelLook.isRelease && visualsAccess.canUse && !hasSeenVisuals && !launchBusy && !guiding && !showingChatAdmin && !editingLayout && page == nil && releaseSheet == nil
+     }
+     @AppStorage("hpe.changelog.lastShownBuild") private var lastNotesBuild = 0
+     @AppStorage("ambientStyle") private var ambientStylePreference = ""
+@@ -56,7 +62,9 @@ struct Launcher:View {
+     @StateObject private var chatModel = LauncherChatModel()
+     @State private var appIsActive = false
+     private var canAnimate: Bool { appIsActive && !reduce && !launchBusy }
+-    private var homeEffectsActive: Bool { canAnimate && page == nil && !showingChatAdmin && releaseSheet == nil }
++    // Keep the sampled layers mounted when iOS takes its snapshot. The
++    // display link is gated independently by appIsActive in the root.
++    private var homeEffectsActive: Bool { !visualsPresented && !reduce && !launchBusy && page == nil && !showingChatAdmin && releaseSheet == nil }
+     private var canTilt: Bool { canAnimate && panoramaEnabled && !showingChatAdmin && releaseSheet == nil
+         && !(chatFull && classicChatOpen && page == nil) }
+     @AppStorage("nick") var nick = "Player67023"
+@@ -81,6 +89,7 @@ struct Launcher:View {
+     @AppStorage(GyroTuning.horizontalKey) private var gyroHorizontal = 100.0
+     @AppStorage(GyroTuning.verticalKey) private var gyroVertical = 100.0
+     @AppStorage(GyroTuning.deadzoneKey) private var gyroDeadzone = GyroTuning.defaultDeadzone
++    @State private var gyroCalibrationStatus = CalibrationStatus.idle
+     @AppStorage(GyroTuning.smoothingKey) private var gyroSmoothing = 0.0
+     @State var page: Page?
+     @State private var nextLook: LauncherLook?
+@@ -351,7 +360,8 @@ struct Launcher:View {
+             } else if !updateGate.checked {
+                 ProgressView(HPELocalize.text("Проверяем обновления…")).frame(maxWidth:.infinity,maxHeight:.infinity)
+             } else if showVisualsAnnouncement {
+-                HorizonVisualsAnnouncement {
++                HorizonVisualsAnnouncement { start in
++                    routeToVisuals = start
+                     hasSeenVisuals = true
+                 }
+             } else { normalLauncher }
+@@ -359,7 +369,22 @@ struct Launcher:View {
+         .safeAreaInset(edge:.top,spacing:0) {
+             if updateGate.required == nil && !showVisualsAnnouncement { VisualsTestUpdateBanner() }
+         }
+-        .onAppear { visualsAccess.install(chatModel) }
++        .onAppear {
++            appIsActive = UIApplication.shared.applicationState == .active
++            visualsAccess.install(chatModel)
++        }
++        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
++            appIsActive = false
++        }
++        .onReceive(NotificationCenter.default.publisher(for: UIScene.didActivateNotification)) { note in
++            guard let scene = note.object as? UIWindowScene, scene.windows.contains(where: { $0.isKeyWindow }) else { return }
++            DispatchQueue.main.async {
++                if UIApplication.shared.applicationState == .active && scene.activationState == .foregroundActive {
++                    appIsActive = true
++                    visualClock.reconnect()
++                }
++            }
++        }
+         .onChange(of:updateGate.checked) { _,_ in visualsAccess.releasePolicyChanged() }
+         .onChange(of:updateGate.required?.updatePolicy) { _,_ in visualsAccess.releasePolicyChanged() }
+         .task {
+@@ -370,6 +395,8 @@ struct Launcher:View {
+             }
+         }
+         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in
++            appIsActive = true
++            visualClock.reconnect()
+             if !feedback.starting { Task { await checkReleaseAnnouncement() } }
+         }
+     }
+@@ -414,8 +441,13 @@ struct Launcher:View {
+             managesPermissions:chatModel.managesPermissions,mayViewReports:chatModel.allows(.reports),
+             submit:submitAssistantAdminNavigation))
+         .onAppear {
+-            presentInstalledNotesIfReady()
+-            presentPendingOptionalPopup()
++            if routeToVisuals && visualsAccess.canUse && updateGate.permitsLaunch {
++                showVisualsHome()
++            } else {
++                routeToVisuals = false
++                presentInstalledNotesIfReady()
++                presentPendingOptionalPopup()
++            }
+             GameFriends.shared.install(chatModel) {
+                 guard !launchBusy, legacySelected == false else { return false }
+                 launchGame(benchmark:false)
+@@ -477,7 +509,7 @@ struct Launcher:View {
+                                  loading:launchOverlay,particles:ambientStyle,animate:homeEffectsActive,
+                                  chatForeground:appIsActive && !launchBusy,
+                                  updatePostURL:announcedRelease?.postURL,openChatAdmin:chatModel.canModerate ? { showingChatAdmin=true } : nil,
+-                                 open:{ page = $0 },play:launch,legacySelected:legacySelected,
++                                 open:{ page = $0 },openVisuals:showVisualsHome,play:launch,legacySelected:legacySelected,
+                                  assistantChatRequest:assistantChatRequest,assistantHomeRequest:assistantHomeRequest,
+                                  chatExpanded:$classicChatOpen,chatFull:$chatFull)
+                 } else {
+@@ -530,6 +562,17 @@ struct Launcher:View {
+             LabMenu(route: route).interactiveDismissDisabled()
+         }
+         #endif
++        .fullScreenCover(isPresented:$visualsPresented, onDismiss:{
++            panelClosed()
++            launcherPageIsPresented = false
++            if routeToVisuals {
++                routeToVisuals = false
++                presentInstalledNotesIfReady()
++            }
++            presentPendingOptionalPopup()
++        }) {
++            HorizonVisualsHome().onAppear { launcherPageIsPresented = true }
++        }
+         .sheet(item:$page, onDismiss:{
+             panelClosed()
+             launcherPageIsPresented = false
+@@ -655,7 +698,7 @@ struct Launcher:View {
+               InstalledNotes.due(installed:installedNotesBuild,lastShown:lastNotesBuild),
+               updateGate.checked, updateGate.required == nil, !launchBusy, !guiding,
+               !showingChatAdmin, !editingLayout, releaseSheet == nil,
+-              feedback.benchmarkResult == nil, message.isEmpty, page == nil else { return }
++              feedback.benchmarkResult == nil, message.isEmpty, page == nil, !visualsPresented, !routeToVisuals else { return }
+         // Present the SAME dismissible destination used by the manual news button.
+         // Mark it seen only in the actual page's onAppear.
+         page = .news
+@@ -663,7 +706,7 @@ struct Launcher:View {
+     }
+ 
+     private var optionalPopupHostReady: Bool {
+-        appIsActive && assistantHomeVisible && !launcherPageIsPresented && !showingChatAdmin && !editingLayout
++        appIsActive && assistantHomeVisible && !visualsPresented && !launcherPageIsPresented && !showingChatAdmin && !editingLayout
+     }
+ 
+     @MainActor private func presentPendingOptionalPopup() {
+@@ -1623,11 +1666,11 @@ struct Launcher:View {
+         case (.horizontal,.sensitivity100(.horizontal)) where GyroTuning.sensitivityRange.contains(100):
+             gyroHorizontal = 100
+             guard gyroHorizontal == 100 else { stopAssistant("Проверка настройки не прошла. План остановлен."); return }
+-            result = "Гироскоп по горизонтали · " + gyroHorizontal.formatted() + "%"
++            result = "Гироскоп по горизонтали · " + "1,00×"
+         case (.vertical,.sensitivity100(.vertical)) where GyroTuning.sensitivityRange.contains(100):
+             gyroVertical = 100
+             guard gyroVertical == 100 else { stopAssistant("Проверка настройки не прошла. План остановлен."); return }
+-            result = "Гироскоп по вертикали · " + gyroVertical.formatted() + "%"
++            result = "Гироскоп по вертикали · " + "1,00×"
+         case (.hud,.hud(let value)):
+             guard writeAssistantSwitch(.hud,value) else { stopAssistant("Изменение HUD не подтверждено."); return }
+             result = showTouchHUD ? "Кнопки HUD включены." : "Кнопки HUD скрыты."
+@@ -1670,7 +1713,7 @@ struct Launcher:View {
+     private func classicLauncher(_ wide: Bool) -> some View {
+         GeometryReader { geometry in
+             VStack(spacing:10) {
+-                header
++                header(width:min(850,geometry.size.width - (wide ? 50 : 36)))
+                     .frame(maxWidth:850)
+                     .padding(.horizontal,wide ? 25 : 18)
+                     .padding(.top,7)
+@@ -1711,16 +1754,27 @@ struct Launcher:View {
+     }
+ 
+     // A compact iPhone adaptation of Horizon's dark, violet-accented launcher.
+-    private var header: some View {
+-        HStack(spacing: 11) {
++    private func header(width: CGFloat) -> some View {
++        let visual = PanelLook.isRelease && !legacySelected
++        let count = 3 + (visual ? 1 : 0) + (chatModel.canModerate ? 1 : 0) + (announcedRelease == nil ? 0 : 1)
++        let free = width - CGFloat(count) * 44
++        let showTitle = free >= 218
++        let showIcon = free >= 64
++        let spare = free - (showTitle ? 152 : (showIcon ? 36 : 0))
++        return HStack(spacing:max(0,min(11,spare / CGFloat(count + 2)))) {
++            if showIcon {
+             ZStack {
+                 RoundedRectangle(cornerRadius: 10).fill(panel)
+                 if let icon = Artwork.image("Icon") {
+                     Image(uiImage: icon).resizable().scaledToFill()
+                 }
+             }.frame(width: 36, height: 36).clipShape(RoundedRectangle(cornerRadius: 10))
+-            Text("Horizon PE").font(.system(size: 19, weight: .semibold))
+-            Spacer()
++            }
++            if showTitle { Text("Horizon PE").font(.system(size:19,weight:.semibold)).lineLimit(1) }
++            Spacer(minLength:0)
++            if visual {
++                VisualsShortcut(open:showVisualsHome)
++            }
+             Link(destination: AssistantReferenceLink.telegram.url) {
+                 Image(systemName:"paperplane.fill")
+                     .font(.system(size:17,weight:.semibold))
+@@ -2076,6 +2130,126 @@ struct Launcher:View {
+                              highlighted:assistantControlHighlight == kind.control)
+     }
+ 
++    private enum CalibrationStatus { case idle, sampling, ready, unstable }
++
++    private func gyroCaption(_ ru: String, _ en: String) -> String {
++        HPELocalize.language == "ru" ? ru : en
++    }
++
++    private func gyroNumber(_ value: Double) -> String {
++        String(format:"%.2f",locale:Locale(identifier:gyroCaption("ru_RU","en_US")),value)
++    }
++
++    private func gyroPreset(_ title: String, _ x: Double, _ y: Double,
++                            _ threshold: Double, _ smoothing: Double) -> some View {
++        let selected = gyroHorizontal == x && gyroVertical == y &&
++            abs(gyroDeadzone-threshold) < 0.00001 && gyroSmoothing == smoothing
++        return Button {
++            withAnimation(.easeInOut(duration:0.16)) {
++                gyroHorizontal = x
++                gyroVertical = y
++                gyroDeadzone = threshold
++                gyroSmoothing = smoothing
++            }
++        } label: {
++            Text(title).font(.subheadline.weight(.medium))
++                .lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth:.infinity,minHeight:40)
++                .foregroundStyle(selected ? Color.white : Color.primary)
++                .background(selected ? Lagoon.blue : Color.secondary.opacity(0.12),
++                            in:RoundedRectangle(cornerRadius:10))
++        }
++        .buttonStyle(.plain)
++        .accessibilityAddTraits(selected ? .isSelected : [])
++    }
++
++    private var gyroPresets: some View {
++        VStack(alignment:.leading,spacing:8) {
++            HStack(spacing:5) {
++                gyroPreset(gyroCaption("Мягкий","Soft"),70,65,0.008,30)
++                gyroPreset(gyroCaption("Обычный","Standard"),100,100,GyroTuning.defaultDeadzone,0)
++                gyroPreset(gyroCaption("Быстрый","Fast"),200,155,0.003,0)
++            }
++            Text(gyroCaption("При 1,00× поворот телефона на 30° поворачивает камеру на 30° без зума.",
++                             "At 1.00× a 30° phone turn rotates the camera 30° without zoom."))
++                .font(.footnote).foregroundStyle(PanelLook.dim)
++        }
++    }
++
++    private func gyroSlider(_ title: String, _ value: Binding<Double>, id: String) -> some View {
++        let isGain = id != "gyroSmoothing"
++        let range: ClosedRange<Double> = isGain ? GyroTuning.sensitivityRange : 0...80
++        let step = isGain ? 1.0 : 5.0
++        let text = isGain ? gyroNumber(value.wrappedValue / 100) + "×"
++                          : gyroNumber(value.wrappedValue * 0.5) + gyroCaption(" мс"," ms")
++        return VStack(spacing:0) {
++            HStack {
++                Text(HPELocalize.text(title))
++                Spacer()
++                Text(text).font(.body.monospacedDigit().weight(.medium)).foregroundStyle(Lagoon.ice)
++            }
++            HStack(spacing:4) {
++                Button {
++                    value.wrappedValue = max(range.lowerBound,value.wrappedValue-step)
++                } label: {
++                    Image(systemName:"minus").frame(width:42,height:42)
++                }
++                .accessibilityLabel(gyroCaption("Уменьшить","Decrease") + " · " + HPELocalize.text(title))
++                .disabled(value.wrappedValue <= range.lowerBound)
++                Slider(value:value,in:range,step:step)
++                    .accessibilityLabel(HPELocalize.text(title))
++                    .accessibilityValue(text)
++                Button {
++                    value.wrappedValue = min(range.upperBound,value.wrappedValue+step)
++                } label: {
++                    Image(systemName:"plus").frame(width:42,height:42)
++                }
++                .accessibilityLabel(gyroCaption("Увеличить","Increase") + " · " + HPELocalize.text(title))
++                .disabled(value.wrappedValue >= range.upperBound)
++            }
++            .buttonStyle(.plain)
++        }
++        .publicAssistantEndpoint(AssistantPublicOption(id,isGain ? "100" : "0")) { option in
++            guard let number = Double(option.value), range.contains(number) else { return false }
++            value.wrappedValue = number
++            return value.wrappedValue == number
++        }
++    }
++
++    private var gyroCalibration: some View {
++        VStack(alignment:.leading,spacing:6) {
++            Button {
++                gyroCalibrationStatus = .sampling
++                MotionInput.shared.calibrate { ok in
++                    gyroCalibrationStatus = ok ? .ready : .unstable
++                }
++            } label: {
++                Label(gyroCaption("Калибровать","Calibrate"),systemImage:"scope")
++            }
++            .launcherAction(look)
++            .accessibilityIdentifier("gyro-calibrate")
++            .disabled(gyroCalibrationStatus == .sampling)
++            Group {
++                switch gyroCalibrationStatus {
++                case .sampling:
++                    Text(gyroCaption("Не двигайте iPhone…","Keep iPhone still…"))
++                case .ready:
++                    Text(gyroCaption("Нулевая точка сохранена.","Zero point saved."))
++                case .unstable:
++                    Text(gyroCaption("Калибровка прервана. Положите iPhone на стол и повторите.",
++                                     "Calibration interrupted. Place iPhone on a table and retry."))
++                case .idle:
++                    Text(gyroCaption("Если камера смещается в покое, положите iPhone на стол и нажмите «Калибровать».",
++                                     "If the camera drifts while still, place iPhone on a table and tap Calibrate."))
++                }
++            }
++            .font(.footnote).foregroundStyle(PanelLook.dim)
++        }
++        .onDisappear {
++            MotionInput.shared.cancelCalibration()
++            gyroCalibrationStatus = .idle
++        }
++    }
++
+     private var cameraHUDCard: some View {
+         Card {
+             PanelHeading(title:"Экран и камера",icon:"viewfinder")
+@@ -2096,26 +2270,32 @@ struct Launcher:View {
+                     .font(.footnote).foregroundStyle(PanelLook.dim)
+                 if gyroscope && MotionInput.shared.available {
+                     Divider()
++                    gyroPresets
+                     guidedPublicToggle("Инверсия по горизонтали",$gyroInvertHorizontal,id:"gyroInvertX")
+                         .accessibilityIdentifier("gyro-invert-horizontal")
+                     guidedPublicToggle("Инверсия по вертикали",$gyroInvertVertical,id:"gyroInvertY")
+                         .accessibilityIdentifier("gyro-invert-vertical")
+-                    guidedPublicSlider("Чувствительность по горизонтали",$gyroHorizontal,id:"gyroSensitivityX",range:GyroTuning.sensitivityRange,step:1)
++                    gyroSlider("Чувствительность по горизонтали",$gyroHorizontal,id:"gyroSensitivityX")
+                         .accessibilityIdentifier("gyro-sensitivity-horizontal")
+                         .launcherAssistantControl(.horizontal,highlighted:assistantControlHighlight)
+-                    guidedPublicSlider("Чувствительность по вертикали",$gyroVertical,id:"gyroSensitivityY",range:GyroTuning.sensitivityRange,step:1)
++                    gyroSlider("Чувствительность по вертикали",$gyroVertical,id:"gyroSensitivityY")
+                         .accessibilityIdentifier("gyro-sensitivity-vertical")
+                         .launcherAssistantControl(.vertical,highlighted:assistantControlHighlight)
+                     VStack(alignment:.leading,spacing:3) {
+-                        Text(HPELocalize.text("Мёртвая зона · \(String(format:"%.3f",gyroDeadzone))°"))
++                        Text(gyroCaption("Мёртвая зона","Deadzone") + " · " +
++                             gyroNumber(gyroDeadzone*60) + gyroCaption("°/с","°/s"))
+                         Slider(value:$gyroDeadzone,in:0...0.08,step:0.001)
+                             .accessibilityLabel(HPELocalize.text("Мёртвая зона гироскопа"))
+                             .accessibilityIdentifier("gyro-deadzone")
+                             .launcherAssistantControl(.deadzone, highlighted:assistantControlHighlight)
+                     }
+-                    guidedPublicSlider("Сглаживание",$gyroSmoothing,id:"gyroSmoothing",range:0...80,step:5)
++                    gyroSlider("Сглаживание",$gyroSmoothing,id:"gyroSmoothing")
+                         .accessibilityIdentifier("gyro-smoothing")
++                    gyroCalibration
+                     Button(HPELocalize.text("Сбросить настройки гироскопа")) {
++                        MotionInput.shared.cancelCalibration()
++                        gyroCalibrationStatus = .idle
++                        UserDefaults.standard.removeObject(forKey:GyroTuning.biasKey)
+                         gyroHorizontal=100; gyroVertical=100
+                         gyroDeadzone=GyroTuning.defaultDeadzone; gyroSmoothing=0
+                         gyroInvertHorizontal=false; gyroInvertVertical=false
+@@ -2200,9 +2380,6 @@ struct Launcher:View {
+         PanoramaChapterContent(chapter:.bedrock) {
+             HPEBedrockSettingsSection().id(PanelChapter.bedrock)
+         }
+-        PanoramaChapterContent(chapter:.visuals) {
+-            HorizonVisualsPreferences().id(PanelChapter.visuals)
+-        }
+         if look == .panorama {
+             PanoramaChapterContent(chapter:.theme) {
+                 launcherViewCard
+diff --git a/ios/Catalog.swift b/ios/Catalog.swift
+index 7ee984e80d18744645a827445963c7f433879fab..80965db86604cb9455b547fc360ce1b1c92adce5 100644
+--- a/ios/Catalog.swift
++++ b/ios/Catalog.swift
+@@ -638,6 +638,9 @@ struct Catalog:View {
+                 }
+             }
+         }
++        #if !HORIZON_CATALOG_TEST
++        .fileDialogDefaultDirectory(importTab == .mods ? HPEStorage.modsURL : nil)
++        #endif
+         .alert(HPELocalize.text("Не удалось установить пакет"), isPresented: Binding(
+             get: { catalogInstallAlert != nil },
+             set: { if !$0 { catalogInstallAlert = nil } }
+@@ -854,6 +857,25 @@ struct Catalog:View {
+                                 }
+                             }
+                             Spacer(minLength:4)
++                            #if !HORIZON_CATALOG_TEST
++                            if file.tab == .mods && !file.managedOrbital &&
++                                !["orbital.hmod","orbital laser.hmod"].contains(file.name.lowercased()) && AddonStore.nameIsSafe(file.name) {
++                                Button {
++                                    let selected=AddonStore.directory(.mods).appendingPathComponent(file.name)
++                                    Task {
++                                        do {
++                                            try await Task.detached(priority:.utility) {
++                                                try HPEStorage.copyUserMod(selected)
++                                            }.value
++                                            status="Файлы → Horizon PE → horizon-mods"
++                                        } catch {status=error.localizedDescription}
++                                    }
++                                } label: {
++                                    Image(systemName:"square.and.arrow.down").frame(width:44,height:44)
++                                }
++                                .accessibilityLabel("Files / horizon-mods")
++                            }
++                            #endif
+                             Button(role:.destructive) {pendingRemoval=file} label: {
+                                 Image(systemName:"trash").font(.body)
+                                     .frame(width:44,height:44)
+diff --git a/ios/HPEGameViewport.swift b/ios/HPEGameViewport.swift
+index 0e3428e0d9aea317337d69847a48f8c75ccd6aae..b38f9cedd6c6981e51b5c2d3e3e8444a4edff9ea 100644
+--- a/ios/HPEGameViewport.swift
++++ b/ios/HPEGameViewport.swift
+@@ -10,6 +10,7 @@ public func hpeGameViewGeometry72(_ pointer: UnsafeMutableRawPointer?,
+     return MainActor.assumeIsolated {
+         let view = Unmanaged<UIView>.fromOpaque(pointer).takeUnretainedValue()
+         guard let window = view.window, !window.isHidden else { return 0 }
++        VisualsField.shared.gameView = view
+         let bounds = view.bounds, localWindow = window.bounds
+         let insets = view.safeAreaInsets
+         let orientation = window.windowScene?.interfaceOrientation
+@@ -26,3 +27,427 @@ public func hpeGameViewGeometry72(_ pointer: UnsafeMutableRawPointer?,
+         return 1
+     }
+ }
++
++// Separate from the launcher's add-on search and the game's chat responder.
++// Only the currently visible Metal view is eligible to host a field.
++@MainActor final class VisualsField: NSObject, UITextFieldDelegate {
++    static let shared = VisualsField()
++    weak var gameView: UIView?
++    private weak var previous: UIView?
++    private var field: UITextField?
++    private var token: UInt64 = 0
++    private var ended = false
++
++    private func current(in view: UIView) -> UIView? {
++        if view.isFirstResponder { return view }
++        for child in view.subviews {
++            if let responder = current(in:child) { return responder }
++        }
++        return nil
++    }
++
++    func show(_ id: UInt64, _ text: String, _ kind: Int32, _ ru: Bool) -> Bool {
++        guard let view=gameView, let window=view.window, !window.isHidden,
++              window.isKeyWindow, UIApplication.shared.applicationState == .active else { return false }
++        dismiss()
++        let edit=UITextField()
++        let labels = ru ? ["Поиск","Название конфига","Название метки","Сообщение"] :
++                          ["Search","Config name","Waypoint name","Message"]
++        let label = labels[min(3,max(0,Int(kind)))]
++        // Accessory actions have no text mirror. Selection, paste and the
++        // insertion point live directly inside the glass field.
++        let keys=UIToolbar()
++        keys.sizeToFit()
++        keys.barStyle = .black
++        keys.tintColor=UIColor(red:0.82,green:0.73,blue:1,alpha:1)
++        keys.items=[
++            UIBarButtonItem(title:ru ? "Отмена" : "Cancel",style:.plain,target:self,action:#selector(cancel)),
++            UIBarButtonItem(barButtonSystemItem:.flexibleSpace,target:nil,action:nil),
++            UIBarButtonItem(title:ru ? "Готово" : "Done",style:.done,target:self,action:#selector(accept))
++        ]
++        edit.inputAccessoryView=keys
++        edit.keyboardAppearance = .dark
++        edit.textAlignment = .center
++        edit.tintColor = .white
++        edit.clipsToBounds=true
++        edit.borderStyle = .none
++        edit.backgroundColor = .clear
++        edit.alpha = 0.02
++        edit.frame=CGRect(x:0,y:0,width:1,height:1)
++        edit.text=text
++        edit.delegate=self
++        edit.accessibilityLabel=label
++        edit.accessibilityIdentifier="hv-native-text"
++        edit.attributedPlaceholder=NSAttributedString(string:label,attributes:[.foregroundColor:UIColor.white.withAlphaComponent(0.68)])
++        edit.font=UIFont.systemFont(ofSize:17,weight:.medium)
++        edit.textColor = .white
++        edit.clearButtonMode = .whileEditing
++        edit.keyboardType = .default
++        edit.returnKeyType = kind==0 ? .search : .done
++        edit.autocorrectionType = .no
++        edit.autocapitalizationType = .none
++        edit.spellCheckingType = .no
++        edit.addTarget(self,action:#selector(changed),for:.editingChanged)
++        window.addSubview(edit)
++        previous=current(in:view)
++        token=id
++        field=edit
++        ended=false
++        NotificationCenter.default.addObserver(self,selector:#selector(resigned(_:)),
++                       name:UIApplication.willResignActiveNotification,object:nil)
++        guard edit.becomeFirstResponder() else { dismiss(); return false }
++        return true
++    }
++    func position(_ id:UInt64, in box:CGRect, world:Bool) {
++        guard id==token, !ended, let edit=field, let window=edit.window else {return}
++        if world {
++            // The spatial surface itself draws live glyphs in perspective.
++            // Retain the system keyboard without a second floating text line.
++            edit.alpha=0.02
++            edit.isUserInteractionEnabled=true
++            return
++        }
++        let size=min(18,max(12,box.height*0.49))
++        let top=window.safeAreaInsets.top+2
++        let keyboard=window.keyboardLayoutGuide.layoutFrame.minY
++        let rise = keyboard>top+box.height ? max(0,box.maxY-keyboard+3) : 0
++        var target=box.insetBy(dx:min(6,box.width*0.05),dy:0)
++        target.origin.y=max(top,target.minY-rise)
++        if edit.frame != target {
++            edit.frame=target
++            edit.layer.cornerRadius=min(12,target.height*0.38)
++            edit.font=UIFont.systemFont(ofSize:size,weight:.medium)
++            edit.backgroundColor = rise>0 ? UIColor(white:0.1,alpha:0.96) : .clear
++            edit.clearButtonMode = target.width>105 ? .whileEditing : .never
++        }
++        edit.alpha=1
++    }
++    @objc private func changed() {
++        guard let field, field.markedTextRange == nil, !ended else { return }
++        let text=field.text ?? ""
++        let limited=String(String.UnicodeScalarView(text.unicodeScalars.lazy.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(22)))
++        if text != limited { field.text=limited }
++        emit(0,limited)
++    }
++    private func emit(_ action: Int32, _ value:String) {
++        guard !ended, token != 0 else {return}
++        if action != 0 { ended=true }
++        value.withCString { data in hvTextEvent(token,action,data) }
++    }
++    @objc private func accept() {
++        guard let field, field.markedTextRange == nil else { return }
++        changed()
++        emit(1,field.text ?? "")
++        dismiss()
++    }
++    @objc private func resigned(_ note:Notification) { cancel() }
++    @objc private func cancel() {
++        emit(2,"")
++        dismiss()
++    }
++    func textFieldShouldReturn(_ textField:UITextField)->Bool { accept(); return false }
++    func textFieldDidEndEditing(_ textField:UITextField) {
++        if textField === field && !ended { cancel() }
++    }
++    func close(_ id:UInt64) { if id == token {dismiss()} }
++    func dismiss() {
++        NotificationCenter.default.removeObserver(self)
++        ended=true
++        field?.delegate=nil
++        field?.resignFirstResponder()
++        field?.removeFromSuperview()
++        field=nil
++        token=0
++        if let responder=previous, let window=responder.window, window.isKeyWindow,
++           UIApplication.shared.applicationState == .active { responder.becomeFirstResponder() }
++        previous=nil
++    }
++}
++
++@_silgen_name("hv_text_event")
++private func hvTextEvent(_ token:UInt64,_ action:Int32,_ text:UnsafePointer<CChar>)
++
++// The Metal menu supplies normalized view-space corners for the current
++// token. No screen scale assumptions, renderer pointers or gameplay calls.
++@_cdecl("hpe_visuals_anchor")
++public func hpeVisualsAnchor(_ id:UInt64,_ x:Float,_ y:Float,_ w:Float,_ h:Float,_ world:Int32) {
++    guard Thread.isMainThread, x.isFinite, y.isFinite, w.isFinite, h.isFinite,
++          x>=0, y>=0, w>0, h>0, x+w<=1.001, y+h<=1.001 else { return }
++    MainActor.assumeIsolated {
++        guard let view=VisualsField.shared.gameView,let window=view.window,window.isKeyWindow else{return}
++        let b=view.bounds
++        let box=view.convert(CGRect(x:b.minX+CGFloat(x)*b.width,y:b.minY+CGFloat(y)*b.height,
++                                    width:CGFloat(w)*b.width,height:CGFloat(h)*b.height),to:window)
++        VisualsField.shared.position(id,in:box,world:world != 0)
++        HVFiles.shared.position(id,in:box,world:world != 0)
++    }
++}
++
++@_cdecl("hpe_visuals_field")
++public func hpeVisualsField(_ id:UInt64,_ text:UnsafePointer<CChar>?,_ kind:Int32,_ russian:Int32)->Int32 {
++    guard Thread.isMainThread else {return 0}
++    return MainActor.assumeIsolated {
++        if kind<0 {HVFiles.shared.close(id); VisualsField.shared.close(id); return 1}
++        guard let text,let value=String(validatingUTF8:text) else { return 0 }
++        if kind>=4 {return HVFiles.shared.show(id,value,kind,russian != 0) ? 1 : 0}
++        return VisualsField.shared.show(id,value,kind,russian != 0) ? 1 : 0
++    }
++}
++
++import UniformTypeIdentifiers
++
++// This controller can only return UTF-8 text to the originating visual session.
++// No device paths, bookmarks or security-scoped URLs enter a VM.
++@MainActor private final class HVFiles: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate, UITextViewDelegate {
++    static let shared = HVFiles()
++    private var token: UInt64 = 0
++    private var kind: Int32 = 0
++    private var ru = false
++    private weak var presented: UIViewController?
++    private weak var editor: UITextView?
++    private weak var count: UILabel?
++    private var temporaryDir: URL?
++    private var overlay: UIVisualEffectView?
++    private var previous: UIView?
++    private func responder(_ view: UIView) -> UIView? {
++        if view.isFirstResponder { return view }
++        for child in view.subviews {
++            if let active = responder(child) { return active }
++        }
++        return nil
++    }
++    func show(_ id: UInt64, _ s: String, _ type: Int32, _ russian: Bool) -> Bool {
++        guard token == 0, (4...8).contains(type), let window = VisualsField.shared.gameView?.window,
++              window.isKeyWindow, !window.isHidden, UIApplication.shared.applicationState == .active,
++              let root = window.rootViewController else { return false }
++        var host = root
++        while let vc = host.presentedViewController { host = vc }
++        guard !host.isBeingDismissed, host.viewIfLoaded?.window === window else { return false }
++        token = id
++        kind = type
++        ru = russian
++        if type == 4 {
++            code(in:window, initial:s)
++            return true
++        }
++        let view: UIViewController
++        if type == 5 || type == 7 {
++            let picker = UIDocumentPickerViewController(forOpeningContentTypes:type == 7 ? [.json] : [.data], asCopy:true)
++            if type == 5 { picker.directoryURL = HPEStorage.scriptsURL }
++            picker.allowsMultipleSelection = false
++            picker.delegate = self
++            view = picker
++        } else {
++            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory:true)
++            let url = dir.appendingPathComponent(type == 8 ? "Horizon-Config.json" : "Horizon-Script.hvs")
++            do {
++                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false)
++                temporaryDir = dir
++                try Data(s.utf8).write(to:url,options:[.atomic,.completeFileProtection])
++            } catch { close(id); return false }
++            let share = UIActivityViewController(activityItems:[url],applicationActivities:nil)
++            if let pop = share.popoverPresentationController {
++                pop.sourceView = host.view
++                pop.sourceRect = CGRect(x:host.view.bounds.midX,y:host.view.bounds.midY,width:1,height:1)
++                pop.permittedArrowDirections = []
++            }
++            share.completionWithItemsHandler = { [weak self] _, completed, _, error in
++                let failed = error != nil
++                Task { @MainActor in
++                    guard let self, self.token == id else { return }
++                    self.finish(failed ? 3 : (completed ? 1 : 2),"")
++                }
++            }
++            view = share
++        }
++        presented = view
++        host.present(view,animated:true)
++        view.presentationController?.delegate = self
++        return true
++    }
++    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
++        if presented === presentationController.presentedViewController { finish(2,"") }
++    }
++    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
++        if controller === presented { finish(2,"") }
++    }
++    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
++        guard controller === presented, let url = urls.first else { return }
++        let ext = url.pathExtension.lowercased()
++        let name = url.lastPathComponent
++        guard (kind == 7 ? ext == "json" : (ext == "lua" || ext == "hvs")),
++              name.utf8.count <= 255, name.rangeOfCharacter(from:.controlCharacters) == nil
++        else { finish(3,""); return }
++        let limit = ext == "lua" ? 65536 : (ext == "hvs" ? 393728 : 1048576)
++        let id = token
++        Task {
++            let result = await Task.detached(priority:.userInitiated) { () -> String? in
++                let got = url.startAccessingSecurityScopedResource()
++                defer { if got { url.stopAccessingSecurityScopedResource() } }
++                guard let attrs = try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
++                      attrs.isRegularFile == true, attrs.isSymbolicLink != true,
++                      let size = attrs.fileSize, size > 0, size <= limit,
++                      let file = try? FileHandle(forReadingFrom:url) else { return nil }
++                defer { try? file.close() }
++                guard let data = try? file.read(upToCount:limit+1), data.count == size, !data.contains(0) else { return nil }
++                return String(data:data,encoding:.utf8)
++            }.value
++            guard self.token == id else { return }
++            if let text = result { self.finish(1,name + "\n" + text) } else { self.finish(3,"") }
++        }
++    }
++    private func finish(_ action:Int32,_ result:String) {
++        let id = token
++        guard id != 0 else { return }
++        result.withCString { hvTextEvent(id,action,$0) }
++        close(id)
++    }
++    func close(_ id:UInt64) {
++        guard token == id else { return }
++        token = 0
++        editor?.delegate = nil
++        editor?.resignFirstResponder()
++        overlay?.removeFromSuperview()
++        overlay = nil
++        if presented?.presentingViewController != nil && presented?.isBeingDismissed == false {
++            presented?.dismiss(animated:true)
++        }
++        presented = nil
++        if let directory = temporaryDir { try? FileManager.default.removeItem(at:directory) }
++        temporaryDir = nil
++        if let previous, previous.window?.isKeyWindow == true, UIApplication.shared.applicationState == .active {
++            previous.becomeFirstResponder()
++        }
++        previous = nil
++    }
++    private func code(in window:UIWindow, initial:String) {
++        previous = responder(window)
++        let sheet = UIVisualEffectView(effect:UIBlurEffect(style:.systemMaterialDark))
++        sheet.frame=window.safeAreaLayoutGuide.layoutFrame.insetBy(dx:10,dy:6)
++        sheet.layer.cornerRadius = 19
++        sheet.layer.cornerCurve = .continuous
++        sheet.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
++        sheet.layer.borderWidth = 0.8
++        sheet.clipsToBounds = true
++        let text = UITextView()
++        text.font = .monospacedSystemFont(ofSize:15,weight:.regular)
++        text.textColor = UIColor(white:0.97,alpha:1)
++        text.tintColor = UIColor(red:0.78,green:0.65,blue:1,alpha:1)
++        text.backgroundColor = UIColor(white:0.04,alpha:0.62)
++        text.autocapitalizationType = .none
++        text.autocorrectionType = .no
++        text.spellCheckingType = .no
++        text.smartQuotesType = .no
++        text.smartDashesType = .no
++        text.smartInsertDeleteType = .no
++        text.keyboardAppearance = .dark
++        text.textContainerInset = UIEdgeInsets(top:10,left:10,bottom:14,right:10)
++        text.isScrollEnabled = true
++        text.alwaysBounceVertical = true
++        text.keyboardDismissMode = .interactive
++        text.layer.cornerRadius = 12
++        text.text = initial
++        text.accessibilityLabel = ru ? "Код Lua" : "Lua source"
++        text.delegate = self
++        text.allowsEditingTextAttributes = false
++        text.selectedRange = NSRange(location:0,length:0)
++        let title = UILabel()
++        title.font = .monospacedSystemFont(ofSize:12,weight:.medium)
++        title.textAlignment = .center
++        title.textColor = .white
++        title.adjustsFontSizeToFitWidth = true
++        count = title
++        func key(_ label:String,_ selector:Selector)->UIButton {
++            let button = UIButton(type:.system)
++            button.tintColor = text.tintColor
++            button.setTitle(label,for:.normal)
++            button.titleLabel?.font = .systemFont(ofSize:15,weight:.semibold)
++            button.addTarget(self,action:selector,for:.touchUpInside)
++            button.widthAnchor.constraint(greaterThanOrEqualToConstant:40).isActive = true
++            return button
++        }
++        let tools = UIStackView(arrangedSubviews:[
++            key(ru ? "Отмена" : "Cancel",#selector(cancelCode)),title,
++            key("⇥",#selector(indentCode)),
++            key("()",#selector(pairCode)),
++            key(ru ? "Сохранить" : "Save",#selector(saveCode))])
++        tools.spacing = 6
++        title.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
++        tools.alignment = .fill
++        tools.heightAnchor.constraint(equalToConstant:40).isActive = true
++        let box = UIStackView(arrangedSubviews:[tools,text])
++        box.translatesAutoresizingMaskIntoConstraints = false
++        box.axis = .vertical
++        box.spacing = 2
++        window.addSubview(sheet)
++        sheet.contentView.addSubview(box)
++        NSLayoutConstraint.activate([
++            box.leadingAnchor.constraint(equalTo:sheet.contentView.leadingAnchor,constant:12),
++            box.trailingAnchor.constraint(equalTo:sheet.contentView.trailingAnchor,constant:-12),
++            box.topAnchor.constraint(equalTo:sheet.contentView.topAnchor,constant:2),
++            box.bottomAnchor.constraint(equalTo:sheet.contentView.bottomAnchor,constant:-8)
++        ])
++        editor = text
++        overlay = sheet
++        textViewDidChange(text)
++        window.layoutIfNeeded()
++        if !text.becomeFirstResponder() { finish(2,"") }
++    }
++    func position(_ id:UInt64, in box:CGRect, world:Bool) {
++        guard id==token, kind==4, let sheet=overlay,let window=sheet.window else{return}
++        let area=window.safeAreaLayoutGuide.layoutFrame.insetBy(dx:6,dy:3)
++        guard area.width>0,area.height>0 else{return}
++        let keyboard=window.keyboardLayoutGuide.layoutFrame.minY
++        let bottom=keyboard>area.minY+70 ? min(area.maxY,keyboard-3) : area.maxY
++        let rect=world ? area : box.intersection(area)
++        guard !rect.isNull,rect.width>0 else{return}
++        let end=min(bottom,rect.maxY)
++        let start=max(area.minY,min(rect.minY,end-138))
++        var target=CGRect(x:rect.minX,y:start,width:rect.width,height:max(80,end-start))
++        if target.width < 302 || target.height < 106 {
++            target=CGRect(x:area.minX,y:area.minY,width:area.width,height:bottom-area.minY)
++        }
++        guard sheet.frame != target else{return}
++        sheet.frame=target
++        sheet.layoutIfNeeded()
++        if let editor, editor.selectedRange.location != NSNotFound {
++            editor.scrollRangeToVisible(editor.selectedRange)
++        }
++    }
++    @objc private func cancelCode() { finish(2,"") }
++    @objc private func indentCode() { editor?.insertText("    ") }
++    @objc private func pairCode() {
++        guard let editor else {return}
++        editor.insertText("()")
++        let pos = editor.selectedRange.location
++        if pos > 0 && pos != NSNotFound { editor.selectedRange = NSRange(location:pos-1,length:0) }
++    }
++    @objc private func saveCode() {
++        guard let editor else {return}
++        editor.unmarkText()
++        guard valid(editor.text) else {return}
++        finish(1,editor.text)
++    }
++    private func valid(_ text:String)->Bool {
++        !text.utf8.contains(0) && text.utf8.count <= 65536
++    }
++    func textViewDidChange(_ textView:UITextView) {
++        count?.text = "Lua   \(textView.text.utf8.count) / 65536"
++        count?.textColor = valid(textView.text) ? .white : .systemRed
++    }
++    func textView(_ textView:UITextView, shouldChangeTextIn range:NSRange, replacementText change:String)->Bool {
++        guard let old = textView.text, let slice = Range(range,in:old), change.utf8.count <= 65536 else {return false}
++        if change == "\n" && textView.markedTextRange == nil {
++            let prefix = old[..<slice.lowerBound].split(separator:"\n",omittingEmptySubsequences:false).last ?? ""
++            let margin = prefix.prefix(while:{ $0 == " " || $0 == "\t" }).prefix(128)
++            if !margin.isEmpty && valid(old.replacingCharacters(in:slice,with:"\n"+String(margin))) {
++                textView.textStorage.replaceCharacters(in:range,with:"\n"+String(margin))
++                textView.selectedRange = NSRange(location:range.location+margin.utf16.count+1,length:0)
++                textViewDidChange(textView)
++                textView.scrollRangeToVisible(textView.selectedRange)
++                return false
++            }
++        }
++        return valid(old.replacingCharacters(in:slice,with:change))
++    }
++}
+diff --git a/ios/HPEStorage.swift b/ios/HPEStorage.swift
+index cc31a67b9c9ce33d3dae0d5da2fa8551e0cb7e93..274fe367399678741274a1b12373371c45b077d5 100644
+--- a/ios/HPEStorage.swift
++++ b/ios/HPEStorage.swift
+@@ -1,11 +1,47 @@
+ import Foundation
++import Darwin
+ import UIKit
+ 
+ @_silgen_name("hpe_storage_prepare_v1")
+ private func nativeStorage(_ home: UnsafePointer<CChar>, _ changeCWD: Int32,
+                            _ detail: UnsafeMutablePointer<CChar>, _ capacity: Int) -> Int32
+ 
++@_silgen_name("hpe_user_files_v1")
++private func nativeUserFile(_ home: UnsafePointer<CChar>, _ kind: Int32, _ title: UnsafePointer<CChar>?,
++                            _ bytes: UnsafeRawPointer?, _ size: Int) -> Int32
++
+ enum HPEStorage {
++    static let scriptsURL = URL.documentsDirectory.appendingPathComponent("Scripts", isDirectory:true)
++    static let modsURL = URL.documentsDirectory.appendingPathComponent("horizon-mods", isDirectory:true)
++
++    // Called only after the original, locked migration finished successfully.
++    static func prepareUserFiles() {
++        _ = NSHomeDirectory().withCString { nativeUserFile($0,0,nil,nil,0) }
++    }
++    static func copyUserMod(_ url: URL) throws {
++        let stem = url.deletingPathExtension().lastPathComponent
++        guard url.pathExtension.lowercased()=="hmod", stem.lowercased() != "orbital",
++              stem.lowercased() != "orbital laser", !stem.hasPrefix("."), !stem.isEmpty else {throw CocoaError(.fileReadNoPermission)}
++        // No runtime directory enumeration. Export just the chosen regular file.
++        let fd = url.withUnsafeFileSystemRepresentation { path in
++            path.map { Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) } ?? -1
++        }
++        guard fd >= 0 else {throw CocoaError(.fileReadNoPermission)}
++        let handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true)
++        defer {try? handle.close()}
++        var st=stat()
++        guard fstat(fd,&st)==0, (st.st_mode & mode_t(S_IFMT))==mode_t(S_IFREG), st.st_nlink==1,
++              st.st_size>0, st.st_size<=64*1024*1024,
++              let data=try handle.read(upToCount:Int(st.st_size)+1),data.count==Int(st.st_size)
++              else {throw CocoaError(.fileReadCorruptFile)}
++        let result=NSHomeDirectory().withCString { home in
++            stem.withCString { title in
++                data.withUnsafeBytes { nativeUserFile(home,2,title,$0.baseAddress,$0.count) }
++            }
++        }
++        guard result==0 else {throw NSError(domain:NSPOSIXErrorDomain,code:Int(result))}
++    }
++
+     static let runtime = URL.applicationSupportDirectory.appendingPathComponent("HorizonRuntime-v1",isDirectory:true)
+     static let documents = URL.documentsDirectory
+     static let customSkin = documents.appendingPathComponent("Skins/custom.png")
+@@ -38,7 +74,7 @@ public func hpeStorageBoot() -> Int32 {
+             nativeStorage(home,1,ptr.baseAddress!,ptr.count)
+         }
+     }
+-    if e==0 {return 1}
++    if e==0 {HPEStorage.prepareUserFiles();return 1}
+     storageProblem=String(cString: details)
+     _ = UIApplicationMain(CommandLine.argc,CommandLine.unsafeArgv,nil,NSStringFromClass(HPEStorageRecoveryDelegate.self))
+     return 0
+diff --git a/ios/HorizonVisuals.swift b/ios/HorizonVisuals.swift
+index 37fb6f097aab17c41febc16f73ef63010fb975f6..d1444989b88dca323f35783230214c60335a9efc 100644
+--- a/ios/HorizonVisuals.swift
++++ b/ios/HorizonVisuals.swift
+@@ -18,39 +18,120 @@ private enum HorizonVisualsSwitch {
+     }
+ }
+ 
+-struct HorizonVisualsPreferences: View {
++/// A standalone destination shared by both home layouts and the announcement.
++/// This test has one local switch and no purchase or entitlement flow.
++struct HorizonVisualsHome: View {
++    @Environment(\.dismiss) private var dismiss
++    @Environment(\.accessibilityReduceMotion) private var reduced
++    @Environment(\.dynamicTypeSize) private var typeSize
+     @ObservedObject private var access = VisualsTestAccess.shared
+     @State private var enabled = HorizonVisualsSwitch.isOn
+     @State private var failed = false
+     private var ru: Bool { HPELocalize.language == "ru" }
+-
+-    var body: some View {
+-        VStack(alignment: .leading, spacing: 8) {
+-            Toggle(isOn: Binding(get: { enabled && access.canUse }, set: { value in
+-                guard access.canUse else { return }
+-                do {
+-                    try HorizonVisualsSwitch.write(value)
+-                    enabled = value
+-                    failed = false
+-                } catch {
+-                    failed = true
++    private var on: Bool { enabled && access.canUse }
++    private let violet = Color(red:0.67,green:0.52,blue:1)
++    private let blue = Color(red:0.38,green:0.74,blue:1)
++    private var state: String {
++        if !access.canUse { return ru ? "Доступ" : "Access" }
++        if enabled { return ru ? "Включено" : "On" }
++        return ru ? "Выключено" : "Off"
++    }
++    private func setEnabled(_ value: Bool) {
++        guard access.canUse, LauncherUpdateGate.shared.permitsLaunch else { return }
++        do {
++            try HorizonVisualsSwitch.write(value)
++            withAnimation(reduced ? nil : .easeOut(duration:0.24)) { enabled = value }
++            failed = false
++        } catch { failed = true }
++    }
++    private var brand: some View {
++        VStack(spacing:16) {
++            ZStack {
++                Circle().fill(RadialGradient(colors:[violet.opacity(on ? 0.55 : 0.18), .clear],
++                                               center:.center,startRadius:18,endRadius:80))
++                Circle().fill(.ultraThinMaterial).frame(width:100,height:100)
++                    .overlay(Circle().stroke(LinearGradient(colors:[.white.opacity(0.94),violet.opacity(0.18),blue],
++                                                             startPoint:.topLeading,endPoint:.bottomTrailing), lineWidth:1.4))
++                VisualsMonogram().fill(LinearGradient(colors:[.white,.white,blue.opacity(0.90)],
++                                                       startPoint:.top,endPoint:.bottom))
++                    .frame(width:60,height:60).shadow(color:violet,radius:7,y:3)
++            }.frame(width:146,height:146).accessibilityHidden(true)
++            Text("Horizon Visuals • Cheats")
++                .font(.system(.title,design:.rounded,weight:.bold))
++                .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
++                .accessibilityAddTraits(.isHeader)
++            Text(ru ? "Меню, эффекты и HUD открываются кнопкой H в игре."
++                    : "Tap H in your world to open the menu, effects and HUD.")
++                .font(.subheadline).multilineTextAlignment(.center)
++                .foregroundStyle(.white.opacity(0.78)).fixedSize(horizontal:false,vertical:true)
++        }.frame(maxWidth:.infinity)
++    }
++    private var options: some View {
++        VStack(alignment:.leading,spacing:18) {
++            VStack(alignment:.leading,spacing:12) {
++                Toggle(isOn:Binding(get:{ on },set:setEnabled)) {
++                    HStack(spacing:10) {
++                        Circle().fill(on ? Color.mint : Color.secondary).frame(width:8,height:8)
++                        Text(state).font(.title3.weight(.semibold)).fixedSize(horizontal:false,vertical:true)
++                    }
+                 }
+-            })) {
+-                Label("Horizon Visuals", systemImage: "sparkles")
+-                    .font(.headline).foregroundStyle(.white)
+-            }.tint(Color(red: 0.45, green: 0.41, blue: 0.96)).disabled(!access.canUse)
+-            Text(access.notice).font(.caption).foregroundStyle(access.canUse ? .white : .orange)
+-                .fixedSize(horizontal:false,vertical:true)
+-            Text(ru ? "Эффекты, облик и HUD. Настройте их в мире, коснувшись кнопки H."
+-                    : "Effects, cosmetics and HUD. Tap H in your world to customize them.")
+-                .foregroundStyle(.white.opacity(0.78)).font(.subheadline)
+-                .fixedSize(horizontal: false, vertical: true)
+-            if failed {
+-                Text(ru ? "Не удалось сохранить настройку." : "Couldn’t save this setting.")
+-                    .font(.caption).foregroundStyle(.orange)
++                .tint(violet).disabled(!access.canUse)
++                .accessibilityLabel("Horizon Visuals")
++                .accessibilityIdentifier("visuals-master")
++                if !access.canUse {
++                    Text(access.notice).font(.callout).foregroundStyle(.orange)
++                        .fixedSize(horizontal:false,vertical:true)
++                }
++                if failed {
++                    Text(ru ? "Не удалось сохранить настройку." : "Couldn’t save this setting.")
++                        .font(.callout).foregroundStyle(.orange)
++                }
++            }.padding(20).background(Frost(radius:22))
++            VStack(alignment:.leading,spacing:12) {
++                Text(ru ? "Тариф" : "Plan").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
++                HStack {
++                    Text("Free").font(.title3.bold())
++                    Spacer()
++                    Image(systemName:"checkmark.circle.fill").foregroundStyle(violet)
++                        .accessibilityLabel(ru ? "Текущий" : "Current")
++                }
++                Divider().overlay(Color.white.opacity(0.20))
++                HStack {
++                    Label("Premium",systemImage:"sparkles").foregroundStyle(Color.yellow)
++                    Spacer(minLength:8)
++                    Text(ru ? "Позже" : "Coming later").foregroundStyle(.secondary)
++                }.font(.subheadline.weight(.medium))
++                Text(ru ? "В тестовой версии все функции доступны бесплатно."
++                        : "All features are free during testing.")
++                    .foregroundStyle(.white.opacity(0.8)).font(.footnote)
++                    .fixedSize(horizontal:false,vertical:true)
++            }.padding(20).background(Frost(radius:22))
++        }.frame(maxWidth:.infinity)
++    }
++    var body: some View {
++        GeometryReader { geo in
++            let landscape = geo.size.width >= 720 && !typeSize.isAccessibilitySize
++            let arrangement = landscape ? AnyLayout(HStackLayout(spacing:34)) : AnyLayout(VStackLayout(spacing:24))
++            ZStack(alignment:.topLeading) {
++                LinearGradient(colors:[Color(red:0.10,green:0.08,blue:0.21),Color(red:0.03,green:0.04,blue:0.08)],
++                               startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
++                RadialGradient(colors:[violet.opacity(on ? 0.29 : 0.12),.clear],
++                               center:UnitPoint(x:landscape ? 0.26 : 0.5,y:landscape ? 0.42 : 0.20),
++                               startRadius:8,endRadius:380).ignoresSafeArea()
++                ScrollView {
++                    arrangement { brand; options }
++                        .frame(maxWidth:landscape ? 890 : 468)
++                        .frame(maxWidth:.infinity,minHeight:max(0,geo.size.height - 84))
++                        .padding(.horizontal,20).padding(.bottom,20)
++                }.padding(.top,62)
++                Button { dismiss() } label: {
++                    Image(systemName:"chevron.left").font(.headline).frame(width:44,height:44)
++                        .background(.ultraThinMaterial,in:Circle())
++                        .overlay(Circle().stroke(.white.opacity(0.32)))
++                }.padding(.leading,16).padding(.top,8).buttonStyle(FloatPress())
++                    .accessibilityLabel(ru ? "Назад" : "Back")
+             }
+-        }
+-        .padding(16).background(Frost(radius: 18))
++        }.foregroundStyle(.white).preferredColorScheme(.dark)
+     }
+ }
+ 
+@@ -73,7 +154,19 @@ private struct VisualsMonogram: Shape {
+ /// Appears as a root destination between the existing mandatory update gate
+ /// and the normal launcher's installed-notes sequence. No extra sheet stack.
+ struct HorizonVisualsAnnouncement: View {
+-    let continueToNotes: () -> Void
++    let complete: (Bool) -> Void
++    @ObservedObject private var admission = VisualsTestAccess.shared
++    @State private var writeFailed = false
++
++    private func finish(_ start: Bool) {
++        guard admission.canUse && LauncherUpdateGate.shared.permitsLaunch else { return }
++        do {
++            try HorizonVisualsSwitch.write(start)
++            complete(start)
++        } catch {
++            writeFailed = true
++        }
++    }
+     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+     @State private var settled = false
+     private var ru: Bool { HPELocalize.language == "ru" }
+@@ -118,6 +211,9 @@ struct HorizonVisualsAnnouncement: View {
+                     .frame(width: d * 0.95, height: d * 0.42)
+                     .rotationEffect(.degrees(Double(i) * 21 - (settled ? 32 : 47)))
+             }
++            Circle().fill(.ultraThinMaterial)
++                .overlay(Circle().stroke(AngularGradient(colors: [.white, .clear, ice, .clear, .white], center:.center), lineWidth: 1.6))
++                .frame(width:d * 0.64,height:d * 0.64)
+             Circle().fill(LinearGradient(colors: [ice, violet, sky], startPoint: .topLeading, endPoint: .bottomTrailing))
+                 .overlay(Circle().stroke(.white.opacity(0.94), lineWidth: 2))
+                 .shadow(color: violet, radius: 22).frame(width: d * 0.55, height: d * 0.55)
+@@ -137,9 +233,21 @@ struct HorizonVisualsAnnouncement: View {
+                     : "Light up the sky with an aurora, try on wings and build your own HUD. Give your world a new look in game.")
+                 .font(.body).foregroundStyle(.white.opacity(0.84))
+                 .fixedSize(horizontal: false, vertical: true)
+-            Button(action: continueToNotes) {
++            HStack(spacing: 9) {
++                ForEach(["sparkles", "moon.stars.fill", "person.crop.square", "scope"], id: \.self) { name in
++                    Image(systemName: name).font(.system(size: 16, weight: .medium))
++                        .frame(width: 38, height: 32)
++                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 11))
++                        .overlay(RoundedRectangle(cornerRadius: 11).stroke(.white.opacity(0.25), lineWidth: 0.7))
++                }
++            }.accessibilityHidden(true)
++            if writeFailed {
++                Text(ru ? "Не удалось сохранить выбор. Повторите попытку." : "Couldn’t save your choice. Try again.")
++                    .font(.footnote).foregroundStyle(.orange)
++            }
++            Button(action: { finish(true) }) {
+                 HStack {
+-                    Text(ru ? "Продолжить" : "Continue").font(.headline)
++                    Text(ru ? "Начать" : "Get started").font(.headline)
+                     Spacer()
+                     Image(systemName: "arrow.right")
+                 }.padding(.horizontal, 21).frame(minHeight: 54)
+@@ -172,8 +280,86 @@ struct HorizonVisualsAnnouncement: View {
+                     .frame(maxWidth: .infinity, minHeight: size.height)
+                 }.scrollBounceBehavior(.basedOnSize)
+             }
+-        }.onAppear {
++        }
++        .overlay(alignment: .topTrailing) {
++            Button(action: { finish(false) }) {
++                Image(systemName: "xmark").font(.body.bold()).foregroundStyle(.white)
++                    .frame(width: 44,height: 44)
++                    .background(.ultraThinMaterial,in: Circle())
++                    .overlay(Circle().stroke(.white.opacity(0.3),lineWidth: 0.75))
++            }
++            .accessibilityLabel(Text(ru ? "Закрыть без включения" : "Close without enabling"))
++            .padding(12)
++        }
++        .onAppear {
+             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.85)) { settled = true }
+         }
+     }
+ }
++
++// Preserve the H shortcut's current glass rim separately from the restored launcher.
++private struct VisualsShortcutGlassBar: ViewModifier {
++    static let snapshotEdge = LinearGradient(colors:[
++        .white.opacity(0.38), .white.opacity(0.09), .white.opacity(0.23)
++    ], startPoint:.topLeading,endPoint:.bottomTrailing)
++    @Environment(\.accessibilityReduceTransparency) private var opaque
++    @ViewBuilder func body(content: Content) -> some View {
++        if opaque {
++            content.background(Lagoon.night, in: Capsule())
++        } else {
++            #if compiler(>=6.2)
++            if #available(iOS 26.0, *) {
++                content.glassEffect(.regular.tint(Lagoon.night.opacity(0.34)), in: Capsule())
++                    .overlay { Capsule().strokeBorder(Self.snapshotEdge,lineWidth:0.75).allowsHitTesting(false) }
++            } else {
++                material(content)
++            }
++            #else
++            material(content)
++            #endif
++        }
++    }
++    private func material(_ content: Content) -> some View {
++        content.background(.black.opacity(0.22), in: Capsule())
++            .background(.ultraThinMaterial, in: Capsule())
++            .overlay(Capsule().strokeBorder(Lagoon.edge))
++    }
++}
++
++struct VisualsShortcut: View {
++    let open: () -> Void
++    @Environment(\.launcherEffectsActive) private var effects
++    @Environment(\.accessibilityReduceMotion) private var reduced
++    private let violet = Color(red:0.64,green:0.48,blue:1)
++
++    var body: some View {
++        Button(action:open) {
++            ZStack {
++                Circle().fill(RadialGradient(colors:[violet.opacity(0.24),violet.opacity(0.03)],
++                                             center:.center,startRadius:3,endRadius:23))
++                VisualsMonogram().fill(LinearGradient(colors:[.white,Color(red:0.84,green:0.78,blue:1)],
++                                                        startPoint:.top,endPoint:.bottom))
++                    .frame(width:23,height:23)
++                    .shadow(color:violet.opacity(0.42),radius:4)
++            }
++            .frame(width:44,height:44).modifier(VisualsShortcutGlassBar())
++            .overlay {
++                LauncherVisualTimeline(enabled:effects && !reduced) { t in
++                    let phase = t.truncatingRemainder(dividingBy:5.8)
++                    if phase > 0 && phase < 1.25 {
++                        LinearGradient(colors:[.clear,.white.opacity(0.23),.clear],
++                                       startPoint:.leading,endPoint:.trailing)
++                            .frame(width:15,height:62)
++                            .rotationEffect(.degrees(23))
++                            .offset(x:CGFloat(phase / 1.25) * 84 - 42)
++                            .frame(width:44,height:44).clipShape(Circle())
++                    }
++                }.allowsHitTesting(false)
++            }
++            .contentShape(Circle())
++        }
++        .buttonStyle(FloatPress())
++        .accessibilityLabel("Horizon Visuals")
++        .accessibilityIdentifier("horizon-visuals-shortcut")
++    }
++}
+diff --git a/ios/Host.swift b/ios/Host.swift
+index 2e4e8b447829548dd580dac7e0cf67fd41503ed8..6c774379ef25a3b9be88a8402794f29227dc3f3d 100644
+--- a/ios/Host.swift
++++ b/ios/Host.swift
+@@ -111,23 +111,27 @@ enum GameMemoryProfile: Int, CaseIterable {
+ @_silgen_name("horizon_input_preferences")
+ private func inputPreferences(_ mode: Int32, _ hud: Int32)
+ 
+-@_silgen_name("horizon_gyro_motion")
+-private func gyroMotion(_ yaw: Double, _ pitch: Double)
++@_silgen_name("horizon_gyro_sensor")
++private func gyroSensor(_ t: Double, _ x: Double, _ y: Double, _ orientation: Int32,
++                        _ horizontal: Double, _ vertical: Double,
++                        _ deadzone: Double, _ smoothing: Double)
+ 
+ struct GyroTuning {
+     static let horizontalKey = "gyroSensitivityHorizontal"
+     static let verticalKey = "gyroSensitivityVertical"
+     static let deadzoneKey = "gyroDeadzone"
+     static let smoothingKey = "gyroSmoothing"
+-    static let defaultDeadzone = 0.012
++    static let biasKey = "gyroStationaryBias.v1"
++    static let defaultDeadzone = 0.004
++    // Existing persisted values and assistant commands use hundredths.
+     static let sensitivityRange: ClosedRange<Double> = 25...400
+ 
+     let horizontal: Double
+     let vertical: Double
+     let deadzone: Double
+     let smoothing: Double
+-    private var x = 0.0
+-    private var y = 0.0
++    let biasX: Double
++    let biasY: Double
+ 
+     init(defaults: UserDefaults = .standard) {
+         func read(_ key: String, _ fallback: Double, _ range: ClosedRange<Double>) -> Double {
+@@ -137,74 +141,184 @@ struct GyroTuning {
+         horizontal = read(Self.horizontalKey,100,Self.sensitivityRange) / 100
+         vertical = read(Self.verticalKey,100,Self.sensitivityRange) / 100
+         deadzone = read(Self.deadzoneKey,Self.defaultDeadzone,0...0.08)
+-        smoothing = read(Self.smoothingKey,0,0...80) / 100
++        smoothing = read(Self.smoothingKey,0,0...80)
++        if let bias = defaults.array(forKey:Self.biasKey) as? [Double], bias.count == 2,
++           bias.allSatisfy({ $0.isFinite && abs($0) <= 0.022 }) {
++            biasX = bias[0]
++            biasY = bias[1]
++        } else {
++            biasX = 0
++            biasY = 0
++        }
+     }
+ 
+-    mutating func reset() { x = 0; y = 0 }
+-
+-    mutating func filter(yaw: Double, pitch: Double, dt: Double) -> (Double,Double) {
+-        guard yaw.isFinite,pitch.isFinite,dt.isFinite,dt>0 else { reset(); return (0,0) }
+-        // Compare standardised 60 Hz deltas so the threshold is not sample-rate dependent.
+-        let threshold=deadzone*dt*60
+-        let retain=pow(smoothing,dt*60)
+-        x=abs(yaw)<threshold ? 0 : x*retain + yaw*horizontal*(1-retain)
+-        y=abs(pitch)<threshold ? 0 : y*retain + pitch*vertical*(1-retain)
+-        return (x,y)
++    // A short, explicitly requested stationary sample. Estimate offsets in
++    // device space, so a change of screen orientation needs no recalibration.
++    struct Calibration {
++        var first: TimeInterval?
++        var last: TimeInterval?
++        var samples = 0
++        var meanX = 0.0, meanY = 0.0
++        var varianceX = 0.0, varianceY = 0.0
++
++        mutating func add(_ t: TimeInterval, _ x: Double, _ y: Double, _ z: Double) -> Bool? {
++            guard x.isFinite, y.isFinite, z.isFinite,
++                  max(abs(x),abs(y),abs(z)) <= 0.035 else { return false }
++            if let last, t <= last || t-last > 0.06 { return false }
++            last = t
++            if first == nil { first = t }
++            samples += 1
++            let dx = x-meanX, dy = y-meanY
++            meanX += dx / Double(samples)
++            meanY += dy / Double(samples)
++            varianceX += dx * (x-meanX)
++            varianceY += dy * (y-meanY)
++            guard t - (first ?? t) >= 0.75 else { return nil }
++            return samples >= 32 && max(abs(meanX),abs(meanY)) <= 0.022
++                && max(varianceX,varianceY) / Double(samples-1) < 0.000025
++        }
+     }
+ }
+ 
+ @MainActor final class MotionInput {
+     static let shared = MotionInput()
+     private let motion = CMMotionManager()
+-    private var previous: TimeInterval?
+-    private var previousOrientation: UIInterfaceOrientation?
+-    private var tuning = GyroTuning()
++    private let defaults: UserDefaults
++    private let uptime: () -> TimeInterval
++    private var tuning: GyroTuning
++    private var generation: UInt64 = 0
++    private var requested: (Bool, Bool)?
++    private var calibration = GyroTuning.Calibration()
++    private var result: ((Bool) -> Void)?
++    private var observers: [NSObjectProtocol] = []
+     var available: Bool { motion.isGyroAvailable }
+ 
++    init(defaults: UserDefaults = .standard,
++         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
++        self.defaults = defaults
++        self.uptime = uptime
++        tuning = GyroTuning(defaults:defaults)
++    }
++
++    private func observe() {
++        guard observers.isEmpty else { return }
++        let nc = NotificationCenter.default
++        observers.append(nc.addObserver(forName:UIApplication.willResignActiveNotification,
++                                        object:nil,queue:.main) { [weak self] _ in
++            MainActor.assumeIsolated { self?.pause() }
++        })
++        observers.append(nc.addObserver(forName:UIApplication.didBecomeActiveNotification,
++                                        object:nil,queue:.main) { [weak self] _ in
++            MainActor.assumeIsolated { self?.resume() }
++        })
++    }
++
++    private func resetCamera() {
++        gyroSensor(0,0,0,0,0,0,0,0)
++    }
++
++    private func pause() {
++        generation &+= 1
++        motion.stopGyroUpdates()
++        resetCamera()
++        if let callback = result {
++            result = nil
++            callback(false)
++        }
++    }
++
++    func stop() {
++        requested = nil
++        pause()
++        for observer in observers { NotificationCenter.default.removeObserver(observer) }
++        observers.removeAll()
++    }
++
+     func start(_ enabled: Bool, invertHorizontal: Bool, invertVertical: Bool) {
+         stop()
+         guard enabled, available else { return }
+-        tuning = GyroTuning()
+-        motion.gyroUpdateInterval = 1.0 / 60.0
+-        motion.startGyroUpdates(to: .main) { [weak self] data, _ in
+-            guard let data else { return }
+-            // Core Motion dispatches this callback on .main.
+-            DispatchQueue.main.async { self?.sample(data,invertHorizontal:invertHorizontal,invertVertical:invertVertical) }
++        requested = (invertHorizontal,invertVertical)
++        observe()
++        resume()
++    }
++
++    func calibrate(_ callback: @escaping (Bool) -> Void) {
++        guard available, requested == nil, result == nil,
++              UIApplication.shared.applicationState == .active else { callback(false); return }
++        calibration = GyroTuning.Calibration()
++        result = callback
++        observe()
++        resume()
++        let token = generation
++        DispatchQueue.main.asyncAfter(deadline:.now()+2) { [weak self] in
++            guard let self, self.generation == token, self.result != nil else { return }
++            self.stop()
++        }
++    }
++
++    func cancelCalibration() {
++        if result != nil { stop() }
++    }
++
++    private func resume() {
++        guard requested != nil || result != nil, !motion.isGyroActive,
++              UIApplication.shared.applicationState == .active else { return }
++        generation &+= 1
++        let token = generation
++        tuning = GyroTuning(defaults:defaults)
++        // Core Motion can choose a slower rate. Never assume one sample per
++        // frame; the native integrator uses the actual sensor timestamps.
++        motion.gyroUpdateInterval = 1.0 / 120.0
++        motion.startGyroUpdates(to:.main) { [weak self] data, error in
++            // UIKit/winit consumes the accumulator on this same main thread.
++            // Do not enqueue a second async block and add a frame of delay.
++            MainActor.assumeIsolated {
++                guard let self, token == self.generation else { return }
++                guard let data, error == nil else {
++                    self.resetCamera()
++                    self.cancelCalibration()
++                    return
++                }
++                self.sample(data)
++            }
+         }
+     }
+ 
+-    private func sample(_ data: CMGyroData, invertHorizontal: Bool, invertVertical: Bool) {
+-        guard motion.isGyroActive, UIApplication.shared.applicationState == .active else {
+-            previous = nil
+-            previousOrientation = nil
+-            tuning.reset()
++    private func sample(_ data: CMGyroData) {
++        let age = uptime() - data.timestamp
++        guard motion.isGyroActive, UIApplication.shared.applicationState == .active,
++              age.isFinite, (-0.02...0.06).contains(age) else {
++            resetCamera()
++            cancelCalibration()
+             return
+         }
+-        let older = previous
+-        previous = data.timestamp
+-        guard let older else { return }
+-        let dt = min(0.04, max(0, data.timestamp - older))
+-        let degrees = dt * 180 / Double.pi
+-        let rates = data.rotationRate
+-        let scene = UIApplication.shared.windows.first(where:{ $0.isKeyWindow })?.windowScene
+-        // UIKit landscapeLeft has the home button on the left. Device +X
+-        // points down and +Y points right. The engine adds positive yaw
+-        // to turn right and positive pitch to look down.
+-        let yaw: Double, pitch: Double
+-        let orientation = scene?.interfaceOrientation ?? UIApplication.shared.statusBarOrientation
+-        if orientation != previousOrientation { tuning.reset(); previousOrientation=orientation }
+-        switch orientation {
+-        case .landscapeLeft: (yaw,pitch) = (rates.x,-rates.y)
+-        case .landscapeRight: (yaw,pitch) = (-rates.x,rates.y)
+-        case .portraitUpsideDown: (yaw,pitch) = (rates.y,rates.x)
+-        case .portrait: (yaw,pitch) = (-rates.y,-rates.x)
+-        default: return
++        let rate = data.rotationRate
++        if let callback = result {
++            guard let ok = calibration.add(data.timestamp,rate.x,rate.y,rate.z) else { return }
++            if ok {
++                defaults.set([calibration.meanX,calibration.meanY], forKey:GyroTuning.biasKey)
++            }
++            result = nil
++            stop()
++            callback(ok)
++            return
++        }
++        guard let (invertX,invertY) = requested else { return }
++        let app = UIApplication.shared
++        let scene = app.windows.first(where:{ $0.isKeyWindow })?.windowScene
++        let orientation: Int32
++        switch scene?.interfaceOrientation ?? app.statusBarOrientation {
++        case .landscapeLeft: orientation = 1
++        case .landscapeRight: orientation = 2
++        case .portrait: orientation = 3
++        case .portraitUpsideDown: orientation = 4
++        default: resetCamera(); return
+         }
+-        let (x,y) = tuning.filter(yaw:yaw*degrees,pitch:pitch*degrees,dt:dt)
+-        gyroMotion(x * (invertHorizontal ? -1 : 1),y * (invertVertical ? -1 : 1))
++        gyroSensor(data.timestamp,rate.x-tuning.biasX,rate.y-tuning.biasY,orientation,
++                   invertX ? -tuning.horizontal : tuning.horizontal,
++                   invertY ? -tuning.vertical : tuning.vertical,
++                   tuning.deadzone,tuning.smoothing)
+     }
+-
+-    func stop() { motion.stopGyroUpdates(); previous = nil; previousOrientation = nil; tuning.reset() }
+ }
+ 
+ @MainActor private final class FramePulse: NSObject {
+@@ -410,6 +524,7 @@ private struct BenchmarkLivePanel: View {
+ }
+ 
+ @MainActor private func showLauncher(_ error: String = "") {
++    VisualsField.shared.dismiss()
+     WorldBackgroundSave.shared.install()
+     ReleaseInstallReporter.prepareOrdinaryChoice(defaults:.standard,domain:Bundle.main.bundleIdentifier,
+         releaseAllowed: PanelLook.isRelease && Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseTelemetryEnabled") as? Bool == true)
+diff --git a/ios/LauncherAssistantCore.swift b/ios/LauncherAssistantCore.swift
+index 22af30a917354a1cf85c03d05fdd0f642230f1fb..1a9c1ada63568ac67ab15b067f96fe70cc032bfd 100644
+--- a/ios/LauncherAssistantCore.swift
++++ b/ios/LauncherAssistantCore.swift
+@@ -299,7 +299,15 @@ struct AssistantPublicOption: Hashable {
+         let switches:[Kind:String]=[.panoramaMotion:"Движение панорам",.holdBreak:"Ломание удержанием",.gyroInvertX:"Инверсия гироскопа по горизонтали",.gyroInvertY:"Инверсия гироскопа по вертикали",.assistantSpeech:"Озвучивать ответы",.pointerLinger:"Дольше показывать выбор"]
+         let numeric:[Kind:String]=[.swipeSensitivity:"Обзор пальцем",.gyroSensitivityX:"Гироскоп по горизонтали",.gyroSensitivityY:"Гироскоп по вертикали",.gyroSmoothing:"Сглаживание гироскопа"]
+         if let label=switches[kind] {return label+" · "+(value=="on" ? "вкл." : "выкл.")}
+-        if let label=numeric[kind] {return label+" · "+value+"%"}
++        if let label=numeric[kind], let n=Double(value) {
++            switch kind {
++            case .gyroSensitivityX,.gyroSensitivityY:
++                return label+" · "+String(format:"%.2f×",locale:Locale(identifier:"ru_RU"),n/100)
++            case .gyroSmoothing:
++                return label+" · "+String(format:"%.1f мс",locale:Locale(identifier:"ru_RU"),n/2)
++            default:return label+" · "+value+"%"
++            }
++        }
+         return options[kind]?[value] ?? value
+     }
+ }
+diff --git a/ios/LauncherLayout.swift b/ios/LauncherLayout.swift
+index a5a7d63d218563402967292a9e7cc31d0be53037..19c43f48bf3b0371466a407024f4bc5a18209cb5 100644
+--- a/ios/LauncherLayout.swift
++++ b/ios/LauncherLayout.swift
+@@ -23,3 +23,18 @@ struct LauncherLayout {
+     var railWidth: CGFloat { min(235, max(176, size.width * 0.29)) }
+     var buttonHeight: CGFloat { compact ? 56 : 62 }
+ }
++
++// Header receives the usable width after all safe and content insets.
++// Reserve a compact profile, then wrap the whole action group as a unit.
++struct HomeIconLayout {
++    let stacked: Bool
++    let gap: CGFloat
++    let count: Int
++    init(width: CGFloat, wide: Bool, admin: Bool, update: Bool, visuals: Bool) {
++        let n = 2 + [wide, admin, update, visuals].filter { $0 }.count
++        count = n
++        let icons = CGFloat(n) * 44
++        stacked = width < 184 + icons + CGFloat(n - 1) * 10
++        gap = stacked ? max(0, min(10, (width - icons) / CGFloat(n))) : 10
++    }
++}
+diff --git a/ios/LauncherVisualClock.swift b/ios/LauncherVisualClock.swift
+index d0cb92ea3319ff0d6f31fa9e31664dc07c4268fe..5c6d19589dd1bd6a3ee85caeeab1474c36b44bc1 100644
+--- a/ios/LauncherVisualClock.swift
++++ b/ios/LauncherVisualClock.swift
+@@ -64,6 +64,10 @@ extension EnvironmentValues {
+         demand.unsubscribe(token)
+         updateDriver()
+     }
++    func reconnect() {
++        guard demand.shouldRun else { return }
++        driver?.reconnect()
++    }
+     private func updateDriver() { driver?.setEnabled(demand.shouldRun) }
+ }
+ 
+diff --git a/ios/PanoramaHome.swift b/ios/PanoramaHome.swift
+index 94c23c7a71ac28846c96443305da345f0d1e02d3..bdcf3c264f3e9a54e955d693921f1c6bb3ab56df 100644
+--- a/ios/PanoramaHome.swift
++++ b/ios/PanoramaHome.swift
+@@ -23,6 +23,7 @@ struct PanoramaHome: View {
+     let updatePostURL: URL?
+     let openChatAdmin: (() -> Void)?
+     let open: (Launcher.Page) -> Void
++    let openVisuals: () -> Void
+     let play: () -> Void
+     var legacySelected = false
+     var assistantChatRequest: UUID? = nil
+@@ -49,7 +50,7 @@ struct PanoramaHome: View {
+             let layout = LauncherLayout(size:proxy.size, accessible:type.isAccessibilitySize)
+             ScrollView {
+                 VStack(alignment:.leading, spacing:0) {
+-                    header(wide:proxy.size.width > proxy.size.height)
++                    header(wide:proxy.size.width > proxy.size.height, width:proxy.size.width - 2 * layout.inset)
+                          .transformAnchorPreference(key:PanoramaChatBounds.self,value:.bounds) { $0[.header]=$1 }
+                     Spacer(minLength:16)
+                     HStack(alignment:.bottom, spacing:12) {
+@@ -143,43 +144,54 @@ struct PanoramaHome: View {
+         return chatModel.signedIn
+     }
+ 
+-    private func header(wide: Bool) -> some View {
+-        HStack(spacing:10) {
++    private func header(wide: Bool, width: CGFloat) -> some View {
++        let showVisuals = PanelLook.isRelease && !legacySelected
++        let layout = HomeIconLayout(width:width, wide:wide, admin:openChatAdmin != nil,
++                                    update:updatePostURL != nil, visuals:showVisuals)
++        let group = layout.stacked
++            ? AnyLayout(VStackLayout(alignment:.leading,spacing:8))
++            : AnyLayout(HStackLayout(spacing:10))
++        return group {
+             // Layout/anchor only: do not create a second avatar or button.
+             profileHeaderLabel(expanded:false,measureOnly:true)
+                 .hidden()
+                 .accessibilityHidden(true)
+                 .allowsHitTesting(false)
+                 .anchorPreference(key:PanoramaChatBounds.self,value:.bounds) { [.profile:$0] }
+-            Spacer(minLength:0)
+-            if wide {
+-                Link(destination:AssistantReferenceLink.telegram.url) {
+-                    Image(systemName:"paperplane.fill").font(.title3.weight(.medium))
+-                        .frame(width:44,height:44).floatingBar()
+-                }.accessibilityLabel(HPELocalize.text("Telegram-канал Horizon PE")).assistantTelegramButton()
+-            }
+-            Button { open(.news) } label: {
+-                Image(systemName:"info.circle").font(.title3.weight(.medium))
+-                    .frame(width:44,height:44).floatingBar()
+-            }.accessibilityLabel(HPELocalize.text("Что нового")).assistantTarget(.page(.news))
+-            if let openChatAdmin {
+-                Button(action:openChatAdmin) {
+-                    Image(systemName:"shield.lefthalf.filled").font(.title3.weight(.medium))
+-                        .frame(width:44,height:44).floatingBar()
++            HStack(spacing:layout.gap) {
++                Spacer(minLength:0)
++                if showVisuals {
++                    VisualsShortcut(open:openVisuals)
+                 }
+-                .accessibilityLabel(HPELocalize.text("Админ-панель"))
+-                .accessibilityIdentifier("launcher-chat-admin").assistantTarget(.admin)
+-            }
+-            if let updatePostURL {
+-                Link(destination:updatePostURL) {
+-                    Image(systemName:"arrow.down.circle.fill").font(.title3.weight(.medium))
++                if wide {
++                    Link(destination:AssistantReferenceLink.telegram.url) {
++                        Image(systemName:"paperplane.fill").font(.title3.weight(.medium))
++                            .frame(width:44,height:44).floatingBar()
++                    }.accessibilityLabel(HPELocalize.text("Telegram-канал Horizon PE")).assistantTelegramButton()
++                }
++                Button { open(.news) } label: {
++                    Image(systemName:"info.circle").font(.title3.weight(.medium))
+                         .frame(width:44,height:44).floatingBar()
++                }.accessibilityLabel(HPELocalize.text("Что нового")).assistantTarget(.page(.news))
++                if let openChatAdmin {
++                    Button(action:openChatAdmin) {
++                        Image(systemName:"shield.lefthalf.filled").font(.title3.weight(.medium))
++                            .frame(width:44,height:44).floatingBar()
++                    }
++                    .accessibilityLabel(HPELocalize.text("Админ-панель"))
++                    .accessibilityIdentifier("launcher-chat-admin").assistantTarget(.admin)
++                }
++                if let updatePostURL {
++                    Link(destination:updatePostURL) {
++                        Image(systemName:"arrow.down.circle.fill").font(.title3.weight(.medium))
++                            .frame(width:44,height:44).floatingBar()
++                    }
++                    .accessibilityLabel(HPELocalize.text("Доступно обновление"))
++                    .accessibilityHint(HPELocalize.text("Открыть пост о релизе"))
++                    .accessibilityIdentifier("launcher-release-update")
+                 }
+-                .accessibilityLabel(HPELocalize.text("Доступно обновление"))
+-                .accessibilityHint(HPELocalize.text("Открыть пост о релизе"))
+-                .accessibilityIdentifier("launcher-release-update")
++                chatButton
+             }
+-            chatButton
+         }
+     }
+ 
+diff --git a/ios/PanoramaWorkspace.swift b/ios/PanoramaWorkspace.swift
+index e5231c07e1f91ed31aa15364eb80f461d66e0a5f..b1e8b44d550d860723dbdc610fdd91c24c8240e2 100644
+--- a/ios/PanoramaWorkspace.swift
++++ b/ios/PanoramaWorkspace.swift
+@@ -3,7 +3,6 @@ import SwiftUI
+ // Settings use selection; other workspaces keep their existing scroll anchors.
+ enum PanelChapter: String {
+     case bedrock = "Bedrock-серверы"
+-    case visuals = "Horizon Visuals"
+     case theme = "Вид и фон", display = "Запуск и экран", memory = "Память"
+     case benchmark = "Бенчмарк", about = "О приложении"
+     case layout = "Редактор HUD", inventory = "Инвентарь", camera = "Камера и HUD"
+@@ -15,7 +14,6 @@ enum PanelChapter: String {
+     var symbol: String {
+         switch self {
+         case .bedrock: "server.rack"
+-        case .visuals: "sparkles.rectangle.stack"
+         case .theme: "photo.on.rectangle"
+         case .display: "rectangle.on.rectangle"
+         case .memory: "memorychip"
+@@ -40,7 +38,7 @@ extension Launcher.Page {
+     var chapters: [PanelChapter] {
+         switch self {
+         case .controls: [.hudControls,.actions,.inventory]
+-        case .settings: [.visuals,.theme,.layout,.display,.memory,.benchmark,.bedrock,.about]
++        case .settings: [.theme,.layout,.display,.memory,.benchmark,.bedrock,.about]
+         case .profile: [.player,.skin]
+         case .resources: [.package,.source]
+         case .news,.catalog,.assistant,.assistantDM: []
+diff --git a/ios/VisualsTestAccess.swift b/ios/VisualsTestAccess.swift
+index 5b8cedf24291e7055c65662738974b7aac261a7e..0960804981dde3c374ca454c3097bda8f4b2ea8e 100644
+--- a/ios/VisualsTestAccess.swift
++++ b/ios/VisualsTestAccess.swift
+@@ -35,9 +35,17 @@ private func nativeVisualsTestLease(_ milliseconds: UInt32) -> Int32
+                 MainActor.assumeIsolated { self?.suspend() }
+             })
+         }
+-        lifecycle.append(center.addObserver(forName:UIApplication.didBecomeActiveNotification,object:nil,queue:.main) { [weak self] _ in
+-            MainActor.assumeIsolated { self?.restart() }
+-        })
++        for event in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
++            lifecycle.append(center.addObserver(forName:event,object:nil,queue:.main) { [weak self] _ in
++                // Do not renew an old lease. Coalesce UIKit and scene notifications
++                // before starting a new, account-bound authenticated request.
++                DispatchQueue.main.async {
++                    guard let self, self.job == nil,
++                          UIApplication.shared.applicationState == .active else { return }
++                    self.restart()
++                }
++            })
++        }
+     }
+     var canUse: Bool { status == .allowed }
+     var updateRequired: Bool { if case .updateRequired = status { return true }; return false }
+@@ -88,12 +96,15 @@ private func nativeVisualsTestLease(_ milliseconds: UInt32) -> Int32
+         let attempt=generation
+         job=Task { [weak self,weak model] in
+             guard let self,let model else { return }
++            defer { if self.generation == attempt { self.job = nil } }
+             while !Task.isCancelled && self.generation == attempt && self.account == actor && model.myID == actor
+                 && UIApplication.shared.applicationState == .active {
+                 // The ordinary global update gate remains authoritative; this
+                 // scoped gate can never allow a globally disallowed launch.
+                 guard LauncherUpdateGate.shared.permitsLaunch else {
+-                    self.close(self.knownUpdate ?? .checking);return
++                    self.close(self.knownUpdate ?? .checking)
++                    do { try await Task.sleep(for:.seconds(1)) } catch { return }
++                    continue
+                 }
+                 let begin=ContinuousClock.now
+                 do {
+diff --git a/ios/hpe_storage_v1.c b/ios/hpe_storage_v1.c
+index 7622cd85548411cfab943139b6a7185b0b112213..77ea1764daed991db1b93396b424d030b333042b 100644
+--- a/ios/hpe_storage_v1.c
++++ b/ios/hpe_storage_v1.c
+@@ -13,6 +13,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ #ifdef __linux__
+ #include <sys/syscall.h>
+ #include <linux/fs.h>
+@@ -186,3 +187,99 @@ int hpe_storage_prepare_v1(const char *home,int change_cwd,char *msg,size_t cap)
+ bad: rc=fail(step,errno,msg,cap);
+ done: if(lock>=0)close(lock);for(int i=7;i>=0;i--)if(f[i]>=0)close(f[i]);return rc;
+ }
++
++
++/* Files exchanges. No directory in Documents points at the runtime. No reader
++ * enumerates private modules. Call only with the bytes of a selected user item.
++ * Kind 0 creates both folders, 1 is a script, 2 is an imported .hmod. */
++static int hpe_same_bytes(int dir,const char *name,const unsigned char *data,size_t length) {
++    int fd=openat(dir,name,O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK|O_RDONLY);
++    if(fd<0)return 0;
++    struct stat st;
++    int same=fstat(fd,&st)==0&&S_ISREG(st.st_mode)&&st.st_nlink==1&&
++        st.st_size>=0&&(size_t)st.st_size==length;
++    unsigned char b[8192];
++    for(size_t at=0;same&&at<length;){
++        size_t want=length-at;if(want>sizeof b)want=sizeof b;
++        ssize_t got=read(fd,b,want);
++        if(got<0&&errno==EINTR)continue;
++        if(got<=0||memcmp(b,data+at,(size_t)got)){same=0;break;}
++        at+=(size_t)got;
++    }
++    close(fd);
++    return same;
++}
++int hpe_user_files_v1(const char *home,int kind,const char *title,const void *source,size_t len){
++    if(!home||home[0]!='/'||kind<0||kind>2)return EINVAL;
++    if(kind){
++        if(!title||!*title||*title=='.'||strlen(title)>160||!source||!len||
++           len>(kind==1?128u*1024:64u*1024*1024))return EINVAL;
++        for(const unsigned char *p=(const unsigned char*)title;*p;p++)
++            if(*p=='/'||*p=='\\'||*p==':'||*p<32||*p==127)return EINVAL;
++        if(kind==2&&!strcasecmp(title,"orbital"))return EPERM;
++    }
++    int h=open(home,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
++    if(h<0)return errno;
++    // A legacy installation can still have a private mod directory in
++    // Documents. Never treat it as an exchange area before migration.
++    int check=dup(h);
++    if(check<0){int err=errno;close(h);return err;}
++    const char *chain[]={"Library","Application Support","HorizonRuntime-v1",".layout-v1-complete",NULL};
++    for(int i=0;chain[i];i++){
++        int next=dirat_fd(check,chain[i],0),err=errno;
++        close(check);
++        if(next<0){close(h);return err;}
++        check=next;
++    }
++    close(check);
++    int docs=dirat_fd(h,"Documents",0);
++    int res=docs<0?errno:0;close(h);if(res)return res;
++    int d=-1;
++    for(int k=1;k<=2;k++){
++        if(kind&&kind!=k)continue;
++        int dir=dirat_fd(docs,k==1?"Scripts":"horizon-mods",1);
++        if(dir<0){res=errno;continue;}
++        if(!kind)close(dir);else d=dir;
++    }
++    close(docs);if(res||!kind)return res;
++    char name[220],stage[96];
++    const char *ext=kind==1?"lua":"hmod";
++    const unsigned char *bytes=source;
++    int fd=-1,created=0;
++    for(int n=1;n<=64;n++){
++        if(n==1)snprintf(name,sizeof name,"%s.%s",title,ext);
++        else snprintf(name,sizeof name,"%s (%d).%s",title,n,ext);
++        struct stat st;
++        int exists=info(d,name,&st);
++        if(exists<0){res=errno;break;}
++        if(exists){
++            if(!S_ISREG(st.st_mode)||st.st_nlink!=1){res=ELOOP;break;}
++            if(hpe_same_bytes(d,name,bytes,len)){res=0;break;}
++            res=EEXIST;continue;
++        }
++        if(!created){
++            for(int slot=0;slot<32;slot++){
++                snprintf(stage,sizeof stage,".hpe-%ld-%d.tmp",(long)getpid(),slot);
++                fd=openat(d,stage,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
++                if(fd>=0||errno!=EEXIST)break;
++            }
++            if(fd<0){res=errno;break;}
++            created=1;res=0;
++            for(size_t at=0;at<len;){
++                ssize_t w=write(fd,bytes+at,len-at);
++                if(w<0&&errno==EINTR)continue;
++                if(w<=0){res=w<0?errno:EIO;break;}
++                at+=(size_t)w;
++            }
++            if(!res&&fsync(fd)<0)res=errno;
++            if(close(fd)<0&&!res)res=errno;
++            if(res)break;
++        }
++        if(!excl(d,stage,d,name)){
++            created=0;res=dir_sync(d)==0?0:errno;break;
++        }
++        res=errno;if(res!=EEXIST)break;
++    }
++    if(created)unlinkat(d,stage,0);
++    close(d);return res;
++}
+diff --git a/tests/ios/GyroTests.swift b/tests/ios/GyroTests.swift
+index b9787825952582dda0286a6c9433afdfea52cedd..e5e78ba2d070e647902d8f29d2c7be0f1b93b19e 100644
+--- a/tests/ios/GyroTests.swift
++++ b/tests/ios/GyroTests.swift
+@@ -1,5 +1,7 @@
+ 
+-// Stand-ins for Core Motion, UIKit and the Rust receiver. See scripts/test-gyro.sh.
++// Stand-ins for Core Motion and UIKit only. Compile with the actual gyro
++// structs extracted by scripts/test-gyro.sh. The combined test also links
++// directly to the production Rust FFI and the mouse Rotation implementation.
+ import Foundation
+ 
+ enum Orientation { case landscapeLeft, landscapeRight, portrait, portraitUpsideDown, unknown }
+@@ -12,79 +14,151 @@ final class Window {
+ final class UIApplication {
+     enum State { case active, inactive }
+     static let shared = UIApplication()
++    static let willResignActiveNotification = Notification.Name("gyro-inactive")
++    static let didBecomeActiveNotification = Notification.Name("gyro-active")
+     let windows = [Window()]
+     var applicationState = State.active
+     let statusBarOrientation = Orientation.unknown
+ }
+ struct CMGyroData {
+     let timestamp: Double
+-    let rotationRate: (x:Double,y:Double)
++    let rotationRate: (x:Double,y:Double,z:Double)
+ }
+ final class CMMotionManager {
+     static var handler: ((CMGyroData?,Error?) -> Void)?
++    static var interval = 0.0
+     var isGyroAvailable = true
+     var isGyroActive = false
+     var gyroUpdateInterval = 0.0
+     func startGyroUpdates(to queue: OperationQueue, withHandler callback:@escaping (CMGyroData?,Error?) -> Void) {
+         precondition(queue === OperationQueue.main)
++        Self.interval = gyroUpdateInterval
+         isGyroActive = true
+         Self.handler = callback
+     }
+     func stopGyroUpdates() { isGyroActive = false; Self.handler = nil }
+ }
+-private var samples = [(Double,Double)]()
+-private func gyroMotion(_ yaw:Double,_ pitch:Double) { samples.append((yaw,pitch)) }
++
++#if INTEGRATION
++@_silgen_name("horizon_gyro_sensor")
++private func sensorABI(_ t:Double,_ x:Double,_ y:Double,_ orientation:Int32,
++                       _ gx:Double,_ gy:Double,_ deadzone:Double,_ smoothing:Double)
++@_silgen_name("test_consume")
++private func consume(_ part:Int32) -> Double
++#endif
++private var samples = [(Double,Double,Int32,Double,Double)]()
++private func gyroSensor(_ t:Double,_ x:Double,_ y:Double,_ orientation:Int32,
++                        _ gx:Double,_ gy:Double,_ deadzone:Double,_ smoothing:Double) {
++    samples.append((x,y,orientation,gx,gy))
++    #if INTEGRATION
++    sensorABI(t,x,y,orientation,gx,gy,deadzone,smoothing)
++    #endif
++}
+ 
+ @main struct GyroTests {
+-    @MainActor static func main() async {
+-        let input = MotionInput.shared
++    @MainActor static func main() {
++        let domain = "hpe-gyro-test-" + UUID().uuidString
++        let prefs = UserDefaults(suiteName:domain)!
++        defer { prefs.removePersistentDomain(forName:domain) }
++        var clock = 1.0
++        let input = MotionInput(defaults:prefs,uptime:{ clock })
+         let app = UIApplication.shared
+-        let screen = app.windows[0]
+-        func send(_ time: Double,_ x:Double,_ y:Double) async {
+-            CMMotionManager.handler!(CMGyroData(timestamp:time,rotationRate:(x,y)),nil)
+-            await withCheckedContinuation { wait in DispatchQueue.main.async { wait.resume() } }
++        let window = app.windows[0]
++        func send(_ x:Double,_ y:Double,_ dt:Double = 1 / 120.0,_ age:Double = 0) {
++            clock += dt
++            CMMotionManager.handler!(CMGyroData(timestamp:clock-age,rotationRate:(x,y,0)),nil)
+         }
+-        // Physical right and up rotations expressed in fixed device coordinates.
++        // Physical right and up rotations, in fixed device coordinates.
+         let poses: [(Orientation,Double,Double,Double,Double)] = [
+             (.landscapeLeft,1,0,0,1), (.landscapeRight,-1,0,0,-1),
+             (.portrait,0,-1,1,0), (.portraitUpsideDown,0,1,-1,0)
+         ]
++        prefs.set(101.0,forKey:GyroTuning.horizontalKey)
++        prefs.set(200.0,forKey:GyroTuning.verticalKey)
+         for horizontal in [false,true] {
+             for vertical in [false,true] {
+                 input.start(true,invertHorizontal:horizontal,invertVertical:vertical)
+-                samples.removeAll()
+-                var t = 0.0
+-                await send(t,1,1)
+-                precondition(samples.isEmpty)
+-                for (pose,rx,ry,ux,uy) in poses {
+-                    screen.interfaceOrientation = pose
++                precondition(abs(CMMotionManager.interval-1/120.0)<1e-10)
++                for (index,pose) in poses.enumerated() {
++                    let (tag,rx,ry,ux,uy) = pose
++                    window.interfaceOrientation = tag
++                    send(0,0)
+                     for sign in [1.0,-1.0] {
+                         for up in [false,true] {
+-                            t += 0.02
+-                            await send(t,sign*(up ? ux : rx),sign*(up ? uy : ry))
+-                            let (yaw,pitch) = samples.last!
+-                            let amount = sign * 0.02 * 180 / Double.pi
+-                            let expectedYaw = up ? 0 : amount * (horizontal ? -1 : 1)
+-                            let expectedPitch = up ? amount * (vertical ? 1 : -1) : 0
+-                            precondition(abs(yaw-expectedYaw)<1e-8 && abs(pitch-expectedPitch)<1e-8)
++                            send(sign*(up ? ux : rx),sign*(up ? uy : ry))
++                            let (x,y,ori,gx,gy) = samples.last!
++                            precondition(ori == Int32(index+1))
++                            precondition(x == sign*(up ? ux : rx) && y == sign*(up ? uy : ry))
++                            precondition(gx == (horizontal ? -1.01 : 1.01) && gy == (vertical ? -2 : 2))
++                            #if INTEGRATION
++                            let expected = sign * (180 / Double.pi) / 120.0
++                            let actualYaw=consume(0), actualPitch=consume(1)
++                            precondition(abs(actualYaw-(up ? 0 : expected*gx))<1e-5)
++                            precondition(abs(actualPitch-(up ? -expected*gy : 0))<1e-5)
++                            #endif
+                         }
+                     }
+                 }
+-                precondition(samples.count == 16)
+-                screen.interfaceOrientation = .unknown
+-                await send(2,1,1)
+-                screen.interfaceOrientation = .landscapeLeft
+-                app.applicationState = .inactive
+-                await send(3,1,1)
+-                app.applicationState = .active
+-                await send(4,1,1)
+-                precondition(samples.count == 16)
+-                await send(5,1,1)
+-                precondition(abs(abs(samples.last!.0)-0.04*180/Double.pi)<1e-8)
+             }
+         }
+-        input.start(false,invertHorizontal:false,invertVertical:false)
++        print("PASS 64 direction/inversion combinations at 1.01× / 2.00×")
++        window.interfaceOrientation = .unknown
++        send(1,1)
++        precondition(samples.last!.2 == 0)
++        window.interfaceOrientation = .landscapeLeft
++        send(1,1,0.01,0.2)
++        precondition(samples.last!.2 == 0)
++        let stale = CMMotionManager.handler!
++        app.applicationState = .inactive
++        NotificationCenter.default.post(name:UIApplication.willResignActiveNotification,object:nil)
+         precondition(CMMotionManager.handler == nil)
+-        print("PASS 64 gyro direction/inversion cases, unknown orientation, suspension, dt cap and disable")
++        clock += 5
++        app.applicationState = .active
++        NotificationCenter.default.post(name:UIApplication.didBecomeActiveNotification,object:nil)
++        send(1,1)
++        #if INTEGRATION
++        precondition(consume(0) == 0 && consume(1) == 0)
++        #endif
++        let count = samples.count
++        stale(CMGyroData(timestamp:clock,rotationRate:(1,1,0)),nil)
++        precondition(samples.count == count)
++        input.stop()
++        precondition(CMMotionManager.handler == nil)
++        print("PASS stale samples, unknown orientation, background/re-entry and stale callback rejection")
++        var result:Bool?
++        input.calibrate{ result = $0 }
++        while result == nil { send(0.004,-0.006) }
++        precondition(result == true)
++        result = nil
++        input.calibrate{ result = $0 }
++        send(0.18,0)
++        precondition(result == false)
++        input.start(true,invertHorizontal:false,invertVertical:false)
++        send(0.004,-0.006)
++        let (x,y,_,_,_) = samples.last!
++        precondition(abs(x)<1e-9 && abs(y)<1e-9)
++        input.stop()
++        print("PASS 0.75 s stationary calibration, retained offset after failed calibration, disable")
++        #if INTEGRATION
++        prefs.removeObject(forKey:GyroTuning.biasKey)
++        for hz in [60,100,120,200] {
++            for fps in [30,60,120] {
++                for k in [25,100,101,200,400] {
++                    prefs.set(k,forKey:GyroTuning.horizontalKey)
++                    input.start(true,invertHorizontal:false,invertVertical:false)
++                    var total = 0.0
++                    let angularSpeed = 30.0 * Double.pi / 180
++                    send(angularSpeed,0)
++                    for i in 1...hz {
++                        send(angularSpeed,0,1.0/Double(hz))
++                        if i*fps/hz != (i-1)*fps/hz { total += consume(0) }
++                    }
++                    precondition(abs(total-30.0*Double(k)/100)<1e-4)
++                    input.stop()
++                }
++            }
++        }
++        print("PASS sensor → Rust FFI → Rotation.turn, 60 combinations of sampling, frame rate and gain")
++        #endif
+     }
+ }
