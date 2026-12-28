@@ -1,0 +1,241 @@
+diff --git a/crates/horizon-client/src/server_packs.rs b/crates/horizon-client/src/server_packs.rs
+--- a/crates/horizon-client/src/server_packs.rs
++++ b/crates/horizon-client/src/server_packs.rs
+@@ -159,6 +159,10 @@
+     reporting: bool,
+     replies: Vec<(u128, i32)>,
+     next_key: u64,
++    // Both Queue::run and the immediate queue-open failure return one result
++    // per issued batch, in order. Keep the push-instance keys, not just public
++    // pack IDs: a new push (including after a reconnect) can reuse an ID.
++    issued: std::collections::VecDeque<std::collections::BTreeMap<u128, u64>>,
+ }
+ impl Default for ServerPacks {
+     fn default() -> Self {
+@@ -170,6 +174,7 @@
+             reporting: false,
+             replies: Vec::new(),
+             next_key: 0,
++            issued: Default::default(),
+         }
+     }
+ }
+@@ -313,16 +318,21 @@
+         self.update = false;
+         let mut out = Tick::default();
+         let mut downloading = false;
++        let mut issued = std::collections::BTreeMap::new();
+         for pack in self.packs.iter_mut().filter(|p| !p.removed() && p.accepted) {
+             downloading |= pack.download != Download::Done;
+             if pack.download == Download::Requested {
+                 pack.download = Download::Pending;
++                issued.insert(pack.id, pack.key);
+                 out.download.push(Request {
+                     id: pack.id,
+                     url: pack.url.clone(),
+                     sha1: pack.sha1.clone(),
+                 });
+             }
++        }
++        if !issued.is_empty() {
++            self.issued.push_back(issued);
+         }
+         if !downloading {
+             out.reload = self.reload_if_needed();
+@@ -395,12 +405,13 @@
+ 
+     /// `ServerPackManager.onDownload`.
+     pub fn downloaded(&mut self, batch: Batch) {
+-        if !batch.failed.is_empty() {
+-            for pack in self
+-                .packs
+-                .iter_mut()
+-                .filter(|p| p.activation != Activation::Active)
+-            {
++        let Some(issued) = self.issued.pop_front() else { return };
++        let matching = |p: &Pack| !p.removed() && p.download == Download::Pending
++            && issued.get(&p.id) == Some(&p.key);
++        if self.packs.iter().any(|p| matching(p) && batch.failed.contains(&p.id)) {
++            // A live failure is real; discard only its still-pending batch
++            // siblings. A completed obsolete request cannot cancel new work.
++            for pack in self.packs.iter_mut().filter(|p| matching(p)) {
+                 pack.remove(if batch.failed.contains(&pack.id) {
+                     Removal::DownloadFailed
+                 } else {
+@@ -413,7 +424,7 @@
+             if let Some(pack) = self
+                 .packs
+                 .iter_mut()
+-                .find(|p| p.id == id && p.download == Download::Pending)
++                .find(|p| p.id == id && matching(p))
+             {
+                 pack.download = Download::Done;
+                 pack.path = Some(path);
+@@ -464,7 +475,9 @@
+         reload.load.clear();
+         for pack in &mut self.packs {
+             match pack.activation {
+-                Activation::Inactive => pack.remove(Removal::Discarded),
++                // This pack was not in the failed reload; e.g. it may have
++                // arrived while the worker was inspecting the previous ZIP.
++                Activation::Inactive => (),
+                 Activation::Pending => {
+                     pack.activation = Activation::Inactive;
+                     pack.remove(Removal::ActivationFailed);
+@@ -668,3 +681,65 @@
+         assert_eq!(parse_sha1("abc"), None);
+     }
+ }
++
++#[cfg(test)]
++mod ios_batch_regression {
++    use super::*;
++    use action::*;
++    fn begin(sp: &mut ServerPacks, id:u128, url:&str) {
++        sp.push(id, url, None);
++        let t=sp.tick(); assert_eq!(t.download.len(),1); assert!(t.reload.is_none());
++        assert_eq!(sp.take_replies(), [(id, ACCEPTED)]);
++    }
++    fn success(id:u128,path:&str)->Batch {Batch{downloaded:vec![(id,path.into())],failed:vec![]}}
++    fn failure(id:u128)->Batch {Batch{downloaded:vec![],failed:vec![id]}}
++    fn expect_loaded(sp:&mut ServerPacks,id:u128,path:&str) {
++        sp.downloaded(success(id,path));
++        assert_eq!(sp.take_replies(), [(id,DOWNLOADED)]);
++        assert_eq!(sp.tick().reload.unwrap(), [(id,PathBuf::from(path))]);
++        assert!(sp.reloaded(true).is_none());
++        assert_eq!(sp.take_replies(),[(id,SUCCESSFULLY_LOADED)]);
++    }
++    #[test] fn separate_batch_survives_http_failure(){
++        let mut sp=ServerPacks::default();sp.connect(Prompt::Allowed);
++        begin(&mut sp,1,"http://fixture/400"); begin(&mut sp,2,"http://fixture/ok");
++        sp.downloaded(failure(1)); assert!(sp.tick().reload.is_none());
++        assert_eq!(sp.take_replies(),[(1,FAILED_DOWNLOAD)]);expect_loaded(&mut sp,2,"valid");
++    }
++    #[test] fn stale_same_id_success_never_loads_old_file() {
++        let mut sp=ServerPacks::default();sp.connect(Prompt::Allowed);
++        begin(&mut sp,1,"http://fixture/old"); begin(&mut sp,1,"http://fixture/new");
++        sp.downloaded(success(1,"old")); assert!(sp.tick().reload.is_none());assert!(sp.take_replies().is_empty());
++        expect_loaded(&mut sp,1,"new");
++    }
++    #[test] fn stale_same_id_failure_does_not_cancel_new_file() {
++        let mut sp=ServerPacks::default();sp.connect(Prompt::Allowed);
++        begin(&mut sp,1,"http://fixture/old"); begin(&mut sp,1,"http://fixture/new");
++        sp.downloaded(failure(1)); assert!(sp.tick().reload.is_none());assert!(sp.take_replies().is_empty());
++        expect_loaded(&mut sp,1,"new");
++    }
++    #[test] fn late_failure_after_reconnect_is_not_reported_to_new_server(){
++        let mut sp=ServerPacks::default();sp.connect(Prompt::Allowed);
++        begin(&mut sp,4,"http://fixture/first"); sp.disconnect();sp.tick();
++        sp.connect(Prompt::Allowed);begin(&mut sp,4,"http://fixture/second");
++        sp.downloaded(failure(4)); assert!(sp.tick().reload.is_none());assert!(sp.take_replies().is_empty());
++        expect_loaded(&mut sp,4,"new-session");
++    }
++    #[test] fn withdrawn_failure_in_same_batch_does_not_discard_live_sibling(){
++        let mut sp=ServerPacks::default();sp.connect(Prompt::Allowed);
++        sp.push(1,"http://fixture/old", None);sp.push(2,"http://fixture/sibling",None);
++        assert_eq!(sp.tick().download.len(),2);sp.take_replies();
++        sp.pop(1);sp.tick();sp.downloaded(Batch{downloaded:vec![(2,"sibling".into())],failed:vec![1]});
++        assert_eq!(sp.take_replies(),[(2,DOWNLOADED)]);
++        assert_eq!(sp.tick().reload.unwrap(),[(2,PathBuf::from("sibling"))]);
++        sp.reloaded(true);assert_eq!(sp.take_replies(),[(2,SUCCESSFULLY_LOADED)]);
++    }
++    #[test] fn failed_metadata_does_not_cancel_later_push(){
++        let mut sp=ServerPacks::default();sp.connect(Prompt::Allowed);
++        begin(&mut sp,1,"http://fixture/badmeta");
++        sp.downloaded(success(1,"badmeta"));assert_eq!(sp.take_replies(),[(1,DOWNLOADED)]);
++        assert!(sp.tick().reload.is_some());begin(&mut sp,2,"http://fixture/font");
++        assert_eq!(sp.reloaded(false),Some(vec![]));sp.reloaded(true);sp.tick();
++        assert_eq!(sp.take_replies(),[(1,FAILED_RELOAD)]);expect_loaded(&mut sp,2,"font");
++    }
++}
+diff --git a/crates/horizon-client/src/server_packs/download.rs b/crates/horizon-client/src/server_packs/download.rs
+--- a/crates/horizon-client/src/server_packs/download.rs
++++ b/crates/horizon-client/src/server_packs/download.rs
+@@ -109,7 +109,7 @@
+         // DownloadQueue.LogEntry, its fields in the codec's order.
+         let mut entry = vec![
+             ("id", serde_json::Value::from(id)),
+-            ("url", request.url.as_str().into()),
++            // Signed URLs may include per-player data. Never retain their path/query.
+             (
+                 "time",
+                 chrono::Utc::now()
+@@ -133,12 +133,12 @@
+                 Err(_) => ("error", "no_access".into()),
+             },
+             Err(e) => {
+-                log::error!("Horizon: failed to download {}: {e}", request.url);
++                log::error!("Horizon: server pack {:032x} download failed: {e}", request.id);
+                 ("error", "download_failed".into())
+             }
+         });
+         if let Err(e) = append_log(&dir.join("log.json"), &entry) {
+-            log::error!("Horizon: failed to log download of {}: {e}", request.url);
++            log::error!("Horizon: could not write server pack download record: {}", e.kind());
+         }
+         match result {
+             Ok(path) => batch.downloaded.push((request.id, path)),
+@@ -242,7 +242,10 @@
+     for (name, value) in headers {
+         call = call.set(name, value);
+     }
+-    let response = call.call().map_err(|e| e.to_string())?;
++    let response = call.call().map_err(|e| match e {
++        ureq::Error::Status(code, _) => format!("HTTP {code}"),
++        ureq::Error::Transport(t) => format!("HTTP transport: {:?}", t.kind()),
++    })?;
+     let size = response
+         .header("Content-Length")
+         .and_then(|v| v.trim().parse::<u64>().ok());
+diff --git a/crates/horizon-client-render/src/packs.rs b/crates/horizon-client-render/src/packs.rs
+--- a/crates/horizon-client-render/src/packs.rs
++++ b/crates/horizon-client-render/src/packs.rs
+@@ -507,6 +507,10 @@
+ /// A pack whose compatibility is against `format`.
+ fn pack_for(id: String, title: Text, source: Source, format: (i64, i64)) -> Option<Pack> {
+     let meta = read_meta(&source)?;
++    pack_from_meta(id, title, source, format, meta)
++}
++
++fn pack_from_meta(id: String, title: Text, source: Source, format: (i64, i64), meta: serde_json::Value) -> Option<Pack> {
+     let (raw_description, description_style) = component_root(&meta["pack"]["description"]);
+     Some(Pack {
+         id,
+@@ -986,11 +990,36 @@
+ /// id names the file, which is named after its hash.
+ pub fn server_pack(id: u128, path: &Path) -> Option<Pack> {
+     let file = path.file_name()?.to_string_lossy();
+-    pack(
++    let meta = match server_metadata(path) {
++        Ok(meta) => meta,
++        Err(reason) => {
++            log::warn!("Horizon: server pack {id:032x} metadata rejected: {reason}");
++            return None;
++        }
++    };
++    pack_from_meta(
+         format!("server/{id:032x}/{file}"),
+         Text::translate("resourcePack.server.name", &[]),
+         Source::Zip(path.to_path_buf()),
++        RESOURCE_FORMAT,
++        meta,
+     )
++}
++
++// Safe, actionable categories only: no URL, player data, ZIP contents or paths.
++// Preserve the game's normal ZIP reader, BOM/trailing-comment support, and
++// existing format/overlay rules; never treat an HTTP response as a loaded pack.
++fn server_metadata(path: &Path) -> Result<serde_json::Value, &'static str> {
++    let archive = Zip::open(path).map_err(|_| "unreadable ZIP")?;
++    if !archive.contains("pack.mcmeta") {
++        return Err("missing root pack.mcmeta");
++    }
++    let bytes = archive.read("pack.mcmeta").map_err(|_| "unreadable pack.mcmeta")?;
++    let meta = parse_meta(&bytes).ok_or("invalid pack.mcmeta JSON")?;
++    if !meta.get("pack").is_some_and(|p| p.is_object()) {
++        return Err("missing pack object");
++    }
++    Ok(meta)
+ }
+ /// The packs to apply for an options.txt `resourcePacks` list (bottom first).
+ pub fn enabled(all: &[Pack], ids: &[String]) -> Vec<Pack> {

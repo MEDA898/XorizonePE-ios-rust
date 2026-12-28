@@ -1,0 +1,381 @@
+diff --git a/engine/crates/horizon-client/src/game/control.rs b/engine/crates/horizon-client/src/game/control.rs
+index 64ab036080004d989b3c7be72eb09c9913815855..dd65c1992bee7f12ad91e741c234de8279b4f948 100644
+--- a/engine/crates/horizon-client/src/game/control.rs
++++ b/engine/crates/horizon-client/src/game/control.rs
+@@ -509,12 +509,13 @@ impl Game<'_> {
+             }
+             "sculk" => Ok(Some(self.sculk_command(&words)?)),
+             // The real touch dispatcher, including finger identity and layout.
+-            // Linux harness. Network probes require explicit photo permission,
++            // Linux harness. Network probes require the corresponding session grant,
+             // an offscreen session and the touch test fixture.
+             #[cfg(target_os = "linux")]
+             "touch-input" if self.work_permitted() || (self.options.offscreen
+                 && std::env::var_os("HORIZON_TOUCH_LAB").is_some()
+-                && self.private_photo_allowed() && self.screen==Screen::Playing) => {
++                && ((self.private_photo_allowed() && self.screen==Screen::Playing)
++                    || (self.walk_scope() && matches!(self.screen,Screen::Inventory|Screen::Creative)))) => {
+                 use winit::event::{DeviceId,Touch,TouchPhase};
+                 if words.len()>1 {
+                     let phase=match arg(1)?{
+diff --git a/engine/crates/horizon-client/src/game/names.rs b/engine/crates/horizon-client/src/game/names.rs
+index 137b373fbb71ae2a066680b8c873aa42eae1d356..fdcb0cac58a6debd08201ae9bb092a8231e72654 100644
+--- a/engine/crates/horizon-client/src/game/names.rs
++++ b/engine/crates/horizon-client/src/game/names.rs
+@@ -107,7 +107,7 @@ impl Game<'_> {
+         camera: glam::DVec3,
+         alpha: f64,
+     ) -> std::collections::HashMap<[u64; 3], f32> {
+-        self.name_tags_with_hooks(camera, alpha, false)
++        self.name_tags_with_hooks(camera, alpha, false, None)
+             .into_iter()
+             .map(|tag| {
+                 let width = tag
+@@ -121,9 +121,10 @@ impl Game<'_> {
+     }
+     /// Each name tag this frame.
+     fn name_tags(&self, camera: glam::DVec3, alpha: f64) -> Vec<NameTag> {
+-        self.name_tags_with_hooks(camera, alpha, !mod_api::mods().is_empty())
++        self.name_tags_with_hooks(camera, alpha, !mod_api::mods().is_empty(), None)
+     }
+-    fn name_tags_with_hooks(&self, camera: glam::DVec3, alpha: f64, hooks: bool) -> Vec<NameTag> {
++    fn name_tags_with_hooks(&self, camera: glam::DVec3, alpha: f64, hooks: bool,
++        mut distant: Option<&mut std::collections::HashMap<(u32,u64),String>>) -> Vec<NameTag> {
+         let target = self.mob_hit().map(|(i, _)| self.mobs[i].id);
+         let viewer = self.player_team();
+         let mut tags = Vec::new();
+@@ -173,7 +174,11 @@ impl Game<'_> {
+             // The name tag distance (64) is measured to the entity.
+             let distance_sqr =
+                 glam::DVec3::new(m.position.x, m.position.y, m.position.z).distance_squared(camera);
+-            if distance_sqr >= 64.0 * 64.0 {
++            // Keep vanilla rendering at 64. On opt-in connections evaluate
++            // the same visibility, crouch, team and display-name hooks for
++            // tracked players beyond that threshold, for markers only.
++            let marker_only = distance_sqr >= 64.0 * 64.0;
++            if marker_only && (!player || distant.is_none()) {
+                 continue;
+             }
+             // A player's scores and team go by name, a mob's by UUID.
+@@ -270,6 +275,15 @@ impl Game<'_> {
+             let shown = text
+                 .map(|text| Text::literal(text).resolve_legacy())
+                 .unwrap_or(shown);
++            if marker_only {
++                if name_shown && !is_own && !invisible && let Some(out) = distant.as_deref_mut() {
++                    let text = shown.plain();
++                    if !text.trim().is_empty() {
++                        out.insert((m.id, m.join.get()), text);
++                    }
++                }
++                continue;
++            }
+             let mut lines = Vec::new();
+             // EntityRenderer.extractNameTags: the score shows within the
+             // below-name distance (10), under the name.
+@@ -490,7 +504,13 @@ impl Game<'_> {
+             && (self.visuals.on(super::visuals::Fx::PlayerEsp)
+                 || self.visuals.on(super::visuals::Fx::Arrows))
+             && self.remote.as_ref().is_some_and(|r| !r.memory_play && r.player_labels != Some(false));
+-        for tag in self.name_tags(camera, alpha) {
++        let tracked = decorate && self.remote.as_ref().is_some_and(|r|
++            r.visual_permits & super::visuals::permissions::PLAYERS != 0);
++        let mut labels = std::mem::take(&mut self.visuals.displayed_names);
++        let tags = self.name_tags_with_hooks(camera, alpha, !mod_api::mods().is_empty(),
++            tracked.then_some(&mut labels));
++        self.visuals.displayed_names = labels;
++        for tag in tags {
+             if decorate && let Some(key) = tag.displayed_player
+                 && let Some((shown,_)) = tag.lines.last() {
+                 let name=shown.plain();
+diff --git a/engine/crates/horizon-client/src/game/remote.rs b/engine/crates/horizon-client/src/game/remote.rs
+index ce848bc48841074bffa67038dc75d58390100473..d114b3c724670cebc3c145e9471d1d6fda3e564a 100644
+--- a/engine/crates/horizon-client/src/game/remote.rs
++++ b/engine/crates/horizon-client/src/game/remote.rs
+@@ -482,8 +482,8 @@ pub(super) struct Remote {
+     /// None = no extension. A negative response is distinct from an
+     /// ordinary game connection and suppresses even name decoration.
+     pub(super) player_labels: Option<bool>,
+-    // Version 1. Bit 0 authorises markers on tracked players, bit 1 on
+-    // tracked items and mobs, bit 2 allows collision-limited photography.
++    // Connection-local, decoded by visuals::permissions. Neither a saved
++    // preference nor a server name is a grant.
+     pub(super) visual_permits: u8,
+     pub session: Session,
+     pub brand: String,
+@@ -3253,10 +3253,7 @@ impl Game<'_> {
+             // revocation and malformed grants all close the scope. No client request.
+             C::CustomPayload(p) if p.channel == "horizon:visuals/permits" => {
+                 if let Some(r) = self.remote.as_mut() {
+-                    r.visual_permits = match p.data.as_slice() {
+-                        [1, mask] if mask & !7 == 0 => *mask,
+-                        _ => 0,
+-                    };
++                    r.visual_permits = super::visuals::permissions::decode(&p.data);
+                 }
+             }
+             C::CustomPayload(p) if p.channel == "horizon:visuals/player_labels" => {
+diff --git a/engine/crates/horizon-client/src/game/visuals/columns.rs b/engine/crates/horizon-client/src/game/visuals/columns.rs
+index 9083bbcf637f901b61194743ecf176896979de74..a941a7f0db489a98b7f0723e04f9be3928b2ea57 100644
+--- a/engine/crates/horizon-client/src/game/visuals/columns.rs
++++ b/engine/crates/horizon-client/src/game/visuals/columns.rs
+@@ -336,6 +336,11 @@ impl State {
+                 touch(u + cw - 70., 20., 0);
+                 if f != Fx::Watermark {
+                     let pos = u + cw - 47.;
++                    if !self.available(f) {
++                        self.inactive_switch(c,pos,cy-9.,34.,18.);
++                        touch(pos - 4.,43.,0);
++                        continue;
++                    }
+                     let t = self
+                         .flipped
+                         .filter(|(a, _)| *a == Toggle(f))
+diff --git a/engine/crates/horizon-client/src/game/visuals/config.rs b/engine/crates/horizon-client/src/game/visuals/config.rs
+index 98f000b47a5bf497be96b52da1451ca6c72db86e..d86a8f45d8abf7846727eecc6e345fb950082e0b 100644
+--- a/engine/crates/horizon-client/src/game/visuals/config.rs
++++ b/engine/crates/horizon-client/src/game/visuals/config.rs
+@@ -48,7 +48,7 @@ catalog! {
+  Aspect 1 "Aspect Ratio" "Пропорции" "Horizontal framing of the world and hand" "Пропорции игрового мира и рук без изменения интерфейса";
+  Fov 1 "Custom FOV" "Поле зрения" "Camera angle" "Угол обзора";
+  NoHurt 1 "No Hurt Cam" "Без тряски" "Keep horizon level" "При получении урона";
+- Walk 8 "Inventory Walk" "Ходьба в меню" "Local inventory stick" "Инвентарь одиночной игры";
++ Walk 8 "Inventory Walk" "Ходьба в меню" "Move and look around while your inventory is open" "Движение и обзор с открытым инвентарём";
+  Shield 1 "Low Shield" "Щит" "Move or hide your first-person shield" "Смещение и размер щита от первого лица";
+  Fire 1 "Low Fire" "Огонь" "Style the first-person fire overlay" "Цвет и высота огня на экране";
+  Sky 2 "Custom Sky" "Небо" "Aurora, stars and dusk" "Сияние, звёзды и закат";
+diff --git a/engine/crates/horizon-client/src/game/visuals/markers.rs b/engine/crates/horizon-client/src/game/visuals/markers.rs
+index 36809245a06bff56dd3d46bfaefd733c96fb7fee..73fe971857969c1a47da1e201bb8d2b4d485d7c5 100644
+--- a/engine/crates/horizon-client/src/game/visuals/markers.rs
++++ b/engine/crates/horizon-client/src/game/visuals/markers.rs
+@@ -468,8 +468,8 @@ impl State {
+         let own = host || remote.is_some_and(|r|r.memory_play);
+         let grants = remote.map_or(0, |r| r.visual_permits);
+         let players_ok = own || remote.is_some_and(|r| r.player_labels != Some(false));
+-        let world_ok = own || grants & 2 != 0;
+-        let tracked = own || grants & 1 != 0;
++        let world_ok = own || grants & permissions::WORLD != 0;
++        let tracked = own || grants & permissions::PLAYERS != 0;
+         let detached = self.free_position().is_some();
+         let Some(feet) = (if detached { Some(eye) } else { self.motion.feet }) else {return};
+         let [players, mobs, items, arrows] =
+@@ -527,7 +527,7 @@ impl State {
+                 let half_width = m.kind.width * 0.35;
+                 let tangent = DVec3::new(pos.z-eye.z,0.,eye.x-pos.x).normalize_or_zero()*half_width;
+                 let torso = pos + DVec3::Y*(h*0.58);
+-                let see = if player { tracked && !detached } else { own && !detached };
++                let see = if player { tracked } else { own && !detached };
+                 if !see && ![torso, pos+DVec3::Y*(h*0.89),pos+DVec3::Y*(h*0.17),
+                     torso+tangent,torso-tangent].iter().any(|&p|sight(g,eye,p)) {continue;}
+                 let bounds = lens.bounds(relative, m.kind.width as f32, h as f32);
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index d47fe19eba867159c90fc29ce1c9cba1965750c5..9f31316c2f7618eb38864ed8befe57cb06362040 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -7,6 +7,7 @@ pub use badge::{poll_visual_badges, reply_visual_badges};
+ mod config;
+ mod flight;
+ mod photo;
++pub(super) mod permissions;
+ mod motes;
+ mod impact;
+ mod scene;
+@@ -150,6 +151,9 @@ pub(super) struct State {
+     selected_mark: usize,
+     edit_text: Option<Fx>,
+     badges: badge::Badges,
++    // Runtime availability is never written back into the user's profiles.
++    camera_ready: bool,
++    walk_ready: bool,
+     pub(super) displayed_names: HashMap<(u32,u64),String>,
+     page: usize,
+     detail: Option<Fx>,
+@@ -225,6 +229,8 @@ impl State {
+             selected_mark: 0,
+             edit_text: None,
+             badges: Default::default(),
++            camera_ready: true,
++            walk_ready: true,
+             displayed_names: HashMap::new(),
+             page: 0,
+             detail: None,
+@@ -530,11 +536,14 @@ impl Game<'_> {
+         }
+         format!("{}-{:016x}", self.dim.id(), key.finish())
+     }
++    pub(super) fn walk_scope(&self) -> bool {
++        (self.has_singleplayer_server() && !self.is_published())
++            || self.remote.as_ref().is_some_and(|r| r.visual_permits & permissions::WALK != 0)
++    }
+     pub(super) fn visuals_walk(&self) -> bool {
+         matches!(self.screen, Screen::Inventory | Screen::Creative)
+             && self.visuals.on(Fx::Walk)
+-            && self.has_singleplayer_server()
+-            && !self.is_published()
++            && self.walk_scope()
+             && !self.pack_prompt_open()
+             && !self.dialog_open()
+     }
+@@ -681,7 +690,10 @@ impl Game<'_> {
+         let allowed = playing && self.private_photo_allowed();
+         let mirror=self.camera_type==super::perspective::CameraType::ThirdPersonFront;
+         let home=photo::home(self.yaw,self.pitch,mirror);
+-        let viewer=self.spectator();
++        self.visuals.camera_ready = allowed;
++        self.visuals.walk_ready = self.walk_scope();
++        let cross_solid = self.work_permitted()
++            || self.remote.as_ref().is_some_and(|r| permissions::can_cross(r.visual_permits));
+         let can_look = playing && self.camera_mob().is_none() && self.sleeping.is_none();
+         let walk = self.visuals_walk();
+         let container = self.visual_container();
+@@ -871,7 +883,7 @@ impl Game<'_> {
+                         let [x,y,z]=point.floor().as_ivec3().to_array();
+                         if y<self.world.shape.min_y||!self.world.loaded(x,z){return false}
+                         if y>=self.world.shape.max_y(){return point.y <= (self.world.shape.max_y() as f64 + 64.).max(eye.y+0.25)}
+-                        if viewer{return true}
++                        if cross_solid{return true}
+                         let id=self.world.block(x,y,z);
+                         let facts=self.res.facts();
+                         facts.is_air(id)||matches!(&*facts.get(id).name,"minecraft:water"|"minecraft:bubble_column")
+diff --git a/engine/crates/horizon-client/src/game/visuals/panels.rs b/engine/crates/horizon-client/src/game/visuals/panels.rs
+index 102bd8fdd0e8d337220b2ba5afe571cd99025743..aab9ed347907cbff0884c7077cedc701828846db 100644
+--- a/engine/crates/horizon-client/src/game/visuals/panels.rs
++++ b/engine/crates/horizon-client/src/game/visuals/panels.rs
+@@ -57,7 +57,9 @@ impl State {
+         if f != Fx::Watermark {
+             self.toggle(c, x + w - 43., y + 6., s.on, Toggle(f));
+         }
+-        if f==Fx::Badge {
++        if !self.available(f) {
++            center(c,[x+w-155.,y,99.,33.],self.tr("Unavailable","Недоступно"),13.,MUTED);
++        } else if f==Fx::Badge {
+             self.button(c,[x+w-151.,y,93.,33.],self.tr("My tag","Мой значок"),Info(f),false);
+         } else {
+         self.button(
+diff --git a/engine/crates/horizon-client/src/game/visuals/permissions.rs b/engine/crates/horizon-client/src/game/visuals/permissions.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4294048ad9cfff8638e35395ecb76c64659b9822
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/permissions.rs
+@@ -0,0 +1,42 @@
++//! Server-sent scope for a single connection. Never infer a permission
++//! from an address, a world name, or a client-side switch.
++pub const PLAYERS: u8 = 1;
++pub const WORLD: u8 = 2;
++pub const PHOTO: u8 = 4;
++pub const PASS: u8 = 8;
++pub const WALK: u8 = 16;
++const LEGACY: u8 = PLAYERS | WORLD | PHOTO;
++
++pub fn decode(data: &[u8]) -> u8 {
++    match data {
++        [1, mask] if mask & !LEGACY == 0 => *mask,
++        [2, mask] if mask & !(LEGACY | PASS | WALK) == 0
++            && (mask & PASS == 0 || mask & PHOTO != 0) => *mask,
++        _ => 0,
++    }
++}
++
++pub fn can_cross(scope: u8) -> bool {
++    scope & (PHOTO | PASS) == PHOTO | PASS
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn explicit_and_revocable() {
++        for mask in 0..=255 {
++            let v1 = decode(&[1, mask]);
++            assert_eq!(v1, if mask <= 7 { mask } else { 0 });
++            assert!(!can_cross(v1));
++            let v2 = decode(&[2, mask]);
++            assert_eq!(v2, if mask < 32 && (mask & 8 == 0 || mask & 4 != 0) { mask } else { 0 });
++            assert_eq!(can_cross(v2), mask < 32 && mask & 12 == 12);
++        }
++        for bad in [&[][..], &[2], &[2, 0], &[2, 31, 0], &[0, 31], &[3, 31]] {
++            assert_eq!(decode(bad), 0);
++        }
++        assert_eq!(decode(&[2, WALK]), WALK);
++        assert_eq!(decode(&[2, PHOTO]), PHOTO);
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/photo.rs b/engine/crates/horizon-client/src/game/visuals/photo.rs
+index 341cf45ffc57a6dbef43b933632e3d4aa6cff8d7..be8feca1f673b12c21bcfb5ed9b7b8f74b4ffec6 100644
+--- a/engine/crates/horizon-client/src/game/visuals/photo.rs
++++ b/engine/crates/horizon-client/src/game/visuals/photo.rs
+@@ -26,7 +26,7 @@ impl super::Game<'_> {
+                 && self
+                     .remote
+                     .as_ref()
+-                    .is_some_and(|r| r.visual_permits & 4 != 0)))
++                    .is_some_and(|r| r.visual_permits & super::permissions::PHOTO != 0)))
+             && self.camera_mob().is_none()
+             && self.sleeping.is_none()
+             && self.riding.is_none()
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index 36db13b5352f3594a1a6d3eb275ba8efab368a06..4f91e8741c9c092266580b1e3b468fb9d999c288 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -314,7 +314,24 @@ impl State {
+         }
+         self.zone(r, a);
+     }
++    fn available(&self, f: Fx) -> bool {
++        match f {
++            Fx::Walk => self.walk_ready,
++            Fx::Free => self.camera_ready,
++            _ => true,
++        }
++    }
++    fn inactive_switch(&self, c: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
++        c.panel([x,y,w,h], h*0.5, [35,33,52,135], !self.cfg().classic);
++        let mid = [x+w*0.5,y+h*0.5];
++        c.line([mid[0]-5.,mid[1]], [mid[0]+5.,mid[1]], 2., MUTED);
++    }
+     fn toggle(&self, c: &mut Canvas, x: f32, y: f32, active: bool, a: Action) {
++        if let Toggle(f) = a && !self.available(f) {
++            self.inactive_switch(c,x,y,38.,22.);
++            self.zone([x-8.,y-10.,54.,42.],Detail(f));
++            return;
++        }
+         let t = self
+             .flipped
+             .filter(|(action, _)| *action == a)
+@@ -1161,7 +1178,7 @@ impl State {
+             Background(f) => self.cfg_mut().set(f).back = (self.get(f).back + 1) % 4,
+             Second(f) => self.cfg_mut().set(f).accent = (self.get(f).accent + 1) % COLORS.len(),
+             Toggle(f) => {
+-                if f == Fx::Free && !allow_free && !self.on(f) {
++                if !self.available(f) || (f == Fx::Free && !allow_free && !self.on(f)) {
+                     return;
+                 }
+                 let enable = !self.on(f);
+diff --git a/engine/crates/horizon-client/src/lan/hub.rs b/engine/crates/horizon-client/src/lan/hub.rs
+index 20a00c4d0201d395eb416d57282f869bee5c8c89..4ba40503eebdceeaa6639f8e4f9b33da00409467 100644
+--- a/engine/crates/horizon-client/src/lan/hub.rs
++++ b/engine/crates/horizon-client/src/lan/hub.rs
+@@ -1231,11 +1231,18 @@ impl Hub {
+         // extra capabilities. No coordinates or entity records are sent.
+         #[cfg(target_os="linux")]
+         if self.config.integrated && g.address.ip().is_loopback()
+-            && std::env::var("HORIZON_LOCAL_VISUAL_TEST").as_deref() == Ok("owner-opt-in-v1") {
+-            g.send(&C::CustomPayload(horizon_protocol::packets::configuration::CustomPayload {
+-                channel: "horizon:visuals/permits".into(),
+-                data: vec![1, 7],
+-            }));
++        {
++            let grant = match std::env::var("HORIZON_LOCAL_VISUAL_TEST").as_deref() {
++                Ok("owner-opt-in-v1") => Some([1, 7]),
++                Ok("owner-opt-in-v2") => Some([2, 31]),
++                _ => None,
++            };
++            if let Some(bytes) = grant {
++                g.send(&C::CustomPayload(horizon_protocol::packets::configuration::CustomPayload {
++                    channel: "horizon:visuals/permits".into(),
++                    data: bytes.to_vec(),
++                }));
++            }
+         }
+         g.send(&C::SetHeldSlot(play::SetHeldSlot {
+             slot: g.selected as i32,

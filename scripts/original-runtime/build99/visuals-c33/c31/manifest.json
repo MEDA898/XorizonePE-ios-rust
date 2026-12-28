@@ -1,0 +1,39 @@
+{
+  "file": "c31/source.patch",
+  "root": ".",
+  "files": {
+    "engine/crates/horizon-client/src/game.rs": [
+      "534bda3cd8f3b994bbf36030367dc82ac9e3f8473bc3898893ecd6e8b62ae090",
+      "5cdefdb8d0f560f872bcb5da96beba44a2eb9409a6a42bddc46e76a5f38bfab3"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": [
+      "49d0277c7e6e780e1763f2e0171de4c18c3b11a383dcd565daf5888656022a99",
+      "2528d842dcd715c9bf20d89e56dc8f6cf40016e384fabc1e3e2983e7dd8feac1"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/pause.rs": [
+      null,
+      "6a0da7435fc8427985cc020a2679488c3d9bbe59cb49abaabbf005860b465c20"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/ui.rs": [
+      "a944916617156264e002abf9188ffa96d2e000873781d3dd7b9db2aaa47cdf1a",
+      "913af7f12da6700614e1fe855114a91307b5d9769564cdcdfce80779b0a605fe"
+    ],
+    "engine/crates/horizon-client/src/ios_ffi.rs": [
+      "ca49aa3e43205aa1ae1506df47586869a7bbb5480ec805ea9e385ce058c2f05d",
+      "eee62427da82385fad6098d93cfc22de11de9d930924e91a519be7a58de16402"
+    ],
+    "ios/HorizonVisuals.swift": [
+      "497eff1059ffd6dba1df7f508d34895227ca5255958325270779b5cfd581e75c",
+      "bc36b5e4f016084ded2bf2b325abe214c5d368be2523d6ca182f05fffd2c025f"
+    ],
+    "ios/Host.swift": [
+      "b3f2e6891d58dcdf2dcada4851bad03dfa2ad7b31785badc06ceeef55cde7a35",
+      "fd100a63e9d008ce9c1b14c4d284d81aae225c687af07b13e13748494078681b"
+    ],
+    "ios/PlayerSkins.swift": [
+      "d0be35e062b14045aa6dd7966593baabaa2c01d7cd24033bd525da8441ca83be",
+      "6653ca1a1f407c4cd95b08ded23a8f697ab3eface434d36c0e4afc6e00293c4f"
+    ]
+  },
+  "sha256": "aa48616deeaafec0f83a6d3fbbb27b1766476fa57913ebb67e0f01704365f483"
+}

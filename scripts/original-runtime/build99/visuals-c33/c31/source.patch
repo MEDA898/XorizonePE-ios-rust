@@ -1,0 +1,504 @@
+diff --git a/engine/crates/horizon-client/src/game.rs b/engine/crates/horizon-client/src/game.rs
+index 9e7aabc1c47a519e474b98b4911d5931430d617b..82a0fa336683e87cbb94bd2f798adb39726cb6b5 100644
+--- a/engine/crates/horizon-client/src/game.rs
++++ b/engine/crates/horizon-client/src/game.rs
+@@ -394,6 +394,8 @@ mod vault;
+ mod vehicle_teleport;
+ mod villagers;
+ mod visuals;
++#[cfg(target_os="ios")]
++pub use visuals::volume_step;
+ #[doc(hidden)] pub mod visual_text;
+ #[doc(hidden)] pub mod visuals_test_access;
+ pub use visuals::{poll_visual_badges,reply_visual_badges};
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index 9f31316c2f7618eb38864ed8befe57cb06362040..a026941977ea99d278b0d459ab363d47ceae39fd 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -7,6 +7,9 @@ pub use badge::{poll_visual_badges, reply_visual_badges};
+ mod config;
+ mod flight;
+ mod photo;
++mod pause;
++#[cfg(target_os="ios")]
++pub use pause::volume_step;
+ pub(super) mod permissions;
+ mod motes;
+ mod impact;
+@@ -152,6 +155,7 @@ pub(super) struct State {
+     edit_text: Option<Fx>,
+     badges: badge::Badges,
+     // Runtime availability is never written back into the user's profiles.
++    pausing: Option<Instant>,
+     camera_ready: bool,
+     walk_ready: bool,
+     pub(super) displayed_names: HashMap<(u32,u64),String>,
+@@ -229,6 +233,7 @@ impl State {
+             selected_mark: 0,
+             edit_text: None,
+             badges: Default::default(),
++            pausing: None,
+             camera_ready: true,
+             walk_ready: true,
+             displayed_names: HashMap::new(),
+@@ -264,7 +269,40 @@ impl State {
+         &mut self.store.profiles[self.store.active]
+     }
+     pub(super) fn get(&self, f: Fx) -> Settings {
+-        self.cfg().get(f)
++        let mut spec=self.cfg().get(f);
++        // Stop generating actions while the UI finishes the countdown. Do not
++        // mutate any of the per-profile settings to achieve this.
++        if !self.enabled || self.pausing.is_some() && matches!(f,Fx::Walk|Fx::Sprint|Fx::Tool|Fx::Weapon|Fx::Gg|
++            Fx::Container|Fx::Harvest|Fx::Excavate|Fx::Aura|Fx::Totem|Fx::Fly|Fx::WaterSpeed|
++            Fx::FastPlace|Fx::AirPlace|Fx::Free|Fx::Look|Fx::Zoom) {
++            spec.on=false;
++        }
++        spec
++    }
++    fn begin_pause(&mut self) {
++        if !self.accessible() || self.pausing.is_some() {return}
++        // Commit first, so leaving the world or suspending the app during
++        // the countdown cannot silently restore the old master switch.
++        if self.store.save(&self.dir).is_err() || config::write(&self.dir.join("enabled"),&0u8).is_err() {
++            self.notice=self.tr("Pause could not be saved","Не удалось сохранить паузу").into();
++            return
++        }
++        self.pausing=Some(Instant::now());
++        self.scripts.clear();
++        if self.work.job.is_some(){self.work.finish("manual");}
++        self.typing=None;
++        self.cancel_native();
++        self.docs=None;
++        self.column_release();
++        self.drags.clear();
++        self.zones.get_mut().clear();
++        self.pin.pose=None;
++        self.release_pin();
++        self.mode=Mode::Play;
++        self.just_closed=false;
++        self.changed=self.now;
++        self.motion.stick=[0.;2];
++        self.motion.lift=0.;
+     }
+     fn accessible(&self) -> bool {
+         super::visuals_test_access::permits(self.enabled,self.lease_epoch)
+@@ -295,7 +333,7 @@ impl State {
+         admitted
+     }
+     pub(super) fn on(&self, f: Fx) -> bool {
+-        self.accessible() && self.cfg().get(f).on
++        self.accessible() && self.get(f).on
+     }
+     fn save(&mut self) {
+         if self.store.save(&self.dir).is_err() {
+@@ -641,6 +679,20 @@ impl Game<'_> {
+         }
+     }
+     pub(super) fn visuals_tick(&mut self) {
++        if let Some(start) = self.visuals.pausing
++            && (pause::remaining(start,Instant::now()).is_none() || !self.visuals.accessible()
++                || self.player.is_none() || self.shows_panorama()) {
++            self.visuals.enabled = false;
++            self.visuals.pausing = None;
++            if let Some(host)=self.integrated.as_ref(){ host.request_motion(false,0); }
++        }
++        #[cfg(target_os="ios")]
++        if pause::requested() && self.player.is_some() && self.screen==Screen::Playing
++            && !self.screen_over_playing() && !self.ui.hide_gui && !self.pad.touch.editing()
++            && !self.pack_prompt_open() && self.visuals.typing.is_none()
++            && self.visuals.docs.is_none() && self.visuals.mode!=Mode::Edit {
++            self.visuals.begin_pause();
++        }
+         if !self.visuals.sync_test_access() {
+             return;
+         }
+@@ -825,7 +877,7 @@ impl Game<'_> {
+         }
+         let pos = DVec3::new(player.position.x, player.position.y, player.position.z);
+         v.location.xyz = pos.to_array();
+-        v.scripts.load(&v.dir);
++        if v.pausing.is_none() {v.scripts.load(&v.dir);}
+         if v.scripts.active() {
+             v.scripts.pump(ui::ScriptFrame{elapsed:now,dt,health:player.health.health(),fps:v.fps,
+                 speed:v.motion.bps,local_flight:flight_permit,airborne:!player.ground.on_ground},
+diff --git a/engine/crates/horizon-client/src/game/visuals/pause.rs b/engine/crates/horizon-client/src/game/visuals/pause.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1fbf0329d01d9bf1508aa6ad637ca20b305b066d
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/pause.rs
+@@ -0,0 +1,90 @@
++//! Volume observations are optional, one way and carry only the direction.
++//! No interception, audio reconfiguration, restoration of volume or re-enable.
++use std::time::{Duration, Instant};
++
++pub(super) fn remaining(start: Instant, now: Instant) -> Option<(u8, f32)> {
++    let elapsed = now.saturating_duration_since(start);
++    (elapsed < Duration::from_secs(3))
++        .then(|| (3 - elapsed.as_secs() as u8, elapsed.subsec_nanos() as f32 * 1e-9))
++}
++
++#[cfg(any(target_os="ios", test))]
++#[derive(Default)]
++struct Gesture {
++    n: usize,
++    last: Option<Instant>,
++    pending: bool,
++}
++#[cfg(any(target_os="ios", test))]
++impl Gesture {
++    fn change(&mut self, sign: i32, now: Instant) {
++        if !matches!(sign, -1 | 1) {
++            *self = Self::default();
++            return;
++        }
++        if self.pending { return; }
++        if let Some(last) = self.last {
++            let gap = now.saturating_duration_since(last);
++            if !(Duration::from_millis(65)..=Duration::from_millis(720)).contains(&gap) {
++                self.n = 0;
++            }
++        }
++        self.last = Some(now);
++        let expected = [-1,1,-1,1][self.n];
++        self.n = if sign == expected { self.n + 1 } else { usize::from(sign == -1) };
++        if self.n == 4 {
++            self.pending = true;
++            self.n = 0;
++        }
++    }
++    fn take(&mut self, now: Instant) -> bool {
++        std::mem::take(&mut self.pending)
++            && self.last.is_some_and(|last| now.saturating_duration_since(last) < Duration::from_millis(750))
++    }
++}
++#[cfg(target_os="ios")]
++static GESTURE: std::sync::Mutex<Gesture> =
++    std::sync::Mutex::new(Gesture { n: 0, last: None, pending: false });
++
++#[cfg(target_os="ios")]
++pub fn volume_step(sign: i32) {
++    if let Ok(mut state) = GESTURE.lock() { state.change(sign, Instant::now()) }
++}
++
++#[cfg(target_os="ios")]
++pub(super) fn requested() -> bool {
++    GESTURE.lock().is_ok_and(|mut g| g.take(Instant::now()))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn countdown_uses_elapsed_time() {
++        let t = Instant::now();
++        for (ms, n) in [(0,3), (999,3), (1000,2), (1999,2), (2000,1), (2999,1), (3000,0), (9000,0)] {
++            assert_eq!(remaining(t,t+Duration::from_millis(ms)).map_or(0,|v|v.0),n);
++        }
++    }
++    #[test]
++    fn alternating_changes_only_once() {
++        let mut g=Gesture::default();
++        let mut t=Instant::now();
++        for sign in [-1,1,-1,1] {
++            g.change(sign,t);
++            t+=Duration::from_millis(125);
++        }
++        assert!(g.take(t));
++        assert!(!g.take(t));
++    }
++    #[test]
++    fn reject_holds_timeouts_route_resets_and_late_events() {
++        for (steps, delay, wait) in [(&[-1,-1,-1,-1][..],150,0),(&[-1,1,0,-1,1],150,0),
++             (&[-1,1,-1,1],35,0),(&[-1,1,-1,1],730,0),(&[-1,1,-1,1],220,900)] {
++            let mut g=Gesture::default();
++            let mut t=Instant::now();
++            for sign in steps {t+=Duration::from_millis(delay);g.change(*sign,t);}
++            assert!(!g.take(t+Duration::from_millis(wait)));
++        }
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index 4f91e8741c9c092266580b1e3b468fb9d999c288..b3026435f053b7d5c79b8a562b1406aede9ef9ad 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -38,6 +38,7 @@ pub(super) enum Mode {
+ pub(super) enum Action {
+     Open,
+     Close,
++    PauseVisuals,
+     Cat(usize),
+     Job(Fx,u8),
+     Detail(Fx),
+@@ -464,6 +465,25 @@ impl State {
+         c.liquid = (self.pinned() || c.fade>0.) && !self.cfg().classic;
+         let [_, _, width, height] = self.layout();
+         c.extent = [width / w, height / h];
++        if let Some(start)=self.pausing {
++            c.screen_locked=true;
++            c.scatter=0.;
++            c.fade=1.-ease((self.now-self.changed)/0.23);
++            self.zones.borrow_mut().clear();
++            if let Some((digit,phase))=pause::remaining(start,Instant::now()) {
++                let x=w*0.5-102.;
++                // Keep the countdown clear of the top-left identity strip.
++                let y=(self.safe[1]+56.).min(h*0.5-55.).max(self.safe[1]);
++                c.panel([x,y,204.,50.],21.,[18,15,32,225],true);
++                c.panel([x+8.,y+6.,38.,38.],19.,self.accent(180),true);
++                center(c,[x+8.,y+6.,38.,38.],&digit.to_string(),22.+5.*(1.-ease(phase*4.)),W);
++                c.text(x+55.,y+8.,self.tr("Pausing Visuals","Пауза Visuals"),15.4,W,141.);
++                let remaining=(digit as f32-phase)/3.;
++                c.panel([x+56.,y+32.,131.,4.],2.,[226,220,252,52],false);
++                c.panel([x+56.,y+32.,(131.*remaining).max(1.),4.],2.,self.accent(255),false);
++            }
++            return;
++        }
+         let [x, y] = self.cfg().orb;
+         let [dx, dy] = self.safe.map(|v| v + 28.);
+         let (x, y) = ((x * w).clamp(dx, w - dx), (y * h).clamp(dy, h - dy));
+@@ -774,14 +794,21 @@ impl State {
+             );
+             let top=v+194.+gap*5.;
+             let own=p.get(Fx::Badge);
+-            let rect=[u,top,width,35.];
++            let button=(width*0.36).min(180.);
++            let label=width-button-7.;
++            let rect=[u,top,label,35.];
+             c.panel(rect,13.,self.accent(if own.on {51}else{24}),glass);
+             self.badge_icon(c,u+19.,top+17.5,21.,own);
+-            c.text(u+37.,top+8.5,"Client Badge",15.4,W,width-133.);
+-            c.text(u+147.,top+10.,self.tr("My tag","Мой значок"),12.4,MUTED,width-232.);
+-            c.text(u+width-74.,top+6.,"›",19.,ICE,16.);
+-            self.zone([u,top,width-52.,35.],Detail(Fx::Badge));
+-            self.toggle(c,u+width-46.,top+6.5,own.on,Toggle(Fx::Badge));
++            c.text(u+37.,top+2.,"Client Badge",13.3,W,label-110.);
++            c.text(u+37.,top+17.,self.tr("My tag","Мой значок"),11.7,MUTED,label-110.);
++            c.text(u+label-71.,top+6.,"›",19.,ICE,16.);
++            self.zone([u,top,label-52.,35.],Detail(Fx::Badge));
++            self.toggle(c,u+label-46.,top+6.5,own.on,Toggle(Fx::Badge));
++            self.button(c,[u+label+7.,top,button,35.],self.tr("Pause Visuals","Пауза Visuals"),PauseVisuals,false);
++            if !self.notice.is_empty() {
++                c.panel([u,v,width,35.],11.,[55,28,47,249],glass);
++                center(c,[u,v,width,35.],&self.notice,14.,W);
++            }
+             return;
+         }
+         if self.category == 6 && self.query.is_empty() {
+@@ -1088,6 +1115,7 @@ impl State {
+             self.flipped = Some((a, self.now));
+         }
+         match a {
++            PauseVisuals => self.begin_pause(),
+             Script(cmd)=>self.command(cmd),
+             Open => {
+                 self.mode = Mode::Menu;
+@@ -2057,7 +2085,7 @@ impl Game<'_> {
+         x: f32,
+         y: f32,
+     ) -> bool {
+-        if !self.visuals.accessible() {
++        if !self.visuals.accessible() || self.visuals.pausing.is_some() {
+             // Consume only an already-owned finger release; never execute its
+             // Visuals action or forward a stale release into vanilla.
+             return self.visuals.drags.remove(&id).is_some();
+@@ -2161,7 +2189,7 @@ impl Game<'_> {
+                         return true;
+                     }
+                     v.act(d.action, free, mark);
+-                    if matches!(d.action, Close | Open | Edit | Done | AddHud | Toggle(Fx::Free|Fx::Look)) {
++                    if matches!(d.action, PauseVisuals | Close | Open | Edit | Done | AddHud | Toggle(Fx::Free|Fx::Look)) {
+                         v.zones.get_mut().clear();
+                         v.drags.clear();
+                         v.motion.stick = [0.; 2];
+diff --git a/engine/crates/horizon-client/src/ios_ffi.rs b/engine/crates/horizon-client/src/ios_ffi.rs
+index 89680a14d29a9b954fe3adb521385d86650dd9ea..d81d80e4e2f04ae80f6367c764613047788c1737 100644
+--- a/engine/crates/horizon-client/src/ios_ffi.rs
++++ b/engine/crates/horizon-client/src/ios_ffi.rs
+@@ -480,6 +480,13 @@ pub unsafe extern "C" fn hpe_visuals_reply(ptr: *const c_char) {
+     }
+ }
+ 
++/// Direction only. Zero cancels partial sequences on a route or lifecycle change.
++#[cfg(target_os="ios")]
++#[unsafe(no_mangle)]
++pub extern "C" fn hpe_visuals_volume_step(direction: i32) {
++    horizon_client::game::volume_step(direction)
++}
++
+ /// Private Swift test-admission bridge. Not registered in command, profile or mod APIs.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn hpe_visuals_test_access_set_lease(ms:u32)->i32 {
+diff --git a/ios/HorizonVisuals.swift b/ios/HorizonVisuals.swift
+index d1444989b88dca323f35783230214c60335a9efc..309bf85519526ab042b662e7abad837020e6afa6 100644
+--- a/ios/HorizonVisuals.swift
++++ b/ios/HorizonVisuals.swift
+@@ -2,7 +2,7 @@ import SwiftUI
+ 
+ /// The client opens the same switch in the private storage root prepared by HPEStorage.
+ /// Profiles are managed in the game, independent of this launcher preference.
+-private enum HorizonVisualsSwitch {
++enum HorizonVisualsSwitch {
+     static var path: URL {
+         HPEStorage.runtime.appendingPathComponent("HorizonVisuals", isDirectory: true)
+             .appendingPathComponent("enabled")
+@@ -27,6 +27,7 @@ struct HorizonVisualsHome: View {
+     @ObservedObject private var access = VisualsTestAccess.shared
+     @State private var enabled = HorizonVisualsSwitch.isOn
+     @State private var failed = false
++    @AppStorage("hpe.visuals.volumePause.v1") private var volumePause = false
+     private var ru: Bool { HPELocalize.language == "ru" }
+     private var on: Bool { enabled && access.canUse }
+     private let violet = Color(red:0.67,green:0.52,blue:1)
+@@ -78,6 +79,23 @@ struct HorizonVisualsHome: View {
+                 .tint(violet).disabled(!access.canUse)
+                 .accessibilityLabel("Horizon Visuals")
+                 .accessibilityIdentifier("visuals-master")
++                if access.canUse {
++                    if !enabled {
++                        Text(ru ? "Включите Visuals здесь, чтобы вернуться к сохранённым настройкам."
++                                : "Turn Visuals on here to return to your saved settings.")
++                            .font(.footnote).foregroundStyle(.secondary)
++                            .fixedSize(horizontal: false, vertical: true)
++                    }
++                    Divider().overlay(Color.white.opacity(0.14))
++                    Toggle(isOn: $volumePause) {
++                        Label(ru ? "Пауза по громкости" : "Volume pause", systemImage: "speaker.wave.2")
++                            .font(.subheadline.weight(.medium))
++                    }.tint(violet).accessibilityIdentifier("visuals-volume-pause")
++                    Text(ru ? "В игре быстро измените громкость − + − +. После отсчёта Visuals выключатся. Громкость меняется как обычно."
++                            : "In game, change volume quickly − + − +. Visuals turn off after the countdown. Volume works normally.")
++                        .font(.footnote).foregroundStyle(.secondary)
++                        .fixedSize(horizontal: false, vertical: true)
++                }
+                 if !access.canUse {
+                     Text(access.notice).font(.callout).foregroundStyle(.orange)
+                         .fixedSize(horizontal:false,vertical:true)
+@@ -132,6 +150,37 @@ struct HorizonVisualsHome: View {
+                     .accessibilityLabel(ru ? "Назад" : "Back")
+             }
+         }.foregroundStyle(.white).preferredColorScheme(.dark)
++            .onAppear { enabled = HorizonVisualsSwitch.isOn }
++            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
++                enabled = HorizonVisualsSwitch.isOn
++            }
++    }
++}
++
++/// A visible route to the same gated master control. Opening it never changes the switch.
++struct VisualsRecoveryLink: View {
++    @State private var showing = false
++    @State private var off = !HorizonVisualsSwitch.isOn
++    @ObservedObject private var access = VisualsTestAccess.shared
++    var body: some View {
++        Group {
++            if off && access.canUse {
++                Button { showing = true } label: {
++                    HStack(spacing: 10) {
++                        Image(systemName: "pause.circle").foregroundStyle(Color.purple)
++                        Text(HPELocalize.language == "ru" ? "Visuals выключены · Настроить" : "Visuals off · Manage")
++                            .font(.subheadline.weight(.medium))
++                        Spacer()
++                        Image(systemName: "chevron.right").font(.footnote.weight(.bold))
++                    }.padding(.horizontal, 12).frame(minHeight: 44)
++                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
++                }.buttonStyle(.plain).accessibilityIdentifier("visuals-recovery")
++            }
++        }
++        .onAppear { off = !HorizonVisualsSwitch.isOn }
++        .fullScreenCover(isPresented: $showing, onDismiss: { off = !HorizonVisualsSwitch.isOn }) {
++            HorizonVisualsHome()
++        }
+     }
+ }
+ 
+diff --git a/ios/Host.swift b/ios/Host.swift
+index f6d2f11e1512afe7cea47be9849cd7b3705f0169..a06dc5125d82cd4b252a82ae2c40ce93f776645c 100644
+--- a/ios/Host.swift
++++ b/ios/Host.swift
+@@ -2,6 +2,56 @@ import SwiftUI
+ import UIKit
+ import QuartzCore
+ import CoreMotion
++import AVFAudio
++
++@_silgen_name("hpe_visuals_volume_step")
++private func visualsVolumeStep(_ direction: Int32)
++
++// Observe changes only. iOS retains full control of volume, routes and audio sessions.
++@MainActor private final class VisualsVolumeInput {
++    static let shared = VisualsVolumeInput()
++    private var observation: NSKeyValueObservation?
++    private var observers: [NSObjectProtocol] = []
++    private var generation: UInt64 = 0
++    private var ignoreUntil: TimeInterval = 0
++
++    private func reset() {
++        visualsVolumeStep(0)
++        ignoreUntil = ProcessInfo.processInfo.systemUptime + 0.55
++    }
++    func start() {
++        stop()
++        guard UserDefaults.standard.bool(forKey: "hpe.visuals.volumePause.v1") else { return }
++        let token = generation
++        let nc = NotificationCenter.default
++        for event in [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification,
++                      AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification] {
++            observers.append(nc.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
++                MainActor.assumeIsolated { self?.reset() }
++            })
++        }
++        observation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.old, .new]) { [weak self] _, event in
++            guard let old = event.oldValue, let new = event.newValue, old != new else { return }
++            let step = new - old
++            let sign: Int32 = abs(step) > 0.14 ? 0 : (step > 0 ? 1 : -1)
++            let stamp = ProcessInfo.processInfo.systemUptime
++            Task { @MainActor in
++                guard let self, self.generation == token, self.observation != nil,
++                      UIApplication.shared.applicationState == .active,
++                      stamp >= self.ignoreUntil, ProcessInfo.processInfo.systemUptime - stamp < 0.3 else { return }
++                visualsVolumeStep(sign)
++            }
++        }
++    }
++    func stop() {
++        generation &+= 1
++        observation?.invalidate()
++        observation = nil
++        for observer in observers { NotificationCenter.default.removeObserver(observer) }
++        observers.removeAll()
++        reset()
++    }
++}
+ 
+ @_silgen_name("voxel_play")
+ func playWorld(_ name:UnsafePointer<CChar>, _ mode:Int32, _ delay:Int32) -> Int32
+@@ -509,6 +559,9 @@ private struct BenchmarkLivePanel: View {
+             let screen = window.windowScene?.screen ?? window.screen
+             let fps = Int32(highRefresh ? min(120, max(60, screen.maximumFramesPerSecond)) : 60)
+             FramePulse.shared.start(fps: fps)
++            if !benchmark && HorizonVisualsSwitch.isOn && VisualsTestAccess.shared.canUse {
++                VisualsVolumeInput.shared.start()
++            }
+             tag.withCString { prepareGame($0, landscape ? 1 : 0, fps) }
+             gamePreferences(Int32(renderScale.rawValue), Double(screen.scale),
+                             memoryProfile.audioCacheMiB(physicalBytes: ProcessInfo.processInfo.physicalMemory),
+@@ -531,6 +584,7 @@ private struct BenchmarkLivePanel: View {
+         releaseAllowed: PanelLook.isRelease && Bundle.main.object(forInfoDictionaryKey:"HorizonReleaseTelemetryEnabled") as? Bool == true)
+     GameFriends.shared.stop()
+     FramePulse.shared.stop()
++    VisualsVolumeInput.shared.stop()
+     MotionInput.shared.stop()
+     let feedback = Feedback.shared
+     feedback.starting = false
+diff --git a/ios/PlayerSkins.swift b/ios/PlayerSkins.swift
+index 985a8570d33b7176250577e900d4c762f9494a66..0bb6b65f4b82f6e1ec38dc091a1a6840693c692c 100644
+--- a/ios/PlayerSkins.swift
++++ b/ios/PlayerSkins.swift
+@@ -267,6 +267,7 @@ struct PlayerSkinPanel: View {
+     }
+ 
+     @ViewBuilder private var skinContents: some View {
++        VisualsRecoveryLink()
+         if look == .panorama {
+             Text(HPELocalize.text("Скин игрока")).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+         } else {

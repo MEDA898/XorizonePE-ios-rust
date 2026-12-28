@@ -1,0 +1,184 @@
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index a026941977ea99d278b0d459ab363d47ceae39fd..c25ec0122fa478826e6c1e677f1c2b7d182cca00 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -8,6 +8,7 @@ mod config;
+ mod flight;
+ mod photo;
+ mod pause;
++mod portrait;
+ #[cfg(target_os="ios")]
+ pub use pause::volume_step;
+ pub(super) mod permissions;
+@@ -35,6 +36,7 @@ struct Victim {
+     id: u32,
+     name: String,
+     skin: Option<String>,
++    head: Option<portrait::Portrait>,
+     join: u64,
+     hp: Option<f32>,
+     absorption: f32,
+@@ -59,7 +61,7 @@ impl Victim {
+         self.hp=Some(hp);
+     }
+     fn sample(now:f32)->Self {
+-        Self{id:0,name:"Steve".into(),skin:Some("entity/player/wide/steve".into()),join:0,
++        Self{id:0,name:"Steve".into(),head:None,skin:Some("entity/player/wide/steve".into()),join:0,
+             hp:Some(20.),absorption:0.,lost:20.,last_loss:now-1.,max:20.,at:now-1.,born:now-1.,
+             equipment:std::array::from_fn(|_|None)}
+     }
+@@ -638,6 +640,7 @@ impl Game<'_> {
+             self.visuals.target = Some(Victim {
+                 id,
+                 name,
++                head: if skin.is_none() { portrait::Portrait::capture(m) } else { None },
+                 skin,
+                 join: m.join.get(),
+                 hp:current,
+diff --git a/engine/crates/horizon-client/src/game/visuals/portrait.rs b/engine/crates/horizon-client/src/game/visuals/portrait.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f68b996c75e03705866646a1e0b9de14eb0798f
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/portrait.rs
+@@ -0,0 +1,123 @@
++//! Target portraits are a neutral view of the model selected for this hit.
++//! Cache projected geometry, never atlas coordinates (the pack may reload).
++use super::Canvas;
++use glam::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3};
++use horizon_client::mobs::{Mob, Part, render};
++
++pub(super) struct Portrait {
++    pub(super) texture: String,
++    faces: Vec<Face>,
++}
++struct Face {
++    xy: [Vec2; 4],
++    uv: [[f32; 2]; 4],
++    z: f32,
++    light: u8,
++}
++
++const MAX_FACES: usize = 256;
++const MAX_NODES: usize = 192;
++fn find_head<'a>(node: &'a Part, budget: &mut usize) -> Option<&'a Part> {
++    *budget = budget.checked_sub(1)?;
++    if node.name == "head" {
++        return Some(node);
++    }
++    node.children.iter().find_map(|p| find_head(p, budget))
++}
++
++fn collect(
++    node: &Part,
++    base: Mat4,
++    faces: &mut Vec<Face>,
++    budget: &mut usize,
++    polygons: &mut usize,
++) -> Option<()> {
++    *budget = budget.checked_sub(1)?;
++    *polygons = polygons.checked_sub(node.polygons.len())?;
++    let [x, y, z, rx, ry, rz, sx, sy, sz] = node.pose;
++    let transform = base
++        * Mat4::from_scale_rotation_translation(
++            Vec3::new(sx, sy, sz),
++            Quat::from_euler(EulerRot::ZYX, rz, ry, rx),
++            Vec3::new(x, y, z),
++        );
++    let linear = Mat3::from_mat4(transform);
++    if !transform.is_finite() || linear.determinant().abs() < 1e-8 {
++        return None;
++    }
++    let normals = linear.inverse().transpose();
++    for poly in &node.polygons {
++        let normal = (normals * Vec3::from_array(poly.normal)).normalize_or_zero();
++        if normal.z >= -0.001 {
++            continue;
++        }
++        let p = poly
++            .vertices
++            .map(|[x, y, z, _, _]| transform.transform_point3(Vec3::new(x, y, z)));
++        let uv = poly.vertices.map(|[_, _, _, u, v]| [u, v]);
++        if p.iter().any(|v| !v.is_finite())
++            || uv.iter().flatten().any(|f| !(-0.0001..=1.0001).contains(f))
++        {
++            continue;
++        }
++        let light = (185. - 65. * normal.z - 34. * normal.y).clamp(145., 255.) as u8;
++        faces.push(Face {
++            xy: p.map(|q| q.truncate()),
++            uv,
++            z: p.iter().map(|q| q.z).sum::<f32>() * 0.25,
++            light,
++        });
++    }
++    for child in &node.children {
++        collect(child, transform, faces, budget, polygons)?;
++    }
++    Some(())
++}
++
++impl Portrait {
++    pub(super) fn capture(m: &Mob) -> Option<Self> {
++        let (key, texture) = render::body(m);
++        let body = m.kind.layer(&key).unwrap_or(&m.kind.model);
++        Self::project(body, texture.into_owned())
++    }
++    fn project(model: &Part, texture: String) -> Option<Self> {
++        let mut budget = MAX_NODES;
++        let head = find_head(model, &mut budget)?;
++        let mut faces = Vec::new();
++        let view = Mat4::from_rotation_x(0.115) * Mat4::from_rotation_y(-0.19);
++        let mut polygons = MAX_FACES;
++        collect(head, view, &mut faces, &mut budget, &mut polygons)?;
++        // In model coordinates Y points down, the snout projects toward -Z.
++        faces.sort_by(|a, b| b.z.total_cmp(&a.z));
++        let mut lo = Vec2::splat(f32::INFINITY);
++        let mut hi = Vec2::splat(f32::NEG_INFINITY);
++        for p in faces.iter().flat_map(|f| f.xy) {
++            lo = lo.min(p);
++            hi = hi.max(p);
++        }
++        let span = hi - lo;
++        if !span.is_finite() || span.min_element() < 0.001 {
++            return None;
++        }
++        for face in &mut faces {
++            for point in &mut face.xy {
++                *point = (*point - lo - span * 0.5) / span.max_element();
++            }
++        }
++        Some(Self { texture, faces })
++    }
++    pub(super) fn draw(&self, c: &mut Canvas, [u, v, w, h]: [f32; 4], cx: f32, cy: f32, size: f32) {
++        for face in &self.faces {
++            let points = face.xy.map(|p| [cx + p.x * size, cy + p.y * size]);
++            // Avoid sampling the adjacent atlas tile on a boundary.
++            let uv = face.uv.map(|[s, t]| {
++                [
++                    u + w * s.clamp(0.00001, 0.99999),
++                    v + h * t.clamp(0.00001, 0.99999),
++                ]
++            });
++            let l = face.light;
++            c.face(points, Some(uv), [l, l, l, 255]);
++        }
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index b3026435f053b7d5c79b8a562b1406aede9ef9ad..b35c23ebeee8aa27c1ed93350d0ed1d9650b8a0b 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -1995,8 +1995,11 @@ impl State {
+                     c.panel([cx-23.*k,cy-23.*k,46.*k,46.*k],7.*k,[hue[0],hue[1],hue[2],(62.+70.*pulse)as u8],!p.classic);
+                     c.panel([cx-16.*k,cy-22.*k,31.*k,1.*k],0.5*k,[255,255,255,124],false);
+                     let portrait=t.skin.as_ref().and_then(|s|g.gui.atlas.sprites.get(s))
+-                        .or_else(||if editing {g.gui.atlas.sprites.get("entity/player/wide/default")} else {None});
+-                    if let Some(rect) = portrait {
++                        .or_else(||if editing && t.id==0 {g.gui.atlas.sprites.get("entity/player/wide/default")} else {None});
++                    let mob=t.head.as_ref().and_then(|head|g.gui.atlas.sprites.get(&head.texture).map(|rect|(head,rect)));
++                    if let Some((head,rect))=mob {
++                        head.draw(c,[rect.u0,rect.v0,rect.u1-rect.u0,rect.v1-rect.v0],cx,cy,size);
++                    } else if let Some(rect) = portrait {
+                         let u = (rect.u1 - rect.u0) / 8.;
+                         let v = (rect.v1 - rect.v0) / 8.;
+                         for layer in [1., 5.] {

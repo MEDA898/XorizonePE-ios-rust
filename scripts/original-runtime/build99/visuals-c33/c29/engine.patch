@@ -1,0 +1,329 @@
+diff --git a/crates/horizon-client/src/game/visuals/block_tags.rs b/crates/horizon-client/src/game/visuals/block_tags.rs
+index c8179c8e8c736125994742805c440a0dc8697308..ea5db2005dadaa7a61b7e4112498eae60eddf8bb 100644
+--- a/crates/horizon-client/src/game/visuals/block_tags.rs
++++ b/crates/horizon-client/src/game/visuals/block_tags.rs
+@@ -83,21 +83,9 @@ impl State {
+         );
+         let pitch = (w + 6.) / 4.;
+         let top = y + 76.;
+-        let cell = |j: usize| [x + pitch * j as f32, top, pitch - 6., 29.];
+-        self.button(
+-            c,
+-            cell(0),
+-            self.tr("Walls", "Сквозь"),
+-            Flag(f, 0),
+-            s.flags[0],
+-        );
+-        self.button(
+-            c,
+-            cell(1),
+-            self.tr("Tracers", "Линии"),
+-            Flag(f, 1),
+-            s.flags[1],
+-        );
++        let step=(w+6.)/if minerals {3.}else{2.};
++        let cell = |j: usize| [x + step * j as f32, top, step - 6., 29.];
++        self.button(c,cell(0),self.tr("Tracers", "Линии"),Flag(f, 1),s.flags[1]);
+         let origins = if self.cfg().ru {
+             ["Центр", "Сверху", "Снизу"]
+         } else {
+@@ -105,7 +93,7 @@ impl State {
+         };
+         self.button(
+             c,
+-            cell(2),
++            cell(1),
+             origins[s.trace as usize % 3],
+             TraceOrigin(f),
+             s.flags[1],
+@@ -113,7 +101,7 @@ impl State {
+         if minerals {
+             self.button(
+                 c,
+-                cell(3),
++                cell(2),
+                 if s.flags[3] {
+                     "←  2 / 2"
+                 } else {
+@@ -215,7 +203,7 @@ impl State {
+                 last=next;
+             }
+         }
+-        let mut tagged = Vec::new();
++        let mut selected=survey::Selection::new([56,112,192][self.cfg().quality]);
+         let st = self.get(Fx::Storage);
+         let ore = self.get(Fx::Minerals);
+         for &(p, f, i) in self.survey.hits.values().flatten() {
+@@ -227,38 +215,20 @@ impl State {
+             if !inside(feet, at, survey::distance(f,s)) {
+                 continue;
+             }
+-            let Some(pt) = lens.point((at - eye).as_vec3()) else {
+-                continue;
+-            };
+-            if pt.min_element() < -90. || pt.cmpgt(2. * half + Vec2::splat(90.)).any() {
+-                continue;
+-            }
+             // Recheck before the visibility budget. Never draw the speculative
+             // placement of a block that has not yet been accepted.
+             if !g.world.loaded(p[0],p[2])||g.marker_pending(p){continue}
+             let id=g.world.block(p[0],p[1],p[2]).0;
+             if !self.survey.matches(id,f,i){continue}
+-            tagged.push((at.distance_squared(feet), at, p, f, i, pt));
++            selected.add(at-feet,p,f,i);
+         }
+-        let cap=[56,112,192][self.cfg().quality];
+-        let order=|a:&(f64,DVec3,[i32;3],Fx,usize,Vec2),b:&(f64,DVec3,[i32;3],Fx,usize,Vec2)|a.0.total_cmp(&b.0).then_with(||a.2.cmp(&b.2));
+-        if tagged.len()>cap{
+-            tagged.select_nth_unstable_by(cap,order);
+-            tagged.truncate(cap);
+-        }
+-        tagged.sort_unstable_by(order);
+-        for (_, at, p, f, i, pt) in tagged.into_iter().rev() {
+-            let s = if f == Fx::Storage { st } else { ore };
+-            if !s.flags[0] {
+-                let d = at - eye;
+-                let dist = d.length();
+-                if dist < 0.2
+-                    || g.clip_ray(eye.to_array(), (d / dist).to_array(), dist)
+-                        .is_some_and(|h| h.pos != p)
+-                {
+-                    continue;
+-                }
+-            }
++        // This layer exists only inside an unpublished integrated world.
++        // Only accepted, still loaded blocks can enter the selection.
++        for (_,p,f,i) in selected.finish().into_iter().rev() {
++            let at=survey::center(p);
++            let Some(pt)=lens.point((at-eye).as_vec3()) else {continue};
++            if pt.min_element() < -90. || pt.cmpgt(2.*half+Vec2::splat(90.)).any(){continue}
++            let s=if f==Fx::Storage {st} else {ore};
+             let mut s=s;
+             if f==Fx::Minerals{s.rgba=Some(self.cfg().ore_tint(i));}
+             let col = s.tint();
+@@ -281,6 +251,19 @@ impl State {
+                     continue;
+                 }
+                 let point = points.map(Option::unwrap);
++                // An edge shorter than a pixel can fall entirely between
++                // samples as the camera rotates. Fade in a coverage floor
++                // at the projected centre, keeping the actual outline.
++                let lo=point.iter().copied().fold(Vec2::splat(f32::INFINITY),Vec2::min);
++                let hi=point.iter().copied().fold(Vec2::splat(f32::NEG_INFINITY),Vec2::max);
++                let extent=(hi-lo).max_element();
++                if extent<4. {
++                    let weight=ease((4.-extent)*0.5);
++                    let mid=(lo+hi)*0.5;
++                    let r=(line+0.52).clamp(1.65,2.5);
++                    c.glow(mid.x,mid.y,r*2.2,alpha(col,0.31*weight));
++                    c.panel([mid.x-r,mid.y-r,2.*r,2.*r],r,alpha(col,weight),false);
++                }
+                 if s.style == 1 {
+                     for face in [
+                         [0, 1, 3, 2],
+diff --git a/crates/horizon-client/src/game/visuals/config.rs b/crates/horizon-client/src/game/visuals/config.rs
+index e71d0228f64b689a3bbd4ba7fb94d1263ffe6266..98f000b47a5bf497be96b52da1451ca6c72db86e 100644
+--- a/crates/horizon-client/src/game/visuals/config.rs
++++ b/crates/horizon-client/src/game/visuals/config.rs
+@@ -1,6 +1,16 @@
+ use serde::{Deserialize, Serialize};
+ use std::collections::BTreeMap;
+ use std::path::Path;
++/// Old profiles keep their 48-block default and all values up to that
++/// position. Give the long end of the slider room for distant chunks.
++pub(crate) fn mineral_range(v:f32)->u32{
++    let v=v.clamp(0.,1.);
++    if v<=1./3.{(8.+120.*v).round()as u32}else{(48.+(v-1./3.)*504.).round()as u32}
++}
++pub(crate) fn legacy_storage(v:f32)->f32{
++    let v=v.clamp(0.,1.);
++    if v<=1./3. {v} else {1./3.+((v*120.).round()-40.)/504.}
++}
+ macro_rules! catalog{
+  ($( $id:ident $group:literal $en:literal $ru:literal $desc:literal $info:literal; )*)=>{
+  #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
+@@ -197,6 +207,8 @@ pub struct Profile {
+     pub marker_range_v2: bool,
+     #[serde(default)]
+     pub camera_speeds: bool,
++    #[serde(default)]
++    pub storage_range_v2: bool,
+     pub world_menu: bool,
+     pub persistent: bool,
+     pub hidden_edge: bool,
+@@ -355,6 +367,7 @@ impl Default for Profile {
+             mods,
+             marker_range_v2:true,
+             camera_speeds:true,
++            storage_range_v2:true,
+             world_menu: true,
+             persistent: false,
+             hidden_edge: true,
+@@ -399,6 +412,12 @@ impl Profile {
+         profile
+     }
+     pub fn sane(&mut self) {
++        if !self.storage_range_v2 {
++            if let Some(s)=self.mods.get_mut(&Fx::Storage) {
++                s.value[0]=legacy_storage(s.value[0]);
++            }
++            self.storage_range_v2=true;
++        }
+         if !self.camera_speeds {
+             if let Some(s)=self.mods.get_mut(&Fx::Free) {
+                 s.value[0]=s.value[0].clamp(0.,1.)*0.25;
+@@ -660,6 +679,31 @@ mod tests {
+         }
+     }
+     #[test]
++    fn storage_migration(){
++        for i in 0..=120 {
++            assert_eq!(mineral_range(legacy_storage(i as f32/120.)),8+i);
++        }
++    }
++    #[test]
++    fn old_camera_and_marker_ranges_migrate_once(){
++        let mut p=Profile::default();
++        p.set(Fx::Storage).value[0]=1.;
++        p.set(Fx::Free).value[0]=0.75;
++        p.set(Fx::Arrows).value[0]=1.;
++        let mut json=serde_json::to_value(&p).unwrap();
++        for field in ["camera_speeds","marker_range_v2","storage_range_v2"]{
++            json.as_object_mut().unwrap().remove(field);
++        }
++        let mut restored:Profile=serde_json::from_value(json).unwrap();
++        for _ in 0..2{
++            restored.sane();
++            assert_eq!(restored.get(Fx::Free).value[0],0.1875);
++            assert_eq!(restored.get(Fx::Free).value[2],0.1875);
++            assert_eq!(mineral_range(restored.get(Fx::Storage).value[0]),128);
++            assert_eq!((restored.get(Fx::Arrows).value[0]*383.).round(),159.);
++        }
++    }
++    #[test]
+     fn ore_overrides_survive_profiles_without_recoloring_other_ores(){
+         let mut p=Profile::default();let i=p.ore_tint(1);
+         assert_ne!(p.ore_tint(0),p.ore_tint(2));
+diff --git a/crates/horizon-client/src/game/visuals/survey.rs b/crates/horizon-client/src/game/visuals/survey.rs
+index c3c7a39055608d132d877da4b50e34facce2c69b..b3528d93725465a95496aca59fa115d26cd723cf 100644
+--- a/crates/horizon-client/src/game/visuals/survey.rs
++++ b/crates/horizon-client/src/game/visuals/survey.rs
+@@ -58,17 +58,66 @@ pub(super) fn group(key: &str) -> Option<(Fx, usize)> {
+ pub(super) fn center(p: Cell) -> DVec3 {
+     DVec3::from_array(p.map(|v| v as f64 + 0.5))
+ }
+-/// Old profiles keep their 48-block default and all values up to that
+-/// position. Give the long end of the slider room for distant chunks.
+-pub(super) fn mineral_range(v:f32)->u32{
+-    let v=v.clamp(0.,1.);
+-    if v<=1./3.{(8.+120.*v).round()as u32}else{(48.+(v-1./3.)*504.).round()as u32}
++pub(super) fn mineral_range(v:f32)->u32{super::config::mineral_range(v)}
++pub(super) fn distance(_f:Fx,s:Settings)->f64{
++    mineral_range(s.value[0]) as f64
+ }
+-pub(super) fn distance(f:Fx,s:Settings)->f64{
+-    if f==Fx::Minerals{mineral_range(s.value[0]) as f64}else{limit(s)}
++type Tag=(f64,Cell,Fx,usize);
++fn by_distance(a:&Tag,b:&Tag)->std::cmp::Ordering {
++    a.0.total_cmp(&b.0).then_with(||a.1.cmp(&b.1))
+ }
+-pub(super) fn limit(s: Settings) -> f64 {
+-    (8. + (s.value[0].clamp(0., 1.) * 120.).round()) as f64
++
++/// Keep selection independent of frustum, iteration order and fractional
++/// head movement. A bounded nearest set plus one candidate in each sector
++/// prevents an entire distant vein disappearing behind a dense close group.
++pub(super) struct Selection {
++    nearest: Vec<Tag>,
++    sectors: [Option<Tag>;128],
++    cap: usize,
++}
++impl Selection {
++    pub(super) fn new(cap:usize)->Self{
++        Self{nearest:Vec::with_capacity(2*cap), sectors:[None;128],cap}
++    }
++    fn trim(&mut self){
++        if self.nearest.len()>self.cap {
++            self.nearest.select_nth_unstable_by(self.cap,by_distance);
++            self.nearest.truncate(self.cap);
++        }
++    }
++    pub(super) fn add(&mut self,delta:DVec3,cell:Cell,kind:Fx,filter:usize) {
++        let d2=delta.length_squared();
++        let tag=(d2,cell,kind,filter);
++        let direction=if delta.y.abs()>delta.x.abs().max(delta.z.abs()){
++            8+usize::from(delta.y>=0.)*4+usize::from(delta.x>=0.)*2+usize::from(delta.z>=0.)
++        } else {
++            usize::from(delta.x>=0.)*4+usize::from(delta.z>=0.)*2+usize::from(delta.x.abs()>=delta.z.abs())
++        };
++        // Group the ranges, reserving the long end first. The rest
++        // of the budget always prefers the nearest eligible cells.
++        let band=[16.,48.,128.].iter().filter(|&&r|d2<r*r).count();
++        let slot=&mut self.sectors[32*band+direction*2+usize::from(kind==Fx::Storage)];
++        if slot.as_ref().is_none_or(|s|by_distance(&tag,s).is_lt()) {*slot=Some(tag);}
++        self.nearest.push(tag);
++        if self.nearest.len()>=self.cap*2 {self.trim();}
++    }
++    pub(super) fn finish(mut self)->Vec<Tag>{
++        self.trim();
++        if self.nearest.len()==self.cap {
++            if let Some(last)=self.nearest.iter().max_by(|a,b|by_distance(a,b)).copied()
++                && self.sectors.iter().flatten().take(self.cap/4).any(|t|by_distance(t,&last).is_gt()) {
++                // Merge with deterministic de-duplication, including sector
++                // winners already in the last few slots of the nearest set.
++                let mut winners:Vec<_>=self.sectors.into_iter().flatten().take(self.cap/4).collect();
++                self.nearest.retain(|t| !winners.iter().any(|w|w.1==t.1));
++                self.nearest.sort_unstable_by(by_distance);
++                self.nearest.truncate(self.cap-winners.len());
++                self.nearest.append(&mut winners);
++            }
++        }
++        self.nearest.sort_unstable_by(by_distance);
++        self.nearest
++    }
+ }
+ pub(super) fn active(s: Settings, i: usize) -> bool {
+     s.filter & (1 << i) != 0
+@@ -239,6 +288,29 @@ impl Game<'_> {
+ mod tests {
+     use super::*;
+     #[test]
++    fn order_independent_and_bounded() {
++        let data:Vec<_>=(1..1500).map(|i|[i%14,i/196%8,(i/14)%14]).chain([[0,0,100],[0,-383,0],[-10,-99,0],[9,-99,0]]).collect();
++        let start=DVec3::splat(0.5);
++        for cap in [56,112,192] {
++            let sample=|points:Vec<Cell>|{
++                let mut s=Selection::new(cap);
++                for p in points {
++                    s.add(center(p)-start,p,Fx::Minerals,0);
++                    assert!(s.nearest.len()<=2*cap);
++                }
++                s.finish()
++            };
++            let selected=sample(data.clone());
++            assert_eq!(selected,sample(data.iter().copied().rev().collect()));
++            assert_eq!(selected.len(),cap);
++            assert_eq!(selected.iter().map(|a|a.1).collect::<std::collections::BTreeSet<_>>().len(),cap);
++            assert!(selected.iter().any(|a|a.1==[0,-383,0]));
++            assert!(selected.iter().any(|a|a.1==[0,0,100]));
++            assert!(selected.iter().any(|a|a.1==[-10,-99,0]));
++            assert!(selected.iter().any(|a|a.1==[9,-99,0]));
++        }
++    }
++    #[test]
+     fn classes() {
+         assert_eq!(mineral_range(1.),384);
+         assert_eq!(mineral_range(40./120.),48);
+diff --git a/crates/horizon-client/src/game/visuals/ui.rs b/crates/horizon-client/src/game/visuals/ui.rs
+index 80ddb78bf6d1f13cb2a432af8d8a4e014409d9e8..36db13b5352f3594a1a6d3eb275ba8efab368a06 100644
+--- a/crates/horizon-client/src/game/visuals/ui.rs
++++ b/crates/horizon-client/src/game/visuals/ui.rs
+@@ -352,7 +352,7 @@ impl State {
+             Slide(Some(Fx::Harvest|Fx::Excavate),0)=>format!("{:.0}°/s",45.+495.*val),
+             Slide(Some(Fx::Harvest|Fx::Excavate),1)=>format!("{:.0}°/s",30.+330.*val),
+             Slide(Some(Fx::Minerals),0)=>format!("{} {}",super::survey::mineral_range(val),self.tr("bl","бл.")),
+-            Slide(Some(Fx::Storage),0) => format!("{} {}",(8.+120.*val).round()as usize,self.tr("bl","бл.")),
++            Slide(Some(Fx::Storage),0) => format!("{} {}",super::survey::mineral_range(val),self.tr("bl","бл.")),
+             Slide(Some(Fx::Swords), 0) => format!("{:.0}%", 75. + 50. * val),
+             Slide(Some(Fx::Swords), 1) => format!("{:.2}×", 0.5 + val),
+             Slide(Some(Fx::Look), 0) => format!("{:.1} m", 2. + 4. * val),

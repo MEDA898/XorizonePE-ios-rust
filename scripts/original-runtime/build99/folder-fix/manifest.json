@@ -1,0 +1,32 @@
+{
+  "base_remote_commit": "24a5da1faf3495a79c458ae6bb5f58eec70c95cd",
+  "base_tree": "173f4e5f3b879559035c3a609c005d5f947a6bb2",
+  "requires": "Apply finalized sibling cache/URL patch first (download.rs preimage is alias-safe 6b7afe...); no other game/diagnostic changes.",
+  "files": {
+    "engine/crates/horizon-client/src/server_packs.rs": {
+      "before": "40709ead328e5362e98ac188b1a2b467d4c76f196b7849c95cc3a5f91ae48641",
+      "after": "2dd69946ea6c9fe12c879e83cd000ab4e68e00e111710e450257fb14c9f3f5b8"
+    },
+    "engine/crates/horizon-client/src/server_packs/download.rs": {
+      "before": "6b7afe963c0cee9468056f6d8b591f077368a15d275801202d622b5d04995d66",
+      "after": "35212fca9086c1c652e9944d30228a5534af7d5a258b4379fd419b73f8ccb538"
+    },
+    "engine/crates/horizon-client/src/server_packs/files_export.rs": {
+      "before": null,
+      "after": "ffefb9b06abbf20d569784dd792a62c0198461cd6d1588e0797b0eed9b107d9f"
+    },
+    "ios/hpe_storage_v1.c": {
+      "before": "7f67f00eae7de507c70a32ae791da1a2b0c9d40e071943506984ee2fb9636b84",
+      "after": "1e290ecbcb62e94d1d8cb76fdd28202ce1dbcb2991327ead9a0b93f0c452c34f"
+    }
+  },
+  "tests": {
+    "rust_export_helper": 9,
+    "rust_queue_actual_alias": 1,
+    "native_c_startup_new": 6,
+    "historical_storage76_replay_extension_only": 14,
+    "historical_storage78": 8,
+    "interruption_checkpoints_each": 38,
+    "iPhone_physical": "not tested"
+  }
+}

@@ -1,0 +1,496 @@
+--- a/engine/crates/horizon-client/src/game/packs.rs
++++ b/engine/crates/horizon-client/src/game/packs.rs
+@@ -47,7 +47,11 @@
+     if let Err(error) = open::that_detached(uri) {
+         log::warn!("Horizon: could not open URI {uri}: {error}");
+     }
+-    #[cfg(not(windows))]
++    #[cfg(target_os = "ios")]
++    if !packs::hpe_external_url::open(uri) {
++        log::warn!("Horizon: external web link was not accepted by iOS host");
++    }
++    #[cfg(not(any(windows, target_os = "ios")))]
+     open_folder(Path::new(uri));
+ }
+ /// The resource root to load from, given the vanilla root, the selection and
+--- a/engine/crates/horizon-client/src/ios_ffi.rs
++++ b/engine/crates/horizon-client/src/ios_ffi.rs
+@@ -30,11 +30,19 @@
+     // Swift marshals this numeric event onto its main actor.
+     unsafe { hpe_diagnostic_event(kind,status); }
+ }
++#[cfg(target_os = "ios")]
++fn open_external_web_url(url: &str) {
++    unsafe extern "C" { fn hpe_open_external_web_url(url: *const c_char); }
++    if let Ok(text) = CString::new(url) {
++        unsafe { hpe_open_external_web_url(text.as_ptr()); }
++    }
++}
+ pub fn install() {
+     #[cfg(target_os="ios")] voxel::install_viewport_reader(read_game_viewport);
+     #[cfg(target_os = "ios")]
+     {
+         horizon_client::packs::hpe_diagnostics::install(report_diagnostic);
++        horizon_client::packs::hpe_external_url::install(open_external_web_url);
+         horizon_client::game::visual_text::install(present_visual_field);
+         horizon_client::game::visual_text::install_anchor(anchor_visual_field);
+         horizon_client::game::visual_text::install_script_copy(copy_visual_script_source);
+--- a/engine/crates/horizon-client/src/server_packs/download.rs
++++ b/engine/crates/horizon-client/src/server_packs/download.rs
+@@ -59,9 +59,54 @@
+     jobs: Sender<Job>,
+     done: Receiver<Batch>,
+ }
++// iOS storage76 deliberately maintains precisely this private alias. Accept
++// neither an arbitrary symlink nor a different path in the sandbox. The queue
++// operates on the validated physical directory, never follows the alias again.
++#[cfg(any(target_os = "ios", test))]
++fn ios_cache_root(dir: &Path, home: &Path) -> io::Result<PathBuf> {
++    let invalid = || io::Error::other("Invalid iOS server pack cache layout");
++    if !home.is_absolute() { return Err(invalid()); }
++    let canonical_home = home.canonicalize()?;
++    let runtime_rel = Path::new("Library/Application Support/HorizonRuntime-v1");
++    let cache_rel = Path::new("Library/Caches/HorizonPE-v1/downloads");
++    let runtime = canonical_home.join(runtime_rel);
++    let alias = runtime.join("downloads");
++    if dir != alias && dir != home.join(runtime_rel).join("downloads") {
++        return Err(invalid());
++    }
++    // HOME may itself use the OS /var -> /private/var alias. Every component
++    // below its canonical container must be a physical directory.
++    for rel in [runtime_rel, cache_rel] {
++        let mut current = canonical_home.clone();
++        for part in rel.components() {
++            current.push(part.as_os_str());
++            if !fs::symlink_metadata(&current)?.file_type().is_dir() {
++                return Err(invalid());
++            }
++        }
++    }
++    let physical = canonical_home.join(cache_rel);
++    if !fs::symlink_metadata(&alias)?.file_type().is_symlink()
++        || fs::read_link(&alias)? != Path::new("../../Caches/HorizonPE-v1/downloads")
++        || dir.canonicalize()? != physical {
++        return Err(invalid());
++    }
++    Ok(physical)
++}
+ impl Queue {
+     pub fn open(dir: PathBuf) -> io::Result<Self> {
++        #[cfg(target_os = "ios")]
++        let dir = {
++            let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("Missing iOS app container"))?;
++            ios_cache_root(&dir, Path::new(&home))?
++        };
++        Self::open_physical(dir)
++    }
++    fn open_physical(dir: PathBuf) -> io::Result<Self> {
+         fs::create_dir_all(&dir)?;
++        if !fs::symlink_metadata(&dir)?.file_type().is_dir() {
++            return Err(io::Error::other("Invalid server pack cache root"));
++        }
+         vacuum(&dir, MAX_KEPT);
+         let (jobs, todo) = channel::<Job>();
+         let (finished, done) = channel();
+@@ -202,7 +247,8 @@
+ ) -> Result<PathBuf, String> {
+     let mut status = None;
+     let result = download_file_within(dir, request, headers, max_size, progress, NET_TIMEOUT, &mut status);
+-    if result.is_err() {
++    // Loader validation already emitted a typed invalid archive/metadata event.
++    if result.as_ref().is_err_and(|reason| !reason.starts_with("Server pack rejected:")) {
+         let (kind, code) = status.map_or((1,0), |value| (2,value));
+         crate::packs::hpe_diagnostics::emit(kind,code);
+     }
+@@ -218,28 +264,37 @@
+     timeout: std::time::Duration,
+     status: &mut Option<u32>,
+ ) -> Result<PathBuf, String> {
++    // Never follow a user-visible symlink or use an unvalidated hash as a path.
++    if request.sha1.as_ref().is_some_and(|hash| super::parse_sha1(hash).as_ref() != Some(hash)) {
++        return Err("Invalid server pack cache hash".into());
++    }
++    if fs::symlink_metadata(dir).is_ok_and(|meta| !meta.file_type().is_dir()) {
++        return Err("Invalid server pack cache directory".into());
++    }
+     let target = request.sha1.as_ref().map(|sha1| dir.join(sha1));
+     if let (Some(target), Some(sha1)) = (&target, &request.sha1) {
+-        if matches(target, sha1) {
+-            log::info!("Horizon: returning cached file since actual hash matches requested");
+-            touch(target);
+-            return Ok(target.clone());
+-        }
+-        if target.exists() {
+-            log::warn!(
+-                "Horizon: existing file {} not found or had mismatched hash",
+-                target.display()
+-            );
+-        }
+-        fs::remove_file(target)
+-            .or_else(|e| {
+-                if e.kind() == io::ErrorKind::NotFound {
+-                    Ok(())
++        match fs::symlink_metadata(target) {
++            Ok(meta) if !meta.file_type().is_file() => {
++                return Err("Invalid server pack cache entry".into());
++            }
++            Ok(meta) => {
++                if meta.len() <= max_size && matches(target, sha1) {
++                    if crate::packs::validate_server_pack(target).is_ok() {
++                        log::info!("Horizon: using hash-matched, validated server pack cache");
++                        touch(target);
++                        return Ok(target.clone());
++                    }
++                    // A matching SHA proves identity, not a readable pack. Remove
++                    // only this derived regular cache entry and fetch once anew.
++                    log::warn!("Horizon: cached server pack rejected; one fresh download");
+                 } else {
+-                    Err(e)
++                    log::warn!("Horizon: cached server pack size or hash rejected");
+                 }
+-            })
+-            .map_err(|e| format!("Failed to remove existing file {}: {e}", target.display()))?;
++                fs::remove_file(target).map_err(|e| format!("Failed to remove invalid cached pack: {}", e.kind()))?;
++            }
++            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
++            Err(e) => return Err(format!("Server pack cache inaccessible: {}", e.kind())),
++        }
+     }
+     let mut call = ureq::AgentBuilder::new()
+         .timeout_connect(timeout)
+@@ -269,32 +324,39 @@
+     let mut report = |written: u64| {
+         let _ = progress.send(Progress::Bytes(written));
+     };
+-    match (&target, &request.sha1) {
+-        (Some(target), Some(sha1)) => {
+-            let actual = save_hashed(&mut input, target, max_size, &mut report)
+-                .map_err(|e| e.to_string())?;
+-            if &actual != sha1 {
+-                return Err(format!(
+-                    "Hash of downloaded file ({actual}) did not match requested ({sha1})"
+-                ));
+-            }
+-            Ok(target.clone())
+-        }
+-        _ => {
+-            let tmp = dir.join(format!("download{:016x}.tmp", rand_suffix()));
+-            let result = save_hashed(&mut input, &tmp, max_size, &mut report).and_then(|actual| {
+-                let path = dir.join(&actual);
+-                if matches(&path, &actual) {
+-                    touch(&path);
+-                } else {
+-                    fs::rename(&tmp, &path)?;
+-                }
+-                Ok(path)
+-            });
+-            let _ = fs::remove_file(&tmp);
+-            result.map_err(|e| e.to_string())
+-        }
+-    }
++    // Download to a unique file, validate hash AND loader metadata, and only
++    // then atomically publish a reusable cache entry. No retry on HTTP errors
++    // or a newly downloaded invalid archive; no partial file at final hash.
++    let tmp = dir.join(format!("download{:016x}.tmp", rand_suffix()));
++    let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
++        .map_err(|e| format!("Server pack temporary file: {}", e.kind()))?;
++    let result = (|| -> Result<PathBuf, String> {
++        let actual = save_hashed(&mut input, &mut output, max_size, &mut report)
++            .map_err(|e| e.to_string())?;
++        if size.is_some_and(|expected| output.metadata().map_or(true, |m| m.len() != expected)) {
++            return Err("Incomplete server pack response".into());
++        }
++        drop(output);
++        if request.sha1.as_ref().is_some_and(|expected| expected != &actual) {
++            return Err("Hash of downloaded file did not match requested".into());
++        }
++        crate::packs::validate_server_pack(&tmp)
++            .map_err(|reason| format!("Server pack rejected: {reason}"))?;
++        let path = target.unwrap_or_else(|| dir.join(&actual));
++        match fs::symlink_metadata(&path) {
++            Ok(meta) if !meta.file_type().is_file() => return Err("Invalid server pack cache entry".into()),
++            Ok(meta) if meta.len() <= max_size && matches(&path, &actual)
++                && crate::packs::validate_server_pack(&path).is_ok() => touch(&path),
++            Ok(_) => fs::rename(&tmp, &path).map_err(|e| format!("Server pack cache commit: {}", e.kind()))?,
++            Err(e) if e.kind() == io::ErrorKind::NotFound =>
++                fs::rename(&tmp, &path).map_err(|e| format!("Server pack cache commit: {}", e.kind()))?,
++            Err(e) => return Err(format!("Server pack cache inaccessible: {}", e.kind())),
++        }
++        Ok(path)
++    })();
++    let _ = fs::remove_file(&tmp);
++    result
++
+ }
+ fn rand_suffix() -> u64 {
+     use std::hash::{BuildHasher, RandomState};
+@@ -303,11 +365,10 @@
+ /// `downloadAndHash`: write what comes, at most `max_size` bytes.
+ fn save_hashed(
+     input: &mut dyn Read,
+-    path: &Path,
++    out: &mut fs::File,
+     max_size: u64,
+     progress: &mut dyn FnMut(u64),
+ ) -> io::Result<String> {
+-    let mut out = fs::File::create(path)?;
+     let mut hasher = Sha1::new();
+     let mut buffer = [0u8; 8196];
+     let mut read_so_far = 0u64;
+@@ -417,6 +478,7 @@
+         });
+         (url, handle)
+     }
++    fn valid_pack() -> Vec<u8> { vec![80, 75, 3, 4, 20, 0, 0, 0, 0, 0, 46, 124, 156, 93, 118, 45, 8, 78, 51, 0, 0, 0, 51, 0, 0, 0, 11, 0, 0, 0, 112, 97, 99, 107, 46, 109, 99, 109, 101, 116, 97, 123, 34, 112, 97, 99, 107, 34, 58, 123, 34, 100, 101, 115, 99, 114, 105, 112, 116, 105, 111, 110, 34, 58, 34, 102, 105, 120, 116, 117, 114, 101, 34, 44, 34, 112, 97, 99, 107, 95, 102, 111, 114, 109, 97, 116, 34, 58, 57, 55, 125, 125, 80, 75, 1, 2, 20, 3, 20, 0, 0, 0, 0, 0, 46, 124, 156, 93, 118, 45, 8, 78, 51, 0, 0, 0, 51, 0, 0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 1, 0, 0, 0, 0, 112, 97, 99, 107, 46, 109, 99, 109, 101, 116, 97, 80, 75, 5, 6, 0, 0, 0, 0, 1, 0, 1, 0, 57, 0, 0, 0, 92, 0, 0, 0, 0, 0] }
+     fn sha1(bytes: &[u8]) -> String {
+         hex(&Sha1::digest(bytes))
+     }
+@@ -429,7 +491,7 @@
+     #[test]
+     fn a_pack_lands_under_its_hash_and_is_reused_from_the_cache() {
+         let dir = scratch();
+-        let body = b"PK pack".to_vec();
++        let body = valid_pack();
+         let (url, server) = serve("200 OK", body.clone());
+         let request = Request {
+             id: 7,
+@@ -462,6 +524,138 @@
+     }
+ 
+     #[test]
++    fn hash_matched_unreadable_cache_is_refetched_once_and_never_recommitted() {
++        let dir = scratch();
++        let body = b"not a zip".to_vec();
++        let hash = sha1(&body);
++        let path = dir.join(&hash);
++        fs::write(&path, &body).unwrap();
++        let (url, server) = serve("200 OK", body);
++        let request = Request { id: 8, url, sha1: Some(hash) };
++        let err = download_file(&dir, &request, &[], MAX_SIZE, &channel().0).unwrap_err();
++        assert!(err.contains("unreadable ZIP"), "{err}");
++        server.join().unwrap();
++        assert!(!path.exists());
++        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
++        fs::remove_dir_all(dir).unwrap();
++    }
++    #[test]
++    fn invalid_cache_then_http400_is_a_single_typed_failure_and_no_partial_file() {
++        let dir = scratch();
++        let hash = sha1(b"not a zip");
++        fs::write(dir.join(&hash), b"not a zip").unwrap();
++        let (url, server) = serve("400 Bad Request", b"reject".to_vec());
++        let request = Request { id: 10, url, sha1: Some(hash) };
++        let mut status = None;
++        let err = download_file_within(&dir, &request, &[], MAX_SIZE, &channel().0,
++          std::time::Duration::from_secs(2), &mut status).unwrap_err();
++        assert_eq!(err, "HTTP 400");
++        assert_eq!(status, Some(400));
++        server.join().unwrap();
++        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
++        fs::remove_dir_all(dir).unwrap();
++    }
++    #[test]
++    fn no_hash_invalid_metadata_is_never_cached() {
++        let dir = scratch();
++        let (url, server) = serve("200 OK", b"<html>not a pack</html>".to_vec());
++        let request = Request { id: 11, url, sha1: None };
++        assert!(download_file(&dir, &request, &[], MAX_SIZE, &channel().0).is_err());
++        server.join().unwrap();
++        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
++        fs::remove_dir_all(dir).unwrap();
++    }
++    #[cfg(unix)]
++    #[test]
++    fn storage76_ios_alias_resolves_to_physical_cache_and_queue_downloads() {
++        use std::os::unix::fs::symlink;
++        let home = scratch().canonicalize().unwrap();
++        let runtime = home.join("Library/Application Support/HorizonRuntime-v1");
++        let physical = home.join("Library/Caches/HorizonPE-v1/downloads");
++        fs::create_dir_all(&runtime).unwrap();
++        fs::create_dir_all(&physical).unwrap();
++        let alias = runtime.join("downloads");
++        symlink("../../Caches/HorizonPE-v1/downloads", &alias).unwrap();
++        assert_eq!(ios_cache_root(&alias, &home).unwrap(), physical);
++        let q = Queue::open_physical(ios_cache_root(&alias, &home).unwrap()).unwrap();
++        let body = valid_pack();
++        let hash = sha1(&body);
++        let (url, server) = serve("200 OK", body);
++        let id = 21;
++        q.download(vec![Request {id, url, sha1: Some(hash.clone())}], headers("Fixture", 0xab), channel().0);
++        let started = std::time::Instant::now();
++        let batch = loop {
++            if let Some(b) = q.finished().pop() { break b; }
++            assert!(started.elapsed() < std::time::Duration::from_secs(5));
++            std::thread::sleep(std::time::Duration::from_millis(5));
++        };
++        server.join().unwrap();
++        let file = physical.join(horizon_protocol::crypto::uuid_string(id)).join(&hash);
++        assert!(file.is_file());
++        assert_eq!(batch.downloaded, vec![(id, file)]);
++        assert!(batch.failed.is_empty());
++        drop(q);
++        // Even a symlink with the same destination but the wrong literal target
++        // or location is refused. Replacing the physical cache with a symlink
++        // is refused too; never use a cache outside the fixed private layout.
++        fs::remove_file(&alias).unwrap();
++        symlink(&physical, &alias).unwrap();
++        assert!(ios_cache_root(&alias, &home).is_err());
++        fs::remove_file(&alias).unwrap();
++        symlink("../../Caches/HorizonPE-v1/downloads", &alias).unwrap();
++        assert!(ios_cache_root(&physical, &home).is_err());
++        let outside = scratch();
++        fs::rename(&physical, physical.with_extension("old")).unwrap();
++        symlink(&outside, &physical).unwrap();
++        assert!(ios_cache_root(&alias, &home).is_err());
++        fs::remove_dir_all(&home).unwrap();
++        fs::remove_dir_all(&outside).unwrap();
++    }
++    #[cfg(unix)]
++    #[test]
++    fn a_symlink_cache_entry_or_root_is_refused_without_touching_user_file() {
++        use std::os::unix::fs::symlink;
++        let dir = scratch();
++        let outside = scratch();
++        let other = outside.join("user-file");
++        fs::write(&other, b"do not touch").unwrap();
++        let hash = sha1(b"do not touch");
++        symlink(&other, dir.join(&hash)).unwrap();
++        let request = Request { id: 12, url: "http://127.0.0.1:9".into(), sha1: Some(hash) };
++        assert_eq!(download_file(&dir, &request, &[], MAX_SIZE, &channel().0).unwrap_err(), "Invalid server pack cache entry");
++        assert_eq!(fs::read(&other).unwrap(), b"do not touch");
++        symlink(&outside, dir.join("linked-root")).unwrap();
++        assert!(Queue::open(dir.join("linked-root")).is_err());
++        fs::remove_dir_all(dir).unwrap();
++        fs::remove_dir_all(outside).unwrap();
++    }
++    #[test]
++    fn incomplete_http_body_does_not_leave_expected_hash_file_or_temp() {
++        let dir = scratch();
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let url = format!("http://{}/pack", listener.local_addr().unwrap());
++        let body = valid_pack();
++        let hash = sha1(&body);
++        let handle = std::thread::spawn(move || {
++            let (mut stream, _) = listener.accept().unwrap();
++            let mut request = Vec::new();
++            let mut buf = [0; 1024];
++            while !request.ends_with(b"\r\n\r\n") {
++                let read = stream.read(&mut buf).unwrap();
++                assert!(read > 0);
++                request.extend_from_slice(&buf[..read]);
++            }
++            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
++            stream.write_all(&body[..body.len()/2]).unwrap();
++        });
++        let request = Request { id: 13, url, sha1: Some(hash.clone()) };
++        assert!(download_file(&dir, &request, &[], MAX_SIZE, &channel().0).is_err());
++        handle.join().unwrap();
++        assert!(!dir.join(hash).exists());
++        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
++        fs::remove_dir_all(dir).unwrap();
++    }
++    #[test]
+     fn a_wrong_hash_a_dead_url_and_a_large_pack_fail() {
+         let dir = scratch();
+         let (url, server) = serve("200 OK", b"other bytes".to_vec());
+@@ -536,7 +730,10 @@
+     #[test]
+     fn the_queue_logs_each_download() {
+         let dir = scratch();
+-        let (url, server) = serve("200 OK", b"zip".to_vec());
++        let body = valid_pack();
++        let len = body.len() as u64;
++        let hash = sha1(&body);
++        let (url, server) = serve("200 OK", body);
+         let queue = Queue::open(dir.clone()).unwrap();
+         let (progress, events) = channel();
+         let id = 0x5b2c_7a4e_1f3d_4c8b_9a6e_2d4f_8b1c_3e5a;
+@@ -558,22 +755,22 @@
+         server.join().unwrap();
+         let file = dir
+             .join("5b2c7a4e-1f3d-4c8b-9a6e-2d4f8b1c3e5a")
+-            .join(sha1(b"zip"));
++            .join(hash);
+         assert_eq!(batch.downloaded, [(id, file)]);
+         // HttpUtil.downloadFile's listener calls, in order.
+         assert_eq!(
+             events.iter().collect::<Vec<_>>(),
+             [
+                 Progress::RequestStart,
+-                Progress::DownloadStart(Some(3)),
+-                Progress::Bytes(3),
++                Progress::DownloadStart(Some(len)),
++                Progress::Bytes(len),
+                 Progress::RequestFinished(true),
+             ]
+         );
+         let log = fs::read_to_string(dir.join("log.json")).unwrap();
+         let entry: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+         assert_eq!(entry["id"], "5b2c7a4e-1f3d-4c8b-9a6e-2d4f8b1c3e5a");
+-        assert_eq!(entry["file"]["size"], 3);
++        assert_eq!(entry["file"]["size"], len);
+         fs::remove_dir_all(dir).unwrap();
+     }
+ 
+--- a/engine/crates/horizon-client-render/src/packs.rs
++++ b/engine/crates/horizon-client-render/src/packs.rs
+@@ -1036,6 +1036,28 @@
+         hpe_diagnostics::emit(4,0); return Err("missing pack object");
+     }
+     Ok(meta)
++}
++/// The same checked metadata parser used by the final game activation.
++pub fn validate_server_pack(path: &Path) -> Result<(), &'static str> {
++    server_metadata(path).map(|_| ())
++}
++/// Host-only iOS URL callback. The library remains safe Rust; the bridge is
++/// installed once by the binary and the native host validates again.
++pub mod hpe_external_url {
++    use std::sync::OnceLock;
++    static HANDLER: OnceLock<fn(&str)> = OnceLock::new();
++    pub fn install(handler: fn(&str)) { let _ = HANDLER.set(handler); }
++    pub fn open(url: &str) -> bool {
++        if url.len() > 8192 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
++            return false;
++        }
++        let Some((scheme, rest)) = url.split_once("://") else { return false; };
++        if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
++            || rest.is_empty() { return false; }
++        let Some(handler) = HANDLER.get() else { return false; };
++        handler(url);
++        true
++    }
+ }
+ /// The packs to apply for an options.txt `resourcePacks` list (bottom first).
+ pub fn enabled(all: &[Pack], ids: &[String]) -> Vec<Pack> {
+--- a/ios/Host.swift
++++ b/ios/Host.swift
+@@ -579,6 +579,28 @@
+     controller.rotate(target)
+ }
+ 
++// Called only by the game link action, after its existing link preference and
++// confirmation flow. Never allow local/custom schemes or credential URLs.
++func hpeExternalWebTarget(_ raw: String) -> URL? {
++    guard !raw.isEmpty, raw.utf8.count <= 8192,
++          raw.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && !CharacterSet.whitespacesAndNewlines.contains($0) }),
++          let parts = URLComponents(string: raw),
++          let scheme = parts.scheme?.lowercased(), scheme == "https" || scheme == "http",
++          let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
++          let url = parts.url else { return nil }
++    return url
++}
++
++@_cdecl("hpe_open_external_web_url")
++public func hpeOpenExternalWebURL(_ pointer: UnsafePointer<CChar>?) {
++    guard let pointer, let value = String(validatingUTF8: pointer),
++          let url = hpeExternalWebTarget(value) else { return }
++    DispatchQueue.main.async {
++        guard UIApplication.shared.applicationState == .active else { return }
++        UIApplication.shared.open(url, options: [:])
++    }
++}
++
+ @_cdecl("voxel_present")
+ public func presentHorizon() {
+     DispatchQueue.main.async { showLauncher() }

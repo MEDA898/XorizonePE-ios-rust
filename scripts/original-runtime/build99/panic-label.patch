@@ -1,0 +1,20 @@
+--- a/crates/horizon-client/src/game/visuals/ui.rs
++++ b/crates/horizon-client/src/game/visuals/ui.rs
+@@ -477,7 +477,7 @@
+                 c.panel([x,y,204.,50.],21.,[18,15,32,225],true);
+                 c.panel([x+8.,y+6.,38.,38.],19.,self.accent(180),true);
+                 center(c,[x+8.,y+6.,38.,38.],&digit.to_string(),22.+5.*(1.-ease(phase*4.)),W);
+-                c.text(x+55.,y+8.,self.tr("Pausing Visuals","Пауза Visuals"),15.4,W,141.);
++                c.text(x+55.,y+8.,self.tr("Panic Mode","Panic Mode"),15.4,W,141.);
+                 let remaining=(digit as f32-phase)/3.;
+                 c.panel([x+56.,y+32.,131.,4.],2.,[226,220,252,52],false);
+                 c.panel([x+56.,y+32.,(131.*remaining).max(1.),4.],2.,self.accent(255),false);
+@@ -804,7 +804,7 @@
+             c.text(u+label-71.,top+6.,"›",19.,ICE,16.);
+             self.zone([u,top,label-52.,35.],Detail(Fx::Badge));
+             self.toggle(c,u+label-46.,top+6.5,own.on,Toggle(Fx::Badge));
+-            self.button(c,[u+label+7.,top,button,35.],self.tr("Pause Visuals","Пауза Visuals"),PauseVisuals,false);
++            self.button(c,[u+label+7.,top,button,35.],self.tr("Panic Mode","Panic Mode"),PauseVisuals,false);
+             if !self.notice.is_empty() {
+                 c.panel([u,v,width,35.],11.,[55,28,47,249],glass);
+                 center(c,[u,v,width,35.],&self.notice,14.,W);

@@ -1,0 +1,10 @@
+{
+  "base": "Exact B93 final staged V5/C25 host (not the raw source before overlays)",
+  "file": {
+    "path": "ios/App.swift",
+    "before": "f46db8e907ee4029eab3abc6d62ab7c78137f6cc20ef9cc90b9d0834f608575b",
+    "after": "51aa3061e08658edac4d8477ffe81f9547404186c24fb1255e646cde7b54155b"
+  },
+  "patch_sha256": "a2e600a8f755de25064a5c0ed42f78b3cd91ca0d5682a20d553ada4135372185",
+  "gesture_reference_sha256": "e6c1074e32b37a10b1238013a30818e6068d679d4aa384b7ed5dab8af6f00017"
+}

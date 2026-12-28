@@ -1,0 +1,18 @@
+{
+  "c28_archive_sha256": "d22bcd395554d3d762d9e2fdfcebbea28a914730c98c281558ba1513047d03e4",
+  "changed_cumulative_files": 19,
+  "combined_touch_editor_tests": 32,
+  "hold_archive_sha256": "18da9a5d1c1b2b501d6e57874d1a6c28e9e0a0d3c278ac5e7308d2cfaf4f45a2",
+  "hold_controls_tests": 24,
+  "hold_preference_restart_scenarios": 3,
+  "iphone_verified": false,
+  "local_source_assist_tests": 3,
+  "local_source_camera_tests": 5,
+  "local_source_heart_tests": 2,
+  "local_source_marker_tests": 3,
+  "parent": "56370405dc96e9f89b9fcaa2c25c690f3e5373a8",
+  "saved_capture_verification": "45 frames; local and loopback; archived capture comparison, not new live play",
+  "tree": "22e0a504532ec71f404ab203ff069b68c6e0e466",
+  "unchanged_prior_engine_patch_sections": 54,
+  "verified_c27_incremental_files": 7
+}

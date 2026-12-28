@@ -1,0 +1,221 @@
+diff --git a/engine/crates/horizon-client-render/src/packs.rs b/engine/crates/horizon-client-render/src/packs.rs
+--- a/engine/crates/horizon-client-render/src/packs.rs
++++ b/engine/crates/horizon-client-render/src/packs.rs
+@@ -1026,7 +1026,32 @@
+     }
+ }
+ fn server_metadata(path: &Path) -> Result<serde_json::Value, &'static str> {
+-    let archive = Zip::open(path).map_err(|_| { hpe_diagnostics::emit(3,0); "unreadable ZIP" })?;
++    // Fixed local diagnostic categories (no URL, raw headers, archive bytes,
++    // paths, names or errors sourced from the file). A signature alone is not
++    // validation: the regular ZIP reader must still successfully open.
++    fn report_zip_failure(path: &Path) {
++        use std::io::{Read, Seek, SeekFrom};
++        let Ok(mut file) = fs::File::open(path) else {
++            log::warn!("Horizon: unreadable ZIP: local file unavailable");
++            return;
++        };
++        let Ok(size) = file.metadata().map(|m| m.len()) else { return; };
++        let mut start = [0; 4];
++        let head = if size < 4 || file.read_exact(&mut start).is_err() { "short" }
++            else if start == *b"PK\x03\x04" || start == *b"PK\x05\x06" { "zip-signature" }
++            else if start[..2] == [0x1f, 0x8b] { "gzip-signature" }
++            else { "other" };
++        let count = size.min(65_557) as usize;
++        let mut tail = vec![0; count];
++        let footer = file.seek(SeekFrom::Start(size - count as u64)).is_ok()
++            && file.read_exact(&mut tail).is_ok()
++            && tail.windows(4).any(|w| w == b"PK\x05\x06");
++        log::warn!("Horizon: unreadable ZIP structure: header={head}, eocd-marker={footer}");
++    }
++    let archive = Zip::open(path).map_err(|_| {
++        report_zip_failure(path);
++        hpe_diagnostics::emit(3,0); "unreadable ZIP"
++    })?;
+     if !archive.contains("pack.mcmeta") {
+         hpe_diagnostics::emit(4,0); return Err("missing root pack.mcmeta");
+     }
+diff --git a/engine/crates/horizon-client/src/server_packs/download.rs b/engine/crates/horizon-client/src/server_packs/download.rs
+--- a/engine/crates/horizon-client/src/server_packs/download.rs
++++ b/engine/crates/horizon-client/src/server_packs/download.rs
+@@ -311,15 +311,31 @@
+     for (name, value) in headers {
+         call = call.set(name, value);
+     }
+-    let response = call.call().map_err(|e| match e {
++    // A resource pack is already compressed. Negotiate the identity HTTP
++    // representation explicitly, rather than leaving encoding ambiguous.
++    // Still handle a declared gzip representation correctly if returned.
++    let response = call.set("Accept-Encoding", "identity").call().map_err(|e| match e {
+         ureq::Error::Status(code, _) => { if (400..=599).contains(&code) { *status = Some(u32::from(code)); } format!("HTTP {code}") },
+         ureq::Error::Transport(t) => format!("HTTP transport: {:?}", t.kind()),
+     })?;
++    // HTTP Content-Encoding is not a ZIP format. The supplied SHA-1 is
++    // checked on the decoded resource-pack file, never on a gzip envelope.
++    // Do not guess encodings from magic bytes, and reject stacked/unknown
++    // codings. ureq's production build does not enable automatic gzip.
++    let codings = response.all("Content-Encoding");
++    let gzip = match codings.as_slice() {
++        [] => false,
++        [v] if v.trim().eq_ignore_ascii_case("identity") => false,
++        [v] if v.trim().eq_ignore_ascii_case("gzip") || v.trim().eq_ignore_ascii_case("x-gzip") => true,
++        _ => return Err("Unsupported HTTP content encoding for server pack".into()),
++    };
+     let size = response
+         .header("Content-Length")
+         .and_then(|v| v.trim().parse::<u64>().ok());
+     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+-    let _ = progress.send(Progress::DownloadStart(size));
++    // Content-Length is the wire size; the progress counter measures decoded
++    // bytes, so it cannot use the compressed length as a denominator.
++    let _ = progress.send(Progress::DownloadStart(if gzip { None } else { size }));
+     if let Some(size) = size
+         && size > max_size
+     {
+@@ -327,7 +343,10 @@
+             "Filesize is bigger than maximum allowed (file is {size}, limit is {max_size})"
+         ));
+     }
+-    let mut input = response.into_reader();
++    // Bound both transferred bytes and inflated bytes, even without a length
++    // header. A decoder cannot read an unbounded encoded response.
++    let wire_limit = max_size.saturating_add(1);
++    let mut wire = response.into_reader().take(wire_limit);
+     let mut report = |written: u64| {
+         let _ = progress.send(Progress::Bytes(written));
+     };
+@@ -338,9 +357,19 @@
+     let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
+         .map_err(|e| format!("Server pack temporary file: {}", e.kind()))?;
+     let result = (|| -> Result<PathBuf, String> {
+-        let actual = save_hashed(&mut input, &mut output, max_size, &mut report)
+-            .map_err(|e| e.to_string())?;
+-        if size.is_some_and(|expected| output.metadata().map_or(true, |m| m.len() != expected)) {
++        let actual = if gzip {
++            // MultiGzDecoder verifies the gzip trailer, handles all declared
++            // members, and errors on a broken/truncated encoded stream.
++            let mut input = flate2::read::MultiGzDecoder::new(&mut wire);
++            save_hashed(&mut input, &mut output, max_size, &mut report)
++        } else {
++            save_hashed(&mut wire, &mut output, max_size, &mut report)
++        }.map_err(|e| e.to_string())?;
++        let received = wire_limit - wire.limit();
++        if received > max_size {
++            return Err("Encoded server pack bigger than maximum allowed".into());
++        }
++        if size.is_some_and(|expected| received != expected) {
+             return Err("Incomplete server pack response".into());
+         }
+         drop(output);
+@@ -808,4 +837,110 @@
+         assert!(dir.join("log.json").exists());
+         fs::remove_dir_all(dir).unwrap();
+     }
+-}
++    // Standard HTTP content coding, verified against an ordinary local origin.
++    fn serve_coded(body: Vec<u8>, coding: &'static str) -> (String, std::thread::JoinHandle<String>) {
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let url = format!("http://{}/pack.zip", listener.local_addr().unwrap());
++        let h = std::thread::spawn(move || {
++            let (mut stream, _) = listener.accept().unwrap();
++            let mut request = Vec::new();
++            let mut buf = [0; 1024];
++            stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
++            while !request.ends_with(b"\r\n\r\n") {
++                let n = stream.read(&mut buf).unwrap();
++                assert!(n>0 && request.len()<8192);
++                request.extend_from_slice(&buf[..n]);
++            }
++            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Encoding: {coding}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
++            stream.write_all(&body).unwrap();
++            String::from_utf8_lossy(&request).into_owned()
++        });
++        (url,h)
++    }
++    fn gzip(bytes:&[u8])->Vec<u8> {
++        let mut writer=flate2::write::GzEncoder::new(Vec::new(),flate2::Compression::default());
++        writer.write_all(bytes).unwrap(); writer.finish().unwrap()
++    }
++    #[test]
++    fn explicit_http_gzip_is_decoded_before_zip_hash_and_validation() {
++        let dir=scratch(); let body=valid_pack(); let packed=gzip(&body);
++        let (url,server)=serve_coded(packed,"gzip");
++        let req=Request{id:42,url,sha1:Some(sha1(&body))};
++        let result=download_file(&dir,&req,&headers("Fixture",0xab),MAX_SIZE,&channel().0);
++        let sent=server.join().unwrap();
++        assert!(sent.to_ascii_lowercase().contains("accept-encoding: identity\r\n"));
++        let path=result.unwrap();
++        assert_eq!(path,dir.join(sha1(&body))); assert_eq!(fs::read(path).unwrap(),body);
++        fs::remove_dir_all(dir).unwrap();
++    }
++    #[test]
++    fn explicit_http_gzip_no_hash_is_checked_as_an_ordinary_zip() {
++        let dir=scratch(); let body=valid_pack();
++        let (url,server)=serve_coded(gzip(&body),"gzip");
++        let req=Request{id:44,url,sha1:None};
++        let result=download_file(&dir,&req,&[],MAX_SIZE,&channel().0);
++        server.join().unwrap();
++        let path=result.unwrap();
++        assert_eq!(fs::read(path).unwrap(),body);fs::remove_dir_all(dir).unwrap();
++    }
++    #[test]
++    fn explicit_http_gzip_cannot_bypass_original_hash_or_limits() {
++        let body=valid_pack();let coded=gzip(&body);
++        for (offered, max, expected) in [(Some(sha1(&coded)),MAX_SIZE,"Hash of downloaded file"),(None,(coded.len().max(body.len()-1)) as u64,"bigger than maximum")] {
++            let dir=scratch();let (url,server)=serve_coded(coded.clone(),"gzip");
++            let req=Request{id:45,url,sha1:offered};
++            let err=download_file(&dir,&req,&[],max,&channel().0).unwrap_err();
++            server.join().unwrap(); assert!(err.contains(expected),"{err}");
++            assert!(fs::read_dir(&dir).unwrap().next().is_none());fs::remove_dir_all(dir).unwrap();
++        }
++    }
++    #[test]
++    fn corrupt_or_undeclared_gzip_is_not_promoted_to_a_pack() {
++        let body=valid_pack();let coded=gzip(&body);
++        let mut truncated=coded.clone();truncated.truncate(truncated.len()-4);
++        for (bytes, coding) in [(truncated,"gzip"),(coded,"identity")] {
++            let dir=scratch();let (url,server)=serve_coded(bytes,coding);
++            let req=Request{id:46,url,sha1:None};
++            assert!(download_file(&dir,&req,&[],MAX_SIZE,&channel().0).is_err());
++            server.join().unwrap();assert!(fs::read_dir(&dir).unwrap().next().is_none());fs::remove_dir_all(dir).unwrap();
++        }
++    }
++    #[test]
++    fn rejects_unsupported_http_encoding_even_with_valid_zip_bytes() {
++        let dir=scratch(); let (url,server)=serve_coded(valid_pack(),"br");
++        let req=Request{id:47,url,sha1:None};
++        let result=download_file(&dir,&req,&[],MAX_SIZE,&channel().0);
++        server.join().unwrap();
++        assert!(result.unwrap_err().contains("Unsupported HTTP content encoding"));
++        assert!(fs::read_dir(&dir).unwrap().next().is_none());fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn wire_limit_is_enforced_without_content_length() {
++        let dir=scratch(); let body=valid_pack();
++        // Legal gzip optional comment padding makes the encoded body larger
++        // than the tiny ZIP even though the decoded representation fits.
++        let mut writer=flate2::GzBuilder::new().comment(vec![b'x'; 1024])
++            .write(Vec::new(),flate2::Compression::default());
++        writer.write_all(&body).unwrap(); let coded=writer.finish().unwrap();
++        let limit=(body.len()+16) as u64;
++        assert!(coded.len() as u64>limit);
++        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
++        let url=format!("http://{}/pack.zip", listener.local_addr().unwrap());
++        let h=std::thread::spawn(move || {
++            let (mut stream,_)=listener.accept().unwrap();
++            let mut request=Vec::new();let mut buf=[0;512];
++            while !request.ends_with(b"\r\n\r\n") {
++                let n=stream.read(&mut buf).unwrap();assert!(n>0);
++                request.extend_from_slice(&buf[..n]);
++            }
++            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n").unwrap();
++            stream.write_all(&coded).unwrap();
++        });
++        let result=download_file(&dir,&Request{id:50,url,sha1:None},&[],limit,&channel().0);
++        h.join().unwrap();
++        assert!(result.is_err());assert!(fs::read_dir(&dir).unwrap().next().is_none());
++        fs::remove_dir_all(dir).unwrap();
++    }
++
++}
