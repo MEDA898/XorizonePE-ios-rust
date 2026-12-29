@@ -1,0 +1,22 @@
+{
+  "cipher_sha": "15f85f825c30587a345cdf1f38f5846207d553863fbf491349dd1214ab473967",
+  "cipher_bytes": 137307,
+  "plain_sha": "b1bfbc71bde9f1c11773792f6ad576c1fd53fb0e2d9b34aa3595bceb2bfcce62",
+  "plain_bytes": 137075,
+  "members": {
+    "source.patch": {
+      "sha": "53cb8fb4c094d37d090d7007b483f8f81043d6aa96851ecf6adfc4d714cc5f50",
+      "bytes": 164911
+    },
+    "apply.py": {
+      "sha": "6ea6c691ddf5276feefe8fc38f846ff727bc31ba4d8df82f47169198ea75591a",
+      "bytes": 3323
+    },
+    "manifest.json": {
+      "sha": "be4d8eeb2637c21206641cdd1d964f9c9eb9271ca90edb5c3f1675edd9157ece",
+      "bytes": 16051
+    }
+  },
+  "mesh_sha": "fd7e62202d3ba34fab021a0ccf014a14595b4316b417098a13283e82829fcd88",
+  "mesh_bytes": 160574
+}
