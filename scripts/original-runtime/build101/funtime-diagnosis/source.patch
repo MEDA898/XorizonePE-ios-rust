@@ -1,0 +1,241 @@
+diff --git a/engine/crates/horizon-client-render/src/packs.rs b/engine/crates/horizon-client-render/src/packs.rs
+--- a/engine/crates/horizon-client-render/src/packs.rs
++++ b/engine/crates/horizon-client-render/src/packs.rs
+@@ -1029,8 +1029,10 @@
+     // Fixed local diagnostic categories (no URL, raw headers, archive bytes,
+     // paths, names or errors sourced from the file). A signature alone is not
+     // validation: the regular ZIP reader must still successfully open.
+-    fn report_zip_failure(path: &Path) {
++    fn report_zip_failure(path: &Path, error: &io::Error) {
+         use std::io::{Read, Seek, SeekFrom};
++        let (phase, reason) = Zip::open_failure_details(error);
++        log::warn!("Horizon: ZIP reader rejected: phase={phase}, reason={reason}");
+         let Ok(mut file) = fs::File::open(path) else {
+             log::warn!("Horizon: unreadable ZIP: local file unavailable");
+             return;
+@@ -1048,8 +1050,8 @@
+             && tail.windows(4).any(|w| w == b"PK\x05\x06");
+         log::warn!("Horizon: unreadable ZIP structure: header={head}, eocd-marker={footer}");
+     }
+-    let archive = Zip::open(path).map_err(|_| {
+-        report_zip_failure(path);
++    let archive = Zip::open(path).map_err(|error| {
++        report_zip_failure(path, &error);
+         hpe_diagnostics::emit(3,0); "unreadable ZIP"
+     })?;
+     if !archive.contains("pack.mcmeta") {
+diff --git a/engine/crates/horizon-client-render/src/zip.rs b/engine/crates/horizon-client-render/src/zip.rs
+--- a/engine/crates/horizon-client-render/src/zip.rs
++++ b/engine/crates/horizon-client-render/src/zip.rs
+@@ -9,7 +9,7 @@
+     path::Path,
+     sync::Arc,
+ };
+-use zip::{CompressionMethod, ZipArchive};
++use zip::{CompressionMethod, ZipArchive, result::ZipError};
+ 
+ /// The most one entry inflates to: far above any real pack file, but a zip
+ /// bomb stops here.
+@@ -28,6 +28,99 @@
+ fn invalid(e: impl std::fmt::Display) -> io::Error {
+     io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+ }
++/// Error classifications are fixed labels. Never forward the library error
++/// text here: it can include an untrusted ZIP file name or other archive data.
++/// These are diagnostic metadata only; they do not influence acceptance.
++#[derive(Debug)]
++struct OpenFailure {
++    phase: &'static str,
++    reason: &'static str,
++}
++impl std::fmt::Display for OpenFailure {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "ZIP open failed: {} / {}", self.phase, self.reason)
++    }
++}
++impl std::error::Error for OpenFailure {}
++
++fn io_category(e: &io::Error) -> &'static str {
++    match e.kind() {
++        io::ErrorKind::UnexpectedEof => "unexpected-eof",
++        io::ErrorKind::NotFound => "file-not-found",
++        io::ErrorKind::PermissionDenied => "permission-denied",
++        io::ErrorKind::InvalidData => "invalid-data",
++        io::ErrorKind::InvalidInput => "invalid-input",
++        _ => "io-other",
++    }
++}
++
++fn category(e: &ZipError) -> &'static str {
++    match e {
++        ZipError::Io(e) => io_category(e),
++        // Recognize only reviewed messages in the pinned zip 9.1.3 reader.
++        // The labels below, not the input strings, are emitted.
++        ZipError::InvalidArchive(msg) => match msg.as_ref() {
++            "Could not find EOCD" => "eocd-missing",
++            "Invalid EOCD comment length" | "EOCD comment exceeds file boundary"
++                => "eocd-comment-boundary",
++            "Invalid CDFH offset in EOCD" | "Invalid central directory size or offset"
++                => "central-directory-offset",
++            "No CDFH found" => "central-directory-missing",
++            "Invalid Central Directory header" => "central-header",
++            "Archive header is too large" => "header-offset-overflow",
++            "Variable-length field extends beyond file boundary" => "field-boundary",
++            "Could not find EOCD64" | "Invalid ZIP64 Central Directory End header"
++                | "Invalid ZIP64 End of Central Directory Locator header"
++                | "Invalid EOCD64 Locator CD offset"
++                | "EOCD64 Locator does not fit in file" => "zip64-footer",
++            "Invalid EOCD64: inconsistency with Locator data"
++                | "Invalid EOCD64: inconsistent length"
++                | "Invalid EOCD64: inconsistent number of files"
++                | "ZIP64 footer indicates more files on this disk than in the whole archive"
++                | "Low EOCD64 record size" | "EOCD64 extends beyond EOCD64 locator"
++                | "EOCD64 extensible data sector exceeds file boundary" => "zip64-inconsistent",
++            "ZIP64 extra field truncated" | "ZIP64 extra-data field is the wrong length"
++                => "zip64-extra-field",
++            "Extra field content truncated" => "extra-field-truncated",
++            "Invalid UTF-8" => "entry-name-encoding",
++            "Multi-disk ZIP files are not supported" => "multi-disk-unsupported",
++            "AES extra field truncated" | "Invalid AES vendor" => "encryption-metadata",
++            s if s.starts_with("Extra field ") && s.ends_with(" header truncated")
++                => "extra-field-truncated",
++            s if s.starts_with("Unexpected end of ") => "header-truncated",
++            _ => "invalid-archive-other",
++        },
++        ZipError::UnsupportedArchive(msg) => match *msg {
++            "Support for multi-disk files is not implemented" => "multi-disk-unsupported",
++            "Oversized central directory" => "central-directory-too-large",
++            ZipError::PASSWORD_REQUIRED | "AES extra data field has an unsupported length"
++                => "encryption-unsupported",
++            _ => "unsupported-archive-other",
++        },
++        ZipError::CompressionMethodNotSupported(_) => "compression-unsupported",
++        ZipError::InvalidPassword => "encryption-unsupported",
++        ZipError::FileNotFound => "entry-not-found",
++        ZipError::DecompressedSizeLimitExceeded { .. } => "size-limit",
++        ZipError::DecompressedSizeUnknown => "size-unknown",
++        _ => "zip-other",
++    }
++}
++
++fn zip_open_error(phase: &'static str, e: ZipError) -> io::Error {
++    io::Error::new(io::ErrorKind::InvalidData, OpenFailure { phase, reason: category(&e) })
++}
++
++impl Zip {
++    /// Report a failure from the actual reader, with fixed, safe labels.
++    pub fn open_failure_details(error: &io::Error) -> (&'static str, &'static str) {
++        if let Some(failure) = error.get_ref().and_then(|e| e.downcast_ref::<OpenFailure>()) {
++            (failure.phase, failure.reason)
++        } else {
++            ("file-io", io_category(error))
++        }
++    }
++}
++
+ /// `file`'s bytes at `at`, which any number of readers may do at once: the
+ /// file has no cursor for them to share.
+ fn read_at(file: &fs::File, out: &mut [u8], at: u64) -> io::Result<usize> {
+@@ -127,13 +220,14 @@
+     }
+     fn new(reader: Reader) -> io::Result<Self> {
+         let len = (reader.tail_at + reader.tail.len() as u64) as usize;
+-        let archive = ZipArchive::new(reader).map_err(invalid)?;
++        let archive = ZipArchive::new(reader)
++            .map_err(|e| zip_open_error("central-directory", e))?;
+         let (mut entries, mut folders) = (BTreeMap::new(), BTreeMap::new());
+         for i in 0..archive.len() {
+             let Some(name) = archive.name_for_index(i) else {
+                 continue;
+             };
+-            let name = name.map_err(invalid)?.replace('\\', "/");
++            let name = name.map_err(|e| zip_open_error("entry-index", e))?.replace('\\', "/");
+             match name.strip_suffix('/') {
+                 Some(folder) => folders.insert(folder.to_owned(), i),
+                 None => entries.insert(name, i),
+@@ -654,4 +748,56 @@
+             let _ = zip.read(name);
+         }
+     }
+-}
++    fn open_error(test: &str, bytes: &[u8]) -> io::Error {
++        match opened(test, bytes) {
++            Ok(_) => panic!("malformed archive was accepted"),
++            Err(e) => e,
++        }
++    }
++
++    #[test]
++    fn zip_signature_and_footer_are_not_validation() {
++        let mut bytes = archive();
++        let end = bytes.len() - END_HEADER;
++        bytes[end+16..end+20].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes());
++        let e = open_error("diagnostic-footer-offset", &bytes);
++        assert_eq!(Zip::open_failure_details(&e), ("central-directory", "central-directory-offset"));
++    }
++
++    #[test]
++    fn truncated_central_entry_reports_field_boundary_without_name() {
++        let mut bytes = archive();
++        let cen = central_header(&bytes, "pack.mcmeta");
++        bytes[cen+28..cen+30].copy_from_slice(&u16::MAX.to_le_bytes());
++        let e = open_error("diagnostic-central-name-length", &bytes);
++        assert_eq!(Zip::open_failure_details(&e), ("central-directory", "field-boundary"));
++        assert!(!format!("{e:?} {e}").contains("pack.mcmeta"));
++    }
++
++
++    #[test]
++    fn diagnostic_unknown_or_sensitive_library_error_uses_fixed_labels() {
++        let secret = "untrusted /path/name MYSTERY-TOKEN";
++        let e = zip_open_error("entry-index", ZipError::InvalidArchive(secret.to_owned().into()));
++        assert_eq!(Zip::open_failure_details(&e), ("entry-index", "invalid-archive-other"));
++        assert!(!format!("{e:?} {e}").contains(secret));
++        let e = zip_open_error("central-directory",
++            ZipError::InvalidArchive("Extra field opaque header truncated".into()));
++        assert_eq!(Zip::open_failure_details(&e), ("central-directory", "extra-field-truncated"));
++        assert!(!format!("{e:?} {e}").contains("opaque"));
++        let e = zip_open_error("central-directory",
++            ZipError::UnsupportedArchive("Support for multi-disk files is not implemented"));
++        assert_eq!(Zip::open_failure_details(&e), ("central-directory", "multi-disk-unsupported"));
++        let e = zip_open_error("central-directory", ZipError::InvalidPassword);
++        assert_eq!(Zip::open_failure_details(&e), ("central-directory", "encryption-unsupported"));
++    }
++
++    #[test]
++    fn diagnostic_file_io_is_not_confused_with_archive_rejection() {
++        let e = open_error("diagnostic-empty-file", b"");
++        assert_eq!(Zip::open_failure_details(&e), ("central-directory", "eocd-missing"));
++        let e = io::Error::new(io::ErrorKind::PermissionDenied, "private file path");
++        assert_eq!(Zip::open_failure_details(&e), ("file-io", "permission-denied"));
++    }
++
++}
+diff --git a/engine/crates/horizon-client/src/server_packs/download.rs b/engine/crates/horizon-client/src/server_packs/download.rs
+--- a/engine/crates/horizon-client/src/server_packs/download.rs
++++ b/engine/crates/horizon-client/src/server_packs/download.rs
+@@ -377,7 +377,16 @@
+             return Err("Hash of downloaded file did not match requested".into());
+         }
+         crate::packs::validate_server_pack(&tmp)
+-            .map_err(|reason| format!("Server pack rejected: {reason}"))?;
++            .map_err(|reason| {
++                // Both checks have completed above. Distinguish an archive
++                // rejected after a verified digest from an offer with none.
++                // No digest, URL, body bytes, account or response header text.
++                let digest = if request.sha1.is_some() { "matched" } else { "absent" };
++                let wire_length = if size.is_some() { "matched" } else { "not-declared" };
++                let coding = if gzip { "gzip" } else { "identity" };
++                log::warn!("Horizon: server pack validation context: offered-sha1={digest}, content-length={wire_length}, coding={coding}");
++                format!("Server pack rejected: {reason}")
++            })?;
+         let path = target.unwrap_or_else(|| dir.join(&actual));
+         match fs::symlink_metadata(&path) {
+             Ok(meta) if !meta.file_type().is_file() => return Err("Invalid server pack cache entry".into()),
+@@ -943,4 +952,5 @@
+         fs::remove_dir_all(dir).unwrap();
+     }
+ 
+-}
++
++}

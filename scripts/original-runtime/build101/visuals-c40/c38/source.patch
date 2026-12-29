@@ -1,0 +1,340 @@
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index 837db1c0e3a35b79d8b5d04527214adc2ce8cc2a..b754738b6767b7ffb1d55f3e16afc754ddc1cfa5 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -915,7 +915,9 @@ impl Game<'_> {
+         if v.pausing.is_none() {v.scripts.load(&v.dir);}
+         if v.scripts.active() {
+             v.scripts.pump(ui::ScriptFrame{elapsed:now,dt,health:player.health.health(),fps:v.fps,
+-                speed:v.motion.bps,local_flight:flight_permit,airborne:!player.ground.on_ground},
++                speed:v.motion.bps,local_flight:flight_permit,airborne:!player.ground.on_ground,
++                position:pos.to_array(),heading:[self.yaw,self.pitch],
++                velocity_y:player.velocity.y as f32,selected:self.selected},
+                 v.motion.confirmed.filter(|t|now-*t<0.22),player.velocity.y>0.04);
+         }
+         let free = v.on(Fx::Free);
+diff --git a/engine/crates/horizon-client/src/game/visuals/scripts.rs b/engine/crates/horizon-client/src/game/visuals/scripts.rs
+index f91f51f65e2a00b3475877bcd7764b28364efe74..153ed9bb54c1c488af4bf2c75be9e3fa06da912c 100644
+--- a/engine/crates/horizon-client/src/game/visuals/scripts.rs
++++ b/engine/crates/horizon-client/src/game/visuals/scripts.rs
+@@ -78,6 +78,8 @@ impl Desk {
+         self.draft = None;
+         self.selected = None;
+         self.session.clear_world();
++        self.frame = Frame::default();
++        self.last_tick = 0.;
+         self.views.clear();
+         self.local_flight = None;
+         self.last_hit = None;
+diff --git a/engine/crates/horizon-client/src/game/visuals/scripts/api.lua b/engine/crates/horizon-client/src/game/visuals/scripts/api.lua
+index be89d8d3685be3fc7be848b137b2437a176ecd56..95370c46e3e2688bd5f2103835a0ad3843667386 100644
+--- a/engine/crates/horizon-client/src/game/visuals/scripts/api.lua
++++ b/engine/crates/horizon-client/src/game/visuals/scripts/api.lua
+@@ -1,7 +1,7 @@
+--- Horizon Scripts API v1. This trusted chunk runs before the user's text.
++-- Horizon Scripts API v1.1. This trusted chunk runs before the user's text.
+ local emit = ...
+ local assert,type,ipairs,error,integer = assert,type,ipairs,error,math.tointeger
+-local events={"draw","jump","hit","hurt","press","change","join","tick"}
++local events={"draw","jump","hit","hurt","press","change","join","tick","land","slot","heal"}
+ local registering,current,which=true,0,0
+ local modules,props,values,hooks,enabled,eventsByName={},{},{},{},{},{}
+ for i,v in ipairs(events) do eventsByName[v]=i;hooks[i]={} end
+@@ -34,7 +34,7 @@ local function draw(kind,id,x,y,w,h,c,s)
+   assert(which==1 and props[id] and props[id].kind==2 and props[id].m==current,"draw needs this module's HUD in draw")
+   emit(kind,current,id,color(c),num(x),num(y),num(w),num(h),s or "")
+ end
+-local api={version=1}
++local api={version=1,minor=1}
+ hv=api
+ function api.module(title)
+   assert(registering and #modules<8,"register up to eight modules at load")
+@@ -75,17 +75,103 @@ function api.flight()
+   assert(which==5,"flight is only available from a button")
+   emit(20,current,0,0,0,0,0,0,"")
+ end
++-- Counters run on simulation updates. No wall clock, sleeps or global scheduler.
++local min,max,as_text=math.min,math.max,tostring
++local timers,serial={},0
++local function schedule(owner,seconds,callback,repeatable)
++  assert(modules[owner] and (registering or current==owner),"timer needs its own module")
++  assert(type(callback)=="function" and type(seconds)=="number" and seconds>=0.05 and seconds<=3600,"timer expects 0.05..3600 seconds and a function")
++  for i=1,16 do
++    if not timers[i] then
++      serial=serial+1
++      timers[i]={token=serial,owner=owner,f=callback,interval=seconds,left=seconds,repeatable=repeatable}
++      return serial
++    end
++  end
++  error("timer quota reached")
++end
++function api.every(m,seconds,f) return schedule(m,seconds,f,true) end
++function api.after(m,seconds,f) return schedule(m,seconds,f,false) end
++function api.cancel(token)
++  for i=1,16 do
++    local t=timers[i]
++    if t and t.token==token and (registering or current==t.owner) then
++      timers[i]=nil
++      return true
++    end
++  end
++  return false
++end
++function api.arc(id,x,y,r,from,sweep,c)
++  x,y,r,from,sweep=num(x),num(y),num(r),num(from),num(sweep)
++  assert(r>0 and sweep>=-360 and sweep<=360,"invalid arc")
++  if sweep==0 then return end
++  draw(16,id,x,y,r,sweep,c,as_text(from%360))
++end
++local x,y,z,yaw,pitch,vy,slot=0,0,0,0,0,0,1
++local lastTick,previousAir,previousSlot,previousHp
+ return function(event,id,value,elapsed,dt,hp,fps,speed,flight,airborne)
+   registering=false
+-  if event==0 then enabled[id]=value~=0;return end
++  if event==10 then
++    -- Existing ten-float ABI. This is the host's private snapshot prelude.
++    x,y,z=id*16+value,elapsed,dt*16+hp
++    yaw,pitch,vy,slot=fps,speed,flight,airborne
++    return
++  end
++  if event==0 then
++    enabled[id]=value~=0
++    if value==0 then
++      for i=1,16 do
++        local t=timers[i]
++        if t and t.owner==id then t.left=t.interval end
++      end
++    end
++    return
++  end
+   if event==6 and props[id] then values[id]=value end
+   if event==9 then values[id]=value;return end
+-  which=event
+-  for _,cb in ipairs(hooks[event]) do
+-    if enabled[cb.owner] and (event~=5 and event~=6 or props[id] and props[id].m==cb.owner) then
+-      current=cb.owner
+-      cb.f({time=elapsed,dt=dt,hp=hp,fps=fps,bps=speed,id=id,value=value,canFly=flight~=0,airborne=airborne~=0})
++  local function context(key,val)
++    return {time=elapsed,dt=dt,hp=hp,fps=fps,bps=speed,id=key,value=val,canFly=flight~=0,airborne=airborne~=0,
++      x=x,y=y,z=z,yaw=yaw,pitch=pitch,vy=vy,slot=slot}
++  end
++  local function dispatch(kind,key,val)
++    which=kind
++    for _,cb in ipairs(hooks[kind]) do
++      if enabled[cb.owner] and (kind~=5 and kind~=6 or props[key] and props[key].m==cb.owner) then
++        current=cb.owner
++        cb.f(context(key,val))
++      end
++    end
++  end
++  if event==7 then
++    lastTick,previousAir,previousSlot,previousHp=elapsed,airborne,slot,hp
++  end
++  if event==8 then
++    local advance=min(0.25,max(0,elapsed-(lastTick or elapsed)))
++    lastTick=elapsed
++    -- Process only the timers existing before dispatch. No recursive catch-up
++    -- after a suspended session, and callbacks cannot impersonate a button.
++    local limit=serial
++    for i=1,16 do
++      local t=timers[i]
++      if t and t.token<=limit and enabled[t.owner] then
++        t.left=t.left-advance
++        if t.left<=0.000001 then
++          if t.repeatable then
++            local overshoot=max(0,-t.left)
++            t.left=t.interval-overshoot%t.interval
++            if t.left<0.000001 then t.left=t.interval end
++          else timers[i]=nil end
++          current,which=t.owner,12
++          t.f(context(t.token,t.interval))
++        end
++      end
+     end
++    if previousAir==1 and airborne==0 then dispatch(9,0,0) end
++    if previousSlot and previousSlot~=slot then dispatch(10,slot,previousSlot) end
++    if previousHp and hp>previousHp then dispatch(11,0,hp-previousHp) end
++    previousAir,previousSlot,previousHp=airborne,slot,hp
+   end
++  dispatch(event,id,value)
+   current,which=0,0
+ end
+diff --git a/engine/crates/horizon-client/src/game/visuals/scripts/host.rs b/engine/crates/horizon-client/src/game/visuals/scripts/host.rs
+index fc841c4d57417963187de842d697a609e4e04432..2a54aee91e529b6c6fe451cca262c0039dabe5e0 100644
+--- a/engine/crates/horizon-client/src/game/visuals/scripts/host.rs
++++ b/engine/crates/horizon-client/src/game/visuals/scripts/host.rs
+@@ -202,10 +202,16 @@ impl Vm {
+         data.chunks_exact(COMMAND_SIZE).map(Op::read).collect()
+     }
+     pub fn event(&mut self, fields: [f32; 10]) -> Result<Vec<Op>> {
+-        if self.failed {
+-            return Err("stopped".into());
+-        }
+-        let now = Instant::now();
++        self.dispatch(fields, None)
++    }
++    pub(super) fn local_event(
++        &mut self,
++        fields: [f32; 10],
++        snapshot: [f32; 10],
++    ) -> Result<Vec<Op>> {
++        self.dispatch(fields, Some(snapshot))
++    }
++    fn step_values(&mut self, fields: [f32; 10]) -> Result<i32> {
+         let mut bytes = [0; 40];
+         for (chunk, value) in bytes.chunks_exact_mut(4).zip(fields) {
+             if !value.is_finite() {
+@@ -213,14 +219,28 @@ impl Vm {
+             }
+             chunk.copy_from_slice(&value.to_le_bytes());
+         }
+-        self.store.set_fuel(STEP_FUEL).map_err(err)?;
+         self.mem
+             .write(&mut self.store, self.io, &bytes)
+             .map_err(err)?;
+-        let count = self
+-            .step
++        self.step
+             .call(&mut self.store, ())
+-            .map_err(|e| self.failure(e))?;
++            .map_err(|e| self.failure(e))
++    }
++    fn dispatch(&mut self, fields: [f32; 10], snapshot: Option<[f32; 10]>) -> Result<Vec<Op>> {
++        if self.failed {
++            return Err("stopped".into());
++        }
++        let now = Instant::now();
++        // The private prelude and the public callback share one fuel and
++        // wall-clock budget. The prelude cannot return any actions or UI.
++        self.store.set_fuel(STEP_FUEL).map_err(err)?;
++        if let Some(values) = snapshot {
++            if values[0] != 10. || self.step_values(values)? != 0 {
++                self.failed = true;
++                return Err("invalid snapshot response".into());
++            }
++        }
++        let count = self.step_values(fields)?;
+         // Fuel stops a single runaway event. Persistent slow callbacks are
+         // also evicted. Execution lives on a bounded worker, never the HUD.
+         let limit = if cfg!(debug_assertions) { 1000 } else { 12 };
+@@ -236,7 +256,7 @@ impl Vm {
+         let commands = self.ops(count)?;
+         for cmd in &commands {
+             match cmd.kind {
+-                10..=15
++                10..=16
+                     if fields[0] == 1.
+                         && self
+                             .defs
+@@ -253,6 +273,50 @@ impl Vm {
+                 }
+             }
+         }
+-        Ok(commands)
++        if commands.iter().all(|cmd| cmd.kind != 16) {
++            return Ok(commands);
++        }
++        // Expand bounded arcs to the existing line command. Count every line
++        // against the same 96-command frame budget as a hand-written HUD.
++        let mut out = Vec::with_capacity(commands.len());
++        for mut cmd in commands {
++            if cmd.kind != 16 {
++                if out.len() >= 96 {
++                    return Err("command quota reached".into());
++                }
++                out.push(cmd);
++                continue;
++            }
++            let [x, y, r, sweep] = cmd.v;
++            let from = cmd.text.parse::<f32>().map_err(|_| "invalid arc")?;
++            if !(0.0..=360.0).contains(&from)
++                || r <= 0.
++                || r > 4096.
++                || sweep.abs() > 360.
++                || x.abs() + r > 1_000_000.
++                || y.abs() + r > 1_000_000.
++            {
++                return Err("invalid arc".into());
++            }
++            let n = (sweep.abs() / 15.).ceil() as usize;
++            if out.len() + n > 96 {
++                return Err("command quota reached".into());
++            }
++            cmd.text.clear();
++            cmd.kind = 11;
++            let point = |i: usize| {
++                let (sn, cs) = ((from as f64) + (sweep as f64) * (i as f64) / n as f64)
++                    .to_radians()
++                    .sin_cos();
++                [x + r * (cs as f32), y + r * (sn as f32)]
++            };
++            for i in 0..n {
++                let [a, b] = point(i);
++                let [u, v] = point(i + 1);
++                cmd.v = [a, b, u, v];
++                out.push(cmd.clone());
++            }
++        }
++        Ok(out)
+     }
+ }
+diff --git a/engine/crates/horizon-client/src/game/visuals/scripts/session.rs b/engine/crates/horizon-client/src/game/visuals/scripts/session.rs
+index 18d0a40aaecd6e60e795ef4a4a8ba979666b50b2..66efe555a87aa38fd126b37ba70e41da2303429c 100644
+--- a/engine/crates/horizon-client/src/game/visuals/scripts/session.rs
++++ b/engine/crates/horizon-client/src/game/visuals/scripts/session.rs
+@@ -63,6 +63,46 @@ pub struct Frame {
+     pub speed: f32,
+     pub local_flight: bool,
+     pub airborne: bool,
++    /// Only the local body. Never pass renderer positions of other clients.
++    pub position: [f64; 3],
++    pub heading: [f32; 2],
++    pub velocity_y: f32,
++    pub selected: usize,
++}
++impl Frame {
++    /// Chunk + offset preserves sub-block motion near the world border while
++    /// retaining the existing fixed-size numeric interpreter interface.
++    pub fn snapshot(&self) -> Result<[f32; 10]> {
++        let [x, y, z] = self.position;
++        if !self
++            .position
++            .iter()
++            .all(|v| v.is_finite() && v.abs() <= 32_000_000.)
++            || self.selected >= 9
++            || !self.velocity_y.is_finite()
++            || !self.heading.iter().all(|v| v.is_finite())
++        {
++            return Err("invalid local body snapshot".into());
++        }
++        let split = |v: f64| {
++            let chunk = (v / 16.).floor();
++            (chunk as f32, (v - chunk * 16.) as f32)
++        };
++        let (cx, rx) = split(x);
++        let (cz, rz) = split(z);
++        Ok([
++            10.,
++            cx,
++            rx,
++            y as f32,
++            cz,
++            rz,
++            self.heading[0].rem_euclid(360.),
++            self.heading[1].clamp(-90., 90.),
++            self.velocity_y,
++            (self.selected + 1) as f32,
++        ])
++    }
+ }
+ #[derive(Clone, Copy)]
+ pub enum Event {
+@@ -165,7 +205,7 @@ fn start(p: Package) -> Result<Live> {
+                     if cancelled.load(Ordering::Acquire) {
+                         return Ok(());
+                     }
+-                    let ops = vm.event(event.args(&vm, frame)?)?;
++                    let ops = vm.local_event(event.args(&vm, frame)?, frame.snapshot()?)?;
+                     let msg = if matches!(event, Event::Draw) {
+                         Update::Frame(ops)
+                     } else if !ops.is_empty()

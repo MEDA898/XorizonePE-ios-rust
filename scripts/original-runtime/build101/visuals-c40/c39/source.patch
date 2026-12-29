@@ -1,0 +1,588 @@
+diff --git a/engine/crates/horizon-client/src/game/visuals/config.rs b/engine/crates/horizon-client/src/game/visuals/config.rs
+index 2d883da0f3fc22ab58054965a67948f7c91e2061..004a7154d7d7c745839d078fb72c8c97a2334a73 100644
+--- a/engine/crates/horizon-client/src/game/visuals/config.rs
++++ b/engine/crates/horizon-client/src/game/visuals/config.rs
+@@ -187,9 +187,21 @@ impl Place {
+         self.icon %= 3;
+     }
+ }
++#[derive(Clone,Copy,Serialize,Deserialize,Debug,PartialEq)]
++pub struct WidgetLayout {
++    pub anchor:[f32;2],
++    pub zoom:f32,
++    #[serde(default)]
++    pub hidden:bool,
++}
++
+ #[derive(Clone, Serialize, Deserialize)]
+ #[serde(default)]
+ pub struct Profile {
++    /// Only the native HUD editor can write these. Never forwarded to an
++    /// imported package or included in a shared visual configuration.
++    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
++    pub widget_layout:BTreeMap<String,WidgetLayout>,
+     pub name: String,
+     pub ru: bool,
+     pub classic: bool,
+@@ -227,7 +239,7 @@ pub struct Profile {
+ impl Profile {
+     pub fn for_export(&self)->Self{
+         let mut p=self.clone();
+-        p.deaths.clear();p.marks.clear();
++        p.deaths.clear();p.marks.clear();p.widget_layout.clear();
+         p.message="GG".into();
+         p.set(Fx::Gg).on=false;
+         p.set(Fx::Gg).bind=false;
+@@ -382,6 +394,7 @@ impl Default for Profile {
+             ore_colors:[None;16],
+             jobs:vec![[0,64]],
+             swords: BTreeMap::new(),
++            widget_layout:BTreeMap::new(),
+         }
+     }
+ }
+@@ -445,6 +458,13 @@ impl Profile {
+         for dy in &mut self.deck_y {
+             *dy=if dy.is_finite(){dy.clamp(0.,1.)}else{0.};
+         }
++        self.widget_layout.retain(|key,value|{
++            if key.len()>240 || key.is_empty() || !value.zoom.is_finite() || !value.anchor.iter().all(|x|x.is_finite()) {return false}
++            value.zoom=value.zoom.clamp(0.6,2.);
++            value.anchor=value.anchor.map(|x|x.clamp(0.,1.));
++            true
++        });
++        while self.widget_layout.len()>256 {self.widget_layout.pop_last();}
+         self.swords.retain(|id, model| {
+             *model <= 5
+                 && (id == "*"
+@@ -554,6 +574,7 @@ impl Store {
+         p.set(Fx::Gg).bind=false;
+         if overwrite && let Some(index)=old {
+             let dest=&mut self.profiles[index];
++            p.widget_layout=std::mem::take(&mut dest.widget_layout);
+             p.marks=std::mem::take(&mut dest.marks);
+             p.deaths=std::mem::take(&mut dest.deaths);
+             p.message=dest.message.clone();
+@@ -561,7 +582,7 @@ impl Store {
+             self.active=index;
+             true
+         }else if self.profiles.len()<24{
+-            p.marks.clear();p.deaths.clear();p.message="GG".into();
++            p.marks.clear();p.deaths.clear();p.widget_layout.clear();p.message="GG".into();
+             self.copy(p);
+             true
+         }else{false}
+diff --git a/engine/crates/horizon-client/src/game/visuals/scripts.rs b/engine/crates/horizon-client/src/game/visuals/scripts.rs
+index 153ed9bb54c1c488af4bf2c75be9e3fa06da912c..bab9cb9b049bb1348a0f3a3dcb82d2b327ccb632 100644
+--- a/engine/crates/horizon-client/src/game/visuals/scripts.rs
++++ b/engine/crates/horizon-client/src/game/visuals/scripts.rs
+@@ -7,6 +7,21 @@ use std::path::Path;
+ mod host;
+ #[path = "scripts/session.rs"]
+ mod session;
++#[path = "scripts/placement.rs"]
++mod placement;
++use config::WidgetLayout;
++use placement::{Bounds, Placed};
++
++struct Widget {
++    key: String,
++    default: WidgetLayout,
++    extent: Option<Bounds>,
++}
++impl Widget {
++    fn get(&self,p:&config::Profile)->WidgetLayout {
++        p.widget_layout.get(&self.key).copied().unwrap_or(self.default)
++    }
++}
+ use host::Op;
+ pub(crate) use session::Frame as ScriptFrame;
+ use session::{Event, Frame, Package, Session, Update};
+@@ -14,6 +29,7 @@ type Result<T> = std::result::Result<T, String>;
+ 
+ #[derive(Default)]
+ struct View {
++    widgets:BTreeMap<u8,Widget>,
+     defs: Vec<Op>,
+     draws: Vec<Op>,
+     off: BTreeSet<u8>,
+@@ -24,6 +40,7 @@ struct View {
+ pub(crate) struct Desk {
+     session: Session,
+     views: BTreeMap<u32, View>,
++    pub(super) selected_widget: Option<(u32,u8)>,
+     selected: Option<u32>,
+     page: usize,
+     section: usize,
+@@ -81,6 +98,7 @@ impl Desk {
+         self.frame = Frame::default();
+         self.last_tick = 0.;
+         self.views.clear();
++        self.selected_widget=None;
+         self.local_flight = None;
+         self.last_hit = None;
+         self.prev = None;
+@@ -154,6 +172,7 @@ impl Desk {
+     fn stop(&mut self, id: u32) {
+         self.session.disable(id);
+         self.views.remove(&id);
++        if self.selected_widget.is_some_and(|(owner,_)|owner==id){self.selected_widget=None;}
+         if self.local_flight.is_some_and(|(who, _)| who == id) {
+             self.local_flight = None;
+         }
+@@ -224,13 +243,43 @@ impl Desk {
+                 };
+                 match msg {
+                     Update::Ready(defs) => {
+-                        if let Some(v) = self.views.get_mut(&id) {
+-                            v.defs = defs;
++                        if let Ok(package)=self.package(id) {
++                            // Several local copies can have the same title. The occurrence
++                            // within that name is stable across restarts and other imports.
++                            let ordinal=self.session.packages().take_while(|(n,_,_)|*n!=id)
++                                .filter(|(_,p,_)|p.title==package.title).count();
++                            let mut widgets=BTreeMap::new();
++                            for def in defs.iter().filter(|d| matches!(d.kind,2|3)) {
++                                let Some(module)=defs.iter().find(|d|d.kind==1&&d.owner==def.owner) else{continue};
++                                // Control characters cannot occur in a validated label.
++                                let key=format!("{}\x1f{}\x1f{}\x1f{}:{}:{}:{}",
++                                    package.title,ordinal,module.text,def.owner,def.kind,def.id,def.text);
++                                widgets.insert(def.id,Widget{key,
++                                    default:WidgetLayout{anchor:[def.v[0],def.v[1]],zoom:1.,hidden:false},
++                                    extent:Bounds::command(def.kind,def.v,0.)});
++                            }
++                            if let Some(v) = self.views.get_mut(&id) {
++                                v.widgets=widgets;
++                                v.defs = defs;
++                            }
+                         }
+                         let _ = self.signal(id, Event::Join);
+                     }
+                     Update::Frame(draws) => {
+                         if let Some(v) = self.views.get_mut(&id) {
++                            for def in v.defs.iter().filter(|d|d.kind==2) {
++                                if let Some(widget)=v.widgets.get_mut(&def.id){widget.extent=None;}
++                            }
++                            for draw in &draws {
++                                if let Some(widget)=v.widgets.get_mut(&draw.id) {
++                                    let width=if draw.kind==10 {
++                                        Canvas::width(&draw.text,draw.v[2].clamp(8.,30.))
++                                    } else {0.};
++                                    if let Some(b)=Bounds::command(draw.kind,draw.v,width) {
++                                        widget.extent=Some(widget.extent.map_or(b,|old|old.merged(b)));
++                                    }
++                                }
++                            }
+                             v.draws = draws;
+                             v.pending = false;
+                         }
+@@ -276,48 +325,81 @@ impl Desk {
+     }
+ }
+ impl State {
+-    pub(super) fn script_hud(&self, c: &mut Canvas) {
+-        let [w, h] = self.size;
+-        let [sx, sy] = self.safe;
+-        let pos = |op: &Op| {
+-            [
+-                (op.v[0] * w).clamp(sx, w - sx - 30.),
+-                (op.v[1] * h).clamp(sy, h - sy - 30.),
+-            ]
+-        };
+-        for (&id, v) in &self.scripts.views {
+-            for o in &v.draws {
+-                if v.off.contains(&o.owner) {
++    pub(super) fn adjust_widget(&mut self,id:u32,n:u8,delta:[f32;2],axis:Option<u8>,hide:bool) {
++        if self.mode!=Mode::Edit {return}
++        let Some(widget)=self.scripts.views.get(&id).and_then(|v|v.widgets.get(&n)) else{return};
++        let key=widget.key.clone();
++        let mut value=widget.get(self.cfg());
++        let (size,safe)=(self.size,self.safe);
++        if hide {
++            value.hidden=!value.hidden;
++            self.scripts.selected_widget=None;
++        } else if let Some(bounds)=widget.extent {
++            let p=placement::layout(size,safe,value.anchor,value.zoom,bounds);
++            if let Some(a)=axis {
++                let k=match a {0=>delta[0],1=>delta[1],_=>(delta[0]+delta[1])*0.70710677};
++                value.zoom=(p.zoom+k*0.011).clamp(0.6,2.);
++            }else{
++                value.anchor=std::array::from_fn(|i|((p.origin[i]+delta[i])/size[i].max(1.)).clamp(0.,1.));
++            }
++            let p=placement::layout(size,safe,value.anchor,value.zoom,bounds);
++            value.anchor=std::array::from_fn(|i|(p.origin[i]/size[i].max(1.)).clamp(0.,1.));
++            value.zoom=p.zoom;
++        }
++        let p=self.cfg_mut();
++        if p.widget_layout.len()<256 || p.widget_layout.contains_key(&key) {
++            p.widget_layout.insert(key,value);
++        } else {
++            self.notice=self.tr("Widget limit reached","Достигнут лимит элементов").into();
++        }
++    }
++    pub(super) fn script_hud(&self, c:&mut Canvas) {
++        let [w,h]=self.size;
++        let [sx,_]=self.safe;
++        let editing=self.mode==Mode::Edit;
++        for (&id,v) in &self.scripts.views {
++            let mut transforms:[Option<Placed>;33]=[None;33];
++            for def in v.defs.iter().filter(|d|matches!(d.kind,2|3)&&!v.off.contains(&d.owner)){
++                let Some(widget)=v.widgets.get(&def.id) else{continue};
++                let Some(bounds)=widget.extent else{continue};
++                let value=widget.get(self.cfg());
++                if !editing && value.hidden {continue}
++                let p=placement::layout(self.size,self.safe,value.anchor,value.zoom,bounds);
++                if value.hidden {
++                    let [x,y,_,_]=p.rect;
++                    let left=x.min(w-sx-110.);
++                    self.button(c,[left,y,110.,28.],&format!("+ {}",def.text),ScriptHide(id,def.id),false);
+                     continue;
+                 }
+-                let Some(def) = v
+-                    .defs
+-                    .iter()
+-                    .find(|d| d.kind == 2 && d.id == o.id && d.owner == o.owner)
+-                else {
+-                    continue;
+-                };
+-                let [u, t] = pos(def);
+-                let [dx, dy, a, b] = o.v;
++                if editing {
++                    self.zone(p.rect,ScriptMove(id,def.id));
++                }
++                transforms[def.id as usize]=Some(p);
++            }
++            for o in &v.draws {
++                let Some(p)=transforms[o.id as usize] else{continue};
++                let [u,t]=p.origin;
++                let k=p.zoom;
++                let [dx,dy,a,b]=o.v.map(|v|v*k);
+                 let (x, y) = (u + dx, t + dy);
+                 if x < -256. || y < -256. || x > w + 256. || y > h + 256. {
+                     continue;
+                 }
+                 let col = o.rgba;
+-                let radius = a.clamp(0., 108.);
++                let radius = o.v[2].clamp(0., 108.)*k;
+                 match o.kind {
+                     10 => c.text(
+                         x,
+                         y,
+                         &o.text,
+-                        a.clamp(8., 30.),
++                        o.v[2].clamp(8.,30.)*k,
+                         col,
+-                        (w - x - sx).clamp(0., 320.),
++                        (w - x - sx).clamp(0., 320.*k),
+                     ),
+                     11 => c.line(
+                         [x, y],
+                         [(u + a).clamp(-64., w + 64.), (t + b).clamp(-64., h + 64.)],
+-                        1.5,
++                        1.5*k,
+                         col,
+                     ),
+                     12 => c.panel(
+@@ -327,8 +409,8 @@ impl State {
+                         false,
+                     ),
+                     13 => c.panel(
+-                        [x, y, a.clamp(0., 340.), b.clamp(0., 170.)],
+-                        11.,
++                        [x, y, o.v[2].clamp(0.,340.)*k, o.v[3].clamp(0.,170.)*k],
++                        11.*k,
+                         col,
+                         !self.cfg().classic,
+                     ),
+@@ -355,7 +437,7 @@ impl State {
+                             [x + g * radius, y + s * radius]
+                         };
+                         for j in 0..32 {
+-                            c.line(mark(j), mark(j + 1), 1.65, col);
++                            c.line(mark(j), mark(j + 1), 1.65*k, col);
+                         }
+                     }
+                     _ => {}
+@@ -366,14 +448,9 @@ impl State {
+                 .iter()
+                 .filter(|o| o.kind == 3 && !v.off.contains(&o.owner))
+             {
+-                let [x, y] = pos(d);
+-                self.button(
+-                    c,
+-                    [x.min(w - sx - 83.), y.min(h - sy - 31.), 82., 30.],
+-                    &d.text,
+-                    Script(Command::Push(id, d.id)),
+-                    true,
+-                );
++                let Some(p)=transforms[d.id as usize] else{continue};
++                let a=if editing { ScriptMove(id,d.id) } else { Script(Command::Push(id,d.id)) };
++                self.button(c,p.rect,&d.text,a,true);
+             }
+         }
+     }
+diff --git a/engine/crates/horizon-client/src/game/visuals/scripts/placement.rs b/engine/crates/horizon-client/src/game/visuals/scripts/placement.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..eef57655f99980a0ca0e28dca8ebbbf3f0c533ba
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/scripts/placement.rs
+@@ -0,0 +1,131 @@
++//! Geometry for public script widgets. Local units relative to a declared
++//! anchor. Only the native editor owns and changes these placements.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(super) struct Bounds(pub [f32; 4]);
++impl Bounds {
++    pub fn merged(self, other: Self) -> Self {
++        let [x, y, w, h] = self.0;
++        let [u, v, a, b] = other.0;
++        let (l, t) = (x.min(u), y.min(v));
++        Self([l, t, (x + w).max(u + a) - l, (y + h).max(v + b) - t])
++    }
++    pub fn command(kind: u8, [x, y, w, h]: [f32; 4], text_width: f32) -> Option<Self> {
++        let r = w.clamp(0., 108.);
++        Some(Self(match kind {
++            3 => [0., 0., 82., 30.],
++            10 => [x, y, text_width.clamp(0., 320.), w.clamp(8., 30.) * 1.2],
++            11 => [
++                x.min(w) - 0.8,
++                y.min(h) - 0.8,
++                (x - w).abs() + 1.6,
++                (y - h).abs() + 1.6,
++            ],
++            12 | 14 | 15 => [x - r, y - r, r * 2., r * 2.],
++            13 => [x, y, w.clamp(0., 340.), h.clamp(0., 170.)],
++            _ => return None,
++        }))
++    }
++}
++#[derive(Clone, Copy)]
++pub(super) struct Placed {
++    pub origin: [f32; 2],
++    pub zoom: f32,
++    pub rect: [f32; 4],
++}
++pub(super) fn layout(
++    size: [f32; 2],
++    safe: [f32; 2],
++    anchor: [f32; 2],
++    zoom: f32,
++    bounds: Bounds,
++) -> Placed {
++    let mut origin = [0.; 2];
++    let mut rect = [0.; 4];
++    let mut zoom = zoom.clamp(0.6, 2.);
++    // Only fit widgets with bounded local artwork. Very large drawings can
++    // legitimately be a full screen overlay; they must not capture gameplay.
++    for i in 0..2 {
++        let span = (size[i] - 2. * safe[i]).max(1.);
++        let available = span / bounds.0[i + 2].max(1.);
++        if available >= 0.6 {
++            zoom = zoom.min(available);
++        }
++    }
++    for i in 0..2 {
++        let lo = safe[i].min((size[i] * 0.5 - 1.).max(0.));
++        let hi = (size[i] - lo).max(lo + 1.);
++        let offset = bounds.0[i] * zoom;
++        let len = bounds.0[i + 2] * zoom;
++        let base = anchor[i] * size[i];
++        // Avoid translating deliberately off-screen geometry into the HUD.
++        if len <= hi - lo + 0.01 && offset.abs() <= size[i] {
++            origin[i] = (base + offset).clamp(lo, (hi - len).max(lo)) - offset;
++        } else {
++            origin[i] = base.clamp(lo, hi);
++        }
++        let left = (origin[i] + offset).clamp(lo, hi);
++        let right = (origin[i] + offset + len).clamp(lo, hi);
++        let extent = (right - left).max(30.).min(hi - lo);
++        rect[i] = ((left + right - extent) * 0.5).clamp(lo, (hi - extent).max(lo));
++        rect[i + 2] = extent;
++    }
++    Placed { origin, zoom, rect }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn anchor_stays_in_content() {
++        let b = Bounds::command(12, [0., 0., 20., 0.], 0.).unwrap();
++        let q = layout([960., 440.], [30., 10.], [0., 1.], 1.5, b);
++        assert_eq!(q.origin, [60., 400.]);
++        assert_eq!(q.rect, [30., 370., 60., 60.]);
++    }
++    #[test]
++    fn bounds_include_actual_endpoints_and_text() {
++        let a = Bounds::command(11, [40., 30., -30., -20.], 0.).unwrap();
++        let b = Bounds::command(10, [0., 10., 20., 0.], 124.).unwrap();
++        let c = a.merged(b);
++        assert!(c.0[0] < -30. && c.0[1] < -20.);
++        assert!(c.0[0] + c.0[2] >= 124. && c.0[1] + c.0[3] >= 34.);
++        assert!(Bounds::command(20, [0.; 4], 0.).is_none());
++    }
++    #[test]
++    fn orientation_and_touch_target() {
++        let button = Bounds::command(3, [0.; 4], 0.).unwrap();
++        for screen in [
++            [960., 440.],
++            [440., 960.],
++            [852., 393.],
++            [390., 844.],
++            [128., 70.],
++        ] {
++            for pos in [[0., 0.], [1., 1.], [0.61, 0.32]] {
++                for scale in [0.6, 1., 1.9, 2.] {
++                    let p = layout(screen, [16., 6.], pos, scale, button);
++                    let [x, y, w, h] = p.rect;
++                    assert!(
++                        x >= 15.99
++                            && y >= 5.99
++                            && x + w <= screen[0] - 15.99
++                            && y + h <= screen[1] - 5.99
++                            && h >= 29.99
++                    );
++                }
++            }
++        }
++    }
++    #[test]
++    fn overlarge_outliers_do_not_relocate_anchor() {
++        let p = layout(
++            [800., 400.],
++            [20., 10.],
++            [0.5, 0.5],
++            1.,
++            Bounds([-1000000., 0., 2000000., 20.]),
++        );
++        assert_eq!(p.origin, [400., 200.]);
++        assert!(p.rect[0] >= 20. && p.rect[2] <= 760.);
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index f7437a8b64b4057662d6e5ac04f3b93fff7a3f5f..aa91f90ef520f3307c42425448cb822e1a7c8abd 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -53,6 +53,9 @@ pub(super) enum Action {
+     Ink(usize),
+     Script(scripts::Command),
+     ScriptSlider(u32,u8),
++    ScriptMove(u32,u8),
++    ScriptSize(u32,u8,u8),
++    ScriptHide(u32,u8),
+     ColumnRow(usize,Option<Fx>,u8),
+     ColumnDrag(usize),
+     ColumnPage(i8),
+@@ -319,6 +322,7 @@ impl State {
+         match a {
+             Search=>self.field_caption(c,r,0,s,14.5),
+             Message=>self.field_caption(c,r,3,s,14.5),
++            ScriptMove(..)|Script(scripts::Command::Push(..))=>center(c,r,s,(14.5*(w/82.)).clamp(10.,22.),W),
+             _=>center(c,r,s,14.5,W)
+         }
+         self.zone(r, a);
+@@ -460,8 +464,8 @@ impl State {
+             self.aim(g, c);
+         }
+         self.hud(g, c, edit);
++        self.script_hud(c);
+         if edit { self.editor_tools(c); }
+-        if !edit { self.script_hud(c); }
+         if edit {
+             self.button(
+                 c,
+@@ -1131,6 +1135,7 @@ impl State {
+         match a {
+             PauseVisuals => self.begin_pause(),
+             Script(cmd)=>self.command(cmd),
++            ScriptHide(id,n)=>self.adjust_widget(id,n,[0.;2],None,true),
+             Open => {
+                 self.mode = Mode::Menu;
+                 self.changed = self.now;
+@@ -1323,6 +1328,7 @@ impl State {
+             Edit => {
+                 self.mode = Mode::Edit;
+                 self.selected_hud=None;
++                self.scripts.selected_widget=None;
+                 self.detail = None;
+             }
+             Done => {
+@@ -1332,6 +1338,7 @@ impl State {
+             }
+             AddHud=>{
+                 self.selected_hud=None;
++                self.scripts.selected_widget=None;
+                 self.mode=Mode::Menu;
+                 self.query.clear();
+                 self.detail=None;
+@@ -1340,6 +1347,7 @@ impl State {
+             }
+             Remove(f, button) => {
+                 self.selected_hud=None;
++                self.scripts.selected_widget=None;
+                 let s = self.cfg_mut().set(f);
+                 if button {
+                     s.bind = false
+@@ -1503,6 +1511,8 @@ impl State {
+                 self.cfg_mut().orb = [(at[0] / sw).clamp(0., 1.), (at[1] / sh).clamp(0., 1.)]
+             }
+             ScriptSlider(id,n)=>self.scripts.setting(id,n,Some((at[0]-x)/w.max(1.))),
++            ScriptMove(id,n) if d.moved => self.adjust_widget(id,n,[at[0]-d.last[0],at[1]-d.last[1]],None,false),
++            ScriptSize(id,n,axis) if d.moved => self.adjust_widget(id,n,[at[0]-d.last[0],at[1]-d.last[1]],Some(axis),false),
+             Ink(i) => {
+                 if let Some(ref mut picker)=self.picker {
+                     let u=((at[0]-x)/w).clamp(0.,1.);
+@@ -1635,18 +1645,21 @@ impl State {
+             let zones=self.zones.borrow();
+             let mut active=None;
+             for &(rect,a) in zones.iter(){
+-                let Move(f,b,_) = a else{continue};
++                let selected=match a {
++                    Move(f,b,_)=>self.selected_hud==Some((f,b)),
++                    ScriptMove(key,n)=>self.scripts.selected_widget==Some((key,n)),
++                    _=>continue,
++                };
+                 let [x,y,w,h]=rect;
+-                let selected=self.selected_hud==Some((f,b));
+                 let col=if selected {self.accent(238)}else{[238,234,255,90]};
+                 for (p,q) in [([x,y],[x+w,y]),([x+w,y],[x+w,y+h]),([x+w,y+h],[x,y+h]),([x,y+h],[x,y])]{
+                     c.line(p,q,if selected{1.46}else{0.76},col);
+                 }
+-                if selected{active=Some((rect,f,b));}
++                if selected{active=Some((rect,a));}
+             }
+             active
+         };
+-        let Some(([x,y,w,h],f,b))=pick else{return};
++        let Some(([x,y,w,h],action))=pick else{return};
+         // Keep controls separate on compact labels. Position handles outside
+         // the widget and flip them inward at the screen's usable boundary.
+         let right=if x+w+33.<sw-sx{x+w+16.}else{x-16.};
+@@ -1658,10 +1671,14 @@ impl State {
+         let shift=(sy+16.-mid.min(delete_y).min(handle_y)).max(0.)
+                    -(mid.max(delete_y).max(handle_y)-(sh-sy-16.)).max(0.);
+         for (id,cx,cy) in [(0u8,right,mid),(1,x+w*0.5,handle_y),(2,right,handle_y),(3,right,delete_y)]{
+-            if id==3&&f==Fx::Watermark{continue}
++            if id==3&&matches!(action,Move(Fx::Watermark,_,_)){continue}
+             let x0=cx.clamp(sx+16.,sw-sx-16.);
+             let y0=cy+shift;
+-            let action=if id==3{Remove(f,b)}else{ScaleHud(f,b,id)};
++            let action=match action {
++                Move(f,b,_)=>if id==3{Remove(f,b)}else{ScaleHud(f,b,id)},
++                ScriptMove(pkg,n)=>if id==3{ScriptHide(pkg,n)}else{ScriptSize(pkg,n,id)},
++                _=>continue,
++            };
+             let hot=self.drags.values().any(|d|d.action==action);
+             let color=if id==3{[205,53,85,234]}else if hot{self.accent(255)}else{[55,48,87,242]};
+             let r=if hot{14.}else{12.};
+@@ -2158,8 +2175,9 @@ impl Game<'_> {
+             }
+             if v.mode==Mode::Edit{
+                 match a {
+-                    Move(f,b,_)=>v.selected_hud=Some((f,b)),
+-                    Nothing=>v.selected_hud=None,
++                    Move(f,b,_)=>{v.selected_hud=Some((f,b));v.scripts.selected_widget=None;}
++                    ScriptMove(pkg,n)=>{v.selected_hud=None;v.scripts.selected_widget=Some((pkg,n));}
++                    Nothing=>{v.selected_hud=None;v.scripts.selected_widget=None;}
+                     _=>{}
+                 }
+             }

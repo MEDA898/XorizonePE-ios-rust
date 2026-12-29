@@ -1,0 +1,638 @@
+diff --git a/engine/crates/horizon-client/src/game/visuals/blast.rs b/engine/crates/horizon-client/src/game/visuals/blast.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba1c9b1ec55eb2fdecbce2e36f9a52e7a5d79573
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/blast.rs
+@@ -0,0 +1,443 @@
++//! Deterministic geometry for the explosion packet and its local menu sample.
++//! Positions are relative to one immutable world-space event. No world RNG,
++//! packet synthesis, physics updates or screen-space overlays on world faces.
++use glam::{DVec3, Vec3};
++use std::collections::VecDeque;
++use std::f32::consts::TAU;
++type Ink = [u8; 4];
++const MAX_EVENTS: usize = 16;
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(super) enum Mode {
++    Native,
++    Nova,
++    Quiet,
++    Ember,
++    Prism,
++}
++impl Mode {
++    pub fn from_index(i: usize) -> Self {
++        match i {
++            1 => Self::Nova,
++            2 => Self::Quiet,
++            3 => Self::Ember,
++            4 => Self::Prism,
++            _ => Self::Native,
++        }
++    }
++    pub fn custom(self) -> bool {
++        matches!(self, Self::Nova | Self::Ember | Self::Prism)
++    }
++}
++#[derive(Clone, Copy)]
++pub(super) struct Style {
++    pub mode: Mode,
++    ink: Ink,
++    n: usize,
++    spread: f32,
++    size: f32,
++    pub duration: f32,
++}
++fn unit(x: f32) -> f32 {
++    if x.is_finite() { x.clamp(0., 1.) } else { 0.5 }
++}
++impl Style {
++    // A two-pixel streak must remain legible inside a roughly 100px tile.
++    // Keep the path, density and palette; compensate only for glyph width.
++    pub fn thumbnail(mut self, since: f32) -> (Self, f32) {
++        self.size = 0.75 + self.size * 1.52;
++        // Keep the burst moving forward; the last embers from one cycle
++        // overlap the beginning of the next, never rewind the animation.
++        let t = (since.max(0.) / (self.duration * 2.7) + 0.16) % 0.63;
++        (self, t * self.duration)
++    }
++    pub fn new(index: usize, ink: Ink, params: [f32; 8], quality: usize) -> Self {
++        let [density, reach, scale, time, ..] = params.map(unit);
++        Self {
++            mode: Mode::from_index(index),
++            ink,
++            n: ((12 + quality.min(2) * 10) as f32 * (0.45 + density)).round() as usize,
++            spread: 1.6 + 2.8 * reach,
++            size: 0.58 + 0.92 * scale,
++            duration: 0.58 + 0.84 * time,
++        }
++    }
++}
++pub(super) struct Event {
++    pub at: DVec3,
++    pub start: f32,
++    pub style: Style,
++    pub seed: f32,
++}
++#[derive(Default)]
++pub(super) struct Events {
++    pub live: VecDeque<Event>,
++    serial: u32,
++}
++impl Events {
++    /// Only custom variants consume the emitter. Quiet suppresses particles alone.
++    pub fn accept(&mut self, at: DVec3, start: f32, style: Style) -> bool {
++        if !at.is_finite() || !start.is_finite() || style.mode == Mode::Native {
++            return false;
++        }
++        if style.mode.custom() {
++            if self.live.len() >= MAX_EVENTS {
++                self.live.pop_front();
++            }
++            self.serial = self.serial.wrapping_add(1);
++            let seed = (self.serial.wrapping_mul(0x9e3779b9) >> 8) as f32 / 16777216.;
++            self.live.push_back(Event {
++                at,
++                start,
++                style,
++                seed,
++            });
++        }
++        true
++    }
++    pub fn tick(&mut self, t: f32, active: bool) {
++        self.live
++            .retain(|e| active && (0.0..e.style.duration).contains(&(t - e.start)));
++    }
++}
++fn mix(a: Ink, b: Ink, k: f32, opacity: f32) -> Ink {
++    let l = unit(k);
++    let mut c = a;
++    for i in 0..3 {
++        c[i] = (a[i] as f32 * (1. - l) + b[i] as f32 * l).round() as u8;
++    }
++    c[3] = (a[3] as f32 * unit(opacity)).round() as u8;
++    c
++}
++fn noise(mut x: u32) -> f32 {
++    x = (x ^ (x >> 16)).wrapping_mul(0x7feb352d);
++    x = (x ^ (x >> 15)).wrapping_mul(0x846ca68b);
++    ((x ^ (x >> 16)) >> 8) as f32 / 16777216.
++}
++fn star(draw: &mut impl FnMut([Vec3; 4], [Ink; 4]), p: Vec3, u: Vec3, v: Vec3, tone: Ink) {
++    let pearl = mix(tone, [255; 4], 0.88, 1.);
++    for (a, b) in [(u, v), (v, u)] {
++        let b = b * 0.15;
++        draw(
++            [p + a, p + b, p - a, p - b],
++            [
++                mix(tone, pearl, 0., 0.32),
++                pearl,
++                mix(tone, pearl, 0., 0.32),
++                pearl,
++            ],
++        );
++    }
++}
++// A thin luminous front. The contour lies on a horizontal plane with a small
++// fixed inclination. Only the highlights face the eye.
++fn wave(draw: &mut impl FnMut([Vec3; 4], [Ink; 4]), s: Style, t: f32, seed: f32) {
++    if t >= 0.57 || s.mode == Mode::Ember {
++        return;
++    }
++    let k = t / 0.57;
++    let r = s.spread * (1. - (1. - k).powi(3)) * 0.82;
++    let thick = (0.043 + 0.089 * (1. - k)) * s.size;
++    let count = if s.n < 16 { 36 } else { 64 };
++    let rim = |i: usize| {
++        let a = TAU * (i % count) as f32 / count as f32;
++        let (sn, cs) = a.sin_cos();
++        let d = Vec3::new(cs, 0.17 * sn, sn);
++        let pulse = (a * 3. + seed * TAU + t * 7.).cos() * 0.5 + 0.5;
++        let ink = mix(
++            s.ink,
++            [255; 4],
++            0.22 + 0.68 * pulse,
++            (1. - k) * (0.44 + 0.56 * pulse),
++        );
++        (d, ink)
++    };
++    let (mut a, mut col) = rim(0);
++    for i in 1..=count {
++        let (b, next) = rim(i);
++        let edge = (r - thick).max(0.);
++        draw([a * r, b * r, b * edge, a * edge], [col, next, next, col]);
++        draw(
++            [a * r, b * r, b * (r + thick * 2.), a * (r + thick * 2.)],
++            [
++                mix(col, col, 0., 0.45),
++                mix(next, next, 0., 0.45),
++                [0; 4],
++                [0; 4],
++            ],
++        );
++        a = b;
++        col = next;
++    }
++}
++/// Both paths draw these exact positions. The caller translates once at
++/// double precision for the game, or projects into the preview's own bounds.
++pub(super) fn mesh(
++    s: Style,
++    age: f32,
++    seed: f32,
++    right: Vec3,
++    up: Vec3,
++    mut draw: impl FnMut([Vec3; 4], [Ink; 4]),
++) {
++    if !(0.0..s.duration).contains(&age) || !s.mode.custom() || s.ink[3] == 0 {
++        return;
++    }
++    let t = age / s.duration;
++    wave(&mut draw, s, t, seed);
++    let forward = right.cross(up);
++    let first = (1. - t * 4.4).max(0.);
++    if first > 0. {
++        star(
++            &mut draw,
++            Vec3::ZERO,
++            right * first * 0.83,
++            up * first * 0.63,
++            mix(s.ink, [255; 4], 0.75, first),
++        );
++    }
++    let salt = seed.to_bits();
++    for i in 0..s.n {
++        let id = salt ^ (i as u32 * 7);
++        let a = noise(id);
++        let b = noise(id + 1);
++        let spin = noise(id + 2);
++        let life = 0.67 + 0.33 * noise(id + 3);
++        let u = t / life;
++        if u >= 1. {
++            continue;
++        }
++        let phase = 2.3999631 * i as f32 + seed * TAU + (b - 0.5) * 0.32;
++        let (sn, cs) = phase.sin_cos();
++        let h = if s.mode == Mode::Ember {
++            0.13 + 0.86 * a
++        } else {
++            -0.38 + 1.37 * a
++        };
++        let radial = (1. - h * h).sqrt();
++        let dir = Vec3::new(cs * radial, h, sn * radial);
++        let power = s.spread * (0.53 + 0.47 * noise(id + 4));
++        let gravity = if s.mode == Mode::Ember { 0.69 } else { 0.32 };
++        let at = |z: f32| {
++            let lift = if s.mode == Mode::Ember {
++                0.19 * z
++            } else {
++                0.045 * z
++            };
++            dir * (power * (1. - (1. - z).powi(3)))
++                + Vec3::Y * (s.spread * (lift - gravity * z * z))
++        };
++        let p = at(u);
++        let fade = unit((1. - u) * 2.6);
++        let rad = (0.112 + 0.113 * b) * s.size * (1. - u * 0.33);
++        let (sin, cos) = (TAU * spin + u * (3. + spin * 3.)).sin_cos();
++        let x = (right * cos + up * sin) * rad;
++        let y = (up * cos - right * sin) * rad;
++        let tail = at((u - 0.095 - 0.15 * b).max(0.));
++        let d = p - tail;
++        let width = forward.cross(d).normalize_or_zero() * rad;
++        let ink = match s.mode {
++            Mode::Ember => mix(
++                s.ink,
++                [255, 113, 24, 255],
++                if i % 5 == 0 { 0.08 } else { 0.78 + 0.21 * b },
++                fade,
++            ),
++            Mode::Prism => mix(s.ink, [157, 100, 255, 255], 0.25 + 0.39 * sin.abs(), fade),
++            _ => mix(s.ink, [255; 4], 0.04 + 0.27 * b, fade),
++        };
++        // Soft falloff at each luminous point. Transparent vertices retain
++        // RGB so interpolation cannot introduce a dark rim.
++        let near = mix(
++            ink,
++            ink,
++            0.,
++            if s.mode == Mode::Ember { 0.50 } else { 0.31 },
++        );
++        let clear = mix(ink, ink, 0., 0.);
++        let ax = x * 1.12;
++        let ay = y * 1.12;
++        let rim = [ax + ay, ay - ax, -ax - ay, ax - ay];
++        for j in 0..4 {
++            draw(
++                [p, p + rim[j], p + rim[(j + 1) % 4], p],
++                [near, clear, clear, near],
++            );
++        }
++        let white = mix(ink, [255; 4], 0.84, 1.);
++        let dark = mix(ink, [31, 23, 78, 255], 0.47, 0.84);
++        if s.mode == Mode::Ember || (s.mode == Mode::Nova && i % 3 == 0) {
++            for (r, aa) in [(0.65, 0.24), (0.205, 0.96)] {
++                let w = width * r;
++                draw(
++                    [tail - w * 0.12, p - w, p + w, tail + w * 0.12],
++                    [
++                        mix(ink, ink, 0., 0.),
++                        mix(ink, white, 0.36, aa),
++                        mix(ink, white, 0.36, aa),
++                        mix(ink, ink, 0., 0.),
++                    ],
++                );
++            }
++        }
++        match s.mode {
++            Mode::Prism => {
++                // Facets rotate about two independent axes. Distinct tones
++                // give the shard volume even at the menu's orthographic scale.
++                let half = x * (0.5 + 0.31 * (3. * u + spin).sin()) + forward * rad * 0.24;
++                let point = y * 1.21;
++                let ridge = p + forward * rad * 0.45 + half * 0.14;
++                for (a, b, light) in [
++                    (point, half, white),
++                    (half, -point, ink),
++                    (-point, -half, dark),
++                    (-half, point, mix(ink, white, 0.28, 1.)),
++                ] {
++                    draw(
++                        [ridge, p + a, p + b, ridge],
++                        [light, light, mix(light, ink, 0.38, 1.), light],
++                    );
++                }
++                if i % 4 == 0 {
++                    star(&mut draw, p + point, x * 0.48, y * 0.48, white)
++                }
++            }
++            Mode::Ember => {
++                let w = (if d.length_squared() > 1e-8 { width } else { x }) * 0.35;
++                let a = (d.normalize_or_zero() + Vec3::Y * 0.16) * rad * 0.72;
++                draw([p + a, p + w, p - a, p - w], [white, ink, dark, ink]);
++            }
++            _ => {
++                let pulse = 0.62 + 0.38 * (spin * TAU + 12. * u).cos().abs();
++                star(&mut draw, p, x * pulse, y * pulse, ink);
++                draw(
++                    [p + x * 0.22, p + y * 0.22, p - x * 0.22, p - y * 0.22],
++                    [white; 4],
++                );
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn make(style: usize) -> Style {
++        Style::new(style, [95, 185, 252, 167], [0.5; 8], 1)
++    }
++    fn sample(s: Style, t: f32) -> Vec<([Vec3; 4], [Ink; 4])> {
++        let mut out = vec![];
++        mesh(
++            s,
++            t,
++            0.618034,
++            Vec3::X,
++            Vec3::new(0., 0.96, -0.28),
++            |p, c| out.push((p, c)),
++        );
++        out
++    }
++    #[test]
++    fn compatibility() {
++        let mut q = Events::default();
++        assert!(!q.accept(DVec3::ZERO, 0., make(0)));
++        assert!(q.accept(DVec3::ZERO, 0., make(2)));
++        assert!(!q.accept(DVec3::ZERO, 0., make(usize::MAX)));
++        assert!(q.live.is_empty());
++        assert!(q.accept(DVec3::ZERO, 0., make(1)));
++        assert_eq!(q.live.len(), 1);
++        assert_eq!(q.live[0].style.mode, Mode::Nova);
++        assert!(sample(make(0), 0.4).is_empty() && sample(make(2), 0.4).is_empty());
++    }
++    #[test]
++    fn queue_is_finite_and_local() {
++        let mut q = Events::default();
++        assert!(!q.accept(DVec3::NAN, 0., make(1)));
++        assert!(!q.accept(DVec3::ZERO, f32::NAN, make(3)));
++        for i in 0..30 {
++            assert!(q.accept(DVec3::splat(29_000_000.01 + i as f64), 4., make(4)))
++        }
++        assert_eq!(q.live.len(), 16);
++        let first = &q.live[0];
++        assert_eq!(first.start, 4.);
++        assert!((first.at.x - 29_000_014.01).abs() < 1e-7);
++        assert_ne!(first.seed, q.live[1].seed);
++        q.tick(4.5, true);
++        assert_eq!(q.live.len(), 16);
++        q.tick(5.1, true);
++        assert_eq!(q.live.len(), 0);
++        q.accept(DVec3::ZERO, 6., make(1));
++        q.tick(6.1, false);
++        assert!(q.live.is_empty());
++    }
++    #[test]
++    fn replay_same_geometry_and_decay() {
++        let mut prev = None;
++        for style in [1, 3, 4] {
++            let s = make(style);
++            let now = sample(s, 0.35);
++            assert!(!now.is_empty());
++            assert_eq!(now, sample(s, 0.35));
++            assert_ne!(prev.as_ref(), Some(&now));
++            assert_ne!(now, sample(s, 0.38));
++            prev = Some(now);
++            for t in [-0.001, s.duration, s.duration + 0.1, f32::NAN] {
++                assert!(sample(s, t).is_empty())
++            }
++        }
++    }
++    #[test]
++    fn preview_stays_in_bay_and_opacity_respected() {
++        for mode in [1, 3, 4] {
++            for params in [
++                [0.; 8],
++                [1.; 8],
++                [f32::NAN; 8],
++                [0.9, 1., 1., 0., 0., 0., 0., 0.],
++            ] {
++                for quality in [0, 1, 2, 99] {
++                    let s = Style::new(mode, [151, 223, 255, 78], params, quality);
++                    for k in 0..41 {
++                        let facets = sample(s, s.duration * k as f32 / 41.);
++                        assert!(facets.len() <= 565);
++                        for (face, ink) in facets {
++                            for p in face {
++                                assert!(p.is_finite());
++                                assert!(p.x.abs() * 0.098 < 0.48);
++                                let y = 0.52 - p.dot(Vec3::new(0., 0.96, -0.28)) * 0.098;
++                                assert!((0.02..0.98).contains(&y), "{p:?}");
++                            }
++                            assert!(ink.iter().all(|p| p[3] <= 78));
++                        }
++                    }
++                }
++            }
++        }
++    }
++    #[test]
++    fn preview_loops_without_empty_frames() {
++        for mode in [1, 3, 4] {
++            let base = make(mode);
++            for step in 0..70 {
++                let (thumb, age) = base.thumbnail(step as f32 * 0.05);
++                assert_eq!(base.n, thumb.n);
++                assert_eq!(base.spread, thumb.spread);
++                let faces = sample(thumb, age);
++                assert!(faces.len() > 20);
++                for (face, _) in faces {
++                    assert!(face.iter().all(|p| p.is_finite()))
++                }
++            }
++        }
++    }
++    #[test]
++    fn controls_are_independent() {
++        let mut opts = [0.5; 8];
++        for index in 0..4 {
++            opts[index] = 1.;
++            let s = Style::new(1, make(1).ink, opts, 1);
++            assert_ne!(sample(make(1), 0.33), sample(s, 0.33));
++            opts[index] = 0.5;
++        }
++        assert!(sample(Style::new(1, [255, 80, 140, 0], opts, 1), 0.1).is_empty());
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/config.rs b/engine/crates/horizon-client/src/game/visuals/config.rs
+index c2f6e60714ef230dbe973e13be67faef9f03ad09..2d883da0f3fc22ab58054965a67948f7c91e2061 100644
+--- a/engine/crates/horizon-client/src/game/visuals/config.rs
++++ b/engine/crates/horizon-client/src/game/visuals/config.rs
+@@ -494,7 +494,7 @@ impl Profile {
+             let s = self.mods.entry(f).or_insert(template.mods[&f]);
+             s.color %= COLORS.len();
+             s.trace%=3;
+-            s.style %= match f {Fx::Jump|Fx::PlayerEsp|Fx::EntityEsp=>5,Fx::Badge=>3,Fx::Sky=>6,Fx::Arrows|Fx::Totem=>2,Fx::Aura|Fx::ItemTags|Fx::Swords|Fx::Storage|Fx::Minerals=>3,_=>4};
++            s.style %= match f {Fx::Blast|Fx::Jump|Fx::PlayerEsp|Fx::EntityEsp=>5,Fx::Badge=>3,Fx::Sky=>6,Fx::Arrows|Fx::Totem=>2,Fx::Aura|Fx::ItemTags|Fx::Swords|Fx::Storage|Fx::Minerals=>3,_=>4};
+             s.back %= 4;
+             s.accent %= COLORS.len();
+             if f == Fx::Watermark {
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index 274168662d1d0fcd62d2c2664f9ee97d809d1067..837db1c0e3a35b79d8b5d04527214adc2ce8cc2a 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -16,6 +16,7 @@ pub(super) mod permissions;
+ mod motes;
+ mod impact;
+ mod lightwork;
++mod blast;
+ mod scene;
+ mod survey;
+ mod works;
+@@ -120,6 +121,7 @@ struct Motion {
+     jumps: VecDeque<(DVec3, f32)>,
+     trail: VecDeque<(DVec3, f32)>,
+     bursts: VecDeque<(DVec3, f32, Fx)>,
++    explosions: blast::Events,
+     emote: f32,
+     confirmed: Option<f32>,
+ }
+@@ -556,13 +558,9 @@ impl State {
+     }
+     pub(super) fn blast(&mut self, p: [f64; 3]) -> bool {
+         let s = self.get(Fx::Blast);
+-        if !self.on(Fx::Blast) || s.style % 3 == 0 {
+-            return false;
+-        }
+-        if s.style % 3 == 1 {
+-            self.burst(DVec3::from_array(p), Fx::Blast)
+-        }
+-        true
++        if !self.on(Fx::Blast) { return false; }
++        let style = blast::Style::new(s.style, s.tint(), s.value, self.cfg().quality);
++        self.motion.explosions.accept(DVec3::from_array(p), self.now, style)
+     }
+     fn burst(&mut self, p: DVec3, k: Fx) {
+         if self.motion.bursts.len() >= 16 {
+@@ -928,6 +926,8 @@ impl Game<'_> {
+         let eye = pos+DVec3::Y*self.view.eye_height as f64;
+         let smooth = v.get(Fx::Look).value[1];
+         let trail = v.on(Fx::Trail);
++        let custom_blast = v.on(Fx::Blast) && blast::Mode::from_index(v.get(Fx::Blast).style).custom();
++        v.motion.explosions.tick(now, in_world && custom_blast);
+         let jump = v.on(Fx::Jump);
+         if v.on(Fx::Projectiles) && in_world {
+             let a=self.clock.fraction().clamp(0.,1.);
+diff --git a/engine/crates/horizon-client/src/game/visuals/panels.rs b/engine/crates/horizon-client/src/game/visuals/panels.rs
+index c914c09683dcf6977ada42bfb4236a5bf9e0ab25..87acbd078dfb012a1a757768e07fbe73526c148c 100644
+--- a/engine/crates/horizon-client/src/game/visuals/panels.rs
++++ b/engine/crates/horizon-client/src/game/visuals/panels.rs
+@@ -8,6 +8,7 @@ impl State {
+         c.text(x + 16., y + 13., f.name(false), 21., W, w - 32.);
+         let desc = f.desc(self.cfg().ru);
+         let extra=match f {
++            Fx::Blast=>self.tr("Classic keeps game particles. Minimal removes them. Nova, Ember and Prism use your color and motion settings. Damage and sound stay unchanged.","Classic сохраняет частицы игры, Minimal убирает их. Для Nova, Ember и Prism выберите цвет и настройте разлёт. Звук и урон не меняются."),
+             Fx::Pet=>self.tr("Firefly orbits you. Walking pets follow your steps. Set size, distance and response. Colour changes the scarf, collar or shell.","Светлячок кружит вокруг. Остальные питомцы идут по следу. Задайте размер, дистанцию и отклик. Цвет меняет шарф, ошейник или корпус."),
+             Fx::Jump=>self.tr("Choose a pattern and set the radius and expansion rate. Look down or switch to third person to see the ring.","Выберите узор, радиус и скорость раскрытия. Кольцо появляется под ногами. Посмотрите вниз или включите вид от третьего лица."),
+             Fx::Predict=>self.tr("Hold a throwable. The curve follows your aim and bow draw to the first block. Spread can change the impact.","Возьмите метательный предмет. Линия учитывает направление и натяжение лука до первого блока. Разброс может изменить точку попадания."),
+@@ -140,6 +141,15 @@ impl State {
+             Reset(f),
+             false,
+         );
++        if f == Fx::Blast && !blast::Mode::from_index(s.style).custom() {
++            let text = if s.style == 2 {
++                self.tr("Explosion particles are hidden. Sound stays on.", "Частицы взрыва скрыты. Звук сохраняется.")
++            } else {
++                self.tr("Use the game's explosion particles.", "Используются стандартные частицы игры.")
++            };
++            c.text(x + 6., b + 49., text, 15., MUTED, w - 12.);
++            return;
++        }
+         if has_color(f) {
+             let a = if labels.is_empty() { b } else { b + 37. };
+             for (i, col) in COLORS.iter().enumerate() {
+@@ -180,7 +190,34 @@ impl State {
+         }
+         // Reserve a separate bay for the real crosshair drawing routine.
+         // Variant labels, palette and slider hit boxes never overlap it.
+-        let w = if matches!(f,Fx::Cross|Fx::Confirm) {
++        let w = if f == Fx::Blast {
++            let d = (w * 0.24).clamp(78., 110.);
++            let left = x + w - d;
++            let top = b - 30.;
++            let (cx, cy) = (left + d * 0.5, top + d * 0.52);
++            c.panel([left, top, d, d], 16., [65,58,89,195], !self.cfg().classic);
++            c.panel([left+2., top+2., d-4., d-4.], 14., [10,11,25,247], false);
++            let style = blast::Style::new(s.style, s.tint(), s.value, self.cfg().quality);
++            let since = self.segment.filter(|(fx,_,_)| *fx == f).map_or(0.,|(_,_,at)| at);
++            let (style, age) = style.thumbnail(self.now - since);
++            let alpha = (1. - age / style.duration).clamp(0.,1.);
++            let mut haze = s.tint();
++            haze[3] = (haze[3] as f32 * 0.30 * alpha) as u8;
++            c.glow(cx, cy, d*0.4, haze);
++            // Orthographic projection of the same emitter, with a gentle downward view.
++            let up = Vec3::new(0.,0.96,-0.28);
++            for sample in [age+style.duration*0.63, age] {
++                blast::mesh(style, sample, 0.618034, Vec3::X, up, |face, colors| {
++                    let points = face.map(|p| [cx + p.x*d*0.098, cy - p.dot(up)*d*0.098]);
++                    if points.iter().any(|[px,py]| *px < left+3. || *px > left+d-3. || *py < top+3. || *py > top+d-3.) {
++                        return;
++                    }
++                    let color = std::array::from_fn(|i| (colors.iter().map(|c| c[i] as u16).sum::<u16>() / 4) as u8);
++                    c.face(points, None, color);
++                });
++            }
++            w - d - 12.
++        } else if matches!(f,Fx::Cross|Fx::Confirm) {
+             let d = (w*0.21).clamp(64.,98.);
+             let left=x+w-d;
+             let top=b+1.;
+diff --git a/engine/crates/horizon-client/src/game/visuals/scene.rs b/engine/crates/horizon-client/src/game/visuals/scene.rs
+index 2621b006492a1582e12a3b2ba05000604a96c372..76fe6749a2b0caf4ce9965a7557d5f386861e474 100644
+--- a/engine/crates/horizon-client/src/game/visuals/scene.rs
++++ b/engine/crates/horizon-client/src/game/visuals/scene.rs
+@@ -250,6 +250,14 @@ impl State {
+                 last = Some((pos, u));
+             }
+         }
++        if self.on(Fx::Blast) && blast::Mode::from_index(self.get(Fx::Blast).style).custom() {
++            for e in &self.motion.explosions.live {
++                let center = rel(e.at);
++                blast::mesh(e.style, t - e.start, e.seed, right, up, |vertices, ink| {
++                    c.gradient(vertices.map(|p| center + p), ink);
++                });
++            }
++        }
+         for &(origin, at, f) in &self.motion.bursts {
+             let age = t - at;
+             let settings = self.get(f);
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index bf261d41615e3294e437432106cab4a17019b74f..f7437a8b64b4057662d6e5ac04f3b93fff7a3f5f 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -125,7 +125,7 @@ fn styles(f: Fx) -> &'static [&'static str] {
+         Fx::Pet => &["Firefly","Fox","Penguin","Kettle"],
+         Fx::Swords=>&["Opal","Ember","Satin"],
+         Fx::Swing => &["Arc", "Slash", "Lift", "Spin"],
+-        Fx::Blast => &["Classic", "Nova", "Minimal"],
++        Fx::Blast => &["Classic", "Nova", "Minimal", "Ember", "Prism"],
+         Fx::Sky => &["Aurora", "Galaxy", "Nebula", "Sunset", "Polar Silk", "Twilight"],
+         Fx::Cross => &["Plus", "Dot", "Circle", "Chevron"],
+         Fx::Clock => &["24 h", "12 h"],
+@@ -228,7 +228,10 @@ fn params(f: Fx) -> &'static [(&'static str, &'static str)] {
+         Fx::Sky => &[("Intensity", "Сила")],
+         Fx::Projectiles => &[("Width","Толщина"),("Lifetime","Длина"),("Spark size","Размер искр")],
+         Fx::Dust => &[("Density","Плотность"),("Motion","Движение"),("Size","Размер")],
+-        Fx::Blast => &[("Density", "Плотность")],
++        Fx::Blast => &[
++            ("Density", "Плотность"), ("Spread", "Разлёт"),
++            ("Size", "Размер"), ("Lifetime", "Время жизни"),
++        ],
+         Fx::Hat | Fx::Wings => &[
+             ("Size", "Размер"),
+             ("Motion", "Движение"),
+@@ -368,6 +371,8 @@ impl State {
+             Slide(Some(Fx::AirPlace),0)=>format!("{:.1} m",1.5+val*2.5),
+             Slide(Some(Fx::FastPlace),0)=>format!("{} ms",assist::place_ms(val)),
+             Slide(Some(Fx::WaterSpeed|Fx::Fly),0)=>format!("{:.0}%",25.+75.*val),
++            Slide(Some(Fx::Blast),1)=>format!("{:.1} {}",1.6+val*2.8,self.tr("b","бл.")),
++            Slide(Some(Fx::Blast),3)=>format!("{:.2} {}",0.58+val*0.84,self.tr("s","с")),
+             Slide(Some(Fx::AutoArmor),0)=>format!("{:.0} {}",1500.*val,self.tr("ms","мс")),
+             Slide(Some(Fx::AutoArmor),1)=>format!("{:.0}%",20.*val),
+             Slide(Some(Fx::Totem),0)=>format!("{:.0} HP",1.+(val*19.).round()),
+@@ -2232,10 +2237,10 @@ mod tests {
+         s.cfg_mut().set(Fx::Blast).on = true;
+         s.enabled = false;
+         assert!(!s.blast([0.; 3]));
+-        assert!(s.motion.bursts.is_empty());
++        assert!(s.motion.explosions.live.is_empty());
+         s.enabled = true;
+         assert!(s.blast([0.; 3]));
+-        assert_eq!(s.motion.bursts.len(), 1);
++        assert_eq!(s.motion.explosions.live.len(), 1);
+     }
+     #[test]
+     fn permission_binds_and_search() {

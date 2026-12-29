@@ -1,0 +1,611 @@
+diff --git a/engine/crates/horizon-client/src/game/integrated.rs b/engine/crates/horizon-client/src/game/integrated.rs
+index 8f6b8e9d75879c1766fee839454cabb2c2f7f43f..a5a4069b6d2f13865677af00de3ec0e7e147f603 100644
+--- a/engine/crates/horizon-client/src/game/integrated.rs
++++ b/engine/crates/horizon-client/src/game/integrated.rs
+@@ -163,7 +163,14 @@ impl Integrated {
+             };
+             let owner=g.serving.as_ref().map(|s|s.owner);
+             let matched=g.lan.as_ref().and_then(|h|h.hub.guests.iter().find(|p|Some(p.uuid)==owner&&p.placed)).is_some_and(|p|{
+-                p.selected==selected && expected.iter().all(|(slot,stack)|*slot<36&&p.inventory.get(*slot).is_some_and(|x|same(x,stack))) &&
++                p.selected==selected && expected.iter().all(|(slot,stack)|{
++                    // Use the same internal inventory indices as menu_slot.
++                    match *slot {
++                        0..=35=>p.inventory.get(*slot),
++                        500..=503=>p.armor.get(*slot-500),
++                        _=>None,
++                    }.is_some_and(|x|same(x,stack))
++                }) &&
+                 offhand.as_ref().is_none_or(|o|same(o,&p.offhand))
+             });
+             let _=reply.try_send(matched);
+diff --git a/engine/crates/horizon-client/src/game/visuals/armor_choice.rs b/engine/crates/horizon-client/src/game/visuals/armor_choice.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..80231fd156d931eecb93a749cc362a1b6a2316d2
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/armor_choice.rs
+@@ -0,0 +1,119 @@
++//! Local ordering only. Scores are a selection preference, not an estimate of damage.
++#[derive(Clone, Copy, Debug, Default)]
++pub(super) struct Stats {
++    pub armor: f64,
++    pub toughness: f64,
++    pub protection: u32,
++    pub specialized: u32,
++    pub upkeep: u32,
++    pub damage: u32,
++    pub max: u32,
++    pub binding: bool,
++}
++#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
++pub(super) struct Rank(i32, i32, i32, u32, u32, u32);
++
++impl Stats {
++    pub(super) fn rank(self, floor: u32, worn: bool) -> Option<Rank> {
++        if self.binding
++            || !self.armor.is_finite()
++            || !self.toughness.is_finite()
++            || self.armor <= 0.
++            || self.toughness < 0.
++        {
++            return None;
++        }
++        let condition = if self.max == 0 {
++            10000
++        } else {
++            (10000 * self.max.saturating_sub(self.damage) as u64 / self.max as u64) as u32
++        };
++        if !worn && (condition < 100 * floor || self.max > 0 && self.damage >= self.max) {
++            return None;
++        }
++        let def = (self.armor * 100.).round() as i32;
++        let toughness = (self.toughness * 100.).round() as i32;
++        // Value generic protection first, then physical strength, then
++        // damage-specific enchantments, upkeep and remaining wear. A tie
++        // keeps the current piece and the order is transitive.
++        let value = def
++            .saturating_add(toughness / 5)
++            .saturating_add(self.protection.min(4) as i32 * 65);
++        Some(Rank(
++            value,
++            def,
++            toughness,
++            self.specialized,
++            self.upkeep,
++            condition,
++        ))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn armor(v: f64) -> Stats {
++        Stats {
++            armor: v,
++            max: 200,
++            ..Default::default()
++        }
++    }
++    #[test]
++    fn protection_toughness_and_wear() {
++        let plain = armor(3.);
++        let prot = Stats {
++            protection: 3,
++            ..armor(2.)
++        };
++        let tough = Stats {
++            toughness: 2.,
++            ..plain
++        };
++        let worn = Stats {
++            damage: 26,
++            ..plain
++        };
++        let r = |s: Stats| s.rank(5, false).unwrap();
++        assert!(r(plain) > r(worn));
++        assert!(r(tough) > r(plain));
++        assert!(r(prot) > r(plain));
++        assert!(
++            r(Stats {
++                specialized: 1,
++                ..plain
++            }) > r(plain)
++        );
++        assert!(r(Stats { upkeep: 2, ..plain }) > r(plain));
++        assert_eq!(
++            r(Stats {
++                max: 400,
++                damage: 52,
++                ..plain
++            }),
++            r(worn)
++        );
++    }
++    #[test]
++    fn bound_unknown_broken_and_border() {
++        for s in [
++            armor(0.),
++            armor(f64::NAN),
++            Stats {
++                binding: true,
++                ..armor(8.)
++            },
++        ] {
++            assert!(s.rank(0, false).is_none() && s.rank(0, true).is_none());
++        }
++        let low = Stats {
++            damage: 190,
++            ..armor(5.)
++        };
++        assert!(low.rank(5, false).is_some());
++        assert!(low.rank(6, false).is_none());
++        assert!(low.rank(6, true).is_some());
++        assert!(Stats { damage: 200, ..low }.rank(0, false).is_none());
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/config.rs b/engine/crates/horizon-client/src/game/visuals/config.rs
+index d3ddaac2a0b4a8e1c9e7052bcad6cb6c201761a4..c2f6e60714ef230dbe973e13be67faef9f03ad09 100644
+--- a/engine/crates/horizon-client/src/game/visuals/config.rs
++++ b/engine/crates/horizon-client/src/game/visuals/config.rs
+@@ -109,6 +109,7 @@ catalog! {
+  WaterSpeed 8 "Water Speed" "Плавание" "Swimming pace and forward sprint in water" "Скорость плавания и спринт в воде";
+  FastPlace 11 "Fast Place" "Строительство" "Repeat while holding Use after a confirmed placement" "Повтор установки при удержании после подтверждения блока";
+  AirPlace 11 "Air Place" "В воздухе" "Place a block at a free point on your aim ray in a private world" "Установка блока в свободной точке на линии прицела в своём мире";
++ AutoArmor 10 "Auto Armor" "Автоброня" "Equip stronger armor from your inventory" "Выбор брони из инвентаря";
+ }
+ pub const COLORS: [[u8; 4]; 7] = [
+     [127, 227, 255, 255],
+@@ -329,6 +330,7 @@ impl Default for Profile {
+                 Fx::Bps => s.pos = [0.05, 0.235, 1.],
+                 Fx::Armor => s.pos = [0.38, 0.8, 1.],
+                 Fx::Potion => s.pos = [0.74, 0.24, 1.],
++                Fx::AutoArmor=>{s.value[0]=0.2;s.value[1]=0.25;}
+                 Fx::Totem=>{s.flags[0]=true;s.value[0]=5./19.;s.value[1]=0.1;}
+                 Fx::Aura=>{s.flags[0]=true;s.value[0]=0.95;s.value[1]=0.36;s.value[2]=0.36;}
+                 Fx::Fly|Fx::WaterSpeed=>{s.flags[0]=true;s.value[0]=1.;}
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index f51b1b56eea951059fc75b269d6fdd6afb40d25f..274168662d1d0fcd62d2c2664f9ee97d809d1067 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -20,6 +20,7 @@ mod scene;
+ mod survey;
+ mod works;
+ mod totems;
++mod wardrobe;
+ mod assist;
+ mod sword;
+ mod ui;
+@@ -138,6 +139,7 @@ pub(super) struct State {
+     view_pose:glam::Mat4,
+     work:works::Session,
+     totems:totems::Totems,
++    wardrobe:wardrobe::Wardrobe,
+     assist:assist::Assist,
+     scripts: ui::Desk,
+     pin: ui::Pin,
+@@ -217,6 +219,7 @@ impl State {
+             view_pose:glam::Mat4::IDENTITY,
+             work:Default::default(),
+             totems:Default::default(),
++            wardrobe:Default::default(),
+             assist:Default::default(),
+             scripts: Default::default(),
+             pin: Default::default(),
+@@ -321,7 +324,7 @@ impl State {
+         if next != self.lease_epoch || (self.was_accessible && !admitted) {
+             self.mode = Mode::Play;
+             self.cancel_native();
+-            self.scripts.clear();self.column_release();self.survey=Default::default();self.work=Default::default();self.assist=Default::default();self.totems=Default::default();
++            self.scripts.clear();self.column_release();self.survey=Default::default();self.work=Default::default();self.assist=Default::default();self.totems=Default::default();self.wardrobe=Default::default();
+             self.pin=Default::default();
+             self.help = None; self.edit_text = None; self.typing = None;
+             self.flipped = None; self.detail = None;
+@@ -707,7 +710,7 @@ impl Game<'_> {
+         if self.visuals.location.key != scope {
+             let v = &mut self.visuals;
+             v.location.key = scope;
+-            v.scripts.clear();v.column_release();v.survey=Default::default();v.work=Default::default();v.assist=Default::default();v.totems=Default::default();
++            v.scripts.clear();v.column_release();v.survey=Default::default();v.work=Default::default();v.assist=Default::default();v.totems=Default::default();v.wardrobe=Default::default();
+             v.location.dim = self.dim.id().into();
+             v.selected_mark = 0;
+             v.selected_death = 0;
+@@ -737,6 +740,7 @@ impl Game<'_> {
+                 if ok && swim.on {(swim.value[1]*100.).round() as u8} else {0});
+         }
+         self.auto_totem_tick();
++        self.armor_assist_tick();
+         self.aim_assist_tick();
+         let in_world = self.player.is_some() && !self.shows_panorama();
+         let playing = in_world
+diff --git a/engine/crates/horizon-client/src/game/visuals/panels.rs b/engine/crates/horizon-client/src/game/visuals/panels.rs
+index 4f46cbc30b90f654b84dcad52b9e6392f3af0acd..c914c09683dcf6977ada42bfb4236a5bf9e0ab25 100644
+--- a/engine/crates/horizon-client/src/game/visuals/panels.rs
++++ b/engine/crates/horizon-client/src/game/visuals/panels.rs
+@@ -13,6 +13,7 @@ impl State {
+             Fx::Predict=>self.tr("Hold a throwable. The curve follows your aim and bow draw to the first block. Spread can change the impact.","Возьмите метательный предмет. Линия учитывает направление и натяжение лука до первого блока. Разброс может изменить точку попадания."),
+             Fx::Look=>self.tr("Drag to orbit the player without changing direction. Pin a button to return to your first-person view.","Вращайте камеру пальцем, сохраняя курс персонажа. Закрепите кнопку для быстрого возврата в вид от первого лица."),
+             Fx::Target|Fx::Focus=>self.tr("Another hit restarts the timer. Drag the duration slider to keep the response visible for longer.","Повторное попадание перезапускает таймер. Увеличьте время, чтобы дольше видеть отклик после удара."),
++            Fx::AutoArmor=>self.tr("Compares armor, toughness, protection enchantments and wear. Keeps bound gear, elytra and other utility items. Swaps only in your private world.","Сравнивает защиту, твёрдость, чары и износ. Сохраняет элитры и предметы с проклятием несъёмности. Меняет броню только в своём закрытом мире."),
+             Fx::Tnt=>self.tr("Shows remaining fuse time. The arc counts down each second and turns red for the last second.","Показывает время до взрыва. Шкала отсчитывает каждую секунду и краснеет на последней."),
+             Fx::Way|Fx::Death=>self.tr("Select a saved position with the arrows. The HUD displays the distance and precise coordinates in this dimension.","Переключайте сохранённые позиции стрелками. В текущем измерении на HUD видны точные координаты и расстояние."),
+             Fx::Tool|Fx::Weapon=>self.tr("Set independent switch and return delays. Choosing another slot yourself cancels the return.","Задайте задержку выбора и возврата. Ручной выбор другого слота отменяет возврат."),
+@@ -229,6 +230,7 @@ impl State {
+             Fx::Water => Some(self.tr("Clear overlay", "Скрыть пелену")),
+             Fx::Shield | Fx::Fire => Some(self.tr("Hide model", "Скрыть")),
+             Fx::Target => Some(self.tr("Show equipment", "Экипировка цели")),
++            Fx::AutoArmor => Some(self.tr("Only empty slots","Только пустые слоты")),
+             Fx::Tnt if game.is_some_and(|g|g.work_permitted()) => Some(self.tr("Through blocks", "Сквозь блоки")),
+             Fx::Cross => Some(self.tr("Outline", "Обводка")),
+             Fx::Badge => Some(self.tr("Glint", "Блик")),
+diff --git a/engine/crates/horizon-client/src/game/visuals/totems.rs b/engine/crates/horizon-client/src/game/visuals/totems.rs
+index 42c02ac1c8eed2abec15b02fcb46a62d8cdfa768..c6a08854f2df6293a8fe6d7de31e435faf57ef9f 100644
+--- a/engine/crates/horizon-client/src/game/visuals/totems.rs
++++ b/engine/crates/horizon-client/src/game/visuals/totems.rs
+@@ -8,7 +8,7 @@ fn is_totem(slot: &Stack) -> bool {
+     slot.as_ref()
+         .is_some_and(|s| &*s.item == "minecraft:totem_of_undying" && s.count == 1)
+ }
+-fn same(a: &Stack, b: &Stack) -> bool {
++pub(super) fn same(a: &Stack, b: &Stack) -> bool {
+     if a == b {
+         return true;
+     }
+@@ -61,6 +61,12 @@ pub(super) struct Totems {
+     pub spent: u32,
+ }
+ impl Totems {
++    pub(super) fn reserved_slot(&self,i:usize)->bool{
++        self.reserve.as_ref().is_some_and(|r|r.at==i)
++    }
++    pub(super) fn busy(&self)->bool{
++        self.checking.is_some() || self.used_until.is_some() || self.missing.is_some()
++    }
+     fn abort(&mut self) {
+         self.reserve = None;
+         self.armed = None;
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index d8079f14f4db6c6aa4bed88cff519cca367f3a95..bf261d41615e3294e437432106cab4a17019b74f 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -152,6 +152,7 @@ fn styles(f: Fx) -> &'static [&'static str] {
+ fn params(f: Fx) -> &'static [(&'static str, &'static str)] {
+     match f {
+         Fx::Swords => &[("Size", "Размер"), ("Animation speed", "Скорость анимации")],
++        Fx::AutoArmor=>&[("Swap delay","Пауза между заменами"),("Minimum durability","Мин. прочность")],
+         Fx::Tnt=>&[("Range","Дальность"),("Size","Размер")],
+         Fx::Cross => &[
+             ("Size", "Размер"),
+@@ -367,6 +368,8 @@ impl State {
+             Slide(Some(Fx::AirPlace),0)=>format!("{:.1} m",1.5+val*2.5),
+             Slide(Some(Fx::FastPlace),0)=>format!("{} ms",assist::place_ms(val)),
+             Slide(Some(Fx::WaterSpeed|Fx::Fly),0)=>format!("{:.0}%",25.+75.*val),
++            Slide(Some(Fx::AutoArmor),0)=>format!("{:.0} {}",1500.*val,self.tr("ms","мс")),
++            Slide(Some(Fx::AutoArmor),1)=>format!("{:.0}%",20.*val),
+             Slide(Some(Fx::Totem),0)=>format!("{:.0} HP",1.+(val*19.).round()),
+             Slide(Some(Fx::Totem),1)=>format!("{:.0} ms",1500.*val),
+             Slide(Some(Fx::Aura),0)=>format!("{:.1} m",1.+2.*val),
+diff --git a/engine/crates/horizon-client/src/game/visuals/wardrobe.rs b/engine/crates/horizon-client/src/game/visuals/wardrobe.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..51a6a556258fe7d0f138e5c0de833a435a9125e7
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/wardrobe.rs
+@@ -0,0 +1,301 @@
++//! Only regular clicks on the owner's own player inventory. Each turn has
++//! a read-only server check both before and after the menu operation.
++use super::*;
++use horizon_client::{items::ItemStack, menu::Input, mobs::equip};
++use std::sync::mpsc::{Receiver, TryRecvError};
++#[path = "armor_choice.rs"]
++mod choice;
++type Stack = Option<ItemStack>;
++type Slots = Vec<(usize, Stack)>;
++
++fn armor(g: &Game<'_>, stack: &ItemStack) -> Option<(usize, choice::Stats)> {
++    if stack.count != 1 {
++        return None;
++    }
++    let info = g.items().get(&stack.item)?;
++    let slot = equip::slot_for(info.equip_slot.as_deref())?;
++    use equip::Slot;
++    let index = match slot {
++        Slot::Head => 0,
++        Slot::Chest => 1,
++        Slot::Legs => 2,
++        Slot::Feet => 3,
++        _ => return None,
++    };
++    let level = |id: &str| stack.enchantment_level(id).min(8);
++    Some((
++        index,
++        choice::Stats {
++            armor: equip::attribute_with(&info.modifiers, "minecraft:armor", 0., slot),
++            toughness: equip::attribute_with(
++                &info.modifiers,
++                "minecraft:armor_toughness",
++                0.,
++                slot,
++            ),
++            protection: level("minecraft:protection"),
++            specialized: level("minecraft:blast_protection")
++                + level("minecraft:projectile_protection")
++                + level("minecraft:fire_protection")
++                + level("minecraft:feather_falling"),
++            upkeep: level("minecraft:unbreaking") + level("minecraft:mending") * 2,
++            damage: stack.damage,
++            max: info.max_damage,
++            binding: level("minecraft:binding_curse") > 0,
++        },
++    ))
++}
++struct Plan {
++    selected: usize,
++    source: usize,
++    gear: usize,
++    key: usize,
++    slots: Slots,
++    equipped: bool,
++}
++impl Plan {
++    fn choose(g: &Game<'_>, declined: &[Plan]) -> Option<Self> {
++        let settings = g.visuals.get(Fx::AutoArmor);
++        let floor = (settings.value[1] * 20.).round() as u32;
++        let mut pick = None;
++        for index in 0..4 {
++            let mut best = None;
++            if let Some(old) = &g.armor[index] {
++                if settings.flags[0] {
++                    continue;
++                }
++                // Never take off utility wear (elytra, pumpkin), unknown or bound items.
++                let Some((slot, value)) = armor(g, old) else {
++                    continue;
++                };
++                let Some(rank) = value.rank(0, true) else {
++                    continue;
++                };
++                if index != slot {
++                    continue;
++                }
++                best = Some(rank);
++            }
++            for (at, stack) in g.inventory.iter().take(36).enumerate() {
++                if g.visuals.totems.reserved_slot(at) || declined.iter().any(|p| p.source == at) {
++                    continue;
++                }
++                let Some((i, value)) = stack.as_ref().and_then(|s| armor(g, s)) else {
++                    continue;
++                };
++                if index != i {
++                    continue;
++                }
++                let Some(rank) = value.rank(floor, false) else {
++                    continue;
++                };
++                if Some(rank) > best {
++                    best = Some(rank);
++                    pick = Some((index, at));
++                }
++            }
++            if pick.is_some() {
++                break;
++            }
++        }
++        let (index, source) = pick?;
++        let gear = 500 + index;
++        let mut slots = vec![
++            (source, g.inventory[source].clone()),
++            (gear, g.armor[index].clone()),
++        ];
++        let key = if source < 9 {
++            source
++        } else {
++            // No item travels on the cursor and the active stack is not a buffer.
++            // Temporarily exchange with one unselected hotbar key and restore it
++            // in the same batch. Prefer an empty key. Preserve the totem reserve.
++            let k = (0..9)
++                .filter(|&k| {
++                    k != g.selected
++                        && !g.visuals.totems.reserved_slot(k)
++                        && !declined.iter().any(|p| p.source == k)
++                })
++                .min_by_key(|&k| g.inventory[k].is_some())?;
++            slots.push((k, g.inventory[k].clone()));
++            k
++        };
++        Some(Self {
++            selected: g.selected,
++            source,
++            gear,
++            key,
++            slots,
++            equipped: false,
++        })
++    }
++    fn matches(&self, g: &Game<'_>) -> bool {
++        self.selected == g.selected
++            && self.slots.iter().all(|(index, expected)| {
++                let slot = if *index >= 500 {
++                    &g.armor[*index - 500]
++                } else {
++                    &g.inventory[*index]
++                };
++                totems::same(expected, slot)
++            })
++    }
++    fn equip(&mut self, g: &mut Game<'_>) -> bool {
++        let swap = |index: usize| (Some(index), self.key as i32, Input::Swap);
++        let ok = if self.source == self.key {
++            g.remote_menu_ops(&[swap(self.gear)])
++        } else {
++            g.remote_menu_ops(&[swap(self.source), swap(self.gear), swap(self.source)])
++        };
++        if !ok {
++            return false;
++        }
++        let (first, rest) = self.slots.split_at_mut(1);
++        std::mem::swap(&mut first[0].1, &mut rest[0].1);
++        self.equipped = true;
++        self.matches(g)
++    }
++}
++struct Waiting {
++    plan: Plan,
++    result: Option<Receiver<bool>>,
++    deadline: f32,
++    retry: f32,
++    stale_once: bool,
++}
++#[derive(Default)]
++pub(super) struct Wardrobe {
++    pending: Option<Waiting>,
++    next: f32,
++    stopped: bool,
++    pub confirmed: u32,
++    // A preflight mismatch is scoped to the exact candidate and gear slots.
++    // Suppress it until an involved slot or the selection changes.
++    declined: Vec<Plan>,
++}
++impl Wardrobe {
++    pub(super) fn declined_count(&self) -> usize {
++        self.declined.len()
++    }
++    fn halt(&mut self) {
++        self.pending = None;
++        self.stopped = true;
++    }
++    fn tick(&mut self, g: &mut Game<'_>) {
++        let now = g.visuals.now;
++        let on = g.visuals.on(Fx::AutoArmor) && g.visuals.pausing.is_none();
++        if !g.work_permitted()
++            || g.player.as_ref().is_none_or(|p| p.health.dead_or_dying())
++            || g.spectator()
++        {
++            self.pending = None;
++            self.declined.clear();
++            self.next = now + 0.3;
++            return;
++        }
++        let ready = on
++            && g.work_input_ok()
++            && !g.visuals.changing_slots()
++            && !g.visuals.work_active()
++            && g.remote_menu().0 == 0
++            && g.mining.is_none()
++            && !g.visuals.totems.busy();
++        if self.pending.as_ref().is_none_or(|p| !p.plan.equipped) {
++            if !on {
++                self.stopped = false;
++                self.declined.clear();
++                self.pending = None;
++                return;
++            }
++            if self.stopped {
++                return;
++            }
++            if !ready {
++                self.pending = None;
++                self.next = now + 0.24;
++                return;
++            }
++        }
++        let mut pending = if let Some(p) = self.pending.take() {
++            p
++        } else {
++            if now < self.next {
++                return;
++            }
++            self.next = now + 0.15;
++            self.declined.retain(|p| p.matches(g));
++            let Some(plan) = Plan::choose(g, &self.declined) else {
++                return;
++            };
++            Waiting {
++                plan,
++                result: None,
++                deadline: now + 2.5,
++                retry: now,
++                stale_once: false,
++            }
++        };
++        if !pending.plan.matches(g) || now > pending.deadline {
++            if pending.plan.equipped {
++                self.halt();
++            } else {
++                self.next = now + 0.4;
++            }
++            return;
++        }
++        if let Some(reply) = pending.result.take() {
++            match reply.try_recv() {
++                Ok(true) if pending.plan.equipped => {
++                    self.confirmed = self.confirmed.saturating_add(1);
++                    self.next = now + g.visuals.get(Fx::AutoArmor).value[0] * 1.5;
++                    return;
++                }
++                Ok(true) => {
++                    if !ready || !pending.plan.equip(g) {
++                        return self.halt();
++                    }
++                    pending.deadline = now + 2.5;
++                    pending.retry = now + 0.04;
++                }
++                Ok(false) if !pending.plan.equipped && pending.stale_once => {
++                    // Nothing was submitted. Other slots still have to pass their
++                    // own checks. Never reissue a rejected or uncertain swap.
++                    self.declined.push(pending.plan);
++                    self.next = now + 0.15;
++                    return;
++                }
++                Ok(false) => {
++                    pending.stale_once = true;
++                    pending.retry = now + 0.12;
++                }
++                Err(TryRecvError::Empty) => pending.result = Some(reply),
++                Err(TryRecvError::Disconnected) => return self.halt(),
++            }
++        }
++        if pending.result.is_none()
++            && now >= pending.retry
++            && let Some(host) = g.integrated.as_ref()
++        {
++            pending.result = Some(host.confirm_owner_slots(
++                pending.plan.selected,
++                pending.plan.slots.clone(),
++                None,
++            ));
++        }
++        self.pending = Some(pending);
++    }
++}
++impl Game<'_> {
++    pub(super) fn armor_assist_tick(&mut self) {
++        if !self.visuals.on(Fx::AutoArmor)
++            && self.visuals.wardrobe.pending.is_none()
++            && !self.visuals.wardrobe.stopped
++            && self.visuals.wardrobe.declined.is_empty()
++        {
++            return;
++        }
++        let mut state = std::mem::take(&mut self.visuals.wardrobe);
++        state.tick(self);
++        self.visuals.wardrobe = state;
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/works.rs b/engine/crates/horizon-client/src/game/visuals/works.rs
+index 3fdaa1834db8411e3fff1fd33a5c1c2b7fa8afba..01a4ef990367a8a20f486b937772e02fb560f9f0 100644
+--- a/engine/crates/horizon-client/src/game/visuals/works.rs
++++ b/engine/crates/horizon-client/src/game/visuals/works.rs
+@@ -667,7 +667,12 @@ impl Game<'_> {
+             })
+             .collect();
+         Some(
+-            serde_json::json!({"mode":mode.map(|k|k.name(false)),"used_totems":self.visuals.totems.spent,"totem":[self.visuals.totems.phase,self.visuals.totems.swaps,self.visuals.totems.returns],"placements":self.visuals.assist.placing.confirmed,"attack_clicks":self.visuals.assist.attacks,"flying":self.player.as_ref().is_some_and(|p|p.flying),"water":self.player.as_ref().is_some_and(|p|p.fluids.was_touching_water),"active":w.active(),"phase":w.reason,"a":w.a,"b":w.b,"queued":w.queue,"index":w.index,"collected":w.collected,"walked":w.walked,"mined":w.mined,"tool_checked":w.checked,"pending":w.waiting.is_some(),"route":w.route.len(),"current":w.aim_target,"selected":self.selected,"inventory":tools}),
++            serde_json::json!({"mode":mode.map(|k|k.name(false)),"used_totems":self.visuals.totems.spent,
++              "armor_confirmed":self.visuals.wardrobe.confirmed,
++              "armor_declined":self.visuals.wardrobe.declined_count(),
++              "bound_slots":self.inventory.iter().take(36).enumerate().filter_map(|(i,a)|a.as_ref().filter(|s|s.enchantment_level("minecraft:binding_curse")>0).map(|_|i)).collect::<Vec<_>>(),
++              "equipped":self.armor.iter().map(|x|x.as_ref().map(|s|(&*s.item,s.count,s.damage,s.enchantment_level("minecraft:protection")))).collect::<Vec<_>>(),
++              "totem":[self.visuals.totems.phase,self.visuals.totems.swaps,self.visuals.totems.returns],"placements":self.visuals.assist.placing.confirmed,"attack_clicks":self.visuals.assist.attacks,"flying":self.player.as_ref().is_some_and(|p|p.flying),"water":self.player.as_ref().is_some_and(|p|p.fluids.was_touching_water),"active":w.active(),"phase":w.reason,"a":w.a,"b":w.b,"queued":w.queue,"index":w.index,"collected":w.collected,"walked":w.walked,"mined":w.mined,"tool_checked":w.checked,"pending":w.waiting.is_some(),"route":w.route.len(),"current":w.aim_target,"selected":self.selected,"inventory":tools}),
+         )
+     }
+     pub(super) fn work_tick(&mut self) {

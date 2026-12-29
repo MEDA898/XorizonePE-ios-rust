@@ -1,0 +1,14 @@
+{
+  "commit": "e14ad6e4bd47f2aa223f7af335cc9e39d1797088",
+  "repo": "MEDA898/XorizonePE-ios-rust",
+  "paths": {
+    "materialize.py": "7b223f7b36bf4c469e24e2b2f865162babd9fbfa",
+    "test_c35.py": "58e7cbf932bf46eb4f9ff5624a0480de08c59e03",
+    "visuals-c35/manifest.json": "374c8a2ea55b9a36788238c5315f989b307bfa7a",
+    "visuals-c35/c34/source.patch": "71def14645717d8069aab73e9de271c7a4a44b5a",
+    "visuals-c35/c35/source.patch": "38cb6a68473150774e813a5b34e5687e01ef1dcb",
+    "visuals-c35/apply.py": "bd696d3317fce0d19fb37f80caca6088ad68e82d",
+    "visuals-c35/c34/manifest.json": "7c430c1c50a64dc5c0c581e711501b9f4ec29470",
+    "visuals-c35/c35/manifest.json": "b9b78df8c764941f27116e96cfe30aab163ec195"
+  }
+}
