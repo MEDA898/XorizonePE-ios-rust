@@ -1,0 +1,566 @@
+diff --git a/engine/crates/horizon-client/src/game/visuals/avatar.rs b/engine/crates/horizon-client/src/game/visuals/avatar.rs
+index dece1d2d3e5914a799c56bf9214e34541bbe32d1..ba55c8b1e10512d3af1e682bec2cfa2abf0a3e8c 100644
+--- a/engine/crates/horizon-client/src/game/visuals/avatar.rs
++++ b/engine/crates/horizon-client/src/game/visuals/avatar.rs
+@@ -285,7 +285,14 @@ impl State {
+                 );
+             }
+         }
+-        if self.on(Fx::Pet) {
++        if self.on(Fx::Pet) && self.get(Fx::Pet).style!=0 {
++            let cfg=self.get(Fx::Pet);
++            let offset=Vec3::new(11.6,-15.65,2.);
++            let yaw=Quat::from_rotation_y(-0.26);
++            super::companion::model(cfg,t,0.47,t*5.1,|points,col|{
++                m.add(points.map(|p|offset+yaw*p*super::companion::scale(cfg)),None,col);
++            });
++        } else if self.on(Fx::Pet) {
+             let a = t * 1.15;
+             let q = Vec3::new(11. * a.sin(), 5. + (3. * t).sin() * 2., 11. * a.cos());
+             let r = scale(Fx::Pet) * 1.7;
+diff --git a/engine/crates/horizon-client/src/game/visuals/companion.rs b/engine/crates/horizon-client/src/game/visuals/companion.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..60814ee1091abeeef131c674c10cf92ddc835f6b
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/companion.rs
+@@ -0,0 +1,410 @@
++//! Local cosmetic only. The follower owns neither an entity nor an inventory.
++//! Its small path buffer records places already traversed by the player.
++use super::{Canvas, DVec3, Settings, Vec3};
++use glam::{Mat4, Quat};
++use std::{collections::VecDeque, f32::consts::TAU};
++type Ink = [u8; 4];
++
++#[derive(Default)]
++pub(super) struct Chase {
++    pub foot: DVec3,
++    yaw: f32,
++    walk: f32,
++    gait: f32,
++    opacity: f32,
++    last: Option<DVec3>,
++    route: VecDeque<DVec3>,
++    blocked: f32,
++    initialized: bool,
++}
++impl Chase {
++    // Only already visible terrain samples are used for grounding. A missed
++    // sample cannot select an unloaded cell or trigger a chunk request.
++    pub fn step(
++        &mut self,
++        at: DVec3,
++        yaw: f32,
++        dt: f32,
++        cfg: Settings,
++        surface: impl Fn(DVec3, DVec3) -> Option<f64>,
++    ) {
++        let dt = dt.clamp(0., 0.08);
++        let lead = 0.8 + 1.32 * f64::from(cfg.value[1]);
++        if self
++            .last
++            .is_some_and(|last| last.distance_squared(at) > 144.)
++        {
++            *self = Self::default();
++        }
++        if !self.initialized || self.blocked > 0.85 {
++            let a = f64::from(yaw).to_radians();
++            let back = DVec3::new(a.sin(), 0., -a.cos());
++            let side = DVec3::new(a.cos(), 0., a.sin());
++            let spot = [
++                back * 0.38 + side * 0.92,
++                back * 0.38 - side * 0.92,
++                back,
++                -back,
++            ]
++            .into_iter()
++            .find_map(|axis| {
++                let q = at + axis * lead;
++                let y = surface(at, q)?;
++                ((at.y - y).abs() <= 1.08).then_some(q.with_y(y))
++            });
++            let Some(spot) = spot else {
++                self.opacity = 0.;
++                self.initialized = false;
++                return;
++            };
++            self.foot = spot;
++            self.yaw = (at.x - spot.x).atan2(at.z - spot.z) as f32;
++            self.walk = 0.;
++            self.opacity = 0.;
++            self.blocked = 0.;
++            self.initialized = true;
++            self.route.clear();
++        }
++        self.last = Some(at);
++        if self
++            .route
++            .back()
++            .is_none_or(|p| p.distance_squared(at) > 0.018)
++        {
++            if self.route.len() == 64 {
++                self.route.pop_front();
++            }
++            self.route.push_back(at);
++        }
++        let length = (self.foot - at).with_y(0.).length();
++        while self.route.len() > 1
++            && ((self.route[0] - self.foot).with_y(0.).length() < 0.31
++                || length < lead + 0.15
++                || self.route[0].distance(at) < lead * 0.82)
++        {
++            self.route.pop_front();
++        }
++        let target = if self.route.len() > 1 {
++            self.route[0]
++        } else {
++            at
++        };
++        let offset = (target - self.foot).with_y(0.);
++        // Step aside if the owner turns back. A small dead band avoids
++        // alternating forward/back steps near the resting distance.
++        let reverse = length < lead * 0.97;
++        let dir = if offset.length_squared() > 1e-8 {
++            offset.normalize()
++        } else {
++            DVec3::new(self.yaw.sin() as f64, 0., self.yaw.cos() as f64)
++        };
++        let drive = if reverse {
++            (lead * 0.97 - length) * 0.7
++        } else {
++            (length - lead).max(0.)
++        };
++        let gain = 4. + 4. * f64::from(cfg.value[2]);
++        let amount = (drive * (1. - (-gain * f64::from(dt)).exp()))
++            .min(f64::from(dt) * 10.)
++            .min(if reverse {
++                length.max(0.07)
++            } else {
++                offset.length()
++            });
++        let mut dest = self.foot + dir * if reverse { -amount } else { amount };
++        let mut travelled = 0.;
++        if let Some(y) = surface(self.foot, dest)
++            && (self.foot.y - y).abs() < 1.24
++            && (y - at.y).abs() < 3.0
++            && length < 9.
++        {
++            if y > self.foot.y + 0.05 {
++                dest.y = y;
++            } else {
++                dest.y = self.foot.y + (y - self.foot.y) * (1. - (-22. * f64::from(dt)).exp());
++            }
++            self.foot = dest;
++            travelled = amount as f32;
++            self.blocked = 0.;
++        } else {
++            self.blocked += dt;
++        }
++        if offset.length_squared() > 0.001 {
++            let angle = dir.x.atan2(dir.z) as f32;
++            let diff = (angle - self.yaw).rem_euclid(TAU);
++            self.yaw +=
++                (if diff > TAU * 0.5 { diff - TAU } else { diff }) * (1. - (-11. * dt).exp());
++        }
++        self.opacity =
++            (self.opacity + dt * if self.blocked > 0.42 { -4. } else { 4.2 }).clamp(0., 1.);
++        let pace = (travelled / dt.max(0.001) * 0.48).min(1.);
++        self.walk += (pace - self.walk) * (1. - (-14. * dt).exp());
++        self.gait = (self.gait + (travelled * 8.4).min(28. * dt)).rem_euclid(TAU);
++    }
++    pub fn draw(&self, c: &mut Canvas, cam: DVec3, s: Settings, t: f32) {
++        if !self.initialized || self.opacity <= 0. {
++            return;
++        }
++        let p = (self.foot - cam).as_vec3();
++        if !(0.12..=52.).contains(&p.length()) {
++            return;
++        }
++        let mat = Mat4::from_scale_rotation_translation(
++            Vec3::splat(scale(s) / 16.),
++            Quat::from_rotation_y(self.yaw),
++            p,
++        );
++        let mut faces = Vec::with_capacity(240);
++        model(s, t, self.walk, self.gait, |q, mut color| {
++            let q = q.map(|a| mat.transform_point3(a));
++            let center = (q[0] + q[1] + q[2] + q[3]) * 0.25;
++            color[3] = (color[3] as f32 * self.opacity) as u8;
++            faces.push((center.length_squared(), q, color));
++        });
++        faces.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
++        for (_, q, col) in faces {
++            c.quad(q, col);
++        }
++    }
++}
++pub(super) fn scale(s: Settings) -> f32 {
++    0.63 + 0.74 * s.value[0]
++}
++fn lit(mut ink: Ink, brightness: f32) -> Ink {
++    for v in &mut ink[..3] {
++        *v = (*v as f32 * brightness).clamp(0., 255.) as u8;
++    }
++    ink
++}
++fn pose(offset: [f32; 3], rotation: Quat) -> Mat4 {
++    Mat4::from_rotation_translation(rotation, Vec3::from_array(offset))
++}
++struct Mesh<F>(F);
++impl<F: FnMut([Vec3; 4], Ink)> Mesh<F> {
++    fn plate(&mut self, base: Mat4, center: [f32; 3], size: [f32; 2], ink: Ink) {
++        let [x, y, z] = center;
++        let [w, h] = size.map(|v| v / 2.);
++        (self.0)(
++            [
++                [x - w, y - h, z],
++                [x + w, y - h, z],
++                [x + w, y + h, z],
++                [x - w, y + h, z],
++            ]
++            .map(|p| base.transform_point3(p.into())),
++            ink,
++        )
++    }
++    // Octagonal sections, separate cap, bevel and sides. A pinched top
++    // gives an ear or a fin while preserving the same light direction.
++    fn hull(&mut self, base: Mat4, at: [f32; 3], size: [f32; 3], top: f32, ink: Ink) {
++        let [w, h, d] = size.map(|v| v * 0.5);
++        let pivot = Vec3::from_array(at);
++        let band = |y: f32, k: f32| {
++            [
++                (-0.65, -1.),
++                (0.65, -1.),
++                (1., -0.65),
++                (1., 0.65),
++                (0.65, 1.),
++                (-0.65, 1.),
++                (-1., 0.65),
++                (-1., -0.65),
++            ]
++            .map(|(x, z)| base.transform_point3(pivot + Vec3::new(x * w * k, y * h, z * d * k)))
++        };
++        let a = band(-1., 1.);
++        let b = band(1., top);
++        for (i, l) in [0.66, 0.72, 0.77, 0.88, 1., 0.96, 0.87, 0.74]
++            .into_iter()
++            .enumerate()
++        {
++            let j = (i + 1) % 8;
++            (self.0)([a[i], a[j], b[j], b[i]], lit(ink, l));
++        }
++        for (q, k) in [(a, 0.61), (b, 1.1)] {
++            for i in [1, 3, 5] {
++                (self.0)([q[0], q[i], q[i + 1], q[i + 2]], lit(ink, k));
++            }
++        }
++    }
++    fn block(&mut self, base: Mat4, center: [f32; 3], size: [f32; 3], ink: Ink) {
++        let [w, h, d] = size.map(|v| v * 0.5);
++        let pts: [Vec3; 8] = std::array::from_fn(|i| {
++            base.transform_point3(
++                Vec3::from_array(center)
++                    + Vec3::new(
++                        if i & 1 == 0 { -w } else { w },
++                        if i & 2 == 0 { -h } else { h },
++                        if i & 4 == 0 { -d } else { d },
++                    ),
++            )
++        });
++        for (ids, k) in [
++            ([0, 1, 3, 2], 0.72),
++            ([4, 5, 7, 6], 1.),
++            ([0, 2, 6, 4], 0.89),
++            ([1, 3, 7, 5], 0.78),
++            ([0, 1, 5, 4], 0.61),
++            ([2, 3, 7, 6], 1.12),
++        ] {
++            (self.0)(ids.map(|i| pts[i]), lit(ink, k));
++        }
++    }
++}
++pub(super) fn model(s: Settings, t: f32, walk: f32, gait: f32, face: impl FnMut([Vec3; 4], Ink)) {
++    let mut m = Mesh(face);
++    let accent = s.tint();
++    let ivory = [255, 240, 211, 255];
++    let dark = [32, 23, 49, 255];
++    let gold = [255, 171, 52, 255];
++    let gait_lift = gait.sin().abs() * walk;
++    let idle = (t * 3.4).sin();
++    let lift = 0.28 * gait_lift + idle * 0.055;
++    let stand = pose([0., lift, 0.], Quat::IDENTITY);
++    let blink = if (t + 0.27).rem_euclid(3.85) < 0.095 {
++        0.13
++    } else {
++        1.
++    };
++    let glance = Quat::from_rotation_y((t * 1.54).sin() * (1. - walk) * 0.19)
++        * Quat::from_rotation_z(idle * 0.04);
++    if s.style == 1 {
++        let red = [242, 107, 43, 255];
++        let body = stand
++            * pose(
++                [0., 3.22, -0.34],
++                Quat::from_rotation_x(walk * gait.cos() * 0.045),
++            );
++        m.hull(body, [0., 0., 0.], [4.35, 3.92, 6.72], 0.93, red);
++        m.hull(body, [0., -0.43, 2.78], [5.02, 0.97, 2.12], 0.94, accent);
++        m.block(body, [0., -1., 3.85], [0.78, 0.82, 0.23], gold);
++        let head = stand * pose([0., 5.73, 2.9], glance);
++        m.hull(head, [0., 0., 0.], [6.6, 4.95, 5.12], 0.92, red);
++        for side in [-1., 1.] {
++            let ear = head * pose([side * 2., 3.05, 0.22], Quat::from_rotation_z(-side * 0.19));
++            m.hull(
++                ear,
++                [0., 0., 0.],
++                [2.31, 2.92, 2.31],
++                0.17,
++                [86, 42, 43, 255],
++            );
++            m.plate(ear, [0., -0.62, 1.03], [1.17, 1.26], [253, 155, 114, 255]);
++            m.block(head, [side * 1.58, -0.83, 2.24], [1.85, 1.5, 0.9], ivory);
++            m.plate(head, [side * 1.45, 0.42, 2.56], [0.84, 1.37 * blink], dark);
++            if blink > 0.9 {
++                m.plate(
++                    head,
++                    [side * 1.46 - 0.14, 0.78, 2.58],
++                    [0.29, 0.33],
++                    [255; 4],
++                );
++            }
++            for fore in [-1., 1.] {
++                let swing = gait.sin() * side * fore * walk;
++                let leg = pose(
++                    [
++                        side * 1.29,
++                        1.17 + swing.max(0.) * 0.57,
++                        fore * 2. - 0.3 + swing * 0.96,
++                    ],
++                    Quat::from_rotation_x(swing * 0.16),
++                );
++                m.block(leg, [0., 0., 0.], [1.33, 1.83, 1.33], [114, 54, 39, 255]);
++                m.block(leg, [0., -0.82, 0.16], [1.42, 0.68, 1.58], dark);
++            }
++        }
++        m.hull(head, [0., -1.14, 2.77], [2.7, 1.85, 1.72], 0.86, ivory);
++        m.block(head, [0., -0.69, 3.59], [1.15, 0.77, 0.54], dark);
++        let tail = body
++            * pose(
++                [0., -0.1, -3.],
++                Quat::from_rotation_y(0.48 * (t * 3.6).sin())
++                    * Quat::from_rotation_x(-0.94 + 0.08 * idle),
++            );
++        m.hull(tail, [0., 1.84, 0.], [2.64, 4.06, 2.8], 1.24, red);
++        m.hull(tail, [0., 4.66, 0.], [3.3, 2., 3.45], 0.42, ivory);
++    } else if s.style == 2 {
++        let coat = [46, 53, 93, 255];
++        let torso = stand
++            * pose(
++                [0., 0.91, 0.],
++                Quat::from_rotation_z(gait.sin() * 0.19 * walk),
++            );
++        m.hull(torso, [0., 2.48, 0.], [6.26, 5.15, 5.2], 0.8, coat);
++        m.hull(torso, [0., 2.31, 1.15], [4.99, 4.49, 3.76], 0.76, ivory);
++        m.hull(torso, [0., 4.32, 0.], [6.26, 0.95, 5.63], 0.96, accent);
++        m.block(torso, [1.62, 3.21, 2.96], [1.07, 2.91, 0.59], accent);
++        let head = torso * pose([0., 6.75, 0.], glance);
++        m.hull(head, [0., 0., 0.], [6.67, 4.56, 5.74], 0.87, coat);
++        for k in [-1., 1.] {
++            let step = gait.sin() * k * walk;
++            m.hull(
++                stand,
++                [k * 1.56, 0.47 + step.max(0.) * 0.65, 0.92 + step * 0.91],
++                [2.42, 0.86, 3.41],
++                0.91,
++                gold,
++            );
++            let fin = torso
++                * pose(
++                    [k * 2.58, 3.87, 0.],
++                    Quat::from_rotation_z(k * (0.21 + 0.33 * walk + 0.12 * idle)),
++                );
++            m.hull(fin, [0., -1.52, 0.], [1.38, 3.45, 2.5], 0.43, coat);
++            m.hull(
++                head,
++                [k * 1.24, -0.37, 2.52],
++                [2.87, 3.61, 1.44],
++                0.86,
++                ivory,
++            );
++            m.plate(head, [k * 1.23, 0., 3.27], [0.83, 1.24 * blink], dark);
++            if blink > 0.9 {
++                m.plate(head, [k * 1.23 - 0.19, 0.29, 3.29], [0.26, 0.32], [255; 4]);
++            }
++        }
++        m.hull(head, [0., -0.87, 3.17], [1.92, 0.94, 1.65], 0.58, gold);
++    } else {
++        // A small walking kettle with a visor, steam, little boots and a spout.
++        let steel = [85, 99, 144, 255];
++        let pot = stand
++            * pose(
++                [0., 4.28, 0.],
++                Quat::from_rotation_z(walk * 0.18 * gait.sin()),
++            );
++        m.hull(pot, [0., 0., 0.], [6.42, 5.09, 5.49], 0.89, accent);
++        m.hull(pot, [0., 2.74, 0.], [6.84, 1.14, 6.06], 0.62, steel);
++        m.block(pot, [0., 3.66, 0.], [1.63, 0.85, 1.69], gold);
++        m.block(pot, [0., 0.16, 2.59], [4.35, 2.18, 0.55], dark);
++        m.block(pot, [-3.87, 0.25, 0.], [0.86, 3.82, 1.46], steel);
++        for k in [-1., 1.] {
++            m.block(pot, [-3.22, 0.25 + k * 1.46, 0.], [1.67, 0.92, 1.5], steel);
++            m.plate(
++                pot,
++                [1.14 * k, 0.25, 2.91],
++                [0.67, 1.31 * blink],
++                [175, 254, 248, 255],
++            );
++            let step = gait.sin() * k * walk;
++            let boot = pose(
++                [k * 1.65, 0.57 + step.max(0.) * 0.86, 0.76 + step * 0.99],
++                Quat::IDENTITY,
++            );
++            m.block(boot, [0., 0.72, 0.], [1.17, 1.45, 1.33], steel);
++            m.block(boot, [0., 0., 0.], [2.44, 1.14, 3.3], gold);
++        }
++        let spout = pot * pose([3.09, 0., 0.], Quat::from_rotation_z(-0.71));
++        m.hull(spout, [0., 1.21, 0.], [2.48, 3.17, 2.34], 0.51, steel);
++        for j in 0..3 {
++            let u = (t * 0.83 + j as f32 / 3.).fract();
++            m.block(
++                pot,
++                [4.87 + 0.49 * (u * 5.).sin(), 2.04 + 3.88 * u, 0.],
++                [0.51 + u, 0.52 + u, 0.54 + u],
++                [211, 244, 255, ((1. - u) * 163.) as u8],
++            );
++        }
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/config.rs b/engine/crates/horizon-client/src/game/visuals/config.rs
+index 173624150307445bc50ff75a48d46789162b9ec0..d3ddaac2a0b4a8e1c9e7052bcad6cb6c201761a4 100644
+--- a/engine/crates/horizon-client/src/game/visuals/config.rs
++++ b/engine/crates/horizon-client/src/game/visuals/config.rs
+@@ -64,7 +64,7 @@ catalog! {
+  Halo 3 "Halo" "Нимб" "Floating crown" "Кольцо над головой";
+  Cape 3 "Cape" "Плащ" "Flowing fabric" "Движение ткани";
+  Wings 3 "Wings" "Крылья" "Articulated feathers" "Взмахи за спиной";
+- Pet 3 "Companion" "Питомец" "Orbiting firefly" "Летающий светлячок";
++ Pet 3 "Companion" "Питомец" "A flying light or a walking companion" "Светлячок или шагающий питомец";
+  Emote 3 "Emote" "Эмоция" "Send a heart" "Сердце над головой";
+  Target 4 "Target HUD" "Карточка цели" "Last confirmed hit" "Последнее попадание";
+  Potion 4 "Potion HUD" "Эффекты" "Buffs and time left" "Усиления и время";
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index e07bf41c28a399a026f65eb0a0e1273d93aefeae..f51b1b56eea951059fc75b269d6fdd6afb40d25f 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -9,6 +9,7 @@ mod flight;
+ mod photo;
+ mod pause;
+ mod portrait;
++mod companion;
+ #[cfg(target_os="ios")]
+ pub use pause::volume_step;
+ pub(super) mod permissions;
+@@ -93,6 +94,7 @@ impl DropPose {
+ }
+ #[derive(Default)]
+ struct Motion {
++    companion: Option<companion::Chase>,
+     flights: flight::Flights,
+     critical: flight::Pairing,
+     potion_times: HashMap<String, f32>,
+@@ -769,9 +771,36 @@ impl Game<'_> {
+         if self.visuals.on(Fx::Stats) {
+             self.visuals.cps = self.mouse_reading().0.0;
+         }
++        let now = self.visuals.start.elapsed().as_secs_f32();
++        let dt = (now - self.visuals.now).clamp(0., 0.1);
++        let pet=self.visuals.get(Fx::Pet);
++        if in_world && self.visuals.on(Fx::Pet) && pet.style!=0
++            && let Some(player)=self.player.as_ref().filter(|p|!p.health.dead_or_dying()) {
++            let at=DVec3::new(player.position.x,player.position.y,player.position.z);
++            let mut follower=self.visuals.motion.companion.take().unwrap_or_default();
++            follower.step(at,self.yaw,dt,pet,|a,b|{
++                if !self.world.loaded(b.x.floor() as i32,b.z.floor() as i32){return None}
++                let origin=b+DVec3::Y*1.18;
++                let hit=self.clip_ray(origin.to_array(),[0.,-1.,0.],2.45)?;
++                if hit.face[1]!=1 {return None}
++                // Follow the upper edge of a step. A diagonal ray alone gets
++                // stuck against its riser. Keep solid walls and ceilings closed.
++                let y=a.y.max(hit.point[1])+0.43;
++                let start=a.with_y(y);
++                let delta=b.with_y(y)-start;
++                if y>a.y+0.48 &&
++                    self.clip_ray((a+DVec3::Y*0.43).to_array(),[0.,1.,0.],y-a.y-0.43).is_some(){
++                    return None;
++                }
++                if delta.length_squared()>0.00001 &&
++                    self.clip_ray(start.to_array(),delta.normalize().to_array(),delta.length()).is_some(){
++                    return None;
++                }
++                Some(hit.point[1]+0.012)
++            });
++            self.visuals.motion.companion=Some(follower);
++        }else {self.visuals.motion.companion=None;}
+         let v = &mut self.visuals;
+-        let now = v.start.elapsed().as_secs_f32();
+-        let dt = (now - v.now).clamp(0., 0.1);
+         if v.cfg().columns && (v.mode==Mode::Menu||v.pinned()){v.deck.advance(dt);}
+         if v.mode == Mode::Menu {
+             v.preview.advance(dt);
+diff --git a/engine/crates/horizon-client/src/game/visuals/panels.rs b/engine/crates/horizon-client/src/game/visuals/panels.rs
+index aab9ed347907cbff0884c7077cedc701828846db..c5e7b0a41a4ea0007871365820e05c3fd624d594 100644
+--- a/engine/crates/horizon-client/src/game/visuals/panels.rs
++++ b/engine/crates/horizon-client/src/game/visuals/panels.rs
+@@ -8,6 +8,7 @@ impl State {
+         c.text(x + 16., y + 13., f.name(false), 21., W, w - 32.);
+         let desc = f.desc(self.cfg().ru);
+         let extra=match f {
++            Fx::Pet=>self.tr("Firefly orbits you. Walking pets follow your steps. Set size, distance and response. Colour changes the scarf, collar or shell.","Светлячок кружит вокруг. Остальные питомцы идут по следу. Задайте размер, дистанцию и отклик. Цвет меняет шарф, ошейник или корпус."),
+             Fx::Jump=>self.tr("Choose a pattern and set the radius and expansion rate. Look down or switch to third person to see the ring.","Выберите узор, радиус и скорость раскрытия. Кольцо появляется под ногами. Посмотрите вниз или включите вид от третьего лица."),
+             Fx::Predict=>self.tr("Hold a throwable. The curve follows your aim and bow draw to the first block. Spread can change the impact.","Возьмите метательный предмет. Линия учитывает направление и натяжение лука до первого блока. Разброс может изменить точку попадания."),
+             Fx::Look=>self.tr("Drag to orbit the player without changing direction. Pin a button to return to your first-person view.","Вращайте камеру пальцем, сохраняя курс персонажа. Закрепите кнопку для быстрого возврата в вид от первого лица."),
+@@ -193,7 +194,7 @@ impl State {
+             self.sight(c,center_x,center_y,f==Fx::Confirm);
+             w-d-14.
+         } else {w};
+-        let arr = params(f);
++        let arr = if f==Fx::Pet && s.style==0 { &params(f)[..1] } else { params(f) };
+         let dy = if arr.len() > 6 { 38. } else { 41. };
+         for (i, &(en, ru)) in arr.iter().enumerate() {
+             let cw = (w - 34.) / 2.;
+diff --git a/engine/crates/horizon-client/src/game/visuals/scene.rs b/engine/crates/horizon-client/src/game/visuals/scene.rs
+index 3eda25d143a968f2355d3a15eef82cc288b086f5..faed2ab1728fd7902c8a3e21fc4b779f61997f9a 100644
+--- a/engine/crates/horizon-client/src/game/visuals/scene.rs
++++ b/engine/crates/horizon-client/src/game/visuals/scene.rs
+@@ -336,7 +336,9 @@ impl State {
+             let side = rot * Vec3::X;
+             let back = rot * Vec3::NEG_Z;
+             let shape = |f| 0.55 + self.get(f).value[0] * 0.9;
+-            if self.on(Fx::Pet) {
++            if self.on(Fx::Pet) && self.get(Fx::Pet).style!=0 {
++                if let Some(pet)=&self.motion.companion {pet.draw(c,camera,self.get(Fx::Pet),t);}
++            } else if self.on(Fx::Pet) {
+                 let center =
+                     p + ring_point(t * 1.15) * 1.25 + Vec3::Y * (1.34 + 0.13 * (t * 3.).sin());
+                 let r = 0.115 * shape(Fx::Pet);
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index a787ceea3f9d887319583b8e57e20e346043c742..2c9becfa6aa75e5b81b425ba9a5fb76e69ece16c 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -121,6 +121,7 @@ fn styles(f: Fx) -> &'static [&'static str] {
+         Fx::ItemTags=>&["Glass","Ribbon","Lite"],
+         Fx::Storage|Fx::Minerals=>&["Outline","Glass","Corners"],
+         Fx::Hat => &["Classic", "Silk", "Spectrum"],
++        Fx::Pet => &["Firefly","Fox","Penguin","Kettle"],
+         Fx::Swords=>&["Opal","Ember","Satin"],
+         Fx::Swing => &["Arc", "Slash", "Lift", "Spin"],
+         Fx::Blast => &["Classic", "Nova", "Minimal"],
+@@ -230,7 +231,8 @@ fn params(f: Fx) -> &'static [(&'static str, &'static str)] {
+             ("Motion", "Движение"),
+             ("Highlights", "Блики"),
+         ],
+-        Fx::Halo | Fx::Cape | Fx::Pet | Fx::Emote => &[("Size", "Размер")],
++        Fx::Halo | Fx::Cape | Fx::Emote => &[("Size", "Размер")],
++        Fx::Pet => &[("Size","Размер"),("Follow distance","Дистанция"),("Response","Отклик")],
+         Fx::Target => &[("Duration", "Длительность"), ("Opacity", "Непрозрачность")],
+         _ => &[],
+     }

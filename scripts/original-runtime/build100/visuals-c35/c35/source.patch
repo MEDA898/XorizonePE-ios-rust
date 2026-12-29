@@ -1,0 +1,611 @@
+diff --git a/engine/crates/horizon-client/src/game/visuals/beacon_math.rs b/engine/crates/horizon-client/src/game/visuals/beacon_math.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..51dab80381e17cc207d5747aab21f4dec16d8926
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/beacon_math.rs
+@@ -0,0 +1,122 @@
++//! No clock of our own. Late joins, frozen ticks and non-standard fuses
++//! must all reflect the actual primed entity, not time since discovery.
++pub(super) fn limit(slider: f32) -> f64 {
++    // 0.5 is the value retained by older profiles. Keep the old 40 blocks.
++    let x = slider.clamp(0., 1.) as f64 * 2.;
++    (4. + 36. * x + 308. * (x - 1.).max(0.).powi(2)).round()
++}
++
++pub(super) fn remaining(ticks: i32, rate: f32, fraction: f64) -> Option<(u32, f32)> {
++    if ticks <= 0 || !rate.is_finite() || rate <= 0. || !fraction.is_finite() {
++        return None;
++    }
++    let seconds = (ticks as f64 - fraction.clamp(0., 1.)) / rate as f64;
++    let tenths = (seconds * 10.).ceil().max(1.) as u32;
++    // Shows the fraction of the *current second*. Never assume an 80-tick lifetime.
++    let arc = 1. - (seconds.ceil() - seconds);
++    Some((tenths, arc as f32))
++}
++
++pub(super) fn above(
++    pin: [f32; 2],
++    size: [f32; 2],
++    safe: [f32; 4],
++    used: &[[f32; 4]],
++) -> Option<[f32; 4]> {
++    let [px, py] = pin;
++    let [w, h] = size;
++    let [l, t, r, b] = safe;
++    if !px.is_finite() || !py.is_finite() || px < l || px > r || py < t || py > b || w > r - l {
++        return None;
++    }
++    let x = (px - w * 0.5).clamp(l, r - w);
++    // Stack only nearby labels. Do not move an indicator onto another object.
++    for lift in 0..3 {
++        let y = py - h - 5. - (h + 3.) * lift as f32;
++        if y < t {
++            break;
++        }
++        if !used.iter().any(|&[a, b, c, d]| {
++            x < a + c + 2. && x + w + 2. > a && y < b + d + 2. && y + h + 2. > b
++        }) {
++            return Some([x, y, w, h]);
++        }
++    }
++    None
++}
++
++// A raised leader must stop before an earlier label, including its antialiased rim.
++pub(super) fn leader(x: f32, y: f32, pin: [f32; 2], used: &[[f32; 4]]) -> f32 {
++    let mut end = pin[1];
++    for &[left, top, width, height] in used {
++        if top + height > y
++            && top < end
++            && pin[0].max(x) >= left - 1.
++            && pin[0].min(x) <= left + width + 1.
++        {
++            end = top - 1.;
++        }
++    }
++    end.max(y)
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn leads_stop_before_digits() {
++        let earlier = [[448., 162., 64., 25.], [454., 192., 68., 24.]];
++        assert_eq!(leader(480., 150., [480., 202.], &earlier), 161.);
++        assert_eq!(leader(580., 150., [580., 202.], &earlier), 202.);
++        assert_eq!(leader(500., 190., [500., 202.], &earlier), 191.);
++    }
++    #[test]
++    fn countdown_is_tick_based() {
++        assert_eq!(remaining(80, 20., 0.), Some((40, 1.)));
++        assert_eq!(remaining(80, 10., 0.), Some((80, 1.)));
++        assert_eq!(remaining(17, 20., 0.5), Some((9, 0.825)));
++        assert_eq!(remaining(1, 20., 1.).unwrap().0, 1);
++        assert!(remaining(0, 20., 0.).is_none());
++        assert!(remaining(-4, 20., 0.).is_none());
++        assert!(remaining(4, 0., 0.).is_none());
++        assert!(remaining(4, f32::NAN, 0.).is_none());
++    }
++    #[test]
++    fn tick_rates_and_late_join() {
++        for rate in [1., 10., 20., 32., 45., 120.] {
++            let mut prev = u32::MAX;
++            for ticks in (1..196).rev() {
++                for f in [0., 0.2, 0.5, 0.999] {
++                    let (v, r) = remaining(ticks, rate, f).unwrap();
++                    assert!(v <= prev && v >= 1 && (0.0..=1.0).contains(&r));
++                    prev = v;
++                }
++            }
++        }
++    }
++    #[test]
++    fn bounds_legacy_slider() {
++        assert_eq!(limit(0.5), 40.);
++        assert_eq!(limit(0.), 4.);
++        assert_eq!(limit(1.), 384.);
++        for i in 1..1000 {
++            assert!(limit(i as f32 / 1000.) >= limit((i - 1) as f32 / 1000.));
++        }
++    }
++    #[test]
++    fn edge_stacking() {
++        let rect = [8., 5., 480., 240.];
++        let mut stack = vec![];
++        for _ in 0..3 {
++            let a = above([468., 170.], [64., 20.], rect, &stack).unwrap();
++            assert_eq!(a[0], 416.);
++            if let Some(p) = stack.last() {
++                assert!(a[1] + 20. < p[1]);
++            }
++            stack.push(a);
++        }
++        assert_eq!(above([468., 170.], [64., 20.], rect, &stack), None);
++        for at in [[0., 30.], [f32::NAN, 100.], [15., 244.], [100., 24.]] {
++            assert_eq!(above(at, [32., 24.], rect, &[]), None);
++        }
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/beacons.rs b/engine/crates/horizon-client/src/game/visuals/beacons.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ad6336a2644afab10dae69645418a2c17f1ba5a
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/beacons.rs
+@@ -0,0 +1,296 @@
++//! View-dependent tags stay in Canvas::annotations, never in the pinned texture.
++use super::*;
++use crate::game::entity_culling;
++use std::f32::consts::{FRAC_PI_2, TAU};
++
++#[path = "beacon_math.rs"]
++mod layout;
++
++pub(in super::super) fn fuse_range(slider: f32) -> f64 {
++    layout::limit(slider)
++}
++
++fn sweep(c: &mut Canvas, at: Vec2, k: f32, arc: f32, color: Color) {
++    let point = |f: f32| {
++        let (s, v) = (TAU * f - FRAC_PI_2).sin_cos();
++        (at + Vec2::new(v, s) * 6.75 * k).to_array()
++    };
++    for i in 0..28 {
++        let lo = i as f32 / 28.;
++        let hi = (i + 1) as f32 / 28.;
++        let edge = point(lo);
++        c.line(edge, point(hi), 1.75 * k, [235, 239, 255, 58]);
++        if lo < arc {
++            c.line(edge, point(hi.min(arc)), 1.9 * k, color);
++        }
++    }
++    let [x, y] = point(arc);
++    c.panel(
++        [x - 1.45 * k, y - 1.45 * k, 2.9 * k, 2.9 * k],
++        1.45 * k,
++        W,
++        false,
++    );
++    c.panel(
++        [at.x - 1.7 * k, at.y - 1.7 * k, 3.4 * k, 3.4 * k],
++        1.7 * k,
++        color,
++        false,
++    );
++}
++fn pointer_tip(c: &mut Canvas, rect: Rect, at: Vec2, col: Color, k: f32, used: &[Rect]) {
++    let [x, y, w, h] = rect;
++    let m = at.x.clamp(x + 6. * k, x + w - 6. * k);
++    let bottom = y + h;
++    if at.y - bottom > 7. {
++        let end = layout::leader(m, bottom, at.to_array(), used);
++        if end > bottom + 0.6 {
++            let x = m + (at.x - m) * (end - bottom) / (at.y - bottom);
++            c.line([m, bottom], [x, end], 1.12 * k, alpha(col, 0.64));
++        }
++    } else {
++        c.face(
++            [
++                [m - 3.5 * k, bottom - 0.65],
++                [m + 3.5 * k, bottom - 0.65],
++                [m, bottom + 3.45 * k],
++                [m - 3.5 * k, bottom - 0.65],
++            ],
++            None,
++            col,
++        );
++    }
++}
++
++impl State {
++    pub(in super::super) fn beacons(
++        &self,
++        g: &Game<'_>,
++        c: &mut Canvas,
++        eye: DVec3,
++        yaw: f32,
++        pitch: f32,
++        fov: f32,
++    ) {
++        if g.ui.hide_gui {
++            return;
++        }
++        let show_tnt = self.on(Fx::Tnt) && !g.tnts.is_empty();
++        let saved = !g.reduced_debug_info() && (self.on(Fx::Way) || self.on(Fx::Death));
++        if !show_tnt && !saved {
++            return;
++        }
++        let [w, h] = self.size;
++        let [sx, sy] = self.safe;
++        let safe = [sx + 2., sy + 2., w - sx - 2., h - sy - 2.];
++        let half = Vec2::new(w, h) * 0.5;
++        let slope = (fov.to_radians() * 0.5).tan().max(0.01);
++        let view = Lens {
++            rotation: self.view_pose * horizon_client::camera::view_matrix(yaw, pitch),
++            half,
++            scale: half / Vec2::new(self.aspect().unwrap_or(w / h) * slope, slope),
++        };
++        let pos = if self.free_position().is_some() {
++            eye
++        } else {
++            self.motion.feet.unwrap_or(eye)
++        };
++        let mut used = Vec::new();
++        let glass = !self.cfg().classic;
++        if show_tnt {
++            let s = self.get(Fx::Tnt);
++            let limit = fuse_range(s.value[0]);
++            let through = s.flags[0] && g.work_permitted();
++            let partial = if g.clock.runs_normally() {
++                g.clock.fraction().clamp(0., 1.)
++            } else {
++                0.
++            };
++            let rate = g.clock.rate();
++            let size = crate::game::tnt::PrimedTnt::SIZE;
++            let normal = entity_culling::default_range(DVec3::splat(size), g.view_scale());
++            let mut visible = Vec::with_capacity(g.tnts.len().min(48));
++            for t in &g.tnts {
++                let from = entity_culling::at(t.previous);
++                let to = entity_culling::at(t.position);
++                let at = from.lerp(to, partial);
++                if t.fuse <= 0
++                    || !inside(pos, at, limit)
++                    || !g.world.loaded(to.x.floor() as i32, to.z.floor() as i32)
++                {
++                    continue;
++                }
++                if !through
++                    && !g.standing_entity_in_view(eye, from, to, partial, size, size, normal, 0.)
++                {
++                    continue;
++                }
++                let Some(pin) = view.point((at - eye + DVec3::Y * (size + 0.08)).as_vec3()) else {
++                    continue;
++                };
++                if pin.x < safe[0] || pin.y < safe[1] || pin.x > safe[2] || pin.y > safe[3] {
++                    continue;
++                }
++                visible.push((at.distance_squared(eye), t.id, t.fuse, at, pin));
++            }
++            let order = |a: &(f64, u32, i32, DVec3, Vec2), b: &(f64, u32, i32, DVec3, Vec2)| {
++                a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
++            };
++            if visible.len() > 96 {
++                visible.select_nth_unstable_by(96, order);
++                visible.truncate(96);
++            }
++            visible.sort_unstable_by(order);
++            for (_, _, fuse, at, pin) in visible {
++                if used.len() >= 48 {
++                    break;
++                }
++                if !through && !sight(g, eye, at + DVec3::Y * size * 0.5) {
++                    continue;
++                }
++                let Some((tenths, arc)) = layout::remaining(fuse, rate, partial) else {
++                    continue;
++                };
++                let k = factor(s);
++                let dial = s.style == 0;
++                let last = tenths <= 10;
++                let hot = if last { [255, 102, 84, 255] } else { s.tint() };
++                let label = format!("{}.{}{}", tenths / 10, tenths % 10, self.tr("s", "с"));
++                let px = if dial { 14. } else { 12. };
++                let text = Canvas::width(&label, px).max(30.);
++                let width = (text + if dial { 35. } else { 16. }) * k;
++                let height = if dial { 25. * k } else { 19. * k };
++                let Some(rect) = layout::above(pin.to_array(), [width, height], safe, &used) else {
++                    continue;
++                };
++                used.push(rect);
++                let [x, y, _, _] = rect;
++                let mid = y + height * 0.5;
++                let pulse = if last {
++                    0.42 + 0.32 * (self.now * 16.).sin()
++                } else {
++                    0.12
++                };
++                c.glow(x + width * 0.5, mid, width * 0.69, alpha(hot, pulse));
++                pointer_tip(c, rect, pin, hot, k, &used);
++                c.panel(
++                    rect,
++                    height * 0.47,
++                    if last {
++                        [59, 19, 29, 232]
++                    } else {
++                        [14, 17, 32, 229]
++                    },
++                    glass,
++                );
++                let offset = if dial {
++                    sweep(c, Vec2::new(x + 13. * k, mid), k, arc, hot);
++                    26.
++                } else {
++                    c.panel(
++                        [
++                            x + 6. * k,
++                            y + height - 2.5 * k,
++                            (width - 12. * k) * arc,
++                            1.65 * k,
++                        ],
++                        0.8 * k,
++                        hot,
++                        false,
++                    );
++                    8.
++                };
++                center(
++                    c,
++                    [x + offset * k, y - 0.45 * k, text * k + 0.6, height],
++                    &label,
++                    px * k,
++                    W,
++                );
++            }
++        }
++        if !saved {
++            return;
++        }
++        // Never require a chunk for a user-saved point or a prior death.
++        for f in [Fx::Way, Fx::Death] {
++            if !self.on(f) {
++                continue;
++            }
++            let Some(i) = self.site_index(f) else {
++                continue;
++            };
++            let death = f == Fx::Death;
++            let mark = if death {
++                &self.cfg().deaths[i]
++            } else {
++                &self.cfg().marks[i]
++            };
++            let delta = DVec3::from_array(mark.xyz) - eye;
++            let d = delta.length();
++            if d < 1.1 || !d.is_finite() {
++                continue;
++            }
++            let scale = (d * 0.066).clamp(0.53, 12.);
++            let Some(pin) = view.point((delta + DVec3::Y * (scale * 1.27)).as_vec3()) else {
++                continue;
++            };
++            let name = if death {
++                self.tr("Death", "Место смерти")
++            } else {
++                &mark.title
++            };
++            let tint = if death {
++                self.get(f).tint()
++            } else {
++                COLORS[mark.color]
++            };
++            let distance = pos.distance(DVec3::from_array(mark.xyz));
++            let unit = self.tr("m", "м");
++            let dist = if distance >= 1000. {
++                format!("{:.2} {}", distance / 1000., self.tr("km", "км"))
++            } else {
++                format!("{distance:.1} {unit}")
++            };
++            let tw = Canvas::width(name, 12.).min(112.);
++            let dw = Canvas::width(&dist, 11.);
++            let Some(rect) = layout::above(pin.to_array(), [tw + dw + 44., 24.], safe, &used)
++            else {
++                continue;
++            };
++            used.push(rect);
++            let [x, y, w, _] = rect;
++            pointer_tip(c, rect, pin, tint, 1., &used);
++            c.panel(rect, 11., [17, 19, 36, 222], glass);
++            c.glow(x + 13., y + 12., 14., alpha(tint, 0.36));
++            match if death { 1 } else { mark.icon } {
++                1 => heart(c, x + 13., y + 11., 6.25, tint),
++                2 => {
++                    c.panel([x + 7., y + 6., 12., 12.], 6., alpha(tint, 0.36), false);
++                    c.panel([x + 10., y + 9., 6., 6.], 3., tint, false);
++                }
++                _ => {
++                    c.line([x + 9., y + 6.], [x + 9., y + 18.], 1.3, W);
++                    c.face(
++                        [
++                            [x + 10., y + 6.],
++                            [x + 19., y + 7.5],
++                            [x + 17., y + 10.],
++                            [x + 10., y + 13.],
++                        ],
++                        None,
++                        tint,
++                    );
++                }
++            }
++            c.text(x + 24., y + 5.5, name, 12., W, tw + 0.2);
++            c.line(
++                [x + 30. + tw, y + 7.],
++                [x + 30. + tw, y + 17.],
++                1.,
++                [245, 246, 255, 74],
++            );
++            c.text(x + w - dw - 8., y + 6., &dist, 11., MUTED, dw + 0.3);
++        }
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/markers.rs b/engine/crates/horizon-client/src/game/visuals/markers.rs
+index 73fe971857969c1a47da1e201bb8d2b4d485d7c5..26a6d696cd2d431ccca1d61ef322aa9740bbfff5 100644
+--- a/engine/crates/horizon-client/src/game/visuals/markers.rs
++++ b/engine/crates/horizon-client/src/game/visuals/markers.rs
+@@ -4,6 +4,8 @@ use super::*;
+ use glam::{DVec3, Vec2, Vec3};
+ #[path = "marker_math.rs"]
+ mod math;
++#[path="beacons.rs"] mod beacons;
++pub(super) use beacons::fuse_range;
+ #[path="block_tags.rs"]mod block_tags;
+ pub(super) use math::range;
+ pub(super) use block_tags::ore_caption;
+diff --git a/engine/crates/horizon-client/src/game/visuals/panels.rs b/engine/crates/horizon-client/src/game/visuals/panels.rs
+index c5e7b0a41a4ea0007871365820e05c3fd624d594..4f46cbc30b90f654b84dcad52b9e6392f3af0acd 100644
+--- a/engine/crates/horizon-client/src/game/visuals/panels.rs
++++ b/engine/crates/horizon-client/src/game/visuals/panels.rs
+@@ -13,6 +13,7 @@ impl State {
+             Fx::Predict=>self.tr("Hold a throwable. The curve follows your aim and bow draw to the first block. Spread can change the impact.","Возьмите метательный предмет. Линия учитывает направление и натяжение лука до первого блока. Разброс может изменить точку попадания."),
+             Fx::Look=>self.tr("Drag to orbit the player without changing direction. Pin a button to return to your first-person view.","Вращайте камеру пальцем, сохраняя курс персонажа. Закрепите кнопку для быстрого возврата в вид от первого лица."),
+             Fx::Target|Fx::Focus=>self.tr("Another hit restarts the timer. Drag the duration slider to keep the response visible for longer.","Повторное попадание перезапускает таймер. Увеличьте время, чтобы дольше видеть отклик после удара."),
++            Fx::Tnt=>self.tr("Shows remaining fuse time. The arc counts down each second and turns red for the last second.","Показывает время до взрыва. Шкала отсчитывает каждую секунду и краснеет на последней."),
+             Fx::Way|Fx::Death=>self.tr("Select a saved position with the arrows. The HUD displays the distance and precise coordinates in this dimension.","Переключайте сохранённые позиции стрелками. В текущем измерении на HUD видны точные координаты и расстояние."),
+             Fx::Tool|Fx::Weapon=>self.tr("Set independent switch and return delays. Choosing another slot yourself cancels the return.","Задайте задержку выбора и возврата. Ручной выбор другого слота отменяет возврат."),
+             Fx::Hit=>self.tr("Choose sparks, droplets, a starburst or drifting petals. The density setting controls the number of particles per impact.","Выберите искры, брызги, вспышку звёзд или лепестки. Плотность задаёт количество частиц за попадание. Размер и время исчезновения регулируются отдельно."),
+@@ -228,6 +229,7 @@ impl State {
+             Fx::Water => Some(self.tr("Clear overlay", "Скрыть пелену")),
+             Fx::Shield | Fx::Fire => Some(self.tr("Hide model", "Скрыть")),
+             Fx::Target => Some(self.tr("Show equipment", "Экипировка цели")),
++            Fx::Tnt if game.is_some_and(|g|g.work_permitted()) => Some(self.tr("Through blocks", "Сквозь блоки")),
+             Fx::Cross => Some(self.tr("Outline", "Обводка")),
+             Fx::Badge => Some(self.tr("Glint", "Блик")),
+             Fx::Tool | Fx::Weapon => Some(self.tr("Return Previous", "Вернуть предыдущий")),
+diff --git a/engine/crates/horizon-client/src/game/visuals/scene.rs b/engine/crates/horizon-client/src/game/visuals/scene.rs
+index faed2ab1728fd7902c8a3e21fc4b779f61997f9a..2621b006492a1582e12a3b2ba05000604a96c372 100644
+--- a/engine/crates/horizon-client/src/game/visuals/scene.rs
++++ b/engine/crates/horizon-client/src/game/visuals/scene.rs
+@@ -108,13 +108,45 @@ impl State {
+                 } else {
+                     col(f)
+                 };
+-                let scale = (distance as f32 * 0.044).clamp(0.53, 12.);
++                let scale = (distance as f32 * 0.066).clamp(0.53, 12.);
++                let stroke = (distance as f32 * 0.00215).clamp(0.007, 0.43);
+                 let tip = p + Vec3::Y * (1.15 * scale);
+-                let name = if f == Fx::Way { &mark.title } else { "Death" };
+-                strip(c, p, tip, 0.014 * scale, a);
+-                let point = tip + right * scale * 0.52 - Vec3::Y * (scale * 0.18);
+-                c.quad([tip, point, tip - Vec3::Y * scale * 0.39, tip], a);
+-                c.label(tip + up * scale * 0.42, right * scale, up * scale, name, a);
++                let icon = if f == Fx::Death { 1 } else { mark.icon };
++                let unit = Vec3::Y * scale;
++                let pole = [229, 233, 249, 220];
++                strip(c, p, tip, stroke, pole);
++                ring(c, p + Vec3::Y * 0.02, 0.14 * scale, 0.02 * scale, a, 28, 0., 0);
++                if icon == 0 {
++                    // A shallow cloth fold advances from the sewn edge to the free end.
++                    let across = right.cross(Vec3::Y);
++                    let edge = |x: f32| {
++                        let wave = (x * 8.6 - t * 3.75).sin() * x;
++                        let top = tip + right * (scale * 0.61 * x)
++                            + (unit * 0.033 + across * (0.074 * scale)) * wave;
++                        [top, top - unit * (0.37 - 0.067 * x)]
++                    };
++                    for j in 0..12 {
++                        let [u, v] = edge(j as f32 / 12.);
++                        let [q, r] = edge((j + 1) as f32 / 12.);
++                        let mut shaded = a;
++                        let light = 0.88 + 0.12 * (j as f32 * 0.72 - t * 3.75).cos();
++                        for ch in &mut shaded[..3] { *ch = (*ch as f32 * light) as u8; }
++                        c.quad([u, q, r, v], shaded);
++                        strip(c, u, q, 0.006 * scale, pole);
++                    }
++                } else {
++                    let badge = |i: usize| {
++                        let angle = TAU * i as f32 / 32.;
++                        let (s, h) = angle.sin_cos();
++                        let (x, y) = if icon == 1 {
++                            (s.powi(3), (13.*h - 5.*(angle*2.).cos() - 2.*(angle*3.).cos() - (angle*4.).cos())/16.)
++                        } else { (s, h) };
++                        tip + (right * x + up * y) * (0.146 * scale)
++                    };
++                    for j in 0..32 {
++                        strip(c, badge(j), badge(j+1), stroke, a);
++                    }
++                }
+             }
+         }
+         if self.on(Fx::Jump) {
+@@ -301,30 +333,6 @@ impl State {
+         if self.on(Fx::Predict) && !self.detached() {
+             self.path(g, c, camera);
+         }
+-        if self.on(Fx::Tnt) {
+-            for tnt in g.tnts.iter().take(48) {
+-                let p = rel(DVec3::new(
+-                    tnt.position.x,
+-                    tnt.position.y + 1.5,
+-                    tnt.position.z,
+-                ));
+-                if p.length_squared() > 1600. {
+-                    continue;
+-                }
+-                let sec = tnt.fuse.max(0) as f32 / g.clock.rate().max(1.);
+-                c.label(
+-                    p,
+-                    right,
+-                    up,
+-                    &format!("{sec:.1}s"),
+-                    if sec < 1. {
+-                        [255, 92, 77, 255]
+-                    } else {
+-                        col(Fx::Tnt)
+-                    },
+-                );
+-            }
+-        }
+         if (g.own_body_in_view() && !g.own_invisible()) || self.on(Fx::Pet) {
+             c.begin_accessories();
+             let prev=DVec3::new(g.previous_position.x,g.previous_position.y,g.previous_position.z);
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index 2c9becfa6aa75e5b81b425ba9a5fb76e69ece16c..d8079f14f4db6c6aa4bed88cff519cca367f3a95 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -118,6 +118,7 @@ fn styles(f: Fx) -> &'static [&'static str] {
+         Fx::Totem=>&["Health","Always"],
+         Fx::PlayerEsp|Fx::EntityEsp=>&["Corners","Outline","Focus","Label","3D Box"],
+         Fx::Arrows=>&["Ring","Edge"],
++        Fx::Tnt=>&["Dial","Compact"],
+         Fx::ItemTags=>&["Glass","Ribbon","Lite"],
+         Fx::Storage|Fx::Minerals=>&["Outline","Glass","Corners"],
+         Fx::Hat => &["Classic", "Silk", "Spectrum"],
+@@ -151,6 +152,7 @@ fn styles(f: Fx) -> &'static [&'static str] {
+ fn params(f: Fx) -> &'static [(&'static str, &'static str)] {
+     match f {
+         Fx::Swords => &[("Size", "Размер"), ("Animation speed", "Скорость анимации")],
++        Fx::Tnt=>&[("Range","Дальность"),("Size","Размер")],
+         Fx::Cross => &[
+             ("Size", "Размер"),
+             ("Gap", "Отступ"),
+@@ -358,8 +360,9 @@ impl State {
+         let [x, y, w, _] = r;
+         c.text(x, y, title, 15., W, w - 55.);
+         let value = match a {
++            Slide(Some(Fx::Tnt),0) => format!("{} {}",markers::fuse_range(val) as u32,self.tr("bl","бл.")),
+             Slide(Some(Fx::PlayerEsp|Fx::EntityEsp|Fx::ItemTags|Fx::Arrows),0) => format!("{} {}",markers::range(val) as usize,self.tr("bl","бл.")),
+-            Slide(Some(Fx::PlayerEsp|Fx::EntityEsp|Fx::ItemTags|Fx::Arrows),1) => format!("{:.0}%",65.+70.*val),
++            Slide(Some(Fx::PlayerEsp|Fx::EntityEsp|Fx::ItemTags|Fx::Arrows|Fx::Tnt),1) => format!("{:.0}%",65.+70.*val),
+             Slide(Some(Fx::Saturation),0)=>format!("{:.0}%",200.*val),
+             Slide(Some(Fx::AirPlace),0)=>format!("{:.1} m",1.5+val*2.5),
+             Slide(Some(Fx::FastPlace),0)=>format!("{} ms",assist::place_ms(val)),
+@@ -416,6 +419,7 @@ impl State {
+             c.annotation_layer(|c| {
+                 self.block_tags(g,c,camera,yaw,pitch,fov);
+                 self.actor_tags(g,c,camera,yaw,pitch,fov);
++                self.beacons(g,c,camera,yaw,pitch,fov);
+             });
+         }
+         let [w, h] = self.size;
+@@ -1812,9 +1816,9 @@ impl State {
+                             let [x, y, z] = a.xyz;
+                             let distance = pos.distance(DVec3::from_array(a.xyz));
+                             lines.push(format!(
+-                                "     {}   {:.1} m",
+-                                if f == Fx::Way { &a.title } else { "Death" },
+-                                distance
++                                "     {}   {:.1} {}",
++                                if f == Fx::Way { &a.title } else { self.tr("Death","Место смерти") },
++                                distance, self.tr("m","м")
+                             ));
+                             lines.push(format!("{x:.1}   {y:.1}   {z:.1}"));
+                         }
+@@ -1899,7 +1903,7 @@ impl State {
+                         s.tint()
+                     };
+                     let (a, b) = (x + 12. * k, y + 11. * k);
+-                    match site.icon {
++                    match if f == Fx::Death { 1 } else { site.icon } {
+                         1 => heart(c, a + 4. * k, b + 4. * k, 5. * k, col),
+                         2 => c.panel([a, b, 9. * k, 9. * k], 4.5 * k, col, false),
+                         _ => {

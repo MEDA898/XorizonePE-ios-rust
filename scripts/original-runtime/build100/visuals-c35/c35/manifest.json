@@ -1,0 +1,31 @@
+{
+  "file": "c35/source.patch",
+  "root": ".",
+  "files": {
+    "engine/crates/horizon-client/src/game/visuals/beacon_math.rs": [
+      null,
+      "717b7ea8e07dc82f21c4e30323ed949d966132ade9d7d076f79baf73431f5753"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/beacons.rs": [
+      null,
+      "1e2fece19a7480ff008f84a07ec28a5f549d29bbdcca7482bba6a4bbaa3295dd"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/markers.rs": [
+      "e1dfa298b42dd864a3ef787cab86f93abfdd6a093ba66cb774c9201d59bb4b7e",
+      "f6ea665fe76988e6e82c26daabc315636e1d83e35587c74978dab45b3ef9066d"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/panels.rs": [
+      "2944fc629621e55c1945d7022ec1b019390c86c30785c89aa3bd8582cf379364",
+      "ed46725640661dbd5a3bc3c0760081ae6d84700fb03de9e964287c46c88e2e27"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/scene.rs": [
+      "d8fcb491b8cbb56a024fc19f7caf2a132d48e068e35b4e940b61d061ed897aff",
+      "45947ea0cb0174481b86f76a0b323307d9fe4c4d195a7434591eea386553532a"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/ui.rs": [
+      "c6fe22cee73a46c14a93f6f5a5e65fb349ab2df42a0ca49512a3efa8662e1fe2",
+      "9d316fc26085778b5c8b9596d6e080a86cd69a55aaafeea00bcf641ac38cef7f"
+    ]
+  },
+  "sha256": "1594e1d488c449c10ea7a44f74e4e515d7a407257ec9dee8e5b73ec609c95048"
+}
