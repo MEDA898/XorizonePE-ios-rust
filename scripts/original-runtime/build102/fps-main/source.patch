@@ -1,0 +1,359 @@
+--- a/engine/crates/horizon-client-render/src/gfx.rs
++++ b/engine/crates/horizon-client-render/src/gfx.rs
+@@ -10989,8 +10989,13 @@
+                 let format = self.frame_format;
+                 let software = is_software(self.info.device_type);
+                 self.menu_blur.get_or_insert_with(|| crate::menu_blur::MenuBlur::new(device, format, software))
+-                    .apply(device, &self.queue, encoder, target_texture, view_target,
+-                        [self.config.width, self.config.height], radius, self.hv_canvas.liquid, timing.as_mut());
++                    .apply_region(device, &self.queue, encoder, target_texture, view_target,
++                        [self.config.width, self.config.height], radius, self.hv_canvas.liquid,
++                        // C42 shares this backdrop with the opening screen panel. A world-only
++                        // scissor would leave its other samples unfiltered or stale.
++                        if self.hv_canvas.open { None } else {
++                            self.hv_gpu.as_ref().and_then(|hv| hv.lens_bounds(true))
++                        }, timing.as_mut());
+             }
+             let glass = self.menu_blur.as_ref().and_then(|b| b.glass_source())
+                 .filter(|_| self.hv_canvas.liquid && radius.is_some());
+@@ -11259,7 +11264,7 @@
+             let software = is_software(self.info.device_type);
+             self.menu_blur
+                 .get_or_insert_with(|| crate::menu_blur::MenuBlur::new(device, format, software))
+-                .apply(
++                .apply_region(
+                     &self.device,
+                     &self.queue,
+                     encoder,
+@@ -11268,6 +11273,11 @@
+                     [self.config.width, self.config.height],
+                     radius,
+                     self.hv_canvas.liquid && !frame.title,
++                    // During the shared transition (including shader-pack hand ownership),
++                    // keep the original full pass. Restrict only independent screen lenses.
++                    if spatial && self.hv_canvas.open { None } else {
++                        self.hv_gpu.as_ref().and_then(|hv| hv.lens_bounds(false))
++                    },
+                     timing.as_mut(),
+                 );
+         } else if !spatial && !grade && let Some(blur) = &mut self.menu_blur {
+--- a/engine/crates/horizon-client-render/src/gfx/visuals.rs
++++ b/engine/crates/horizon-client-render/src/gfx/visuals.rs
+@@ -12,16 +12,26 @@
+     rect: [f32; 4],
+     advance: f32,
+ }
++// Keep the atlas and fallback order unchanged. The two contiguous
++// ranges cover the common Latin and Cyrillic runs without hashing.
++const EXTRA: &str = "°·×–•…›←↑→↓−◆✓∞—";
++fn glyph_index(c: char) -> Option<usize> {
++    match c {
++        ' '..='~' => Some(c as usize - ' ' as usize),
++        'Ѐ'..='џ' => Some(95 + c as usize - 'Ѐ' as usize),
++        _ => EXTRA.chars().position(|v| v == c).map(|i| 191 + i),
++    }
++}
+ struct Font {
+     tex: Vec<u8>,
+-    map: [std::collections::HashMap<char, Glyph>; 3],
++    map: [Vec<Option<Glyph>>; 3],
+ }
+ fn font() -> &'static Font {
+     static FONT: OnceLock<Font> = OnceLock::new();
+     FONT.get_or_init(|| {
+         use ab_glyph::{Font as _, FontRef, ScaleFont};
+         let mut tex = vec![0; TEX * TEX];
+-        let mut map = std::array::from_fn(|_| std::collections::HashMap::new());
++        let mut map = std::array::from_fn(|_| Vec::with_capacity(216));
+         // OFL faces already shipped by Horizon. Lettering is rasterised once
+         // at high resolution, never from a screenshot or a blurred texture.
+         for (face, data) in [
+@@ -36,12 +46,14 @@
+             let scaled = f.as_scaled(EM);
+             for (i, c) in (' '..='~')
+                 .chain('Ѐ'..='џ')
+-                .chain("°·×–•…›←↑→↓−◆✓∞—".chars())
++                .chain(EXTRA.chars())
+                 .enumerate()
+             {
++                debug_assert_eq!(glyph_index(c), Some(i));
+                 let i = face * 216 + i;
+                 let id = f.glyph_id(c);
+                 if id.0 == 0 {
++                    map[face].push(None);
+                     continue;
+                 }
+                 let mut glyph = Glyph {
+@@ -58,7 +70,7 @@
+                         tex[(y + v as usize) * TEX + x + u as usize] = (a * 255.) as u8
+                     });
+                 }
+-                map[face].insert(c, glyph);
++                map[face].push(Some(glyph));
+             }
+         }
+         Font { tex, map }
+@@ -107,10 +119,9 @@
+ impl Font {
+     fn glyph(&self, c: char, px: f32, pixel: bool) -> &Glyph {
+         let face = if pixel { 2 } else { usize::from(px >= 16.) };
+-        self.map[face]
+-            .get(&c)
+-            .or_else(|| self.map[0].get(&c))
+-            .unwrap_or(&self.map[0][&'?'])
++        glyph_index(c)
++            .and_then(|i| self.map[face][i].as_ref().or(self.map[0][i].as_ref()))
++            .unwrap_or_else(|| self.map[0]['?' as usize - ' ' as usize].as_ref().unwrap())
+     }
+ }
+ impl Canvas {
+@@ -201,17 +212,21 @@
+             return;
+         }
+         color[3] = (color[3] as f32 * self.opacity.clamp(0., 1.)) as u8;
+-        for (a, b) in [(0., 0.), (1., 0.), (1., 1.), (0., 0.), (1., 1.), (0., 1.)] {
+-            let u = ((x + w * a) * 2. / self.size[0] - 1.) * self.opening;
+-            let v = (1. - (y + h * b) * 2. / self.size[1]) * self.opening;
+-            self.ui.push(Vertex {
+-                dust: [0.; 3],
+-                pos: [u, v, 0., 1.],
+-                color,
+-                uv: [uv[0] + uv[2] * a, uv[1] + uv[3] * b],
+-                style,
+-            });
+-        }
++        let [left, right] = [x, x + w].map(|p| (p * 2. / self.size[0] - 1.) * self.opening);
++        let [top, bottom] = [y, y + h].map(|p| (1. - p * 2. / self.size[1]) * self.opening);
++        let corner = |u, v, s, t| Vertex {
++            dust: [0.; 3],
++            pos: [u, v, 0., 1.],
++            color,
++            uv: [s, t],
++            style,
++        };
++        let [s, t, ds, dt] = uv;
++        let a = corner(left, top, s, t);
++        let b = corner(right, top, s + ds, t);
++        let c = corner(right, bottom, s + ds, t + dt);
++        let d = corner(left, bottom, s, t + dt);
++        self.ui.extend_from_slice(&[a, b, c, a, c, d]);
+     }
+     /// Arbitrary faces for the orthographic avatar, pin and instrument artwork.
+     /// UVs point into the current GUI atlas, so a skin reload needs no readback.
+@@ -855,6 +870,38 @@
+             queue.write_buffer(&self.buffer, 0, bytes);
+         }
+     }
++    /// UV bounds of every possible backdrop read, before the filter halo.
++    /// Scan the final projected triangles (including frozen/reopened panes).
++    /// Styles are constant per triangle. Only lens mode samples backdrop.
++    pub(super) fn lens_bounds(&self, spatial: bool) -> Option<[f32; 4]> {
++        let vertices = if spatial {
++            &self.upload[self.split as usize..self.plane_end as usize]
++        } else {
++            &self.upload[self.plane_end as usize..]
++        };
++        let mut lo = [f32::INFINITY; 2];
++        let mut hi = [f32::NEG_INFINITY; 2];
++        for tri in vertices.chunks_exact(3) {
++            if !(2.5..=3.5).contains(&tri[0].style[3]) {
++                continue;
++            }
++            for vertex in tri {
++                let [x, y, _, w] = vertex.pos;
++                // Crossing the eye plane needs clipping. Fall back to the full pass.
++                if w <= 0.00001 || !w.is_finite() || !x.is_finite() || !y.is_finite() {
++                    return None;
++                }
++                let uv = [0.5 + 0.5 * x / w, 0.5 - 0.5 * y / w];
++                for i in 0..2 {
++                    lo[i] = lo[i].min(uv[i]);
++                    hi[i] = hi[i].max(uv[i]);
++                }
++            }
++        }
++        // visuals.wgsl: normal is unit length and bevel <= 1. Keep a
++        // small margin over the 0.011/0.022 maximum refraction.
++        Some([lo[0] - 0.012, lo[1] - 0.023, hi[0] + 0.012, hi[1] + 0.023])
++    }
+     pub(super) fn has_panel(&self) -> bool {
+         self.plane_end > self.split
+     }
+--- a/engine/crates/horizon-client-render/src/menu_blur.rs
++++ b/engine/crates/horizon-client-render/src/menu_blur.rs
+@@ -34,6 +34,9 @@
+     sampler: wgpu::Sampler,
+     /// One per pass, then the half-size copy's.
+     uniforms: Vec<wgpu::Buffer>,
++    // Each slot always samples the same view until targets change.
++    groups: [std::sync::OnceLock<wgpu::BindGroup>; PASSES.len() + 2],
++    last_radius: Option<f32>,
+     /// The copied frame (`minecraft:main`) and `swap`; at half size, then the
+     /// frame copied at full size.
+     targets: Vec<(wgpu::Texture, wgpu::TextureView)>,
+@@ -136,6 +139,8 @@
+             pipeline,
+             sampler,
+             uniforms,
++            groups: Default::default(),
++            last_radius: None,
+             targets: Vec::new(),
+             size: [0, 0],
+             format,
+@@ -154,6 +159,7 @@
+         if self.size == size && !self.targets.is_empty() {
+             return;
+         }
++        self.release();
+         self.size = size;
+         let work = self.work_size(size);
+         let sizes = if self.half {
+@@ -193,7 +199,11 @@
+     /// Give the targets' video memory back: no frame blurs until the next
+     /// screen that does, which makes them again.
+     pub fn release(&mut self) {
+-        self.targets.clear();
++        if !self.targets.is_empty() {
++            self.groups = Default::default();
++            self.last_radius = None;
++            self.targets.clear();
++        }
+     }
+     /// Blur `frame` (the swapchain texture) in place through `target`, its
+     /// non-sRGB view, by `radius` pixels (`menuBackgroundBlurriness`).
+@@ -208,8 +218,50 @@
+         size: [u32; 2],
+         radius: f32,
+         glass: bool,
++        timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
++    ) {
++        self.apply_region(device, queue, encoder, frame, target, size, radius, glass, None, timing);
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn apply_region(
++        &mut self,
++        device: &wgpu::Device,
++        queue: &wgpu::Queue,
++        encoder: &mut wgpu::CommandEncoder,
++        frame: &wgpu::Texture,
++        target: &wgpu::TextureView,
++        size: [u32; 2],
++        radius: f32,
++        glass: bool,
++        bounds: Option<[f32; 4]>,
+         mut timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
+     ) {
++        // The entire output is observable on a normal menu blur. Never
++        // scissor that path, the half-size path, or a colour grade.
++        let bounds = bounds.filter(|_| glass && !self.half && (0.0..=64.0).contains(&radius));
++        let mut clips = [None; PASSES.len()];
++        if let Some([x0, y0, x1, y1]) = bounds {
++            let [w, h] = size.map(|n| n as f32);
++            // Include the linear footprint and rounding at raster edges.
++            let (mut l, mut t) = ((x0 * w).floor() - 2., (y0 * h).floor() - 2.);
++            let (mut r, mut b) = ((x1 * w).ceil() + 2., (y1 * h).ceil() + 2.);
++            if r <= 0. || b <= 0. || l >= w || t >= h {
++                return; // No visible lens. Keep all other draws and depth tests.
++            }
++            // Work backwards: each earlier output must cover every tap
++            // of the next pass. Preserve full-size UVs, texels and kernels.
++            let reach = radius.ceil() + 1.;
++            for (i, [dx, dy]) in PASSES.iter().copied().enumerate().rev() {
++                let x = l.max(0.);
++                let y = t.max(0.);
++                clips[i] = Some([x as u32, y as u32, (r.min(w) - x) as u32, (b.min(h) - y) as u32]);
++                l -= dx * reach;
++                r += dx * reach;
++                t -= dy * reach;
++                b += dy * reach;
++            }
++        }
+         self.ensure(device, size);
+         let work = self.work_size(size);
+         let copy = if self.half { 2 } else { 0 };
+@@ -223,6 +275,9 @@
+             },
+         );
+         let radius = if self.half { radius / 2.0 } else { radius };
++        // The size is fixed for the lifetime of these targets. Chroma uses
++        // a separate slot, so an unchanged radius requires no queue writes.
++        let changed = self.last_radius.replace(radius) != Some(radius);
+         if self.half {
+             // A radius of 0 samples each half-size pixel's 2x2 block at its shared
+             // corner: their mean.
+@@ -236,9 +291,10 @@
+                 queue,
+                 encoder,
+                 PASSES.len(),
+-                data,
++                changed.then_some(data),
+                 source,
+                 output,
++                None,
+                 None,
+             );
+         }
+@@ -259,9 +315,10 @@
+                 queue,
+                 encoder,
+                 i,
+-                data,
++                changed.then_some(data),
+                 source,
+                 output,
++                clips[i],
+                 timing.as_deref_mut(),
+             );
+         }
+@@ -277,7 +334,7 @@
+         encoder.copy_texture_to_texture(frame.as_image_copy(),copy.as_image_copy(),
+             wgpu::Extent3d{width:size[0],height:size[1],depth_or_array_layers:1});
+         let data=Uniform{size_dir:[size[0]as f32,size[1]as f32,0.,0.],radius:[0.,delta,0.,0.]};
+-        self.pass(device,queue,encoder,PASSES.len()+1,data,source,target,None);
++        self.pass(device,queue,encoder,PASSES.len()+1,Some(data),source,target,None,None);
+     }
+     /// One filter pass using a dedicated uniform buffer.
+     #[allow(clippy::too_many_arguments)]
+@@ -287,13 +344,16 @@
+         queue: &wgpu::Queue,
+         encoder: &mut wgpu::CommandEncoder,
+         slot: usize,
+-        data: Uniform,
++        data: Option<Uniform>,
+         source: &wgpu::TextureView,
+         output: &wgpu::TextureView,
++        clip: Option<[u32; 4]>,
+         timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
+     ) {
+-        queue.write_buffer(&self.uniforms[slot], 0, bytemuck::bytes_of(&data));
+-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
++        if let Some(data) = data {
++            queue.write_buffer(&self.uniforms[slot], 0, bytemuck::bytes_of(&data));
++        }
++        let group = self.groups[slot].get_or_init(|| device.create_bind_group(&wgpu::BindGroupDescriptor {
+             label: Some("Menu blur pass"),
+             layout: &self.layout,
+             entries: &[
+@@ -310,7 +370,7 @@
+                     resource: self.uniforms[slot].as_entire_binding(),
+                 },
+             ],
+-        });
++        }));
+         let attachments = [Some(wgpu::RenderPassColorAttachment {
+             view: output,
+             resolve_target: None,
+@@ -326,8 +386,11 @@
+             color_attachments: &attachments,
+             ..Default::default()
+         });
++        if let Some([x, y, width, height]) = clip {
++            pass.set_scissor_rect(x, y, width, height);
++        }
+         pass.set_pipeline(&self.pipeline);
+-        pass.set_bind_group(0, &group, &[]);
++        pass.set_bind_group(0, group, &[]);
+         pass.draw(0..3, 0..1);
+     }
+ }

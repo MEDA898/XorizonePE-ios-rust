@@ -1,0 +1,42 @@
+diff --git a/engine/crates/horizon-client-render/src/gfx.rs b/engine/crates/horizon-client-render/src/gfx.rs
+index 19aef2505afc41ecad4eb97c47e404bd68705bf3..8a6b09ce49e8bf92167f12d861c344768e24df82 100644
+--- a/engine/crates/horizon-client-render/src/gfx.rs
++++ b/engine/crates/horizon-client-render/src/gfx.rs
+@@ -10978,8 +10978,12 @@ impl Renderer {
+         // first-person pass, which clears depth and paints its own silhouette.
+         // A shader pack with a custom hand received the mesh in the world pass.
+         let spatial = !frame.title && self.hv_gpu.as_ref().is_some_and(|h| h.has_panel());
+-        if spatial && overlay.hand_drawn {
+-            let radius = frame.menu_blur.filter(|_| self.config.usage.contains(wgpu::TextureUsages::COPY_SRC));
++        // A pin can still be fading in the world during the first 240 ms
++        // of an open menu. The two passes share one backdrop for this frame.
++        // Not scheduling the second blur does not invalidate the first one.
++        let radius = frame.menu_blur.filter(|_| self.config.usage.contains(wgpu::TextureUsages::COPY_SRC));
++        let panel_pass = spatial && overlay.hand_drawn;
++        if panel_pass {
+             if let Some(radius) = radius {
+                 let device = &self.device;
+                 let format = self.frame_format;
+@@ -11232,9 +11236,9 @@ impl Renderer {
+             let first = overlay.first_crosshair;
+             pass.draw(0..4, first..first + overlay.crosshair);
+         }
+-        let menu_blur = frame
+-            .menu_blur.filter(|_| !spatial)
+-            .filter(|_| self.config.usage.contains(wgpu::TextureUsages::COPY_SRC));
++        // If a shader pack owns the hand, its panel used hardware depth.
++        // An opening screen menu still needs its regular backdrop in that case.
++        let menu_blur = radius.filter(|_| !spatial || (self.hv_canvas.open && !panel_pass));
+         let blur_at = if !frame.title && (self.hv_canvas.open||self.hv_canvas.fade>0.) && menu_blur.is_some() {
+             frame.hud.vertices.len() as u32
+         } else {
+@@ -11285,7 +11289,8 @@ impl Renderer {
+                 .menu_blur
+                 .as_ref()
+                 .and_then(|b| b.glass_source())
+-                .filter(|_| self.hv_canvas.liquid && menu_blur.is_some());
++                .filter(|_| self.hv_canvas.liquid && radius.is_some()
++                    && (menu_blur.is_some() || (panel_pass && self.hv_canvas.open)));
+             hv.update_icons(&self.device, self.hud.atlas_texture.as_ref());
+             hv.set_backdrop(&self.device, back);
+             hv.overlay(encoder, view_target);

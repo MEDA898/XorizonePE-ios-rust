@@ -1,0 +1,31 @@
+{
+  "file": "c41/source.patch",
+  "root": ".",
+  "files": {
+    "engine/crates/horizon-client/src/game/remote.rs": [
+      "f9cbb4c10ff07e9f60a17bc497c0d61c72c3f4ef64803e6d4faed1ab32a3c6e2",
+      "8a8d9d3a06bf2a6b679ebd8700dd2eda3bc50482f10c236e3ea2a61edb77a8ce"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/columns.rs": [
+      "bc622351385dfc9a52a0bb7f27a1013c4c8e245f60aee01ac2a1931c17ac4c48",
+      "b080e38551a35bfac16779bbc35cb55f29854df322fd9d60aa3a4203631a4d98"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": [
+      "f6ac1b726e26d48bd5fd7445b91318b138f24b3ab0a3fb4ea0e0a9c2b28ed1a6",
+      "1cd8a65cb12f7550b79ac49a01042085b7fedbc2dbd56e2b14f4742ff22406b0"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/ui.rs": [
+      "8c57728d8c2c895d8dff38e47bb2af3aa48ad4469bc9eb1435fcb2fa28bc0091",
+      "9010349d9f83ce682b8271e691a4db1f93d31e5098c90ef8bb9ae6d475018121"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/utility.rs": [
+      "753cf81a8e7ee555fd9ec865df27b4e019acb91a4feda7180bce1ceaa0cb1bc1",
+      "060c0715c21823150c463847942197f1fa74d0a691576a3309da1d8e39d5f3ee"
+    ],
+    "engine/crates/horizon-client/src/game/visuals/works.rs": [
+      "8860b25bd1cd7def2ebcf62dd1dd252fa630e9fbee7d9e5261c17d275aa02999",
+      "84aafe0c3837ab9fd3713800345b20f015dbf5f8e754f9565e31288acfd22058"
+    ]
+  },
+  "sha256": "43433f0dfb5c4caf2ccba2c08e73f283d185b3279469ccbb00f363ef8fddd8d5"
+}

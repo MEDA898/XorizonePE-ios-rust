@@ -1,0 +1,279 @@
+diff --git a/engine/crates/horizon-client/src/game/remote.rs b/engine/crates/horizon-client/src/game/remote.rs
+index d114b3c724670cebc3c145e9471d1d6fda3e564a..5b7742c2ff70f517caa808ee4416f504c55d8fc1 100644
+--- a/engine/crates/horizon-client/src/game/remote.rs
++++ b/engine/crates/horizon-client/src/game/remote.rs
+@@ -6225,7 +6225,7 @@ impl Game<'_> {
+         if walk && !keys.shift && keys.forward && self.inventory_sprint() {
+             keys.sprint = true;
+         }
+-        if playing && self.visuals.work_active() {
++        if playing && self.visuals.work_active() && !self.visuals.modal() {
+             let manual=keys.forward||keys.backward||keys.left||keys.right||keys.jump||keys.shift||keys.sprint;
+             if let Some((step,jump))=self.work_motion(manual){keys=keys.with_stick(Some(step));keys.jump=jump;}
+         }
+@@ -6239,6 +6239,13 @@ impl Game<'_> {
+         }
+         if self.visuals.free_position().is_some() || self.visuals.modal() {
+             keys = Keys::default();
++            // Never reinstate held player keys beneath a menu. Only consume
++            // a freshly checked local step for the open task, once per frame.
++            if playing && self.visuals.work_in_menu()
++                && let Some((step,jump))=self.work_motion(false) {
++                keys=keys.with_stick(Some(step));
++                keys.jump=jump;
++            }
+         }
+         // On a server (not this game's own server thread), the stick moves as the keys it sets do
+         // (`KeyboardInput.tick`: 8 directions, full speed). The server only hears those keys
+diff --git a/engine/crates/horizon-client/src/game/visuals/columns.rs b/engine/crates/horizon-client/src/game/visuals/columns.rs
+index a941a7f0db489a98b7f0723e04f9be3928b2ea57..5f3f9bc95376f291ad19cb0de4dcdbb3f8562341 100644
+--- a/engine/crates/horizon-client/src/game/visuals/columns.rs
++++ b/engine/crates/horizon-client/src/game/visuals/columns.rs
+@@ -234,8 +234,10 @@ impl State {
+                 let a = ease((self.now - at - j as f32 * 0.028) / 0.24);
+                 ((1. - a) * dir as f32 * 24., a)
+             });
+-            c.opacity = op * t.clamp(0., 1.) * fade;
+-            if c.opacity < 0.02 {
++            // Stagger is positional. A later column must not lighten
++            // against an already visible sibling as its spring settles.
++            c.opacity = op * if glass { fade } else { t.clamp(0., 1.) * fade };
++            if t <= 0. || c.opacity < 0.02 {
+                 continue;
+             }
+             let u = first
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index b754738b6767b7ffb1d55f3e16afc754ddc1cfa5..8f527c0dbddc8d193c991934c73c97d3f72e0124 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -358,6 +358,7 @@ impl State {
+     }
+     pub(super) fn blur(&self) -> Option<f32> {
+         let k = match self.mode {
++            Mode::Menu if !self.cfg().classic => 1.,
+             Mode::Menu => ease((self.now - self.changed) / 0.23),
+             Mode::Play if self.pinned() => if self.cfg().classic {0.} else {1.},
+             Mode::Play if self.cfg().world_menu && !self.cfg().classic && self.departure()<1. => 1.,
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index 9fde69c2639f6685d56dd041967487a1e83e987b..cc5235b0cfbe6cc7d6cf237bdbc96e83cc603fb1 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -605,7 +605,10 @@ impl State {
+         let ru = p.ru;
+         let [sw, sh] = self.size;
+         let t = if self.pinned() {1.} else {ease((self.now-self.changed)/0.25)};
+-        c.opacity = t;
++        // Glass is a stack of translucent surfaces. Fading each pass
++        // independently changes its transmission and causes a dark pulse.
++        // Ease the silhouette, not the material, its shadows or the dimmer.
++        c.opacity = if p.classic { t } else { 1. };
+         if !self.pinned() {
+         c.open = true;
+         c.panel(
+@@ -638,7 +641,7 @@ impl State {
+                     false,
+                 );
+             }
+-            c.lens([x, y, w, h], 23., c.glint_phase.max(ease((self.now - self.changed) / 0.67) * if t < 1. {1.} else {0.}));
++            c.lens([x, y, w, h], 23., c.glint_phase);
+             c.panel([x+2.,y+2.,w-4.,h-4.],21.,[14,10,27,67],true);
+             c.glow(x+w-68.,y+h-82.,106.,self.accent(31));
+         } else {
+diff --git a/engine/crates/horizon-client/src/game/visuals/utility.rs b/engine/crates/horizon-client/src/game/visuals/utility.rs
+index 3fb5641f908ba82d95093992aa20e58ba812358f..4041085a05c2f3d1880df4da99fa707540e02850 100644
+--- a/engine/crates/horizon-client/src/game/visuals/utility.rs
++++ b/engine/crates/horizon-client/src/game/visuals/utility.rs
+@@ -174,12 +174,12 @@ impl Game<'_> {
+             speed
+         })
+     }
+-    pub(super) fn work_tool(&mut self,slot:usize){
++    pub(super) fn work_tool(&mut self,slot:usize,task:Option<Fx>){
+         if slot!=self.selected && self.visuals.utility.active.is_some(){
+             self.restore_work_tool();
+             return;
+         }
+-        self.request_slot(Fx::Tool,slot);
++        self.queue_slot(Fx::Tool,slot,task);
+     }
+     pub(super) fn restore_work_tool(&mut self){
+         self.visuals.utility.pending=None;
+@@ -252,10 +252,16 @@ impl Game<'_> {
+         pick
+     }
+     fn request_slot(&mut self, kind: Fx, slot: usize) {
++        self.queue_slot(kind, slot, None);
++    }
++    // During Session::update the session is temporarily taken out of State.
++    // Defer its request until utility_tick can recheck the restored session.
++    fn queue_slot(&mut self, kind: Fx, slot: usize, task: Option<Fx>) {
+         if self.screen != Screen::Playing
+             || self.carried.is_some()
+             || self.using.is_some()
+-            || self.visuals.modal()
++            || (self.visuals.modal() && !(kind == Fx::Tool && self.work_permitted()
++                && self.visuals.work_card(task)))
+         {
+             return;
+         }
+@@ -290,8 +296,8 @@ impl Game<'_> {
+             previous: self.selected,
+             stack,
+         });
+-        if at <= now {
+-            if self.visuals.on(kind){self.advance_selection();}
++        if task.is_none() && at <= now && self.visuals.on(kind) {
++            self.advance_selection();
+         }
+     }
+     fn swap_visual_slot(&mut self, i: usize, button: usize) -> bool {
+@@ -383,7 +389,7 @@ impl Game<'_> {
+     }
+     pub(super) fn utility_tick(&mut self) {
+         self.advance_transfer();
+-        if self.visuals.work.pending_return || self.visuals.modal()&&self.visuals.work_active(){
++        if self.visuals.work.pending_return || self.visuals.modal()&&self.visuals.work_active()&&!self.visuals.work_in_menu(){
+             self.visuals.utility.pending=None;
+             return;
+         }
+diff --git a/engine/crates/horizon-client/src/game/visuals/works.rs b/engine/crates/horizon-client/src/game/visuals/works.rs
+index 01a4ef990367a8a20f486b937772e02fb560f9f0..e36d800e504293a763a1cfb9413b0deebdec1a1c 100644
+--- a/engine/crates/horizon-client/src/game/visuals/works.rs
++++ b/engine/crates/horizon-client/src/game/visuals/works.rs
+@@ -33,6 +33,7 @@ pub(super) struct Session {
+     next: f32,
+     changed: f32,
+     looking: Option<[f32; 2]>,
++    resume_look: f32,
+     last: f32,
+     receipt: Option<(Cell, usize, f32)>,
+     slot: Option<(usize, Option<ItemStack>)>,
+@@ -171,6 +172,7 @@ impl Session {
+         self.route.clear();
+         self.stuck = None;
+         self.looking = None;
++        self.resume_look = 0.;
+         self.slot = None;
+         self.query = None;
+         self.checked = false;
+@@ -371,7 +373,7 @@ impl Session {
+             && slot != g.selected
+         {
+             self.reason = "tool";
+-            g.work_tool(slot);
++            g.work_tool(slot, self.job);
+             self.slot = None;
+             self.checked = false;
+             self.query = None;
+@@ -476,7 +478,7 @@ impl Session {
+         }
+         if self.pending_return
+             && g.work_permitted()
+-            && !g.visuals.modal()
++            && (!g.visuals.modal() || g.visuals.work_card(self.job.or(self.last_mode)))
+             && g.screen == Screen::Playing
+         {
+             g.restore_work_tool();
+@@ -495,12 +497,12 @@ impl Session {
+             return;
+         }
+         self.at = now;
+-        if g.visuals.modal() {
++        if g.visuals.modal() && !g.visuals.work_card(self.job) {
+             self.previous = None;
+             self.replan();
+             return;
+         }
+-        if !g.work_input_ok() {
++        if !g.job_input_ok(self.job) {
+             return self.pause("manual");
+         }
+         let Some(person) = g.player.as_ref() else {
+@@ -518,7 +520,12 @@ impl Session {
+             && (((g.yaw - y + 180.).rem_euclid(360.) - 180.).abs() > 0.4
+                 || (g.pitch - p).abs() > 0.4)
+         {
+-            return self.pause("manual");
++            if f != Fx::Harvest {
++                return self.pause("manual");
++            }
++            // Give the player the camera until the gesture has settled.
++            // Drop this frame's motion and mining intent, retain receipts.
++            self.resume_look = now + 0.22;
+         }
+         if self.slot.as_ref().is_some_and(|(i, _)| g.selected != *i) {
+             return self.pause("manual");
+@@ -530,6 +537,14 @@ impl Session {
+             }
+             return;
+         }
++        if now < self.resume_look {
++            self.looking = Some([g.yaw, g.pitch]);
++            self.changed = now;
++            self.stuck = None;
++            self.reason = "aim";
++            return;
++        }
++        self.resume_look = 0.;
+         let s = g.visuals.get(f);
+         if f == Fx::Harvest {
+             if g.creative {
+@@ -604,6 +619,17 @@ impl Session {
+     }
+ }
+ impl State {
++    // The task is started explicitly from this card. All unrelated UI
++    // (including text fields, HUD and native documents) keeps input priority.
++    pub(super) fn work_card(&self, task: Option<Fx>) -> bool {
++        self.mode == Mode::Menu && self.accessible()
++            && matches!(task, Some(Fx::Harvest | Fx::Excavate)) && self.detail == task
++            && self.pausing.is_none() && self.docs.is_none() && self.native_text.is_none()
++            && self.typing.is_none() && self.help.is_none()
++    }
++    pub(in super::super) fn work_in_menu(&self) -> bool {
++        self.work_active() && self.work_card(self.work.job)
++    }
+     pub(in super::super) fn work_active(&self) -> bool {
+         self.work.active() && self.accessible()
+     }
+@@ -620,10 +646,13 @@ impl Game<'_> {
+             && self.visuals.accessible()
+     }
+     pub(super) fn work_input_ok(&self) -> bool {
++        self.job_input_ok(None)
++    }
++    fn job_input_ok(&self, task: Option<Fx>) -> bool {
+         self.work_permitted()
+             && self.screen == Screen::Playing
+             && !self.screen_over_playing()
+-            && !self.visuals.modal()
++            && (!self.visuals.modal() || self.visuals.work_card(task))
+             && !self.visuals.looking()
+             && !self.visuals.detached()
+             && !self.spectator()
+@@ -696,10 +725,10 @@ impl Game<'_> {
+         self.visuals.work = session;
+     }
+     pub(in super::super) fn work_motion(&mut self, manual: bool) -> Option<([f32; 2], bool)> {
+-        if self.visuals.modal() {
++        if self.visuals.modal() && !self.visuals.work_in_menu() {
+             return None;
+         }
+-        if manual || !self.work_input_ok() {
++        if manual || !self.job_input_ok(self.visuals.work.job) {
+             self.visuals.work.pause("manual");
+             return None;
+         }
+@@ -707,10 +736,10 @@ impl Game<'_> {
+         Some((self.visuals.work.step.take()?, self.visuals.work.jump))
+     }
+     pub(in super::super) fn work_mine(&mut self, manual: bool) -> bool {
+-        if self.visuals.modal() {
++        if self.visuals.modal() && !self.visuals.work_in_menu() {
+             return false;
+         }
+-        if manual || !self.work_input_ok() {
++        if manual || !self.job_input_ok(self.visuals.work.job) {
+             self.visuals.work.pause("manual");
+             return false;
+         }

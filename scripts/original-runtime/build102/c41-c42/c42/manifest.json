@@ -1,0 +1,11 @@
+{
+  "file": "c42/source.patch",
+  "root": ".",
+  "files": {
+    "engine/crates/horizon-client-render/src/gfx.rs": [
+      "f9f2fc9ce19b3acb41d4215c8a9afeaf6f66041c74c5883f1074dbb498609174",
+      "07130b04a689ed5f6a62fc2a8fb903a642ea4d9ba722ced3ecf89ad130a82e31"
+    ]
+  },
+  "sha256": "0d160c529cd2d7306669ba458581d5db32b507a4cf77994d5debf13b3f038f62"
+}

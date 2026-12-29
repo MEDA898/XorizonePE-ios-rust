@@ -1,0 +1,13 @@
+   Compiling hvprobe v0.1.0 (/workspace/scratch/d836a363f0f1/fps-kit-review/adapted-probe)
+    Finished `test` profile [unoptimized] target(s) in 0.41s
+     Running unittests src/main.rs (target/debug/deps/hvprobe-e6ea8e94fba6c87c)
+
+running 5 tests
+test menu_blur::tests::blurs_the_same_after_its_targets_were_released ... ok
+test menu_blur::tests::box_blur_shader_validates ... ok
+test menu_blur::tests::the_half_size_blur_blurs_like_the_full_size_one ... ok
+test resize_and_radius_reuse ... ok
+test validate_and_emit_sky_msl ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
