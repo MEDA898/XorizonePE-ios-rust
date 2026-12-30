@@ -1,0 +1,142 @@
+diff --git a/engine/crates/horizon-client/src/game/visuals/markers.rs b/engine/crates/horizon-client/src/game/visuals/markers.rs
+--- a/engine/crates/horizon-client/src/game/visuals/markers.rs
++++ b/engine/crates/horizon-client/src/game/visuals/markers.rs
+@@ -51,6 +51,34 @@
+     dist > 0.05
+         && g.clip_ray(eye.to_array(), (v / dist).to_array(), dist - 0.02)
+             .is_none()
++}
++// A screen projection alone does not mean a player is visible: a loaded
++// wall can still hide them. Preserve the existing transition only when a
++// sampled point is actually visible. The callback stays lazy for offscreen
++// targets so their pointers do not require a block ray.
++fn pointer_weight(edge: f32, visible: impl FnOnce() -> bool) -> f32 {
++    if edge.is_finite() && edge > 0. && visible() {
++        1. - 0.60 * ease((edge / 36.).clamp(0., 1.))
++    } else {
++        1.
++    }
++}
++#[cfg(test)]
++mod visibility_tests {
++    use super::*;
++    #[test]
++    fn occluded_on_screen_pointer_keeps_normal_opacity() {
++        assert_eq!(pointer_weight(100., || false), 1.);
++        assert!((pointer_weight(100., || true) - 0.40).abs() < 0.00001);
++        assert!((pointer_weight(18., || true) - 0.70).abs() < 0.00001);
++        assert_eq!(pointer_weight(18., || false), 1.);
++    }
++    #[test]
++    fn off_screen_pointer_never_tests_sight_or_fades() {
++        for edge in [-50., 0., f32::NAN] {
++            assert_eq!(pointer_weight(edge, || panic!("offscreen ray")), 1.);
++        }
++    }
+ }
+ fn pointer_mark(c: &mut Canvas, point: Vec2, dir: Vec2, s: Settings, blocks: f32, k: f32) {
+     let col = s.tint();
+@@ -529,9 +557,16 @@
+                 let half_width = m.kind.width * 0.35;
+                 let tangent = DVec3::new(pos.z-eye.z,0.,eye.x-pos.x).normalize_or_zero()*half_width;
+                 let torso = pos + DVec3::Y*(h*0.58);
+-                let see = if player { tracked } else { own && !detached };
+-                if !see && ![torso, pos+DVec3::Y*(h*0.89),pos+DVec3::Y*(h*0.17),
+-                    torso+tangent,torso-tangent].iter().any(|&p|sight(g,eye,p)) {continue;}
++                // WORLD already gates loaded non-player entities above. Do not
++                // apply the player-label LOS fallback to an enabled Entity ESP.
++                // Keep the explicit player scope fallback and cache sight for
++                // the arrow fade, when actually needed on this frame.
++                let mut visible = None;
++                let mut direct_sight = || *visible.get_or_insert_with(|| {
++                    [torso, pos+DVec3::Y*(h*0.89),pos+DVec3::Y*(h*0.17),
++                        torso+tangent,torso-tangent].iter().any(|&p|sight(g,eye,p))
++                });
++                if player && !tracked && !direct_sight() {continue;}
+                 let bounds = lens.bounds(relative, m.kind.width as f32, h as f32);
+                 if arrow {
+                     let span = half - Vec2::new(sx + 22., sy + 51.);
+@@ -547,7 +582,7 @@
+                         // hiding an off-screen pointer or storing a position.
+                         let weight = lens.point((torso-eye).as_vec3()).map_or(1.,|p| {
+                             let edge=(half-(p-half).abs()).min_element();
+-                            1.-0.60*ease((edge/36.).clamp(0.,1.))
++                            pointer_weight(edge, &mut direct_sight)
+                         });
+                         c.opacity *= weight;
+                         pointer_mark(c, point, dir, arrows, distance, factor(arrows));
+@@ -642,14 +677,14 @@
+             if pt.min_element() < 0. || pt.cmpgt(half * 2.).any() {
+                 continue;
+             }
+-            labels.push((feet.distance_squared(pos), item, at, pt));
++            labels.push((feet.distance_squared(pos), item, pt));
+         }
+         labels.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+         labels.truncate(64);
+-        for (d2, item, at, pt) in labels.into_iter().rev() {
+-            if (!own || detached) && !sight(g, eye, at) {
+-                continue;
+-            }
++        // The WORLD scope above governs locally loaded dropped items.
++        // Do not hide their existing labels solely because a block lies between
++        // the camera and the item.
++        for (d2, item, pt) in labels.into_iter().rev() {
+             let distance = d2.sqrt() as f32;
+             let k = factor(s) * (1.1 - distance * 0.01).clamp(0.68, 1.);
+             self.trace_line(c, s, frame, pt, k);
+diff --git a/engine/crates/horizon-client/src/game/fov.rs b/engine/crates/horizon-client/src/game/fov.rs
+--- a/engine/crates/horizon-client/src/game/fov.rs
++++ b/engine/crates/horizon-client/src/game/fov.rs
+@@ -194,9 +194,10 @@
+             return (glam::Mat4::IDENTITY,glam::Mat4::IDENTITY);
+         };
+         let hurt = &p.health.hurt;
++        let no_hurt = self.visuals.on(super::visuals::Fx::NoHurt);
+         let state = BobState {
+             living: Some(HurtBob {
+-                hurt_time: p.health.hurt_animation_time as f32 - partial,
++                hurt_time: if no_hurt { -1. } else { p.health.hurt_animation_time as f32 - partial },
+                 hurt_duration: hurt.hurt_duration,
+                 hurt_dir: p.health.hurt_dir,
+                 death_time: self.death_time().map(|t| t as f32 + partial),
+@@ -206,12 +207,19 @@
+                 self.avatar.interpolated_bob(partial),
+             )),
+         };
+-        let tilt = if self.visuals.on(super::visuals::Fx::NoHurt) {
++        let tilt = if no_hurt {
+             0.
+         } else {
+             self.settings.file.double("damageTiltStrength")
+         };
+-        let shake=self.native_shake_matrix(partial);
++        // Damage packets still update real health and the player model.
++        // Ignore camera-only shake during the local hurt interval, including
++        // native visual hooks, without disabling walking bob or death pose.
++        let shake=if no_hurt && p.health.hurt_animation_time > 0 {
++            glam::Mat4::IDENTITY
++        } else {
++            self.native_shake_matrix(partial)
++        };
+         let build=|walking|glam::Mat4::from_cols_array(&bob_matrix(&state,tilt,walking).m)*shake;
+         let world=build(self.settings.view_bobbing);
+         let hands=if self.settings.view_bobbing && self.visuals.on(super::visuals::Fx::NoBob) {
+diff --git a/engine/crates/horizon-client/src/game/render_tick.rs b/engine/crates/horizon-client/src/game/render_tick.rs
+--- a/engine/crates/horizon-client/src/game/render_tick.rs
++++ b/engine/crates/horizon-client/src/game/render_tick.rs
+@@ -100,9 +100,13 @@
+     }
+     /// `FogRenderer.setupFog` for the frame's camera, and Horizon's Fog option.
+     pub(super) fn suppress_vision_effect(&self,i:usize)->bool {
++        use super::visuals::permissions as scope;
++        let local = self.has_singleplayer_server() && !self.is_published();
++        let remote = self.remote.as_ref().is_some_and(|r|
++            scope::render_scope(r.visual_permits) & scope::PHOTO != 0);
+         self.visuals.on(super::visuals::Fx::Filters)
+             && self.visuals.get(super::visuals::Fx::Filters).flags[i]
+-            && self.has_singleplayer_server() && !self.is_published()
++            && (local || remote)
+     }
+     pub(super) fn frame_fog(
+         &self,
