@@ -53,25 +53,44 @@ def patch(base,p,inc=(),reverse=False):
 def stages(base,reverse=False):
     steps=[(C,()),(P,projectile_only),(L,lifecycle_only)]
     for p,inc in reversed(steps) if reverse else steps:patch(base,p,inc,reverse)
+# Rust E0282: the unary ! on an untyped closure parameter is ambiguous.
+# Preserve the original user patch and exact postimage gate; apply only this
+# explicit type annotation, then reverse it before reversing the original patch.
+def fix_primary(base, reverse=False):
+    n=V+'scene.rs'
+    p=path(base,n)
+    old=b'let mut draw = |shot, primary| {'
+    new=b'let mut draw = |shot, primary: bool| {'
+    data=p.read_bytes()
+    if not reverse:
+        need(digest(base,n)==expected[n],'exact reviewed scene pre-fix mismatch')
+    a,b=(new,old) if reverse else (old,new)
+    need(data.count(a)==1 and b not in data,'expected unique closure annotation anchor missing')
+    p.write_bytes(data.replace(a,b,1))
+    if reverse:
+        need(digest(base,n)==expected[n],'exact reviewed scene restore mismatch')
+    else:
+        print('HPE108_SCENE_E0282_BOOL_ANNOTATION_APPLIED')
 def receipt():return read(cache/'receipt.json')
 def apply():
     verify_hash(root,before,'exact assembled B106 mismatch')
     need(not cache.is_symlink(),'unsafe cache')
     old=cache/'before';new=cache/'after';replay=cache/'reverse-check'
     if (cache/'receipt.json').is_file():
-        m=receipt();need(m['before']==before and set(m['after'])==set(names),'wrong replay receipt');verify_hash(old,before,'saved baseline mismatch');verify_hash(new,m['after'],'saved overlay mismatch')
+        m=receipt();need(m['before']==before and set(m['after'])==set(names),'wrong replay receipt');verify_hash(old,before,'saved baseline mismatch');verify_hash(new,m['after'],'saved overlay mismatch');need(path(new,V+'scene.rs').read_bytes().count(b'let mut draw = |shot, primary: bool| {')==1,'replay annotation missing')
     else:
         need(not cache.exists(),'unfinished candidate cache');os.umask(0o077);cache.mkdir(mode=0o700)
         for d in (old,new,replay):d.mkdir(mode=0o700)
         copy(root,old);copy(old,new)
         patch(new,C);patch(new,P,projectile_only);patch(new,L,lifecycle_only)
         verify_hash(new,expected,'combined output mismatch')
+        fix_primary(new)
         # For Swift/pause only exact before digests were available to the worker;
         # require a reversible exact patch and a full Apple target check later.
         for n in lifecycle_only:need(digest(new,n)!=before[n] and digest(new,n) is not None,'missing lifecycle change')
         quiet([sys.executable,str(here/'feature_check.py'),str(new)],label='combined UI regression gate failed')
         quiet([sys.executable,str(here/'lifecycle_check.py'),str(new)],label='lifecycle state-machine gate failed')
-        copy(new,replay);stages(replay,True);verify_hash(replay,before,'reverse byte mismatch');shutil.rmtree(replay)
+        copy(new,replay);fix_primary(replay,True);stages(replay,True);verify_hash(replay,before,'reverse byte mismatch');shutil.rmtree(replay)
         m={'before':before,'after':hashes(new)};(cache/'receipt.json').write_text(json.dumps(m,sort_keys=True));print('HPE108_OVERLAY_EXACT_HASHES_OLD_MENU_SWING_PROJECTILES_LIFECYCLE_TESTS_PASS')
     (cache/'active').write_text('1');copy(new,root);verify();print('HPE108_REVIEWED_OVERLAY_APPLIED')
 def verify():

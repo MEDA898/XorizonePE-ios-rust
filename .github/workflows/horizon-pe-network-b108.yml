@@ -84,13 +84,15 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = fed6e568251bc5d22c3153ada67b9f8267f20c1f
-          test "$(git rev-parse HEAD^1^{tree})" = fefa0f3178ddfae16c2a86b450bbeee430c9d8ea
-          test "$(git rev-parse HEAD~2)" = 712cff20b182589f5e7739506c735254e65e4706
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/horizon-pe-network-b108.yml
-          test "$(git rev-parse HEAD~2^{tree})" = ba451d7751b2ba4397ca9d8d2879d5cff0ced022
+          test "$(git rev-parse HEAD^)" = c47139b81bb45d226184c2bc23f7fa31d11f1927
+          test "$(git rev-parse HEAD^1^{tree})" = ffd9a9b9d5b9762f76f97b6560c1b28201d6cb89
+          test "$(git rev-parse HEAD~2)" = fed6e568251bc5d22c3153ada67b9f8267f20c1f
+          test "$(git rev-parse HEAD~2^{tree})" = fefa0f3178ddfae16c2a86b450bbeee430c9d8ea
+          test "$(git rev-parse HEAD~3)" = 712cff20b182589f5e7739506c735254e65e4706
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b108.yml scripts/original-runtime/build108-overlay/overlay.py | LC_ALL=C sort)"
+          test "$(git rev-parse HEAD~3^{tree})" = ba451d7751b2ba4397ca9d8d2879d5cff0ced022
           test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD~2 HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b108.yml scripts/original-runtime/build108-overlay/combined.json scripts/original-runtime/build108-overlay/combined.patch scripts/original-runtime/build108-overlay/feature_check.py scripts/original-runtime/build108-overlay/lifecycle.json scripts/original-runtime/build108-overlay/lifecycle.patch scripts/original-runtime/build108-overlay/lifecycle_check.py scripts/original-runtime/build108-overlay/overlay.py scripts/original-runtime/build108-overlay/prepare108.py scripts/original-runtime/build108-overlay/projectile.json scripts/original-runtime/build108-overlay/projectile.patch | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~3 HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b108.yml scripts/original-runtime/build108-overlay/combined.json scripts/original-runtime/build108-overlay/combined.patch scripts/original-runtime/build108-overlay/feature_check.py scripts/original-runtime/build108-overlay/lifecycle.json scripts/original-runtime/build108-overlay/lifecycle.patch scripts/original-runtime/build108-overlay/lifecycle_check.py scripts/original-runtime/build108-overlay/overlay.py scripts/original-runtime/build108-overlay/prepare108.py scripts/original-runtime/build108-overlay/projectile.json scripts/original-runtime/build108-overlay/projectile.patch | LC_ALL=C sort)"
           mkdir -p "$RUNNER_TEMP/hpe108-input"
           git show "HEAD:scripts/original-runtime/build108-overlay/combined.json" > "$RUNNER_TEMP/hpe108-input/combined.json"
           printf '%s  %s\n' "7bf1a4ed11fafbaaaf7cba432d01cb70450aec3881f5bb9631b649b2fe339fc2" "$RUNNER_TEMP/hpe108-input/combined.json" | shasum -a 256 -c -
@@ -105,7 +107,7 @@ jobs:
           git show "HEAD:scripts/original-runtime/build108-overlay/lifecycle_check.py" > "$RUNNER_TEMP/hpe108-input/lifecycle_check.py"
           printf '%s  %s\n' "72f51b71e4300ae255a1de6221fcee40611f3d2d9ff09cdd72b375a48decb3e4" "$RUNNER_TEMP/hpe108-input/lifecycle_check.py" | shasum -a 256 -c -
           git show "HEAD:scripts/original-runtime/build108-overlay/overlay.py" > "$RUNNER_TEMP/hpe108-input/overlay.py"
-          printf '%s  %s\n' "b4900f866ac06533940a32741c3cff77eb396d055db3d7382d8721b132e28ecd" "$RUNNER_TEMP/hpe108-input/overlay.py" | shasum -a 256 -c -
+          printf '%s  %s\n' "8a2b4af58af3169744c4feb7364c4d503f7c5b2fb7add38fb38ae22d8154095e" "$RUNNER_TEMP/hpe108-input/overlay.py" | shasum -a 256 -c -
           git show "HEAD:scripts/original-runtime/build108-overlay/prepare108.py" > "$RUNNER_TEMP/hpe108-input/prepare108.py"
           printf '%s  %s\n' "36514f8299a19459c1d855744520a719d63f0b3036b0cd33e21850a886529e40" "$RUNNER_TEMP/hpe108-input/prepare108.py" | shasum -a 256 -c -
           git show "HEAD:scripts/original-runtime/build108-overlay/projectile.json" > "$RUNNER_TEMP/hpe108-input/projectile.json"
