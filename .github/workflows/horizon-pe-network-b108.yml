@@ -84,10 +84,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 712cff20b182589f5e7739506c735254e65e4706
-          test "$(git rev-parse HEAD^^{tree})" = ba451d7751b2ba4397ca9d8d2879d5cff0ced022
+          test "$(git rev-parse HEAD^)" = fed6e568251bc5d22c3153ada67b9f8267f20c1f
+          test "$(git rev-parse HEAD^1^{tree})" = fefa0f3178ddfae16c2a86b450bbeee430c9d8ea
+          test "$(git rev-parse HEAD~2)" = 712cff20b182589f5e7739506c735254e65e4706
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/horizon-pe-network-b108.yml
+          test "$(git rev-parse HEAD~2^{tree})" = ba451d7751b2ba4397ca9d8d2879d5cff0ced022
           test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b108.yml scripts/original-runtime/build108-overlay/combined.json scripts/original-runtime/build108-overlay/combined.patch scripts/original-runtime/build108-overlay/feature_check.py scripts/original-runtime/build108-overlay/lifecycle.json scripts/original-runtime/build108-overlay/lifecycle.patch scripts/original-runtime/build108-overlay/lifecycle_check.py scripts/original-runtime/build108-overlay/overlay.py scripts/original-runtime/build108-overlay/prepare108.py scripts/original-runtime/build108-overlay/projectile.json scripts/original-runtime/build108-overlay/projectile.patch | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~2 HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b108.yml scripts/original-runtime/build108-overlay/combined.json scripts/original-runtime/build108-overlay/combined.patch scripts/original-runtime/build108-overlay/feature_check.py scripts/original-runtime/build108-overlay/lifecycle.json scripts/original-runtime/build108-overlay/lifecycle.patch scripts/original-runtime/build108-overlay/lifecycle_check.py scripts/original-runtime/build108-overlay/overlay.py scripts/original-runtime/build108-overlay/prepare108.py scripts/original-runtime/build108-overlay/projectile.json scripts/original-runtime/build108-overlay/projectile.patch | LC_ALL=C sort)"
           mkdir -p "$RUNNER_TEMP/hpe108-input"
           git show "HEAD:scripts/original-runtime/build108-overlay/combined.json" > "$RUNNER_TEMP/hpe108-input/combined.json"
           printf '%s  %s\n' "7bf1a4ed11fafbaaaf7cba432d01cb70450aec3881f5bb9631b649b2fe339fc2" "$RUNNER_TEMP/hpe108-input/combined.json" | shasum -a 256 -c -
@@ -3370,7 +3373,41 @@ jobs:
           export HPE_IOS_TARGET_RUSTC_LOG="$RUNNER_TEMP/hpe-original-ios-rustc-guard.log"
           test ! -e "$HPE_IOS_TARGET_RUSTC_LOG"
           export HPE_IOS_TARGET_RUSTC_PHASE=check
-          python3 scripts/original-runtime/build102-private-companion/private_stage.py check-ios
+          if ! python3 scripts/original-runtime/build102-private-companion/private_stage.py check-ios; then
+            python3 - <<'HPE108_SAFE_DIAGNOSTIC'
+          import os, re
+          from pathlib import Path
+          labels = {'config.rs':1,'flight.rs':2,'mod.rs':3,'panels.rs':4,'pause.rs':5,'scene.rs':6,'swing_motion.rs':7,'ui.rs':8}
+          p=Path(os.environ['RUNNER_TEMP'])/'hpe102-private-input'/'check-ios.log'
+          if not p.is_file() or p.is_symlink() or p.stat().st_size>64*1024*1024:
+              print('HPE108_CHECK_DIAGNOSTIC_UNAVAILABLE')
+              raise SystemExit(0)
+          data=p.read_text(errors='replace')
+          data=re.sub(r'\x1b\[[0-9;]*m','',data)
+          code=None
+          count=0
+          for line in data.splitlines():
+              m=re.match(r'^error\[(E[0-9]{4})\]:',line)
+              if m:
+                  code=m.group(1)
+                  if count<30:
+                      print('HPE108_RUST_ERROR_CODE',code)
+                      count+=1
+                  continue
+              if line.startswith('error:'):
+                  code=None
+              loc=re.match(r'^\s*--> (?:engine/)?crates/horizon-client/src/game/visuals/([a-z_]+\.rs):([0-9]{1,6}):([0-9]{1,5})\s*$',line)
+              if code and loc and loc.group(1) in labels and count<60:
+                  print('HPE108_RUST_ERROR_LOCATION',code,labels[loc.group(1)],int(loc.group(2)),int(loc.group(3)))
+                  count+=1
+                  code=None
+          for marker,needle in [('DISK','No space left on device'),('KILLED','signal: 9'),('NETWORK','failed to download'),('LOCK','lock file needs to be updated')]:
+              if needle in data:
+                  print('HPE108_CHECK_FAILURE_KIND',marker)
+          print('HPE108_CHECK_DIAGNOSTIC_DONE')
+          HPE108_SAFE_DIAGNOSTIC
+            exit 1
+          fi
           python3 scripts/original-runtime/verify_ios_rustc_guard.py "$HPE_IOS_TARGET_RUSTC_LOG" check
           echo HPE_INTERNAL_IOS_FULL_TARGET_TYPECHECK_PASSED
           export HPE_IOS_TARGET_RUSTC_PHASE=package
