@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "b104_source_patch_sha256": "fa4e1f91474f93af13824f8b0e275e2c0cd127ebf923565d6813ddb6d06ea5c7",
+  "files": {
+    "engine/crates/horizon-client/src/game/visuals/companion.rs": {
+      "before": "0137705d8910a146b5627ef873ea190dd08484613b3cf78482ebb3a479edbf24",
+      "common": "c166b332e620b42b66af27302ea5e487e47105a2259085f82db8d25e57b34811",
+      "desired": "5b4edab060a652c53451e820789558fe90cfe99303106e5ec2e530255d3b6839",
+      "after": "821eed09da3252cad951dc26890dfd052e17fe1020a84ea65da495f036f9a29d",
+      "edits": [
+        {
+          "start": 33,
+          "end": 33,
+          "replacement": "    owner_airborne: bool,\n}\nfn recovery_needed(distance2:f64, vertical:f64, blocked:f32)->bool {\n    distance2>144. || vertical.abs()>3.5 || blocked>0.85\n}\nfn recovery_spot(at:DVec3,yaw:f32,lead:f64,surface:&impl Fn(DVec3,DVec3)->Ground)\n    ->Option<(DVec3,bool)> {\n    let a=f64::from(yaw).to_radians();\n    let back=DVec3::new(a.sin(),0.,-a.cos());\n    let side=DVec3::new(a.cos(),0.,a.sin());\n    let spots=[back*0.38+side*0.92,back*0.38-side*0.92,back,-back,DVec3::ZERO]\n        .map(|axis|at+axis*lead);\n    for q in spots {\n        if let Ground::Floor(y)=surface(at,q)\n            && (at.y-y).abs()<=1.08\n            && matches!(surface(q.with_y(y),q.with_y(y)),Ground::Floor(_)) {\n            return Some((q.with_y(y),false))\n        }\n    }\n    spots.into_iter().find(|&q|matches!(surface(at,q),Ground::Air)\n        && matches!(surface(q,q),Ground::Air)).map(|q|(q,true))\n"
+        },
+        {
+          "start": 47,
+          "end": 52,
+          "replacement": "        if self.last.is_some_and(|last|last.distance_squared(at)>144.)\n            || self.initialized && recovery_needed(self.foot.distance_squared(at),self.foot.y-at.y,self.blocked) {\n            *self=Self::default();\n"
+        },
+        {
+          "start": 53,
+          "end": 75,
+          "replacement": "        if !self.initialized || self.owner_airborne {\n            let Some((spot,airborne))=recovery_spot(at,yaw,lead,&surface) else {\n                self.opacity=0.;self.initialized=false;self.last=Some(at);\n                self.route.clear();return;\n"
+        },
+        {
+          "start": 76,
+          "end": 83,
+          "replacement": "            let was_airborne=self.owner_airborne;\n            if !self.initialized || !was_airborne || !airborne {\n                self.foot=spot;self.opacity=0.;self.vy=0.;\n            } else {\n                let next=self.foot.lerp(spot,1.-(-12.*f64::from(dt)).exp());\n                // Recovery is local, never crosses a wall with a moving mesh.\n                self.foot=if matches!(surface(self.foot,next),Ground::Air) {next}else{spot};\n            }\n            self.yaw=(at.x-spot.x).atan2(at.z-spot.z) as f32;\n            self.walk=0.;self.blocked=0.;self.initialized=true;\n            self.owner_airborne=airborne;self.route.clear();\n            if airborne {\n                let q=self.foot+self.impulse*f64::from(dt);\n                if matches!(surface(self.foot,q),Ground::Air){self.foot=q;}\n                self.impulse*=(-6.8*f64::from(dt)).exp();\n                self.flash=(self.flash-dt*3.4).max(0.);\n                self.last=Some(at);self.opacity=(self.opacity+dt*4.2).clamp(0.,1.);return\n            }\n"
+        },
+        {
+          "start": 134,
+          "end": 134,
+          "replacement": "        let mut stalled = false;\n"
+        },
+        {
+          "start": 146,
+          "end": 147,
+          "replacement": "                stalled=true;\n"
+        },
+        {
+          "start": 173,
+          "end": 173,
+          "replacement": "                    stalled|=amount>0.00001;\n"
+        },
+        {
+          "start": 199,
+          "end": 200,
+          "replacement": ""
+        },
+        {
+          "start": 201,
+          "end": 201,
+          "replacement": "        // Accumulate across frames only when obstructed instead of resetting\n        // every substep. Normal idle, jumping and falling are not stuck.\n        if stalled || length>lead+0.25 && travelled<0.001 && self.vy.abs()<0.01 {\n            self.blocked+=dt;\n        }else{self.blocked=0.;}\n"
+        },
+        {
+          "start": 214,
+          "end": 215,
+          "replacement": "    pub fn ray_hit(&self, eye: DVec3, dir: DVec3, limit: f64, s: Settings, t: f32) -> bool {\n"
+        },
+        {
+          "start": 254,
+          "end": 257,
+          "replacement": ""
+        },
+        {
+          "start": 258,
+          "end": 258,
+          "replacement": "    }\n    pub fn knockback(&mut self, eye:DVec3, dir:DVec3) {\n        let away=(self.foot-eye).with_y(0.).normalize_or_zero();\n        let fallback=dir.with_y(0.).normalize_or_zero();\n        self.impulse=if away.length_squared()>0. {away*4.8}else{fallback*4.8};\n        if !self.owner_airborne {self.vy=self.vy.max(3.2);}\n        self.flash=1.;\n        self.walk=0.;\n"
+        }
+      ]
+    },
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": {
+      "before": "844a0ac524ff7b1e81e0cd209514d5f783584ddfa5c563e08c316963871ec80f",
+      "common": "a2cf986415ee784da2488afdd9824fccb2a6d98f397258856ff49b2713334f29",
+      "desired": "74cbb150b10d6f636a4b9371d1620a78289345215a466c0b392b35f45be6d196",
+      "after": "ece23f6cb3084ad7e6e1b69b0067ec52dcbe0e0594fe6afff59cf88194aeca38",
+      "edits": [
+        {
+          "start": 101,
+          "end": 101,
+          "replacement": "    companion_attack_held: bool,\n"
+        },
+        {
+          "start": 579,
+          "end": 582,
+          "replacement": "    // A companion is local cosmetic geometry, never a network entity.\n    // Preserve the actual B104 posed-mesh ray and compare it with real targets.\n    fn visual_companion_target(&self)->Option<(DVec3,DVec3)> {\n"
+        },
+        {
+          "start": 583,
+          "end": 585,
+          "replacement": "        if !self.visuals.on(Fx::Pet) || self.spectator() || self.visuals.detached()\n            || self.visuals.mode != Mode::Play || self.camera_mob().is_some()\n            || self.visuals.free_position().is_some(){return None}\n        let (eye,dir)=self.aim()?;\n"
+        },
+        {
+          "start": 587,
+          "end": 587,
+          "replacement": "        if dir.length_squared()<1e-8{return None}\n"
+        },
+        {
+          "start": 589,
+          "end": 589,
+          "replacement": "        if let Some((_,d))=self.redirectable_hit(){limit=limit.min(d)}\n        if self.remote.is_some() && let Some(other)=self.remote_object_hit(true){\n            limit=limit.min(other.distance);\n        }\n        if !limit.is_finite() || limit<=0. {return None}\n"
+        },
+        {
+          "start": 590,
+          "end": 591,
+          "replacement": "            Contact::Unknown=>return None,\n"
+        },
+        {
+          "start": 595,
+          "end": 598,
+          "replacement": "        self.visuals.motion.companion.as_ref()?\n            .ray_hit(eye,dir,limit,cfg,self.visuals.now).then_some((eye,dir))\n    }\n    // B104 reports the very same mouse-edge before the normal attack path.\n    // Latch the local hit so the later attack consumes it without a second impulse.\n    pub(super) fn companion_press(&mut self) {\n        self.visuals.motion.companion_attack_held=false;\n        self.visual_companion_attack();\n    }\n    pub(super) fn visual_companion_attack(&mut self)->bool {\n        if self.visuals.motion.companion_attack_held{return true}\n        let Some((eye,dir))=self.visual_companion_target() else{return false};\n        let Some(p)=self.visuals.motion.companion.as_mut() else{return false};\n        p.knockback(eye,dir);\n        self.visuals.motion.companion_attack_held=true;\n        true\n    }\n    pub(super) fn visual_companion_holds_attack(&mut self,down:bool)->bool {\n        if !down {self.visuals.motion.companion_attack_held=false;return false;}\n        if self.visual_companion_target().is_some(){self.visuals.motion.companion_attack_held=true;}\n        self.visuals.motion.companion_attack_held\n"
+        },
+        {
+          "start": 645,
+          "end": 646,
+          "replacement": "            || self.remote.as_ref().is_some_and(|r| permissions::inventory_walk_supported(r.visual_permits))\n"
+        },
+        {
+          "start": 845,
+          "end": 846,
+          "replacement": "        }else {self.visuals.motion.companion=None;self.visuals.motion.companion_attack_held=false;}\n"
+        }
+      ]
+    }
+  }
+}

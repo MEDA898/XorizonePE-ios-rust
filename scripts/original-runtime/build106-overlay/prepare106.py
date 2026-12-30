@@ -57,8 +57,84 @@ with tempfile.TemporaryDirectory() as d:
     subprocess.run([str(out)],check=True)
 
 companion=(root/'engine/crates/horizon-client/src/game/visuals/companion.rs').read_text()
-unit='use std::{collections::VecDeque,f32::consts::TAU};\n#[derive(Clone,Copy,Debug,Default,PartialEq)]\nstruct DVec3 {x:f64,y:f64,z:f64}\nimpl DVec3 {\n const ZERO:Self=Self{x:0.,y:0.,z:0.};\n fn new(x:f64,y:f64,z:f64)->Self{Self{x,y,z}}\n fn with_y(self,y:f64)->Self{Self{y,..self}}\n fn length_squared(self)->f64{self.x*self.x+self.y*self.y+self.z*self.z}\n fn length(self)->f64{self.length_squared().sqrt()}\n fn distance(self,b:Self)->f64{(self-b).length()}\n fn distance_squared(self,b:Self)->f64{(self-b).length_squared()}\n fn normalize(self)->Self{self*(1./self.length())}\n fn normalize_or_zero(self)->Self{if self.length()>1e-10{self.normalize()}else{Self::ZERO}}\n fn lerp(self,b:Self,t:f64)->Self{self+(b-self)*t}\n}\nimpl std::ops::Add for DVec3 {type Output=Self;fn add(self,b:Self)->Self{Self::new(self.x+b.x,self.y+b.y,self.z+b.z)}}\nimpl std::ops::Sub for DVec3 {type Output=Self;fn sub(self,b:Self)->Self{Self::new(self.x-b.x,self.y-b.y,self.z-b.z)}}\nimpl std::ops::Mul<f64> for DVec3 {type Output=Self;fn mul(self,b:f64)->Self{Self::new(self.x*b,self.y*b,self.z*b)}}\nimpl std::ops::MulAssign<f64> for DVec3 {fn mul_assign(&mut self,b:f64){*self=*self*b}}\nimpl std::ops::Neg for DVec3 {type Output=Self;fn neg(self)->Self{self*(-1.)}}\n#[derive(Clone,Copy)] struct Settings {value:[f32;8]}\nimpl Default for Settings {fn default()->Self{Self{value:[0.5;8]}}}\n'+companion[companion.index('#[derive(Default)]\npub(super) struct Chase'):companion.index('    pub fn draw(')].replace('pub(super) struct','struct')+'}\n'+companion[companion.index('pub(super) fn scale(s: Settings) -> f32 {'):companion.index('fn lit(')].replace('pub(super) fn','fn')+'#[test]\nfn distant_ground_and_stuck_recover() {\n let s=Settings::default();let mut pet=Chase::default();\n let floor=|_:DVec3,_:DVec3|Some(0.);let clear=|_:DVec3,_:DVec3|true;\n pet.step(DVec3::ZERO,0.,0.08,s,floor,clear);\n assert!(pet.initialized&&!pet.airborne);\n let owner=DVec3::new(0.,0.,20.);\n pet.step(owner,0.,0.08,s,floor,clear);\n assert!(pet.foot.distance(owner)<3.);\n pet.foot=DVec3::new(0.,-5.,20.);pet.blocked=1.;\n pet.step(owner,0.,0.08,s,floor,clear);\n assert!(pet.foot.distance(owner)<3.&&pet.foot.y.abs()<0.1);\n}\n#[test]\nfn airborne_owner_recovers_without_ground_then_lands() {\n let s=Settings::default();let mut pet=Chase::default();\n let owner=DVec3::new(5.,30.,5.);\n pet.step(owner,0.,0.08,s,|_,_|None,|_,_|true);\n assert!(pet.initialized&&pet.airborne&&pet.foot.distance(owner)<3.);\n pet.step(DVec3::new(5.,0.,5.),0.,0.08,s,|_,_|Some(0.),|_,_|true);\n assert!(pet.initialized&&!pet.airborne&&pet.foot.y.abs()<0.1);\n pet.step(owner,0.,0.08,s,|_,_|None,|_,_|false);\n assert!(!pet.initialized);\n}\n#[test]\nfn local_hit_ray_and_knockback() {\n let s=Settings::default();let mut pet=Chase{initialized:true,opacity:1.,foot:DVec3::new(0.,0.,2.),..Default::default()};\n assert!(pet.hit_distance([0.,0.6,0.],[0.,0.,1.],3.,s).is_some());\n assert!(pet.hit_distance([2.,0.6,0.],[0.,0.,1.],3.,s).is_none());\n assert!(pet.hit_distance([0.,0.6,0.],[0.,0.,1.],1.,s).is_none());\n pet.hit(DVec3::new(0.,1.,0.),DVec3::new(0.,0.,1.));\n pet.step(DVec3::ZERO,0.,0.08,s,|_,_|Some(0.),|_,_|true);\n assert!(pet.foot.z>2.&&pet.hurt>0.);\n}\n'
-
+# Test the actual merged B104 Chase physics, including Ground::Air/Wall/Unknown.
+# The rendering/posed mesh remains B104 and is checked by the actual full target.
+prefix="""use std::{collections::VecDeque,f32::consts::TAU};
+#[derive(Clone,Copy,Debug,Default,PartialEq)]
+struct DVec3 {x:f64,y:f64,z:f64}
+impl DVec3 {
+ const ZERO:Self=Self{x:0.,y:0.,z:0.};
+ fn new(x:f64,y:f64,z:f64)->Self{Self{x,y,z}}
+ fn with_y(self,y:f64)->Self{Self{y,..self}}
+ fn length_squared(self)->f64{self.x*self.x+self.y*self.y+self.z*self.z}
+ fn length(self)->f64{self.length_squared().sqrt()}
+ fn distance(self,b:Self)->f64{(self-b).length()}
+ fn distance_squared(self,b:Self)->f64{(self-b).length_squared()}
+ fn try_normalize(self)->Option<Self>{if self.length()>1e-10{Some(self*(1./self.length()))}else{None}}
+ fn normalize_or_zero(self)->Self{self.try_normalize().unwrap_or(Self::ZERO)}
+ fn lerp(self,b:Self,t:f64)->Self{self+(b-self)*t}
+}
+impl std::ops::Add for DVec3 {type Output=Self;fn add(self,b:Self)->Self{Self::new(self.x+b.x,self.y+b.y,self.z+b.z)}}
+impl std::ops::Sub for DVec3 {type Output=Self;fn sub(self,b:Self)->Self{Self::new(self.x-b.x,self.y-b.y,self.z-b.z)}}
+impl std::ops::Mul<f64> for DVec3 {type Output=Self;fn mul(self,b:f64)->Self{Self::new(self.x*b,self.y*b,self.z*b)}}
+impl std::ops::MulAssign<f64> for DVec3 {fn mul_assign(&mut self,b:f64){*self=*self*b}}
+impl std::ops::Neg for DVec3 {type Output=Self;fn neg(self)->Self{self*(-1.)}}
+#[derive(Clone,Copy)] struct Settings {value:[f32;8],style:usize}
+impl Default for Settings {fn default()->Self{Self{value:[0.5;8],style:4}}}
+const LABUBU:usize=4;
+"""
+chase=companion[companion.index('#[derive(Debug, PartialEq, Copy, Clone)]'):companion.index('    pub fn ray_hit(')].replace('pub(super) ', '')
+knock=companion[companion.index('    pub fn knockback('):companion.index('    pub fn draw(')]
+scale_fn=companion[companion.index('pub(super) fn scale(s: Settings) -> f32 {'):companion.index('fn lit(')].replace('pub(super) fn','fn')
+tests="""
+#[test]
+fn distant_ground_and_stuck_recover() {
+ let s=Settings::default();let mut pet=Chase::default();
+ let floor=|_:DVec3,_:DVec3|Ground::Floor(0.);
+ pet.step(DVec3::ZERO,0.,0.08,s,floor);
+ assert!(pet.initialized&&!pet.owner_airborne);
+ let owner=DVec3::new(0.,0.,20.);
+ pet.step(owner,0.,0.08,s,floor);
+ assert!(pet.foot.distance(owner)<3.);
+ pet.foot=DVec3::new(0.,-5.,20.);pet.blocked=1.;
+ pet.step(owner,0.,0.08,s,floor);
+ assert!(pet.foot.distance(owner)<3.&&pet.foot.y.abs()<0.1);
+}
+#[test]
+fn airborne_owner_recovers_without_ground_then_lands() {
+ let s=Settings::default();let mut pet=Chase::default();
+ let owner=DVec3::new(5.,30.,5.);
+ pet.step(owner,0.,0.08,s,|_,_|Ground::Air);
+ assert!(pet.initialized&&pet.owner_airborne&&pet.foot.distance(owner)<3.);
+ pet.step(DVec3::new(5.,0.,5.),0.,0.08,s,|_,_|Ground::Floor(0.));
+ assert!(pet.initialized&&!pet.owner_airborne&&pet.foot.y.abs()<0.1);
+ pet.step(owner,0.,0.08,s,|_,_|Ground::Unknown);
+ assert!(!pet.initialized);
+}
+#[test]
+fn knockback_preserves_gravity_and_hit_flash() {
+ let s=Settings::default();let mut pet=Chase{initialized:true,opacity:1.,foot:DVec3::new(0.,0.,1.0),..Default::default()};
+ pet.knockback(DVec3::new(0.,1.,0.),DVec3::new(0.,0.,1.));
+ assert!(pet.vy>0.&&pet.flash==1.);
+ pet.step(DVec3::ZERO,0.,0.08,s,|_,_|Ground::Floor(0.));
+ assert!(pet.foot.z>1.0&&pet.foot.y>0.&&pet.flash>0.);
+}
+#[test]
+fn wall_accumulates_blocked_time_then_relocates_near_owner() {
+ let s=Settings::default();let mut pet=Chase{initialized:true,opacity:1.,foot:DVec3::new(0.,0.,5.),..Default::default()};
+ let owner=DVec3::ZERO;
+ let surface=|a:DVec3,b:DVec3|if a.z>4. && a.distance_squared(b)>1e-12{Ground::Wall}else{Ground::Floor(0.)};
+ for _ in 0..16{pet.step(owner,0.,0.08,s,surface);}
+ assert!(pet.initialized && pet.foot.distance(owner)<3.);
+}
+#[test]
+fn unknown_terrain_never_spawns_pet() {
+ let s=Settings::default();let mut pet=Chase::default();
+ pet.step(DVec3::ZERO,0.,0.08,s,|_,_|Ground::Unknown);
+ assert!(!pet.initialized && pet.opacity==0.);
+}
+"""
+unit=prefix+chase+knock+"}"+scale_fn+tests
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'companion_recovery.rs';p.write_text(unit)
     out=Path(d)/'companion-recovery-tests'

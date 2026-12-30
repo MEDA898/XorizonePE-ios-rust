@@ -84,13 +84,15 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = e4434607827830106d790e3710039e3985e1acf8
-          test "$(git rev-parse HEAD~2)" = 5b1caead32feefc7a2530ca38bb222e93444fe5a
-          test "$(git rev-parse HEAD~1^{tree})" = d6bb43c23168e3f588aa1c9c0e2b608e3dfab845
-          test "$(git rev-parse HEAD~2^{tree})" = d12f63f61f37c3c6059367df737dbcba9872225c
+          test "$(git rev-parse HEAD^)" = aea73aaad25b9107b06a482e4e9ce5f772dd176d
+          test "$(git rev-parse HEAD~2)" = e4434607827830106d790e3710039e3985e1acf8
+          test "$(git rev-parse HEAD~3)" = 5b1caead32feefc7a2530ca38bb222e93444fe5a
+          test "$(git rev-parse HEAD~1^{tree})" = 6618b9181e57dc7f3515800b3d56dcf7dcd59e8e
+          test "$(git rev-parse HEAD~2^{tree})" = d6bb43c23168e3f588aa1c9c0e2b608e3dfab845
+          test "$(git rev-parse HEAD~3^{tree})" = d12f63f61f37c3c6059367df737dbcba9872225c
           test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b106.yml scripts/original-runtime/build106-overlay/motion/manifest.json scripts/original-runtime/build106-overlay/motion/source.patch scripts/original-runtime/build106-overlay/prepare106.py scripts/original-runtime/build106-overlay/merge.py | LC_ALL=C sort)"
-          test "$(git diff --name-only HEAD~2 HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b106.yml scripts/original-runtime/build106-overlay/visual105/apply.py scripts/original-runtime/build106-overlay/visual105/manifest.json scripts/original-runtime/build106-overlay/visual105/source.patch scripts/original-runtime/build106-overlay/motion/apply.py scripts/original-runtime/build106-overlay/motion/manifest.json scripts/original-runtime/build106-overlay/motion/source.patch scripts/original-runtime/build106-overlay/prepare106.py scripts/original-runtime/build106-overlay/merge.py | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b106.yml scripts/original-runtime/build106-overlay/merge.py scripts/original-runtime/build106-overlay/prepare106.py scripts/original-runtime/build106-overlay/resolution.json | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~3 HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b106.yml scripts/original-runtime/build106-overlay/visual105/apply.py scripts/original-runtime/build106-overlay/visual105/manifest.json scripts/original-runtime/build106-overlay/visual105/source.patch scripts/original-runtime/build106-overlay/motion/apply.py scripts/original-runtime/build106-overlay/motion/manifest.json scripts/original-runtime/build106-overlay/motion/source.patch scripts/original-runtime/build106-overlay/prepare106.py scripts/original-runtime/build106-overlay/merge.py scripts/original-runtime/build106-overlay/resolution.json | LC_ALL=C sort)"
           mkdir -p "$RUNNER_TEMP/hpe106-input/visual105" "$RUNNER_TEMP/hpe106-input/motion"
           git show "HEAD:scripts/original-runtime/build106-overlay/visual105/apply.py" > "$RUNNER_TEMP/hpe106-input/visual105/apply.py"
           printf '%s  %s\n' "29a003239b8e52e84b2320837b73c574c0db0ad51047f50921adbd4cbc20a21c" "$RUNNER_TEMP/hpe106-input/visual105/apply.py" | shasum -a 256 -c -
@@ -105,9 +107,11 @@ jobs:
           git show "HEAD:scripts/original-runtime/build106-overlay/motion/source.patch" > "$RUNNER_TEMP/hpe106-input/motion/source.patch"
           printf '%s  %s\n' "b32bfd6b3020e0352e3279519ad40a703801a6f87bc9e91a13dcbafe71ee9064" "$RUNNER_TEMP/hpe106-input/motion/source.patch" | shasum -a 256 -c -
           git show "HEAD:scripts/original-runtime/build106-overlay/prepare106.py" > "$RUNNER_TEMP/hpe106-input/prepare106.py"
-          printf '%s  %s\n' "7c84ec9e11dc2637540172c7ca5de351628112476c3a3db47d480aa8a321b9ac" "$RUNNER_TEMP/hpe106-input/prepare106.py" | shasum -a 256 -c -
+          printf '%s  %s\n' "1b53fdab41d0fae05ea22bab8a3f66ac6d93626f4b89fef45e47898874c13c61" "$RUNNER_TEMP/hpe106-input/prepare106.py" | shasum -a 256 -c -
           git show "HEAD:scripts/original-runtime/build106-overlay/merge.py" > "$RUNNER_TEMP/hpe106-input/merge.py"
-          printf '%s  %s\n' "9d86690dfdcedeeaafa8323328f1a8d1342b7333ca28622cc75776395dfb030f" "$RUNNER_TEMP/hpe106-input/merge.py" | shasum -a 256 -c -
+          printf '%s  %s\n' "43183d067a11972242d59dc3f709b91077254be05b8ad0b5caea5934a23651df" "$RUNNER_TEMP/hpe106-input/merge.py" | shasum -a 256 -c -
+          git show "HEAD:scripts/original-runtime/build106-overlay/resolution.json" > "$RUNNER_TEMP/hpe106-input/resolution.json"
+          printf '%s  %s\n' "7625794f688704c93f0d43ba4df491f044437d37e09d63fe872e721e4ef98cc3" "$RUNNER_TEMP/hpe106-input/resolution.json" | shasum -a 256 -c -
           git checkout --detach 5b1caead32feefc7a2530ca38bb222e93444fe5a
           test "$(git rev-parse HEAD)" = 5b1caead32feefc7a2530ca38bb222e93444fe5a
           echo HPE106_PINNED_B104_AND_INPUTS_PASS

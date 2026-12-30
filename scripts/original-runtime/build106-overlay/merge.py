@@ -39,6 +39,25 @@ def receipt():
     p=cache/'receipt.json'
     need(p.is_file() and not p.is_symlink(),'missing merge receipt')
     return json.loads(p.read_bytes())
+def reviewed_resolution(n, a, b, c, rows):
+    # The owner supplied both exact B104 files for manual conflict review.
+    # Strictly pin all three inputs, apply only reviewed line edits, and
+    # require the expected resolved bytes. No private source is serialized.
+    row=rows[n]
+    need(sha(a)==row['before'] and sha(b)==row['common'] and sha(c)==row['desired'],
+         'reviewed resolution preimage differs')
+    lines=a.read_bytes().decode('utf-8').splitlines(keepends=True)
+    prev=0
+    for op in row['edits']:
+        i,j=op['start'],op['end']
+        need(isinstance(i,int) and isinstance(j,int) and prev<=i<=j<=len(lines),
+             'invalid reviewed resolution range')
+        prev=j
+    for op in reversed(row['edits']):
+        lines[op['start']:op['end']]=op['replacement'].splitlines(keepends=True)
+    result=''.join(lines).encode('utf-8')
+    need(hashlib.sha256(result).hexdigest()==row['after'],'reviewed resolution output differs')
+    return result
 def capture():
     need(not cache.is_symlink(),'unsafe cache')
     if cache.exists():
@@ -60,13 +79,22 @@ def apply():
     else:
         need(not original.exists() and not merged.exists(),'unfinished merge')
         original.mkdir(mode=0o700);merged.mkdir(mode=0o700);clone(root,original)
+        doc=json.loads((here/'resolution.json').read_text())
+        rows=doc['files']
+        need(doc['schema']==1 and doc['b104_source_patch_sha256']=='fa4e1f91474f93af13824f8b0e275e2c0cd127ebf923565d6813ddb6d06ea5c7'
+             and set(rows)=={n for n in names if n.endswith('/visuals/companion.rs') or n.endswith('/visuals/mod.rs')},
+             'unexpected manual resolution scope')
         conflicts=[]
         for n in names:
             a=checked(original,n); b=checked(cache/'common',n); c=checked(cache/'desired',n)
-            r=subprocess.run(['git','merge-file','-p',str(a),str(b),str(c)],capture_output=True)
-            if r.returncode!=0:
-                conflicts.append(n.rsplit('/',1)[-1]);continue
-            p=checked(merged,n,False);p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(r.stdout)
+            if n in rows:
+                resolved=reviewed_resolution(n,a,b,c,rows)
+            else:
+                r=subprocess.run(['git','merge-file','-p',str(a),str(b),str(c)],capture_output=True)
+                if r.returncode!=0:
+                    conflicts.append(n.rsplit('/',1)[-1]);continue
+                resolved=r.stdout
+            p=checked(merged,n,False);p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(resolved)
         if conflicts:
             # Only names of already public code files, never private content.
             print('STOP Build104 and requested delta conflict in: '+', '.join(conflicts))
