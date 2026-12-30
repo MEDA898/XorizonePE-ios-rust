@@ -1,0 +1,254 @@
+diff --git a/crates/horizon-shaders/src/properties.rs b/crates/horizon-shaders/src/properties.rs
+--- a/crates/horizon-shaders/src/properties.rs
++++ b/crates/horizon-shaders/src/properties.rs
+@@ -3,8 +3,9 @@
+ //! continuing a value on the next line, and conditional directives evaluated with the
+ //! standard and option macros (1.5 item 2). `#define` and `#undef` work in every one of them:
+ //! a public pack defines a macro in its `shaders.properties` and tests it further down. The
+-//! lines of custom uniforms and variables (`uniform.*`, `variable.*`) have those macros expanded.
++//! lines of custom uniforms and variables (`uniform.*`, `variable.*`) have those macros expanded;
++//! so do numeric `size.buffer.*` values.
+ //! No other escape is read: values are names, numbers and expressions. A later duplicate key
+ //! replaces the earlier one, with a note.
+ 
+ use crate::Macros;
+@@ -78,10 +79,14 @@
+                     // Iris 1.11.7 reads it (probe pack): options, standard macros and this
+                     // file's own `#define`s, in the name too.
+                     if key.starts_with("uniform.") || key.starts_with("variable.") {
+                         key = macros.expand(&key).trim().to_owned();
+                         value = macros.expand(&value).trim().to_owned();
++                    } else if key.starts_with("size.buffer.") {
++                        // Relative render-target sizes may be shader options. Leaving those
++                        // names unexpanded silently allocates full-resolution color buffers.
++                        value = macros.expand(&value).trim().to_owned();
+                     }
+                     out.insert(Entry {
+                         key,
+                         value,
+                         line: number,
+diff --git a/crates/horizon-shaders/src/post.rs b/crates/horizon-shaders/src/post.rs
+--- a/crates/horizon-shaders/src/post.rs
++++ b/crates/horizon-shaders/src/post.rs
+@@ -1974,8 +1974,53 @@
+         );
+     }
+ 
+     #[test]
++    fn buffer_size_options_reach_post_without_changing_other_properties() {
++        let bytes = zip(&[
++            ("shaders/lib/settings.glsl", "#define REFLECTION_RES 0.5 // [0.5 1.0]\n"),
++            (
++                "shaders/shaders.properties",
++                "size.buffer.colortex1 = REFLECTION_RES REFLECTION_RES\n\
++                 size.buffer.colortex7 = REFLECTION_RES REFLECTION_RES\n\
++                 size.buffer.colortex4 = 192 108\n\
++                 size.buffer.colortex6 = UNDEFINED UNDEFINED\n\
++                 size.buffer.colortex12 = -1.0 0.5\n\
++                 screen = REFLECTION_RES\n",
++            ),
++        ]);
++        for (selected, expected) in [(None, [1311, 603]), (Some("1.0"), [2622, 1206])] {
++            let mut pack = Pack::from_zip_bytes("options.zip", bytes.clone()).unwrap();
++            if let Some(selected) = selected {
++                pack = pack.with_chosen(std::collections::BTreeMap::from([(
++                    "REFLECTION_RES".to_owned(),
++                    selected.to_owned(),
++                )]));
++            }
++            let mut macros = Macros::standard();
++            let (properties, notes) = crate::read_properties(&pack, &mut macros);
++            assert!(notes.is_empty(), "{notes:?}");
++            assert_eq!(properties.get("screen"), Some("REFLECTION_RES"));
++            let post = load_post(&pack, "", &properties, &macros, &GameInputs::default());
++            for n in [1, 7] {
++                assert_eq!(post.sizes[n].unwrap().resolve([2622, 1206]), expected);
++            }
++            assert_eq!(post.sizes[4], Some(BufferSize::Absolute([192, 108])));
++            for n in [2, 6, 12] {
++                assert_eq!(post.sizes[n], None);
++            }
++            for n in [6, 12] {
++                let warning = format!("`size.buffer.colortex{n}`: not a buffer and a size");
++                assert!(post.notes.contains(&warning), "{:?}", post.notes);
++            }
++            for n in [1, 7] {
++                let warning = format!("`size.buffer.colortex{n}`: not a buffer and a size");
++                assert!(!post.notes.contains(&warning), "{:?}", post.notes);
++            }
++        }
++    }
++
++    #[test]
+     fn buffer_sizes_are_bounded() {
+         let relative = BufferSize::parse("0.5 0.25").unwrap();
+         assert_eq!(relative.resolve([1920, 1080]), [960, 270]);
+         assert_eq!(
+diff --git a/crates/horizon-client-render/src/gfx/pack_post.rs b/crates/horizon-client-render/src/gfx/pack_post.rs
+--- a/crates/horizon-client-render/src/gfx/pack_post.rs
++++ b/crates/horizon-client-render/src/gfx/pack_post.rs
+@@ -4073,23 +4073,33 @@
+             .chain(&mut self.shadow_terrain)
+             .chain(&mut self.shadow_water)
+             .chain(&mut self.shadow_comp);
+         for pass in passes {
+             pass.groups.clear();
++            pass.portal_groups.clear();
+             for c in &mut pass.compute {
+                 c.groups.clear();
++                c.portal_groups.clear();
+             }
+         }
+     }
+ 
+     fn resize(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+-        if pack_images::resize_images(device, &mut self.images, size) {
++        let targets_changed = self.targets.as_ref().is_none_or(|t| t.size != size);
++        if targets_changed {
++            // Cached groups own texture views. Drop the old targets and every cached view
++            // before creating any replacements; in-flight GPU commands retain their own refs.
+             self.forget_groups();
++            self.blit_group = None;
++            self.targets = None;
+         }
++        if pack_images::resize_images(device, &mut self.images, size) && !targets_changed {
++            self.forget_groups();
++        }
+         self.buffers.resize(device, size);
+-        if self.targets.as_ref().is_some_and(|t| t.size == size) {
++        if !targets_changed {
+             return;
+         }
+         self.setup_pending = true;
+         self.rgb_unset = true;
+         let sizes: [[u32; 2]; BUFFERS] =
+             std::array::from_fn(|i| self.sizes[i].map_or(size, |s| s.resolve(size)));
+@@ -4237,13 +4247,12 @@
+             depth: depth_texture.create_view(&Default::default()),
+             depth_texture,
+             depth1,
+             depth2,
+             mips,
+         });
+-        self.forget_groups();
+     }
+ 
+     /// The shadow pass (2.1, passes 2 and 3): the shadow buffers cleared, then the `shadowcomp`
+     /// programs, each drawing into the "alt" side of what it writes and flipping it after.
+     fn run_shadow(
+         &mut self,
+diff --git a/crates/horizon-client-render/src/gfx/pack_images.rs b/crates/horizon-client-render/src/gfx/pack_images.rs
+--- a/crates/horizon-client-render/src/gfx/pack_images.rs
++++ b/crates/horizon-client-render/src/gfx/pack_images.rs
+@@ -119,9 +119,20 @@
+     images: &mut [PackImage],
+     size: [u32; 2],
+ ) -> bool {
+     let largest = device.limits().max_texture_dimension_2d;
++    // The caller has dropped cached views on a size change. Release every old relative
++    // image (and both optional copies) before allocating any replacement.
++    for image in images.iter_mut() {
++        if matches!(image.def.size, horizon_shaders::ImageSize::Relative(_))
++            && image.made_for != size
++        {
++            image.view = None;
++            image.copy = None;
++            image.before = None;
++        }
++    }
+     let mut made = false;
+     for image in images {
+         let relative = matches!(image.def.size, horizon_shaders::ImageSize::Relative(_));
+         if image.view.is_some() && (!relative || image.made_for == size) {
+             continue;
+@@ -425,10 +436,14 @@
+             .objects
+             .values()
+             .any(|o| matches!(o, BufferObject::PerPixel { .. }));
+         if self.group.is_some() && (!relative || self.made_for == size) {
+             return;
+         }
++        // Replacement contents already start at zero. The group also owns the old
++        // buffers, so release it and their handles before allocating the new ones.
++        self.group = None;
++        self.buffers.clear();
+         let limits = device.limits();
+         let largest = limits
+             .max_buffer_size
+             .min(limits.max_storage_buffer_binding_size)
+diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
+--- a/crates/horizon-client-render/src/gfx.rs
++++ b/crates/horizon-client-render/src/gfx.rs
+@@ -6373,8 +6373,11 @@
+         dimension: i32,
+         pack: Option<horizon_shaders::Post>,
+         block_ids: &[i32],
+     ) -> std::result::Result<Option<(Vec<String>, Vec<String>)>, pack_post::Refused> {
++        // This replaces the previous GLSL pack even on failure. Release its targets and
++        // groups first instead of holding both packs during pipeline/shadow allocation.
++        self.pack_post = None;
+         if pack.is_none() {
+             self.pack_atlas = None;
+             self.pack_material_atlases = None;
+         }
+@@ -6458,10 +6461,11 @@
+     }
+     /// Drops the running shader pack, of either kind.
+     pub fn drop_shader_packs(&mut self) {
+         self.pack_post = None;
+         self.native = None;
+         self.pack_atlas = None;
++        self.pack_material_atlases = None;
+         self.separate_ao = false;
+     }
+     /// Sets whether shader pack terrain inputs pass vertex alpha to `hz_Color.a` (`separateAo=true`).
+     pub fn set_separate_ao(&mut self, separate_ao: bool) {
+diff --git a/crates/horizon-client-render/src/gfx/pack_post/world_target_tests.rs b/crates/horizon-client-render/src/gfx/pack_post/world_target_tests.rs
+--- a/crates/horizon-client-render/src/gfx/pack_post/world_target_tests.rs
++++ b/crates/horizon-client-render/src/gfx/pack_post/world_target_tests.rs
+@@ -38,8 +38,45 @@
+     replacement(Change::Resize, true);
+ }
+ 
+ #[test]
++fn shader_resize_drops_old_view_caches_but_same_size_keeps_them() {
++    let instance = crate::gfx::test_gpu::instance();
++    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
++        return;
++    };
++    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
++        required_limits: adapter.limits(),
++        ..Default::default()
++    })) else {
++        return;
++    };
++    let size = [4, 2];
++    let colour = texture(&device, size, T::Rgba8Unorm);
++    let depth = texture(&device, size, T::Depth32Float);
++    clear(&device, &queue, &colour, &depth, [32, 64, 16, 255], 0.25);
++    let hud = HudBatch::new(size);
++    let mut post = pack(&device, &queue, &adapter, &colour, true);
++    render(&device, &queue, &mut post, &colour, &depth, &frame(&hud), size);
++
++    // Both normal and portal caches own target views, even when the latter is idle.
++    let pass = post.passes.last_mut().unwrap();
++    let group = pass.groups.values().next().unwrap().clone();
++    pass.portal_groups.insert(0, group);
++    assert!(post.blit_group.is_some());
++    post.resize(&device, size);
++    assert!(!post.passes.last().unwrap().groups.is_empty());
++    assert!(!post.passes.last().unwrap().portal_groups.is_empty());
++    assert!(post.blit_group.is_some());
++
++    post.resize(&device, [6, 3]);
++    assert!(post.passes.last().unwrap().groups.is_empty());
++    assert!(post.passes.last().unwrap().portal_groups.is_empty());
++    assert!(post.blit_group.is_none());
++    assert_eq!(post.targets.as_ref().unwrap().size, [6, 3]);
++}
++
++#[test]
+ fn a_pack_without_final_reads_the_replaced_world_colour() {
+     replacement(Change::Colour, false);
+ }
+ 
