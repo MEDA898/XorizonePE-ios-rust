@@ -1,0 +1,123 @@
+--- a/crates/horizon-client/src/pe_registry_install.rs
++++ b/crates/horizon-client/src/pe_registry_install.rs
+@@ -115,7 +115,16 @@
+             return Err("Недоверенный адрес дополнения Horizon.".into());
+         }
+         let response = agent.get(url.as_str()).set("User-Agent", "HorizonPE-Registry/1")
+-            .call().map_err(|_| "Не удалось получить файл Horizon.")?;
++            .call().map_err(|err| match err {
++                ureq::Error::Status(code, _) => {
++                    log::warn!("Horizon registry HTTP error: status={code}, index={index}, asset={asset}");
++                    format!("Сервер Horizon вернул HTTP {code}. [HPE-HTTP-{code}]")
++                }
++                _ => {
++                    log::warn!("Horizon registry transport error: index={index}, asset={asset}");
++                    "Не удалось связаться с Horizon. [HPE-CONNECTION]".to_owned()
++                }
++            })?;
+         if asset && matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+             url = url.join(response.header("Location").ok_or("Недопустимый адрес перенаправления.")?)
+                 .map_err(|e| e.to_string())?;
+@@ -151,6 +160,7 @@
+         }
+     }
+     let(mut unavailable,mut incompatible)=(0usize,0usize);
++    let mut network_reason=None;
+     for base in bases {
+         match fetch(&dist::fill(base,"objects",digest),cap){
+             Ok(bytes) if pinned_index_bytes(&bytes,digest,cap)=>{
+@@ -160,18 +170,51 @@
+                 return Ok(bytes);
+             }
+             Ok(_)=>incompatible+=1,
+-            Err(_)=>unavailable+=1,
++            Err(reason)=>{
++                unavailable+=1;
++                if reason.contains("[HPE-HTTP-") || reason.contains("[HPE-CONNECTION]") {
++                    network_reason=Some(reason);
++                }
++            }
+         }
+     }
+     log::warn!("Horizon registry index retrieval failed: unavailable={unavailable}, size_or_digest_mismatch={incompatible}");
+     if incompatible>0{
+         Err("Не удалось подтвердить размер или контрольную сумму каталога Horizon.".into())
+     }else{
+-        Err("Не удалось загрузить каталог Horizon. Проверь интернет и повтори.".into())
++        Err(network_reason.unwrap_or_else(||"Не удалось загрузить каталог Horizon. Проверь интернет и повтори.".into()))
+     }
+ }
+ fn download_checked_index(bases:&[String],digest:&str,cap:usize,use_cache:bool)->Result<Vec<u8>,String>{
+     checked_index_object(bases,digest,cap,use_cache,|url,limit|get_with_index_timeout(url,limit,false,true))
++}
++// A single replaceable cache file avoids re-downloading a multi-MB index on a cold browse.
++// Called ONLY after fresh signed registry validation; the current signed size and digest
++// must match on every hit. No stale list, package files, or authorization is cached.
++fn browse_index_object(dir:Option<&Path>,digest:&str,cap:usize,
++    fetch:impl FnOnce()->Result<Vec<u8>,String>)->Result<Vec<u8>,String>{
++    let cache_dir=dir.filter(|d| d.canonicalize().ok().as_deref()==Some(*d));
++    let name="HorizonPE-catalog-index-v1.bin";
++    if cap==0 || cap>16*1024*1024 {return Err("Некорректный размер каталога Horizon.".into());}
++    if let Some(dir)=cache_dir {
++        let path=dir.join(name);
++        if path.symlink_metadata().is_ok_and(|m|m.is_file() && m.len()==cap as u64) {
++            if let Ok(file)=fs::File::open(&path) {
++                let mut bytes=Vec::new();
++                if file.take(cap as u64+1).read_to_end(&mut bytes).is_ok() && pinned_index_bytes(&bytes,digest,cap){
++                    return Ok(bytes);
++                }
++            }
++        }
++    }
++    let bytes=fetch()?;
++    if !pinned_index_bytes(&bytes,digest,cap){return Err("Не удалось подтвердить размер или контрольную сумму каталога Horizon.".into());}
++    if let Some(dir)=cache_dir {
++        if let Ok(mut stage)=pe_registry_tempfile::NamedTempFile::new_in(dir) {
++            if stage.write_all(&bytes).is_ok(){let _=stage.persist(dir.join(name));}
++        }
++    }
++    Ok(bytes)
+ }
+ fn target(kind: &PackageKind, tab: u8) -> Option<(&'static str, &'static str, i32)> {
+     match (tab, kind) {
+@@ -388,7 +431,13 @@
+                 .map(|(_,_,index,bytes)| (std::sync::Arc::clone(index),std::sync::Arc::clone(bytes))))
+         };
+         let (index,exact_index) = if let Some(hit) = hit { hit } else {
+-            let bytes=download_checked_index(&registry.bases,&registry.index.sha256,cap,!install)?;
++            let bytes=if install {
++                download_checked_index(&registry.bases,&registry.index.sha256,cap,false)?
++            } else {
++                let caches=hpe_paths::container(&root)?.join("Library").join("Caches");
++                browse_index_object(Some(&caches),&registry.index.sha256,cap,
++                    ||download_checked_index(&registry.bases,&registry.index.sha256,cap,true))?
++            };
+             let parsed = std::sync::Arc::new(serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())?);
+             let bytes:std::sync::Arc<[u8]>=bytes.into();
+             if let Ok(mut entry) = INDEX.lock() {
+@@ -534,6 +583,25 @@
+ 
+     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+ 
++    #[test]
++    fn catalog_browse_cache_requires_current_size_and_pin() {
++        let temp=pe_registry_tempfile::tempdir().unwrap();
++        let cache=Some(temp.path());
++        let a=b"index-one";
++        let b=b"index-two";
++        let want=sha256_hex(a);
++        let other=sha256_hex(b);
++        assert!(browse_index_object(cache,&want,0,||panic!("bad limit")).is_err());
++        assert_eq!(browse_index_object(cache,&want,a.len(),||Ok(a.to_vec())).unwrap(),a.to_vec());
++        assert_eq!(browse_index_object(cache,&want,a.len(),||panic!("cold browse should hit")).unwrap(),a.to_vec());
++        assert!(browse_index_object(cache,&other,b.len(),||Err("offline".into())).is_err());
++        assert!(browse_index_object(cache,&other,b.len(),||Ok(a.to_vec())).is_err());
++        fs::write(temp.path().join("HorizonPE-catalog-index-v1.bin"),b"corrupted").unwrap();
++        assert_eq!(browse_index_object(cache,&want,a.len(),||Ok(a.to_vec())).unwrap(),a.to_vec());
++        assert_eq!(browse_index_object(cache,&other,b.len(),||Ok(b.to_vec())).unwrap(),b.to_vec());
++        assert_eq!(browse_index_object(cache,&other,b.len(),||panic!("updated cache missed")).unwrap(),b.to_vec());
++    }
++
+     fn project(id: &str, kind: &str, extension: &str) -> Value {
+         json!({
+             "id":id,"kind":kind,"name":id,"summary":"test","license":"MIT",

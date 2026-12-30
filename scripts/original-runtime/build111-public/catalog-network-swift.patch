@@ -1,0 +1,111 @@
+--- a/ios/Catalog.swift
++++ b/ios/Catalog.swift
+@@ -240,6 +240,16 @@
+         var offset:Int = 0
+         var revision:String = ""
+     }
++    // Only one signed browse call may block at a time. Unlike an unstructured
++    // detached task, an obsolete SwiftUI search stays cancelled in this queue.
++    private actor BrowseQueue {
++        func page(_ request:HorizonRequest) throws -> HorizonPageReply {
++            try Task.checkCancellation()
++            return try AddonStore.invokeHorizon(request,install:false)
++        }
++    }
++    private static let browseQueue = BrowseQueue()
++
+     private struct HorizonPageReply: Decodable, Sendable {
+         let cards:[HorizonCatalogAsset]
+         let next:Int?
+@@ -257,9 +267,8 @@
+ 
+     static func horizonVerified(_ tab:AddonTab,_ query:String,offset:Int=0,revision:String="") async throws -> CatalogPage {
+         let request=HorizonRequest(tab:tab.rawValue,query:String(query.prefix(120)),offset:offset,revision:revision)
+-        let page = try await Task.detached(priority:.utility) {
+-            try invokeHorizon(request,install:false)
+-        }.value
++        let page = try await browseQueue.page(request)
++        try Task.checkCancellation()
+         guard page.valid(offset:offset,expectedRevision:revision)
+         else { throw CatalogError("Каталог Horizon обновился. Повтори поиск.") }
+         let entries = page.cards.map { asset in
+@@ -491,6 +500,10 @@
+     @State private var pendingRemoval:InstalledAddon?
+     @State private var nextOffset:Int?
+     @State private var horizonRevision:String?
++    // Browse-only labels: never store IDs, install handles, hashes, URLs or package bytes here.
++    @State private var previousHorizonTitles:[String] = []
++    @State private var horizonLoadFailed=false
++    @State private var showPreviousTitles=false
+     @State private var horizonCandidateTotal:Int?
+     @State private var revision=0
+     @State private var orbitalState: OrbitalPreview.State?
+@@ -871,6 +884,18 @@
+         if !status.isEmpty {
+             Card {
+                 Text(HPELocalize.text(status)).font(.footnote)
++                if tab == .mods && horizonLoadFailed {
++                    Link(destination: AddonStore.officialBrowseURL) {
++                        Label(HPELocalize.language == "ru" ? "Открыть официальный каталог" : "Open official catalog",
++                              systemImage:"arrow.up.right.square")
++                    }.accessibilityIdentifier("catalog-official-link")
++                    if showPreviousTitles && key.query.isEmpty && !previousHorizonTitles.isEmpty {
++                        Text(HPELocalize.language == "ru" ? "Ранее загружено · только просмотр" : "Previously loaded · view only")
++                            .font(.caption.bold())
++                        Text(verbatim:previousHorizonTitles.joined(separator:" · ")).font(.caption)
++                            .accessibilityIdentifier("catalog-previous-titles")
++                    }
++                }
+                 Button(HPELocalize.text("Повторить")) { revision += 1 }.launcherAction(look)
+             }
+         } else if entries.isEmpty && !fetching && !showsPinnedOrbital && nextOffset == nil {
+@@ -1089,6 +1114,8 @@
+         if request.tab == .installed { installed=AddonStore.installed();fetching=false;return }
+         fetching=true
+         status=""
++        horizonLoadFailed=false
++        showPreviousTitles=false
+         nextOffset=nil
+         horizonRevision=nil
+         horizonCandidateTotal=nil
+@@ -1119,6 +1146,9 @@
+             #if HORIZON_SIGNED_REGISTRY
+             if let page=try await horizonVerified, !Task.isCancelled,key==request {
+                 entries.append(contentsOf:request.tab == .mods ? page.entries.filter { $0.canInstall(in:.mods) } : page.entries)
++                if request.tab == .mods && request.query.isEmpty {
++                    previousHorizonTitles=page.entries.prefix(12).map { String($0.title.prefix(96)) }
++                }
+                 nextOffset=page.next
+                 horizonRevision=page.revision
+                 horizonCandidateTotal=page.candidateTotal
+@@ -1130,7 +1160,29 @@
+                 if request.tab != .mods { entries.append(contentsOf:hits) }
+             }
+             #endif
+-        } catch { failures.append("Не удалось загрузить Horizon. Можно открыть официальный каталог.") }
++        } catch {
++            guard !Task.isCancelled,key==request else { return }
++            horizonLoadFailed=true
++            // Never render arbitrary network error details, paths, response bodies or URLs.
++            let detail=error.localizedDescription
++            let ru=HPELocalize.language == "ru"
++            let http = (100...599).first { detail.contains("[HPE-HTTP-"+String($0)+"]") }
++            if let http {
++                failures.append(ru ? "Сервер каталога Horizon вернул HTTP "+String(http)+"." :
++                                    "Horizon catalog server returned HTTP "+String(http)+".")
++                showPreviousTitles = [408,429,500,502,503,504].contains(http)
++            } else if detail.contains("[HPE-CONNECTION]") || detail.contains("Проверь интернет") {
++                failures.append(ru ? "Не удалось связаться с каталогом Horizon. Проверь подключение и повтори." :
++                                    "Could not reach the Horizon catalog. Check the connection and retry.")
++                showPreviousTitles=true
++            } else if detail.contains("контрольную сумму") || detail.contains("устарел") {
++                failures.append(ru ? "Каталог Horizon не прошёл проверку актуальности или целостности." :
++                                    "The Horizon catalog freshness or integrity check failed.")
++            } else {
++                failures.append(ru ? "Не удалось получить или проверить каталог Horizon." :
++                                    "Could not retrieve or verify the Horizon catalog.")
++            }
++        }
+         guard !Task.isCancelled,key==request else {return}
+         status=failures.joined(separator:" ")
+         fetching=false

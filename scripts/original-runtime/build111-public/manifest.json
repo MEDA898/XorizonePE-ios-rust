@@ -1,0 +1,153 @@
+{
+  "base_commit": "5fc734657d3a20d31b574ae064ed1a88f566a1df",
+  "extra_tests": [
+    "test_stability.py",
+    "test_metal.py"
+  ],
+  "files": {
+    "engine/crates/horizon-client-render/src/logging.rs": {
+      "after": "063e6315979c2fc2766f051735083b1a900ca75d524f8532ee8c36a43070de03",
+      "before": "2e55d6df3816398ca7206dcd27cb4441fcb2338b7d411d840d85f764f10cb01a"
+    },
+    "engine/crates/horizon-client-render/src/logging/hpe_stability.rs": {
+      "after": "fa5d627cdc8ec714117a3f85c1bb87f552a5b36f603b148c05d91bc181b85711",
+      "before": null
+    },
+    "engine/crates/horizon-client/src/game.rs": {
+      "after": "inverse:932f7a150128ca8c46858a07ff2598bcf2f491521275e7769916661fa58622b7",
+      "before": "932f7a150128ca8c46858a07ff2598bcf2f491521275e7769916661fa58622b7"
+    },
+    "engine/crates/horizon-client/src/game/voxel.rs": {
+      "after": "98f416fd0efd71aefc5c7da3f96a3725e93f1bc78e1d8a73696dba339cf26bcc",
+      "before": "0dc7c5ab0c6e9401eb8580523079a3c312fb407b5afba65b88271d14c7015f65"
+    },
+    "engine/crates/horizon-client/src/pe_registry_install.rs": {
+      "after": "d601e7b665db1ebd246d6065cb2c02e93596e0bc5e55d965fefae8b80db1f03e",
+      "before": "4f38bad65a2156759951ef04072e1d1c6b7b8cf2365bd86f057e9d4456909700"
+    },
+    "engine/crates/horizon-threads/src/process_memory.rs": {
+      "after": "54cd49ecf6281d932b0b9c57f629edd44af813d24cc7cc8874ecce3dbad52321",
+      "before": "272d2790458b849ec9c611f8b9a5748985f3a1425e18e22e284e893a0c512769"
+    },
+    "engine/third_party/wgpu-hal/src/metal/surface.rs": {
+      "after": "001b101645023fc5bfd6a16826563e0106017229ee11e106fb1bcef6ce8e24c6",
+      "before": "0b1bbf931fdd3ea8b0ef7cd8a3b4a907daf6343b28780fb04b6f2edb29ce4f65"
+    },
+    "ios/Catalog.swift": {
+      "after": "b87a09f65f2c115cbbe2ef282e4ce9442a344db799e06cfcf1e0d2143bffdb36",
+      "before": "61ed9f99b0bc81ac40fed3a8cba086e9950ccfc72802e0324ea0fde7133ede62"
+    },
+    "ios/GameResources.swift": {
+      "after": "b3dd4f4b119e4a44342e34c101c44e66c4582607f46686d833221aa7525a855c",
+      "before": "dbbd75e406bccb4ae6af0128d56b8ca0295e6e11b0d2c81637bd3c926d1baea8"
+    },
+    "ios/Info.plist": {
+      "after": "04ae5bd876b7078da35f5045f7980b5d7050b9b5a2d49cb4c595053c4664e995",
+      "before": "9008aa5859288d3003a4587b9c94a35354bebe2c2b6c53238cd0f472515f36f0"
+    }
+  },
+  "schema": 1,
+  "steps": [
+    {
+      "digest": "a956e33d551b4f0e826a4ffd1081aa37f569ade4ed5d252fa501222baabd73a0",
+      "files": {
+        "engine/crates/horizon-client/src/game/voxel.rs": {
+          "after": "98f416fd0efd71aefc5c7da3f96a3725e93f1bc78e1d8a73696dba339cf26bcc",
+          "before": "0dc7c5ab0c6e9401eb8580523079a3c312fb407b5afba65b88271d14c7015f65"
+        }
+      },
+      "patch": "launcher-reentry.patch",
+      "prefix": ""
+    },
+    {
+      "digest": "b6375a8f171600ef264fec5370a906eba5761bd5fecf4630ce7abc6ebf0fc568",
+      "files": {
+        "ios/Catalog.swift": {
+          "after": "a0fb7ec2b3d0be6e8168c35332647bb83f9eb8d6ce60e0f636f25a476b7180eb",
+          "before": "61ed9f99b0bc81ac40fed3a8cba086e9950ccfc72802e0324ea0fde7133ede62"
+        }
+      },
+      "patch": "catalog-network-swift.patch",
+      "prefix": ""
+    },
+    {
+      "digest": "ddea928d1932264c40b34675e0d31e770dee580d32f3425653b752e7bf9145a8",
+      "files": {
+        "engine/crates/horizon-client/src/pe_registry_install.rs": {
+          "after": "d601e7b665db1ebd246d6065cb2c02e93596e0bc5e55d965fefae8b80db1f03e",
+          "before": "4f38bad65a2156759951ef04072e1d1c6b7b8cf2365bd86f057e9d4456909700"
+        }
+      },
+      "patch": "catalog-network-engine.patch",
+      "prefix": "engine"
+    },
+    {
+      "digest": "ce77848b959f3f221eb03c83b0a89adc9725ddede1fa8480e045f8fdc42af598",
+      "files": {
+        "ios/Catalog.swift": {
+          "after": "5ca904dfe7791205c401e3924978b3b9d7863fc492fda51ee0d96b46bb7d2ebd",
+          "before": "a0fb7ec2b3d0be6e8168c35332647bb83f9eb8d6ce60e0f636f25a476b7180eb"
+        }
+      },
+      "patch": "catalog-network-alltabs.patch",
+      "prefix": ""
+    },
+    {
+      "digest": "80fc29da444e7b7b5d900ed2c460399c57afd1bcdcc45d6cdafc1f87ecf62bc6",
+      "files": {
+        "ios/Catalog.swift": {
+          "after": "b87a09f65f2c115cbbe2ef282e4ce9442a344db799e06cfcf1e0d2143bffdb36",
+          "before": "5ca904dfe7791205c401e3924978b3b9d7863fc492fda51ee0d96b46bb7d2ebd"
+        },
+        "ios/GameResources.swift": {
+          "after": "b3dd4f4b119e4a44342e34c101c44e66c4582607f46686d833221aa7525a855c",
+          "before": "dbbd75e406bccb4ae6af0128d56b8ca0295e6e11b0d2c81637bd3c926d1baea8"
+        },
+        "ios/Info.plist": {
+          "after": "04ae5bd876b7078da35f5045f7980b5d7050b9b5a2d49cb4c595053c4664e995",
+          "before": "9008aa5859288d3003a4587b9c94a35354bebe2c2b6c53238cd0f472515f36f0"
+        }
+      },
+      "patch": "local-mod-import.patch",
+      "prefix": ""
+    },
+    {
+      "bigstack": {
+        "new": "bf213857850cfde8d057e66aa185961537994334c3a6dc9ee08ca976a464215b",
+        "old": "186455a6c6074e641481df116edf42056792ccf625b3131acc659b82b4edaf9f"
+      },
+      "digest": "e4dcad22713b43cb0d832d6476c7fe9a2e6ba5e7a95b0993e17a72880ba307c3",
+      "files": {
+        "engine/crates/horizon-client-render/src/logging.rs": {
+          "after": "063e6315979c2fc2766f051735083b1a900ca75d524f8532ee8c36a43070de03",
+          "before": "2e55d6df3816398ca7206dcd27cb4441fcb2338b7d411d840d85f764f10cb01a"
+        },
+        "engine/crates/horizon-client-render/src/logging/hpe_stability.rs": {
+          "after": "fa5d627cdc8ec714117a3f85c1bb87f552a5b36f603b148c05d91bc181b85711",
+          "before": null
+        },
+        "engine/crates/horizon-client/src/game.rs": {
+          "after": "inverse:932f7a150128ca8c46858a07ff2598bcf2f491521275e7769916661fa58622b7",
+          "before": "932f7a150128ca8c46858a07ff2598bcf2f491521275e7769916661fa58622b7"
+        },
+        "engine/crates/horizon-threads/src/process_memory.rs": {
+          "after": "54cd49ecf6281d932b0b9c57f629edd44af813d24cc7cc8874ecce3dbad52321",
+          "before": "272d2790458b849ec9c611f8b9a5748985f3a1425e18e22e284e893a0c512769"
+        }
+      },
+      "patch": "stability-journal.patch",
+      "prefix": ""
+    },
+    {
+      "digest": "caf93d823c7769bd568f6c49c825af4a2facf0c92b71b5dd8cbf3be3263539ec",
+      "files": {
+        "engine/third_party/wgpu-hal/src/metal/surface.rs": {
+          "after": "001b101645023fc5bfd6a16826563e0106017229ee11e106fb1bcef6ce8e24c6",
+          "before": "0b1bbf931fdd3ea8b0ef7cd8a3b4a907daf6343b28780fb04b6f2edb29ce4f65"
+        }
+      },
+      "patch": "metal-drawable.patch",
+      "prefix": ""
+    }
+  ]
+}

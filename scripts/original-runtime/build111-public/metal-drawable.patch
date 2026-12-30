@@ -1,0 +1,15 @@
+diff --git a/engine/third_party/wgpu-hal/src/metal/surface.rs b/engine/third_party/wgpu-hal/src/metal/surface.rs
+--- a/engine/third_party/wgpu-hal/src/metal/surface.rs
++++ b/engine/third_party/wgpu-hal/src/metal/surface.rs
+@@ -334,7 +334,10 @@
+         render_layer.setDrawableSize(drawable_size);
+         // https://developer.apple.com/documentation/quartzcore/cametallayer/allowsnextdrawabletimeout
+         if available!(macos = 10.13, ios = 11.0, tvos = 11.0, visionos = 1.0) {
+-            render_layer.setAllowsNextDrawableTimeout(false);
++            // iOS drives this on a UI/run-loop callback; never wait forever
++            // when Core Animation cannot provide a drawable. The normal
++            // acquire path below already returns SurfaceError::Timeout for nil.
++            render_layer.setAllowsNextDrawableTimeout(cfg!(target_os = "ios"));
+         }
+         if OsFeatures::display_sync() {
+             render_layer.setDisplaySyncEnabled(display_sync);

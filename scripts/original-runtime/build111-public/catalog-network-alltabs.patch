@@ -1,0 +1,182 @@
+--- a/ios/Catalog.swift
++++ b/ios/Catalog.swift
+@@ -16,6 +16,28 @@
+     let message: String
+     init(_ message: String) { self.message = message }
+     var errorDescription: String? { message }
++}
++
++private struct ModrinthBrowseHTTP: Error { let code:Int }
++private struct BrowseNotice {
++    let message:String
++    let previewOK:Bool
++    static func modrinth(_ error:Error,ru:Bool) -> BrowseNotice {
++        if let http=error as? ModrinthBrowseHTTP {
++            return BrowseNotice(message:ru ? "Сервер Modrinth вернул HTTP "+String(http.code)+"." :
++                                             "Modrinth returned HTTP "+String(http.code)+".",
++                                previewOK:[408,429,500,502,503,504].contains(http.code))
++        }
++        let ns=error as NSError
++        if ns.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet,NSURLErrorTimedOut,
++            NSURLErrorNetworkConnectionLost,NSURLErrorCannotFindHost,NSURLErrorDNSLookupFailed,
++            NSURLErrorCannotConnectToHost].contains(ns.code) {
++            return BrowseNotice(message:ru ? "Не удалось связаться с Modrinth. Проверь подключение и повтори." :
++                                             "Could not reach Modrinth. Check the connection and retry.",previewOK:true)
++        }
++        return BrowseNotice(message:ru ? "Не удалось загрузить список Modrinth." :
++                                         "Could not load the Modrinth listing.",previewOK:false)
++    }
+ }
+ 
+ private enum AddonTab: Int, CaseIterable, Identifiable {
+@@ -178,9 +200,12 @@
+         return try await fetchSmall(indexURL,maxBytes:16*1024*1024)
+         #endif
+     }
+-    static func fetchSmall(_ url:URL,maxBytes:Int) async throws -> Data {
++    static func fetchSmall(_ url:URL,maxBytes:Int,browseStatus:Bool=false) async throws -> Data {
+         let (data,reply)=try await URLSession.shared.data(for:request(url))
+-        guard (reply as? HTTPURLResponse)?.statusCode == 200 else { throw CatalogError("Сервис не ответил на запрос.") }
++        guard (reply as? HTTPURLResponse)?.statusCode == 200 else {
++            if browseStatus, let http=reply as? HTTPURLResponse { throw ModrinthBrowseHTTP(code:http.statusCode) }
++            throw CatalogError("Сервис не ответил на запрос.")
++        }
+         guard data.count <= maxBytes else { throw CatalogError("Ответ каталога слишком большой.") }
+         return data
+     }
+@@ -195,7 +220,7 @@
+                            .init(name:"limit",value:"24"),.init(name:"offset",value:String(offset)),
+                            .init(name:"index",value:query.isEmpty ? "downloads":"relevance")]
+         guard let url=target.url else { throw URLError(.badURL) }
+-        let payload=try await fetchSmall(url,maxBytes:2*1024*1024)
++        let payload=try await fetchSmall(url,maxBytes:2*1024*1024,browseStatus:true)
+         let result=try JSONDecoder().decode(ModrinthResponse.self,from:payload)
+         let entries=result.hits.map { hit in
+             CatalogEntry(id:hit.project_id,title:hit.title,description:hit.description,author:hit.author,
+@@ -213,6 +238,14 @@
+     }
+ 
+     static let officialBrowseURL = URL(string:"https://playhorizon.dev/mods")!
++    static func browseURL(for tab:AddonTab) -> URL? {
++        switch tab {
++        case .mods: return officialBrowseURL
++        case .textures: return URL(string:"https://modrinth.com/resourcepacks")
++        case .shaders: return URL(string:"https://modrinth.com/shaders")
++        case .installed: return nil
++        }
++    }
+ 
+     static func registryMatches(_ payload:Data,_ tab:AddonTab,_ query:String) throws -> [CatalogEntry] {
+         let index = try JSONDecoder().decode(HorizonRegistry.self,from:payload)
+@@ -501,8 +534,9 @@
+     @State private var nextOffset:Int?
+     @State private var horizonRevision:String?
+     // Browse-only labels: never store IDs, install handles, hashes, URLs or package bytes here.
+-    @State private var previousHorizonTitles:[String] = []
+-    @State private var horizonLoadFailed=false
++    @State private var previousTitles:[Int:[String]] = [:]
++    @State private var failedBrowseTab:AddonTab?
++    @State private var failedPageOffset:Int?
+     @State private var showPreviousTitles=false
+     @State private var horizonCandidateTotal:Int?
+     @State private var revision=0
+@@ -884,19 +918,25 @@
+         if !status.isEmpty {
+             Card {
+                 Text(HPELocalize.text(status)).font(.footnote)
+-                if tab == .mods && horizonLoadFailed {
+-                    Link(destination: AddonStore.officialBrowseURL) {
++                if failedBrowseTab == tab, let url=AddonStore.browseURL(for:tab) {
++                    Link(destination:url) {
+                         Label(HPELocalize.language == "ru" ? "Открыть официальный каталог" : "Open official catalog",
+                               systemImage:"arrow.up.right.square")
+                     }.accessibilityIdentifier("catalog-official-link")
+-                    if showPreviousTitles && key.query.isEmpty && !previousHorizonTitles.isEmpty {
++                    if showPreviousTitles && entries.isEmpty && key.query.isEmpty,
++                       let titles=previousTitles[tab.rawValue], !titles.isEmpty {
+                         Text(HPELocalize.language == "ru" ? "Ранее загружено · только просмотр" : "Previously loaded · view only")
+                             .font(.caption.bold())
+-                        Text(verbatim:previousHorizonTitles.joined(separator:" · ")).font(.caption)
++                        Text(verbatim:titles.joined(separator:" · ")).font(.caption)
+                             .accessibilityIdentifier("catalog-previous-titles")
+                     }
+                 }
+-                Button(HPELocalize.text("Повторить")) { revision += 1 }.launcherAction(look)
++                Button(HPELocalize.text("Повторить")) {
++                    if let offset=failedPageOffset, offset==nextOffset {
++                        let retryKey=key
++                        Task { await loadMore(offset,for:retryKey) }
++                    } else { revision += 1 }
++                }.launcherAction(look).disabled(fetching || pageLoading)
+             }
+         } else if entries.isEmpty && !fetching && !showsPinnedOrbital && nextOffset == nil {
+             Card {
+@@ -1114,7 +1154,8 @@
+         if request.tab == .installed { installed=AddonStore.installed();fetching=false;return }
+         fetching=true
+         status=""
+-        horizonLoadFailed=false
++        failedBrowseTab=nil
++        failedPageOffset=nil
+         showPreviousTitles=false
+         nextOffset=nil
+         horizonRevision=nil
+@@ -1139,15 +1180,24 @@
+         do {
+             if let page=try await modrinthPage, !Task.isCancelled,key==request {
+                 entries=page.entries
++                if request.query.isEmpty {
++                    previousTitles[request.tab.rawValue]=page.entries.prefix(12).map { String($0.title.prefix(96)) }
++                }
+                 nextOffset=page.next
+             }
+-        } catch { failures.append("Не удалось загрузить Modrinth.") }
++        } catch {
++            guard !Task.isCancelled,key==request else {return}
++            failedBrowseTab=request.tab
++            let notice=BrowseNotice.modrinth(error,ru:HPELocalize.language == "ru")
++            showPreviousTitles=notice.previewOK
++            failures.append(notice.message)
++        }
+         do {
+             #if HORIZON_SIGNED_REGISTRY
+             if let page=try await horizonVerified, !Task.isCancelled,key==request {
+                 entries.append(contentsOf:request.tab == .mods ? page.entries.filter { $0.canInstall(in:.mods) } : page.entries)
+                 if request.tab == .mods && request.query.isEmpty {
+-                    previousHorizonTitles=page.entries.prefix(12).map { String($0.title.prefix(96)) }
++                    previousTitles[request.tab.rawValue]=page.entries.prefix(12).map { String($0.title.prefix(96)) }
+                 }
+                 nextOffset=page.next
+                 horizonRevision=page.revision
+@@ -1162,7 +1212,7 @@
+             #endif
+         } catch {
+             guard !Task.isCancelled,key==request else { return }
+-            horizonLoadFailed=true
++            failedBrowseTab=request.tab
+             // Never render arbitrary network error details, paths, response bodies or URLs.
+             let detail=error.localizedDescription
+             let ru=HPELocalize.language == "ru"
+@@ -1219,7 +1269,21 @@
+             var known=Set(entries.map(\.listID))
+             entries.append(contentsOf:page.entries.filter{known.insert($0.listID).inserted})
+             nextOffset=page.next
+-        } catch { if key==request {status=error.localizedDescription} }
++            status=""; failedPageOffset=nil; failedBrowseTab=nil; showPreviousTitles=false
++        } catch {
++            guard !Task.isCancelled,key==request else {return}
++            failedBrowseTab=request.tab; showPreviousTitles=false
++            if request.source == .modrinth {
++                failedPageOffset=offset
++                status=BrowseNotice.modrinth(error,ru:HPELocalize.language == "ru").message
++            } else {
++                // A Horizon continuation may be pinned to an obsolete revision.
++                // Full refresh must acquire a new page-zero revision.
++                failedPageOffset=nil
++                status=HPELocalize.language == "ru" ? "Не удалось получить следующую страницу Horizon. Обнови каталог." :
++                                                     "Could not load the next Horizon page. Refresh the catalog."
++            }
++        }
+     }
+ 
+     private func delete(_ item:InstalledAddon) {

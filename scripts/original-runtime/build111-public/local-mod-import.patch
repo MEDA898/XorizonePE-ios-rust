@@ -1,0 +1,173 @@
+--- a/ios/Catalog.swift
++++ b/ios/Catalog.swift
+@@ -486,7 +486,10 @@
+     @State private var textureInstallFailure: (id: String, message: String)?
+     @State private var catalogInstallAlert: String?
+     @State private var registry:Data?
+-    @State private var importing=false
++    @State private var importingOtherPackage=false
++    @State private var choosingLocalMod=false
++    @State private var selectedModCopy: URL?
++    private var importing: Bool { importingOtherPackage || choosingLocalMod || selectedModCopy != nil }
+     @State private var importTab:AddonTab = .textures
+     @State private var pendingRemoval:InstalledAddon?
+     @State private var nextOffset:Int?
+@@ -676,7 +679,7 @@
+             let snapshot = try? await Task.detached(priority:.utility) { try OrbitalPreview.state() }.value
+             if !Task.isCancelled && working == nil && orbitalState == nil { orbitalState = snapshot }
+         }
+-        .fileImporter(isPresented:$importing,allowedContentTypes:importTypes) { result in
++        .fileImporter(isPresented:$importingOtherPackage,allowedContentTypes:importTypes) { result in
+             let category=importTab
+             do {
+                 let file=try result.get()
+@@ -689,7 +692,7 @@
+                             defer { if allowed { file.stopAccessingSecurityScopedResource() } }
+                             try AddonStore.save(file,as:file.lastPathComponent,tab:category)
+                         }.value
+-                        finishInstall()
++                        finishLocalInstall()
+                     } catch {
+                         catalogInstallAlert = "\(file.lastPathComponent)\n\n\(error.localizedDescription)"
+                     }
+@@ -700,9 +703,14 @@
+                 }
+             }
+         }
+-        #if !HORIZON_CATALOG_TEST
+-        .fileDialogDefaultDirectory(importTab == .mods ? HPEStorage.modsURL : nil)
+-        #endif
++        .sheet(isPresented:$choosingLocalMod,onDismiss:importSelectedLocalMod) {
++            // Fixed filters from the first picker frame. A provider may expose .hmod as generic data.
++            ResourceZIPPicker(contentTypes:[UTType(importedAs:"dev.horizonpe.hmod",conformingTo:.zip), .zip, .data],
++                              startingDirectory:localModStartingDirectory) { file in
++                selectedModCopy = file
++                choosingLocalMod = false
++            }
++        }
+         .alert(HPELocalize.text("Не удалось установить пакет"), isPresented: Binding(
+             get: { catalogInstallAlert != nil },
+             set: { if !$0 { catalogInstallAlert = nil } }
+@@ -737,16 +745,53 @@
+     private var importTypes:[UTType] {
+         switch importTab {
+         case .shaders: [.zip,UTType(filenameExtension:"hshader") ?? .data]
+-        // Some Files providers advertise .hmod as generic data or a ZIP.
+-        // AddonStore.save still checks the exact extension and native format.
+-        case .mods: [.data]
+         default: [.zip]
+         }
+     }
+ 
++    private var localModStartingDirectory: URL? {
++        #if HORIZON_CATALOG_TEST
++        return nil
++        #else
++        return HPEStorage.modsURL
++        #endif
++    }
++
+     private func importFile(_ category:AddonTab) {
+-        importTab=category
+-        importing=true
++        guard working == nil, !importing else { return }
++        if category == .mods {
++            choosingLocalMod = true
++        } else {
++            importTab=category
++            importingOtherPackage=true
++        }
++    }
++
++    // Consume the committed selection exactly once, after Files closes, so
++    // both success and validation errors are presented by the catalog itself.
++    private func importSelectedLocalMod() {
++        guard let file = selectedModCopy else { return } // Cancel or swipe-to-dismiss
++        selectedModCopy = nil
++        working = "Проверяю пакет…"
++        Task { @MainActor in
++            defer { working = nil }
++            do {
++                try await Task.detached(priority:.userInitiated) {
++                    // asCopy:true supplies a local copy. Reject non-files and links;
++                    // never open or delete the original in the external provider.
++                    guard file.isFileURL,
++                          (try file.resourceValues(forKeys:[.isSymbolicLinkKey])).isSymbolicLink != true
++                    else { throw CatalogError("Формат файла не подходит для этого раздела.") }
++                    defer { ResourceZIPPicker.removeImportedCopy(file) }
++                    guard (try file.resourceValues(forKeys:[.isRegularFileKey])).isRegularFile == true
++                    else { throw CatalogError("Формат файла не подходит для этого раздела.") }
++                    try AddonStore.save(file,as:file.lastPathComponent,tab:.mods)
++                }.value
++                finishLocalInstall()
++            } catch {
++                catalogInstallAlert = "\(file.lastPathComponent)\n\n\(error.localizedDescription)"
++            }
++        }
+     }
+ 
+     private var selector:some View {
+@@ -1249,6 +1294,15 @@
+             }
+         }
+     }
++    private func finishLocalInstall() {
++        guard tab == .installed else { finishInstall(); return }
++        // Already on Installed: changeTab would no-op and hide a valid import.
++        cancelAssistantSearch()
++        query = ""
++        status = ""
++        installed = AddonStore.installed()
++    }
++
+     private func finishInstall() { changeTab(.installed) }
+ }
+ 
+--- a/ios/GameResources.swift
++++ b/ios/GameResources.swift
+@@ -927,14 +927,18 @@
+ 
+ 
+ /// The provider materializes one read-only copy; the user's original is never removed.
+-private struct ResourceZIPPicker: UIViewControllerRepresentable {
++struct ResourceZIPPicker: UIViewControllerRepresentable {
++    // The existing resource picker keeps its exact set. Mods supply theirs once per presentation.
++    var contentTypes: [UTType] = [.zip, .archive, .data]
++    var startingDirectory: URL? = nil
+     let finish: (URL?) -> Void
+ 
+     func makeCoordinator() -> Coordinator { Coordinator(finish:finish) }
+ 
+     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+         // Some providers label ZIPs as generic data. The importer validates .zip and the archive itself.
+-        let picker = UIDocumentPickerViewController(forOpeningContentTypes:[.zip,.archive,.data],asCopy:true)
++        let picker = UIDocumentPickerViewController(forOpeningContentTypes:contentTypes,asCopy:true)
++        if let startingDirectory { picker.directoryURL = startingDirectory }
+         picker.allowsMultipleSelection = false
+         picker.delegate = context.coordinator
+         return picker
+--- a/ios/Info.plist
++++ b/ios/Info.plist
+@@ -2,6 +2,22 @@
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0">
+ <dict>
++	<key>UTImportedTypeDeclarations</key>
++	<array>
++		<dict>
++			<key>UTTypeIdentifier</key>
++			<string>dev.horizonpe.hmod</string>
++			<key>UTTypeDescription</key>
++			<string>Horizon Mod</string>
++			<key>UTTypeConformsTo</key>
++			<array><string>public.zip-archive</string></array>
++			<key>UTTypeTagSpecification</key>
++			<dict>
++				<key>public.filename-extension</key>
++				<array><string>hmod</string></array>
++			</dict>
++		</dict>
++	</array>
+ 	<key>HorizonAssistantPublicPlanner</key>
+ 	<true/>
+ 	<key>CADisableMinimumFrameDurationOnPhone</key>
