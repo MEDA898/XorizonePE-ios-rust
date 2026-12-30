@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "base_build": 102,
+  "base_commit": "08564cc3f25c0078feb20f47f86c25b1dad517fe",
+  "engine_commit": "69462f01ee04c2d1040eb553fdbfc70217f71ff3",
+  "scope": "existing local-only visual switches on permitted servers; explicit denial and movement guards unchanged",
+  "source_patch_sha256": "0627fd5f433385f26da32fe6dbe93213dc9bab7691f35713bf7ce8738f5562aa",
+  "files": {
+    "engine/crates/horizon-client/src/game/names.rs": {
+      "before": "4896e16932c9e35b37d5aef1d4593c2df7e799a379210cad58ccf6460f20477b",
+      "after": "9f43a78720fa8609d24fb6a8b49aba597969532aa14d2067b07d67ece121b506"
+    },
+    "engine/crates/horizon-client/src/game/remote.rs": {
+      "before": "8a8d9d3a06bf2a6b679ebd8700dd2eda3bc50482f10c236e3ea2a61edb77a8ce",
+      "after": "01deddf5b1f07f0cfeaf44917d8105139936c74cafbdc5a19a2cec868722c2e7"
+    },
+    "engine/crates/horizon-client/src/game/visuals/block_tags.rs": {
+      "before": "ecc6138fdd07fa19738fed1921c4adf924e58a90ad73414eeb79f097169a1cc3",
+      "after": "1b209faf122cddff4dfd46700fd71871a8f7fe443e9f6f335385196a85e5cfd3"
+    },
+    "engine/crates/horizon-client/src/game/visuals/markers.rs": {
+      "before": "f6ea665fe76988e6e82c26daabc315636e1d83e35587c74978dab45b3ef9066d",
+      "after": "1972cf400fca18508f82cc76e89a3311282ab241ead5efbdb9e1e1c6ee8a38d6"
+    },
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": {
+      "before": "1cd8a65cb12f7550b79ac49a01042085b7fedbc2dbd56e2b14f4742ff22406b0",
+      "after": "a2cf986415ee784da2488afdd9824fccb2a6d98f397258856ff49b2713334f29"
+    },
+    "engine/crates/horizon-client/src/game/visuals/permissions.rs": {
+      "before": "e67c77c3e2b7ee08a49a38b432923fe14ba248fc14e86cb4e6d9114bd79c3ba8",
+      "after": "fa0acb7cf67bcd8d86d0994743a23349e6bb649c5c2c72a933cd8e4f91c50ca2"
+    },
+    "engine/crates/horizon-client/src/game/visuals/photo.rs": {
+      "before": "59ed7d6dd1049a7a1aa6e6e11b72acfe4bd05c188257565c36b919ee46f72df5",
+      "after": "fbb2e369c25fda897e8fc99d70c0952eeb7f2ed6ea477226c5eb11b23f114856"
+    },
+    "engine/crates/horizon-client/src/game/visuals/survey.rs": {
+      "before": "643e6a1d2c6a687656489aec96e490fc06fe55b0846a2bcada52dec1ffec108a",
+      "after": "4e798b48749963684ed2db25ae19ef5f422b89801c2798fc9c3ff8db6b5a721d"
+    }
+  }
+}
