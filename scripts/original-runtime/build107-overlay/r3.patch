@@ -1,0 +1,2699 @@
+diff --git a/engine/crates/horizon-client/src/game/visuals/config.rs b/engine/crates/horizon-client/src/game/visuals/config.rs
+index cd2805e..98d2496 100644
+--- a/engine/crates/horizon-client/src/game/visuals/config.rs
++++ b/engine/crates/horizon-client/src/game/visuals/config.rs
+@@ -222,5 +222,9 @@ pub struct Profile {
+     pub name: String,
+     pub ru: bool,
++    // Retain the original Classic wire key. Neither flag selects Liquid Glass.
+     pub classic: bool,
++    pub legacy_glass: bool,
++    pub glass_density: f32,
++    pub hud_frost: bool,
+     pub columns:bool,
+     pub deck:[usize;8],
+@@ -389,6 +393,9 @@ impl Default for Profile {
+             ru: true,
+             classic: false,
++            legacy_glass: false,
++            glass_density: 0.5,
++            hud_frost: true,
+             columns:false,deck:[0,1,2,3,4,5,6,7],deck_y:[0.;8],
+-            theme: [157,121,255,224],
++            theme: [129,105,211,245],
+             pixel: false,
+             blur: 0.45,
+@@ -446,4 +453,6 @@ impl Profile {
+     }
+     pub fn sane(&mut self) {
++        if self.classic { self.legacy_glass = false; }
++        self.glass_density = self.glass_density.clamp(0.,1.);
+         if !self.storage_range_v2 {
+             if let Some(s)=self.mods.get_mut(&Fx::Storage) {
+@@ -534,5 +543,5 @@ impl Profile {
+             s.trace%=3;
+             if f==Fx::Pet { s.style=PET_IDS[pet_index(s.style)]; }
+-            else { s.style %= match f {Fx::Blast|Fx::Jump|Fx::PlayerEsp|Fx::EntityEsp=>5,Fx::Badge=>3,Fx::Sky=>6,Fx::Arrows|Fx::Totem=>2,Fx::Aura|Fx::ItemTags|Fx::Swords|Fx::Storage|Fx::Minerals=>3,_=>4}; }
++            else { s.style %= match f {Fx::Blast|Fx::Jump|Fx::PlayerEsp|Fx::EntityEsp=>5,Fx::Badge=>3,Fx::Sky=>6,Fx::Swing=>8,Fx::Arrows|Fx::Totem=>2,Fx::Aura|Fx::ItemTags|Fx::Swords|Fx::Storage|Fx::Minerals=>3,_=>4}; }
+             s.back %= 4;
+             s.accent %= COLORS.len();
+@@ -794,2 +803,30 @@ mod tests {
+     }
+ }
++
++
++#[cfg(test)]
++mod glass_migration {
++    use super::*;
++    #[test]
++    fn migrate_and_roundtrip() {
++        for old in [r#"{}"#,r#"{"classic":true}"#,r#"{"classic":false}"#] {
++            let mut profile:Profile=serde_json::from_str(old).unwrap();
++            profile.set(Fx::View).value[0]=0.28;
++            profile.set(Fx::View).button_stretch=[0.6,1.8];
++            profile.sane();
++            assert_eq!(profile.classic,old.contains("true"));
++            assert!(!profile.legacy_glass);
++            assert_eq!(profile.glass_density,0.5);
++            profile.classic=false;
++            profile.legacy_glass=true;
++            profile.set(Fx::Swing).flags[0]=true;
++            profile.set(Fx::Swing).style=7;
++            let mut loaded:Profile=serde_json::from_slice(&serde_json::to_vec(&profile).unwrap()).unwrap();
++            loaded.sane();
++            assert!(loaded.legacy_glass && loaded.get(Fx::Swing).flags[0]);
++            assert_eq!(loaded.get(Fx::Swing).style,7);
++            assert_eq!(loaded.get(Fx::View).value[0],0.28);
++            assert_eq!(loaded.get(Fx::View).button_stretch,[0.6,1.8]);
++        }
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/liquid.rs b/engine/crates/horizon-client/src/game/visuals/liquid.rs
+new file mode 100644
+index 0000000..1b051d6
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/liquid.rs
+@@ -0,0 +1,1189 @@
++//! Liquid Glass presentation. Only State::menu chooses the active presentation.
++//! Widths and touch rectangles below are in the same logical units as visuals_touch.
++use super::*;
++use std::cell::Ref;
++const RAIL: f32 = 122.;
++const GAP: f32 = 9.;
++const PAD: f32 = 12.;
++
++const NAV: [usize; 8] = [0, 10, 8, 11, 9, 5, 6, 7];
++
++fn limits([sw, sh]: [f32; 2], [sx, sy]: [f32; 2]) -> ([f32; 2], [f32; 2]) {
++    let max = [
++        (sw - 2. * sx - 12.).min(1010.),
++        (sh - 2. * sy - 14.).min(484.),
++    ];
++    ([max[0].min(654.), max[1].min(302.)], max)
++}
++pub(super) fn span(size: [f32; 2], safe: [f32; 2]) -> [f32; 2] {
++    let (a, b) = limits(size, safe);
++    [b[0] - a[0], b[1] - a[1]]
++}
++pub(super) fn frame(size: [f32; 2], safe: [f32; 2], scale: [f32; 2]) -> Rect {
++    let (a, b) = limits(size, safe);
++    let [w, h] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * scale[i]);
++    [(size[0] - w) * 0.5, (size[1] - h) * 0.5, w, h]
++}
++pub(super) fn rows(h: f32) -> usize {
++    (((h - 65.) / 34.).floor() as usize).clamp(4, 10)
++}
++
++// Compact captions leave the original, longer explanations in Info.
++fn caption(f: Fx, ru: bool) -> &'static str {
++    let (en, local) = match f {
++        Fx::Projectiles => ("Projectile path", "След снаряда"),
++        Fx::Crit => ("Critical hit burst", "Искры при крит. ударе"),
++        Fx::Focus => ("Last visible target", "Последняя видимая цель"),
++        Fx::Free => ("Detached camera", "Свободная камера"),
++        Fx::Aspect => ("World and hand framing", "Пропорции мира и рук"),
++        Fx::Swing => ("Blade pose and motion", "Поза и взмах меча"),
++        Fx::NoBob => ("Steady hands", "Руки без качания"),
++        Fx::Pet => ("Companion and motion", "Питомец и движение"),
++        Fx::Target => ("Health and equipment", "Здоровье и снаряжение"),
++        Fx::Watermark => ("Identity and stats", "Профиль и статистика"),
++        Fx::Saturation => ("World colour", "Насыщенность мира"),
++        Fx::PlayerEsp => ("Player outlines", "Контуры игроков"),
++        Fx::EntityEsp => ("Entity outlines", "Контуры существ"),
++        Fx::ItemTags => ("Dropped items", "Предметы на земле"),
++        Fx::Arrows => ("Player direction", "Направление на игрока"),
++        Fx::Storage => ("Storage filters", "Фильтры хранилищ"),
++        Fx::Minerals => ("Block filters", "Фильтры блоков"),
++        Fx::Harvest => ("Resource queue", "Очередь ресурсов"),
++        Fx::Excavate => ("Selected volume", "Выбранная область"),
++        Fx::WorkHud => ("Mining progress", "Прогресс добычи"),
++        Fx::Walk => ("Move in inventory", "Ходьба в инвентаре"),
++        Fx::Swords => ("Blades and finishes", "Клинки и отделка"),
++        Fx::Clip => ("Wall distance", "Дистанция до стен"),
++        Fx::Shield => ("Shield placement", "Положение щита"),
++        Fx::Fire => ("Fire overlay", "Огонь на экране"),
++        Fx::Aura => ("Normal cooldown", "Штатная перезарядка"),
++        Fx::Totem => ("Offhand slot", "Вторая рука"),
++        Fx::Weapon => ("Manual attacks", "Ручная атака"),
++        Fx::Fly => ("Permitted flight", "Разрешённый полёт"),
++        Fx::WaterSpeed => ("Swimming pace", "Темп плавания"),
++        Fx::FastPlace => ("Repeat placement", "Повтор установки"),
++        Fx::AirPlace => ("Private world only", "Только свой мир"),
++        Fx::AutoArmor => ("Equipment selection", "Выбор брони"),
++        Fx::Tool => ("Mining tools", "Инструменты"),
++        Fx::Container => ("Transfer stacks", "Перенос стопок"),
++        _ => return f.desc(ru),
++    };
++    if ru { local } else { en }
++}
++#[derive(Default)]
++pub(crate) struct CardCache {
++    curve: Option<(usize, [f32; 8], [f32; 21])>,
++    category: Option<usize>,
++    query: String,
++    pub(super) items: Vec<Fx>,
++    metrics: Vec<Option<(f32, f32)>>,
++    ru: bool,
++    column: f32,
++}
++// The visible switch is 20 points. Give the entire trailing strip to it,
++// including the area above and below. Use the same bounds for text fitting.
++fn switch_width(col: f32) -> f32 {
++    (col * 0.21).clamp(40., 50.)
++}
++impl CardCache {
++    fn sync(&mut self, category: usize, query: &str) {
++        if self.category == Some(category) && self.query == query {
++            return;
++        }
++        self.category = Some(category);
++        self.query.clear();
++        self.query.push_str(query);
++        self.items.clear();
++        let needle = query.to_lowercase();
++        self.items.extend(ALL.iter().copied().filter(|f| {
++            if !needle.is_empty() {
++                [f.name(false), f.alias()]
++                    .iter()
++                    .any(|label| label.to_lowercase().contains(&needle))
++            } else if category == 5 {
++                f.cat() != 4 && *f != Fx::Badge
++            } else {
++                f.cat() == category
++            }
++        }));
++        self.metrics.clear();
++    }
++    fn type_sizes(&mut self, i: usize, ru: bool, col: f32) -> (f32, f32) {
++        if self.column != col || self.ru != ru {
++            self.metrics.clear();
++            self.column = col;
++            self.ru = ru;
++        }
++        let f = self.items[i];
++        if self.metrics.len() <= i {
++            self.metrics.resize(self.items.len(), None);
++        }
++        *self.metrics[i].get_or_insert_with(|| {
++            let available = col
++                - 26.
++                - if f == Fx::Watermark {
++                    0.
++                } else {
++                    switch_width(col)
++                };
++            let fit = |title: &str, space: f32| space / Canvas::width(title, 1.).max(1.);
++            (
++                fit(f.name(false), available).clamp(8.4, 10.6),
++                fit(caption(f, ru), available).clamp(7.5, 9.1),
++            )
++        })
++    }
++}
++
++impl State {
++    pub(super) fn card_cache(&self) -> Ref<'_, CardCache> {
++        self.cards.borrow_mut().sync(self.category, &self.query);
++        self.cards.borrow()
++    }
++    pub(in super::super) fn preview_rect(&self) -> Option<Rect> {
++        if self.typing.is_some()
++            || self.help.is_some()
++            || self.picker.is_some()
++            || self.column_home()
++        {
++            return None;
++        }
++        let [x, y, w, h] = self.layout();
++        if self.cfg().legacy_glass {
++            return Some([x + w - 122., y + 60., 112., h - 88.]);
++        }
++
++        if self.detail.is_none() && !(self.query.is_empty() && self.category == 3 && w >= 680.) {
++            return None;
++        }
++        let (_, skin) = self.dock();
++        let [left, top, width, height] = if self.detail.is_some() {
++            skin
++        } else {
++            [skin[0], y, skin[2], h]
++        };
++        Some([left + 24., top + 3., width - 48., height - 7.])
++    }
++    // Fit fixed-size controls without moving tap targets relative to their glyphs.
++    // Always transform just the newly appended vertices and matching input zones.
++    fn fit_panel(
++        &self,
++        c: &mut Canvas,
++        to: Rect,
++        minimum: [f32; 2],
++        draw: impl FnOnce(&mut Canvas, Rect),
++    ) {
++        let [x, y, w, h] = to;
++        let scale = (w / minimum[0]).min(h / minimum[1]).min(1.);
++        let from = [x, y, w / scale, h / scale];
++        let stamp = c.hud_checkpoint();
++        let first = self.zones.borrow().len();
++        draw(c, from);
++        if scale < 1. {
++            c.stretch_hud_since(stamp, from, to);
++            for (r, _) in &mut self.zones.borrow_mut()[first..] {
++                *r = [
++                    x + (r[0] - x) * scale,
++                    y + (r[1] - y) * scale,
++                    r[2] * scale,
++                    r[3] * scale,
++                ];
++            }
++        }
++    }
++    pub(super) fn fit_preferences(&self, c: &mut Canvas, r: Rect) {
++        let notice = if self.notice.is_empty() { 0. } else { 17. };
++        self.fit_panel(c, r, [418., 232. + notice], |c, [x, y, w, h]| {
++            self.preferences(c, x, y, w, h + 67. - notice)
++        });
++    }
++    pub(super) fn fit_keyboard(&self, c: &mut Canvas, r: Rect, s: &str) {
++        self.fit_panel(c, r, [394., 248.], |c, [x, y, w, _]| {
++            self.keyboard(c, x, y, w, s)
++        });
++    }
++    pub(super) fn inspector(&self, game: Option<&Game<'_>>, c: &mut Canvas, r: Rect, f: Fx) {
++        let min_h = match f {
++            Fx::Sky => 94. + 2. * ((self.layout()[3] - 171.) * 0.5).clamp(64., 94.),
++            Fx::Swing => 239.,
++            _ => 232.,
++        };
++        self.fit_panel(c, r, [386., min_h], |c, [x, y, w, h_available]| {
++            self.details(game, c, x, y, w, f);
++            if f == Fx::Swing && !self.swing_position && h_available >= 293. {
++                // Projection of the actual paths. No secondary 3D pass.
++                let s = self.get(f);
++                let top = y + 245.;
++                c.panel([x, top, w, 42.], 11., [12, 10, 25, 110], false);
++                c.text(
++                    x + 10.,
++                    top + 13.,
++                    self.tr("Stroke", "Траектория"),
++                    12.5,
++                    ICE,
++                    w * 0.29,
++                );
++                let mut cache = self.cards.borrow_mut();
++                if !cache
++                    .curve
++                    .is_some_and(|(id, values, _)| id == s.style && values == s.value)
++                {
++                    let points = std::array::from_fn(|j| {
++                        let age = j as f32 / (20. * (1.5 + 4. * s.value[0]));
++                        let [dx, dy, dz, pitch, _, roll] =
++                            swing_motion::offset(s.style, s.value, Some(age));
++                        (dy * 21. - dz * 16. + dx * 6. + pitch * 0.11 + roll * 0.04)
++                            .clamp(-18., 18.)
++                    });
++                    cache.curve = Some((s.style, s.value, points));
++                }
++                let mut prev = None;
++                for (j, offset) in cache.curve.as_ref().unwrap().2.iter().enumerate() {
++                    let pt = [x + w * (0.37 + 0.59 * j as f32 / 20.), top + 21. - offset];
++                    if let Some(a) = prev {
++                        c.line(a, pt, 1.7, self.highlight());
++                    }
++                    prev = Some(pt);
++                }
++            }
++        });
++    }
++    // One shared backdrop, one lens per independent window. All labels and
++    // list rows are ordinary quads. Keep the sidebar attached to the catalogue.
++    fn sidebar(&self, c: &mut Canvas, [x, y, _, h]: Rect) {
++        let cfg = self.cfg();
++        let rail = [x + 4., y + 4., RAIL - 4., h - 8.];
++        c.inlay(
++            rail,
++            14.,
++            if cfg.classic {
++                [39, 38, 46, 255]
++            } else {
++                [22, 21, 32, 85]
++            },
++        );
++        center(
++            c,
++            [x + 5., y + 8., RAIL - 6., 16.],
++            "Horizon Visuals",
++            (109. / Canvas::width("Horizon Visuals", 1.)).min(13.),
++            W,
++        );
++        center(c, [x + 5., y + 23., RAIL - 6., 11.], "v0.1.1", 9., W);
++        let r = [x + 10., y + 37., RAIL - 18., 19.];
++        c.inlay(
++            r,
++            6.,
++            if cfg.classic {
++                [24, 22, 35, 220]
++            } else {
++                [26, 25, 43, 98]
++            },
++        );
++        c.nav_glyph(r[0] + 10., r[1] + r[3] * 0.5, 12.6, 34, 0., W);
++        let text = if self.query.is_empty() {
++            self.tr("Search", "Поиск")
++        } else {
++            &self.query
++        };
++        if self.typing.is_some() {
++            self.field_caption(c, [x + 27., r[1], RAIL - 39., 19.], 0, text, 10.);
++        } else {
++            c.text(x + 27., y + 41.5, text, 10., W, RAIL - 39.);
++        }
++        self.zone(r, Search);
++        let labels = if cfg.ru {
++            [
++                "Visuals",
++                "Бой",
++                "Движение",
++                "Стройка",
++                "Скрипты",
++                "Кнопки",
++                "Конфиги",
++                "Настройки",
++            ]
++        } else {
++            [
++                "Visuals", "Combat", "Movement", "Building", "Scripts", "Binds", "Configs",
++                "Settings",
++            ]
++        };
++        let sub = if cfg.ru {
++            ["Эффекты", "Камера", "Мир", "Косметика", "HUD"]
++        } else {
++            ["Effects", "Camera", "World", "Cosmetics", "HUD"]
++        };
++        let expanded = self.category <= 4 && self.query.is_empty();
++        let pitch = ((h - 121.) / if expanded { 12.5 } else { 8. }).min(31.);
++        let mut top = y + 73.;
++        c.text(
++            x + 12.,
++            top - 12.,
++            self.tr("Modules", "Функции"),
++            8.7,
++            ICE,
++            RAIL - 18.,
++        );
++        for (i, id) in NAV.into_iter().enumerate() {
++            if i == 4 {
++                c.text(
++                    x + 12.,
++                    top + 2.,
++                    self.tr("Tools", "Инструменты"),
++                    8.7,
++                    ICE,
++                    RAIL - 18.,
++                );
++                top += 14.;
++            }
++            let cy = top + pitch * 0.5;
++            let active = self.query.is_empty() && (self.category == id || (id == 0 && expanded));
++            let r = [x + 9., top + 0.5, RAIL - 15., pitch - 1.];
++            if active {
++                c.inlay(r, 6., self.accent(if cfg.classic { 242 } else { 194 }));
++            }
++            // Display glyphs only. Persistent IDs and Cat routing stay intact.
++            let art = match id {
++                0 | 5 | 6 | 7 | 8 | 10 => 20 + id,
++                _ => id,
++            };
++            let d = (pitch - 1.).clamp(10., 15.5);
++            c.inlay(
++                [x + 21. - d * 0.5, cy - d * 0.5, d, d],
++                d * 0.34,
++                if active {
++                    [234, 224, 255, 34]
++                } else {
++                    [32, 31, 49, 66]
++                },
++            );
++            c.nav_glyph(
++                x + 21.,
++                cy,
++                (d * 0.88).max(10.5),
++                art,
++                if active { 1. } else { 0. },
++                W,
++            );
++            c.text(x + 33., cy - 5.4, labels[i], 10.9, W, RAIL - 42.);
++            self.zone(r, Cat(id));
++            top += pitch;
++            if i == 0 && expanded {
++                let dy = pitch * 0.9;
++                c.line(
++                    [x + 21., top + dy * 0.5],
++                    [x + 21., top + dy * 4.5],
++                    0.85,
++                    [255, 255, 255, 100],
++                );
++                for (j, label) in sub.into_iter().enumerate() {
++                    let cy = top + dy * 0.5;
++                    let selected = j == self.category;
++                    if selected {
++                        c.panel([x + 18.5, cy - 2.5, 5., 5.], 2.5, W, false);
++                    }
++                    c.text(
++                        x + 33.,
++                        cy - 5.,
++                        label,
++                        10.,
++                        if selected { W } else { [241, 240, 254, 245] },
++                        RAIL - 41.,
++                    );
++                    self.zone([x + 13., top + 0.3, RAIL - 20., dy - 0.6], Cat(j));
++                    top += dy;
++                }
++            }
++        }
++        let pin = self.pinned();
++        let step = (RAIL - 12.) / 4.;
++        for (i, action) in [
++            Palette(None),
++            Setting(0),
++            Edit,
++            if pin { Open } else { Close },
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            let r = [x + 10. + i as f32 * step, y + h - 30., step - 4., 23.];
++            let (cx, cy) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
++            let down = self
++                .drags
++                .values()
++                .any(|d| d.action == action && contains(r, d.last));
++            c.inlay(
++                r,
++                6.6,
++                if down {
++                    self.accent(186)
++                } else {
++                    [24, 24, 43, 127]
++                },
++            );
++            match i {
++                0 => c.inlay([cx - 5.75, cy - 5.75, 11.5, 11.5], 5.75, self.accent(255)),
++                1 => center(c, r, if cfg.ru { "EN" } else { "RU" }, 10., W),
++                2 => c.nav_glyph(cx, cy, 15.6, 33, 0., W),
++                _ => c.nav_glyph(cx, cy, 15.8, if pin { 37 } else { 32 }, 0., W),
++            }
++            self.zone(r, action);
++        }
++    }
++    fn mini_switch(&self, c: &mut Canvas, [x, y, w, h]: Rect, on: bool, a: Action) {
++        let left = x + w * 0.5 - 10.;
++        let top = y + h * 0.5 - 5.5;
++        if let Toggle(f) = a
++            && !self.available(f)
++        {
++            self.inactive_switch(c, left, top, 20., 11.);
++            self.zone([x, y, w, h], Detail(f));
++            return;
++        }
++        let t = self
++            .flipped
++            .filter(|(which, _)| *which == a)
++            .map_or(1., |(_, at)| ease((self.now - at) / 0.17));
++        let k = if on { t } else { 1. - t };
++        c.inlay(
++            [left, top, 20., 11.],
++            5.5,
++            if on {
++                self.accent(248)
++            } else {
++                [9, 8, 18, 198]
++            },
++        );
++        c.inlay(
++            [left + 1.5 + 9. * k, top + 1.5, 8., 8.],
++            4.,
++            [244, 244, 255, 249],
++        );
++        self.zone([x, y, w, h], a);
++    }
++
++    // Only normalized percentage controls belong here. Special editors keep
++    // their original units, previews, permissions and custom actions.
++    pub(super) fn compact(f: Fx) -> bool {
++        matches!(
++            f,
++            Fx::Jump
++                | Fx::Hat
++                | Fx::Wings
++                | Fx::Cape
++                | Fx::Halo
++                | Fx::Hit
++                | Fx::Crit
++                | Fx::Trail
++                | Fx::Block
++                | Fx::Glint
++                | Fx::Vignette
++                | Fx::Dust
++        )
++    }
++    fn dock(&self) -> (Rect, Rect) {
++        let [x, y, w, h] = self.layout();
++        let small = self.detail.is_none_or(Self::compact);
++        let width = if small {
++            (w * 0.23).clamp(165., 230.)
++        } else {
++            (w * 0.45).clamp(329., 407.)
++        };
++        let ph = if small {
++            h * 0.345
++        } else {
++            (h * 0.29).min(125.)
++        };
++        let left = x + w - width;
++        (
++            [left, y, width, h - ph - GAP],
++            [left, y + h - ph, width, ph],
++        )
++    }
++
++    // Vertical settings share the existing actions and persistent IDs.
++    fn compact_panel(&self, c: &mut Canvas, [x, y, w, _]: Rect, f: Fx) {
++        let s = self.get(f);
++        c.text(x + 9., y + 7., f.name(false), 12.4, W, w - 50.);
++        c.nav_glyph(x + w - 36., y + 13., 12.5, 38, 0., W);
++        self.zone([x + 4., y + 2., w - 32., 21.], Info(f));
++        let back = [x + w - 26., y + 2., 24., 21.];
++        c.nav_glyph(back[0] + 12., back[1] + 10.5, 14.8, 32, 0., W);
++        self.zone(back, Back);
++        for (i, (label, on, a)) in [
++            (self.tr("Enabled", "Включён"), s.on, Toggle(f)),
++            (self.tr("Pin to screen", "На экран"), s.bind, Bind(f)),
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            let b = y + 24. + i as f32 * 19.;
++            c.text(x + 9., b + 4., label, 10.8, W, w - 44.);
++            self.mini_switch(c, [x + w - 34., b, 33., 18.], on, a);
++        }
++        c.text(
++            x + 9.,
++            y + 66.,
++            if styles(f).is_empty() {
++                self.tr("Color", "Цвет")
++            } else {
++                self.tr("Pattern", "Режим")
++            },
++            10.5,
++            W,
++            w - 68.,
++        );
++        let reset = [x + w - 59., y + 62., 53., 18.];
++        center(c, reset, self.tr("Reset", "Сброс"), 10., ICE);
++        self.zone(reset, Reset(f));
++        let n = styles(f).len();
++        let rows = if n == 0 {
++            0.
++        } else if n <= 3 {
++            1.
++        } else {
++            2.
++        };
++        let shift = (rows - 2.) * 22.;
++        if n > 0 {
++            let area = [x + 8., y + 82., w - 16., 43. + shift];
++            c.inlay(area, 6., [15, 14, 25, 107]);
++            for (i, label) in styles(f).iter().enumerate() {
++                let first = if n == 4 { 2 } else { n.min(3) };
++                let col = if i < first { first } else { n - first } as f32;
++                let step = area[2] / col;
++                let r = [
++                    area[0] + (if i < first { i } else { i - first }) as f32 * step + 1.,
++                    area[1] + if i < first { 1. } else { 22. },
++                    step - 2.,
++                    20.,
++                ];
++                if i == s.style {
++                    c.inlay(r, 5., self.accent(211));
++                }
++                center(
++                    c,
++                    r,
++                    label,
++                    ((r[2] - 3.) / Canvas::width(label, 1.).max(1.)).min(9.5),
++                    W,
++                );
++                self.zone(r, Variant(f, i));
++            }
++        }
++        let y = y + shift;
++        let step = (w - 14.) / 8.;
++        for i in 0..8 {
++            let x = x + 7. + i as f32 * step;
++            let cx = x + step * 0.5;
++            if i == 7 {
++                c.inlay(
++                    [cx - 7., y + 130., 14., 14.],
++                    7.,
++                    s.rgba.unwrap_or([17, 16, 26, 146]),
++                );
++                center(c, [x, y + 127., step, 19.], "+", 12., W);
++                self.zone([x + 0.25, y + 127., step - 0.5, 20.], Palette(Some(f)));
++            } else {
++                if i == s.color && s.rgba.is_none() {
++                    c.panel([cx - 7.3, y + 129.7, 14.6, 14.6], 7.3, W, false);
++                }
++                c.inlay([cx - 5.5, y + 131.5, 11., 11.], 5.5, COLORS[i]);
++                self.zone([x + 0.25, y + 127., step - 0.5, 20.], Swatch(f, i));
++            }
++        }
++        for (i, &(en, ru)) in params(f).iter().enumerate() {
++            let top = y + 149. + i as f32 * 24.;
++            c.text(x + 10., top, self.tr(en, ru), 10.3, W, w - 57.);
++            c.text(
++                x + w - 41.,
++                top,
++                &format!("{:.0}%", s.value[i] * 100.),
++                10.1,
++                W,
++                39.,
++            );
++            let span = s.value[i] * (w - 20.);
++            let tx = x + 10. + span;
++            let down = self.drags.values().any(|d| d.action == Slide(Some(f), i));
++            let k = if down { 5.3 } else { 4.55 };
++            c.inlay([x + 8., top + 13.5, w - 16., 6.], 3., [15, 14, 28, 148]);
++            c.inlay([x + 10., top + 14.5, span, 4.], 2., self.accent(244));
++            c.inlay(
++                [tx - k, top + 16.5 - k, 2. * k, 2. * k],
++                k,
++                [238, 238, 255, 243],
++            );
++            self.zone([x + 10., top, w - 20., 23.], Slide(Some(f), i));
++        }
++    }
++
++    pub(super) fn liquid_menu(&self, game: Option<&Game<'_>>, c: &mut Canvas, t: f32) {
++        let bounds = self.layout();
++        let [x, y, w, h] = bounds;
++        let p = self.cfg();
++        let preview = self.preview_rect();
++        let (pane, skin) = self.dock();
++        let detail = self.detail.filter(|_| preview.is_some());
++        let end = if preview.is_some() {
++            pane[0] - GAP
++        } else {
++            x + w
++        };
++        let u = x + RAIL + PAD;
++        let width = end - u - PAD;
++        let main = [x, y, end - x, h];
++        c.opening = 1.;
++        c.clear_lens(main, 18.);
++        if p.hidden_edge && p.world_menu {
++            c.hidden_edge(main, 18.);
++        }
++        self.sidebar(c, bounds);
++        let right = x + w;
++        if preview.is_none() {
++            for d in [4., 8., 12.] {
++                c.line(
++                    [right - d - 6., y + h - 6.],
++                    [right - 6., y + h - d - 6.],
++                    1.1,
++                    ICE,
++                );
++            }
++        }
++        self.zone([right - 23., y + h - 23., 23., 23.], Resize);
++        let modal = self.help.is_some() || self.picker.is_some() || self.typing.is_some();
++        let search = !self.query.is_empty();
++        let special = !search && matches!(self.category, 6 | 7 | 9);
++        let back = modal || search || p.columns;
++        if back {
++            self.button(
++                c,
++                [u, y + 7., 86., 26.],
++                self.tr("← Back", "← Назад"),
++                Back,
++                false,
++            );
++        } else {
++            let title = match self.category {
++                9 => self.tr("Scripts", "Скрипты"),
++                7 => self.tr("Settings", "Настройки"),
++                6 => self.tr("Configs", "Конфиги"),
++                5 => self.tr("Binds", "Кнопки"),
++                _ => "Cheats",
++            };
++            c.nav_glyph(
++                u + 9.,
++                y + 20.,
++                15.,
++                match self.category {
++                    0..=4 => 0,
++                    5..=7 | 8 | 10 => 20 + self.category,
++                    _ => self.category,
++                },
++                0.,
++                W,
++            );
++            c.text(u + 22., y + 11. + (1. - t) * 3., title, 16., W, width - 23.);
++        }
++        let body = [u, y + 40., width - 17., h - 49.];
++        if !cfg!(target_os = "ios")
++            && let Some(s) = &self.typing
++        {
++            self.fit_keyboard(c, body, s);
++            return;
++        }
++        if let Some(picker) = &self.picker {
++            self.palette(c, picker, body);
++            return;
++        }
++        if let Some((f, since)) = self.help {
++            let opacity = c.opacity;
++            self.fit_panel(c, body, [475., 255.], |c, rect| {
++                self.explain(c, rect, f, since)
++            });
++            c.opacity = opacity;
++            return;
++        }
++        if preview.is_some() {
++            let opacity = c.opacity;
++            let enter = self
++                .navigation
++                .filter(|(a, _)| matches!(a, Detail(_)))
++                .map_or(1., |(_, at)| ease((self.now - at) / 0.205));
++            c.opacity *= 0.35 + 0.65 * enter;
++            let mut area = pane;
++            area[0] += 6. * (1. - enter);
++            if let Some(f) = detail {
++                c.clear_lens(area, 14.);
++                if !p.classic {
++                    c.panel(area, 14., [12, 11, 22, 43], false);
++                }
++                if Self::compact(f) {
++                    let n = styles(f).len();
++                    let controls = 152. + params(f).len() as f32 * 24.
++                        - if n == 0 {
++                            44.
++                        } else if n <= 3 {
++                            22.
++                        } else {
++                            0.
++                        };
++                    self.fit_panel(c, area, [174., controls], |c, r| {
++                        self.compact_panel(c, r, f)
++                    });
++                } else {
++                    let close = [area[0] + area[2] - 28., area[1] + 4., 24., 25.];
++                    c.nav_glyph(close[0] + 12., close[1] + 12.5, 15., 32, 0., W);
++                    self.zone(close, Back);
++                    self.inspector(
++                        game,
++                        c,
++                        [area[0] + 9., area[1] + 9., area[2] - 39., area[3] - 16.],
++                        f,
++                    );
++                }
++            }
++            let frame = if detail.is_some() {
++                skin
++            } else {
++                [skin[0], y, skin[2], h]
++            };
++            // Only the stock mannequin is drawn here by State::menu.
++            c.clear_lens(frame, 15.);
++            c.opacity = opacity;
++        }
++        if special && detail.is_none() {
++            match self.category {
++                9 => self.draw_scripts(c, body),
++                7 => self.fit_preferences(c, body),
++                _ => self.fit_panel(c, body, [408., 228.], |c, [a, b, d, _]| {
++                    self.profiles(c, a, b, d)
++                }),
++            }
++            return;
++        }
++        let split = width < 320. && detail.is_some();
++        let list = [u, y + 39., width, h - 70.];
++        if width > 165. && !special && (!p.columns || search || self.category == 5) {
++            self.card_grid(c, list, split);
++        } else if let Some(f) = detail {
++            c.text(u, y + 48., f.name(false), 12., W, width);
++            self.button(
++                c,
++                [u, y + 74., width, 28.],
++                self.tr("← Back", "← Назад"),
++                Back,
++                false,
++            );
++        } else if !p.columns {
++            self.card_grid(c, list, false);
++        }
++    }
++    fn card_grid(&self, c: &mut Canvas, [x, y, w, h]: Rect, split: bool) {
++        let p = self.cfg();
++        let binds = self.category == 5 && self.query.is_empty();
++        let mut cache = self.cards.borrow_mut();
++        cache.sync(self.category, &self.query);
++        let n = rows(self.layout()[3]);
++        let total = cache.items.len();
++        let pages = total.div_ceil(n * 2).max(1);
++        let page = self.page.min(pages - 1);
++        let cols = if split { 1 } else { 2 };
++        let first = if split {
++            let at = self
++                .detail
++                .and_then(|f| cache.items.iter().position(|v| *v == f))
++                .unwrap_or(page * 2 * n);
++            (at / n) * n
++        } else {
++            page * n * 2
++        };
++        let cell = (w + GAP) / cols as f32;
++        let col = cell - GAP;
++        let pitch = ((h + 5.) / n as f32).min(44.);
++        let original_opacity = c.opacity;
++        let transition = self.navigation.filter(|(action, at)| {
++            !split && self.now - *at < 0.26 && matches!(action, Cat(_) | Page(_) | Back)
++        });
++        for i in first..total.min(first + n * cols) {
++            if let Some((_, at)) = transition {
++                let phase = ease((self.now - at - ((i - first) / cols) as f32 * 0.012) / 0.17);
++                c.opacity = original_opacity * (0.32 + 0.68 * phase);
++            }
++            let f = cache.items[i];
++            let (title, desc) = cache.type_sizes(i, p.ru, col);
++            let s = p.get(f);
++            let on = if binds { s.bind } else { s.on };
++            let a = x + ((i - first) % cols) as f32 * cell;
++            let b = y + ((i - first) / cols) as f32 * pitch;
++            let height = pitch - 5.;
++            let rect = [a, b, col, height];
++            let active = self.detail == Some(f);
++
++            let ink = if p.classic {
++                if active {
++                    [66, 55, 88, 255]
++                } else {
++                    [42, 41, 51, 255]
++                }
++            } else if active {
++                [15, 14, 29, 120]
++            } else {
++                [10, 10, 20, 100]
++            };
++            c.inlay(rect, 7.3, ink);
++            let cy = b + height * 0.5;
++            let fixed = f == Fx::Watermark;
++            let end = a + col;
++            let boundary = if fixed { end } else { end - switch_width(col) };
++            let gear = boundary - 10.;
++            let text_w = boundary - a - 26.;
++            c.text(a + 7., cy - title - 0.4, f.name(false), title, W, text_w);
++            c.text(
++                a + 7.,
++                cy + 0.6,
++                caption(f, p.ru),
++                desc,
++                [244, 244, 252, 255],
++                text_w,
++            );
++            c.nav_glyph(
++                gear,
++                cy,
++                14.6,
++                39,
++                if active { 1. } else { 0. },
++                if active { W } else { [242, 242, 255, 212] },
++            );
++            self.card_detail(rect, boundary, f);
++            if !fixed {
++                self.mini_switch(
++                    c,
++                    [boundary, b, end - boundary, height],
++                    on,
++                    if binds { Bind(f) } else { Toggle(f) },
++                );
++            }
++        }
++        c.opacity = original_opacity;
++        if total == 0 {
++            c.text(
++                x + 6.,
++                y + 8.,
++                self.tr("No matches", "Ничего не найдено"),
++                16.,
++                MUTED,
++                w - 10.,
++            )
++        }
++        if split {
++            if !self.notice.is_empty() {
++                c.text(x, y + h + 8., &self.notice, 10., W, w);
++            }
++            return;
++        }
++
++        let foot = y + h + 4.;
++        let left = if self.notice.is_empty() {
++            x + (w - 104.) * 0.5
++        } else {
++            x
++        };
++        if pages > 1 {
++            c.inlay([left, foot, 104., 22.], 10., [16, 15, 31, 115]);
++            for (i, dir) in [-1, 1].into_iter().enumerate() {
++                let r = [left + i as f32 * 72., foot, 32., 22.];
++                c.nav_glyph(r[0] + 16., foot + 11., 15., 35 + i, 0., W);
++                self.zone(r, Page(dir));
++            }
++            center(
++                c,
++                [left + 32., foot, 40., 22.],
++                &format!("{} / {}", page + 1, pages),
++                10.,
++                W,
++            );
++        }
++        if !self.notice.is_empty() {
++            c.text(x + 112., foot + 5., &self.notice, 10., W, w - 135.);
++        }
++    }
++
++    pub(in super::super) fn swing_controls(&self, c: &mut Canvas, x: f32, y: f32, w: f32) {
++        let f = Fx::Swing;
++        let s = self.get(f);
++        let model = self.get(Fx::View);
++        let position = self.swing_position;
++        let unit = (w + 5.) / 3.;
++        for (i, (label, a, on)) in [
++            (self.tr("Motion", "Взмах"), SwingTab(false), !position),
++            (self.tr("Position", "Положение"), SwingTab(true), position),
++            (
++                self.tr("No hand bob", "Без качания"),
++                Toggle(Fx::NoBob),
++                self.get(Fx::NoBob).on,
++            ),
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            self.button(c, [x + i as f32 * unit, y, unit - 5., 27.], label, a, on);
++        }
++        let half = (w - 14.) * 0.5;
++        let slider = |c: &mut Canvas, k: Fx, i: usize, base: f32| {
++            let (en, ru) = params(k)[i];
++            let r = [
++                x + 4. + (half + 14.) * (i % 2) as f32,
++                base + 33. * (i / 2) as f32,
++                half - 8.,
++                32.,
++            ];
++            self.slider(
++                c,
++                r,
++                self.tr(en, ru),
++                self.get(k).value[i],
++                Slide(Some(k), i),
++            );
++        };
++        if position {
++            self.button(
++                c,
++                [x, y + 32., w - 92., 27.],
++                "View Model",
++                Toggle(Fx::View),
++                model.on,
++            );
++            self.button(
++                c,
++                [x + w - 86., y + 32., 86., 27.],
++                self.tr("Reset", "Сброс"),
++                Reset(Fx::View),
++                false,
++            );
++            for i in 0..7 {
++                slider(c, Fx::View, i, y + 64.);
++            }
++            return;
++        }
++        let cell = (w + 5.) / 4.;
++        for (i, label) in styles(f).iter().enumerate() {
++            let a = x + cell * (i % 4) as f32;
++            let b = y + 32. + 32. * (i / 4) as f32;
++            let r = [a, b, cell - 5., 28.];
++            let selected = s.style == i;
++            c.panel(
++                r,
++                9.,
++                if selected {
++                    self.accent(193)
++                } else {
++                    [9, 8, 19, 130]
++                },
++                selected,
++            );
++            // Each thumbnail is a distinct stroke. No extra scene or preview pass.
++            let (dx, dy) = [
++                (0., -7.),
++                (6., -6.),
++                (-4., -7.),
++                (7., 0.),
++                (-7., -6.),
++                (3., -8.),
++                (8., -2.),
++                (-6., 5.),
++            ][i];
++            let mid = [a + 14., b + 14.];
++            let tint = if selected { W } else { MUTED };
++            c.line(
++                [mid[0] - dx, mid[1] - dy],
++                [mid[0] + dx, mid[1] + dy],
++                2.,
++                tint,
++            );
++            let guard = [mid[0] - dx * 0.5, mid[1] - dy * 0.5];
++            c.line(
++                [guard[0] - dy * 0.5, guard[1] + dx * 0.5],
++                [guard[0] + dy * 0.5, guard[1] - dx * 0.5],
++                1.6,
++                tint,
++            );
++            c.text(a + 28., b + 7.5, label, 12.4, W, cell - 35.);
++            self.zone(r, Variant(f, i));
++        }
++        let hand = if s.flags[0] {
++            self.tr("Both hands", "Обе руки")
++        } else {
++            self.tr("Main hand", "Основная рука")
++        };
++        self.button(c, [x, y + 96., w - 92., 27.], hand, Flag(f, 0), s.flags[0]);
++        self.button(
++            c,
++            [x + w - 86., y + 96., 86., 27.],
++            self.tr("Reset", "Сброс"),
++            Reset(f),
++            false,
++        );
++        for i in 0..4 {
++            slider(c, f, i, y + 129.);
++        }
++    }
++
++    pub(super) fn draw_bind(&self, c: &mut Canvas, f: Fx, s: Settings, editing: bool) {
++        let [u, v, k] = s.button;
++        let [sw, sh] = self.size;
++        let text = f.name(self.cfg().ru);
++        let w = (Canvas::width(text, 13.5 * k) + 16. * k).clamp(74. * k, 142. * k);
++        let h = 39. * k;
++        let x = (u * sw).clamp(4., (sw - w - 4.).max(4.));
++        let y = (v * sh).clamp(4., (sh - h - 4.).max(4.));
++        let rect = [x, y, w, h];
++        let shape = stretch_rect(rect, s.stretch(true), self.size);
++        let stamp = c.hud_checkpoint();
++        if self.cfg().legacy_glass {
++            c.panel(
++                rect,
++                11. * k,
++                if s.on { [65, 121, 164, 217] } else { GLASS },
++                true,
++            );
++            center(c, rect, text, 13.5 * k, W);
++        } else {
++            let down = self.drags.values().any(|d| d.action == Toggle(f));
++            let ink = if s.on {
++                self.accent(if down { 247 } else { 220 })
++            } else if down {
++                [40, 34, 65, 194]
++            } else {
++                [20, 19, 37, 207]
++            };
++            if self.cfg().classic {
++                c.panel(
++                    rect,
++                    12. * k,
++                    if s.on {
++                        self.accent(251)
++                    } else {
++                        [24, 24, 32, 247]
++                    },
++                    false,
++                );
++            } else {
++                c.bubble(rect, 16. * k, ink);
++            }
++            let px = ((w - 11. * k) / Canvas::width(text, 1.).max(1.)).min(13.5 * k);
++            center(c, [x, y - 1.6 * k, w, h], text, px, W);
++            let d = if s.on { 16. * k } else { 5. * k };
++            c.panel(
++                [x + (w - d) * 0.5, y + 30. * k, d, 2.7 * k],
++                1.35 * k,
++                if s.on { W } else { ICE },
++                false,
++            );
++        }
++        c.stretch_hud_since(stamp, rect, shape);
++        self.zone(
++            shape,
++            if editing {
++                Move(f, true, false)
++            } else {
++                Toggle(f)
++            },
++        );
++    }
++    pub(super) fn target_text(&self, c: &mut Canvas, [x, y, w, _]: Rect, k: f32, t: &Victim) {
++        let left = x + 63. * k;
++        let space = w - 74. * k;
++        let size = (space / Canvas::width(&t.name, 1.).max(1.)).clamp(11.5 * k, 15. * k);
++        c.text(left, y + 8. * k, &t.name, size, W, space);
++        let status = match t.hp {
++            Some(hp) if t.absorption > 0. => format!("{:.1} HP   +{:.1}", hp.max(0.), t.absorption),
++            Some(hp) => format!(
++                "{:.1} HP   ·   {:.0}%",
++                hp.max(0.),
++                100. * (hp / t.max.max(1.)).clamp(0., 1.)
++            ),
++            None => self.tr("HP unknown", "Здоровье скрыто").into(),
++        };
++        c.text(left, y + 26. * k, &status, 12.4 * k, MUTED, space);
++    }
++    pub(super) fn editor_grid(&self, c: &mut Canvas) {
++        let [w, h] = self.size;
++        let [sx, sy] = self.safe;
++        c.panel([0., 0., w, h], 0., [8, 9, 20, 131], false);
++        for axis in 0..2 {
++            let span = self.size[axis];
++            let n = (span / 48.).floor() as i32;
++            for step in -n..=n {
++                let p = span * 0.5 + 24. * step as f32;
++                let weight = if step == 0 { 1.4 } else { 0.75 };
++                let r = if axis == 0 {
++                    [p, 0., weight, h]
++                } else {
++                    [0., p, w, weight]
++                };
++                let color = if step == 0 {
++                    self.accent(202)
++                } else {
++                    [220, 218, 249, if step % 4 == 0 { 56 } else { 23 }]
++                };
++                c.panel(r, 0., color, false);
++            }
++        }
++        // Corner ticks mark the safe area without quantising freely dragged widgets.
++        for (x, dx) in [(sx + 6., 1.), (w - sx - 6., -1.)] {
++            for (y, dy) in [(sy + 6., 1.), (h - sy - 6., -1.)] {
++                c.line([x, y], [x + dx * 16., y], 1.7, ICE);
++                c.line([x, y], [x, y + dy * 16.], 1.7, ICE);
++            }
++        }
++    }
++    pub(super) fn effect_header(&self, c: &mut Canvas, [x, y, w, _]: Rect, k: f32, color: Color) {
++        c.text(
++            x + 10. * k,
++            y + 7. * k,
++            self.tr("Effects", "Эффекты"),
++            14. * k,
++            W,
++            w - 46. * k,
++        );
++        let point = |u: f32, v: f32| [x + w + (u - 18.) * k, y + (v + 14.) * k];
++        c.line(point(-3., -6.), point(3., -6.), 1.6 * k, W);
++        for d in [-1., 1.] {
++            c.line(point(2. * d, -6.), point(2. * d, -2.), 1.55 * k, W);
++            c.line(point(2. * d, -2.), point(6. * d, 5.), 1.55 * k, W);
++        }
++        c.line(point(-6., 5.), point(6., 5.), 1.5 * k, W);
++        c.line(point(-2., 2.), point(2., 2.), 2.1 * k, color);
++        c.line(
++            [x + 10. * k, y + 25. * k],
++            [x + w - 10. * k, y + 25. * k],
++            0.75 * k,
++            [239, 236, 255, 60],
++        );
++    }
++    pub(super) fn effect_row(
++        &self,
++        c: &mut Canvas,
++        [x, y, w, _]: Rect,
++        k: f32,
++        i: usize,
++        line: &str,
++    ) {
++        let (name, time) = line.rsplit_once("   ").unwrap_or((line, ""));
++        let top = y + (31. + 21. * i as f32) * k;
++        let width = Canvas::width(time, 13. * k);
++        let space = w - 47. * k - width.max(39. * k);
++        let px = (space / Canvas::width(name, 1.).max(1.)).clamp(10.5 * k, 13. * k);
++        c.text(x + 29. * k, top + (13. * k - px) * 0.5, name, px, W, space);
++        c.text(
++            x + w - 10. * k - width,
++            top,
++            time,
++            13. * k,
++            MUTED,
++            width + 0.5,
++        );
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index a25ea79..9f949eb 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -27,4 +27,5 @@ mod wardrobe;
+ mod assist;
+ mod sword;
++mod swing_motion;
+ mod ui;
+ mod utility;
+@@ -134,4 +135,8 @@ pub(super) struct State {
+     mode: Mode,
+     category: usize,
++    cards: std::cell::RefCell<ui::CardCache>,
++    swing_position: bool,
++    main_left: bool,
++    hud_lens: bool,
+     flipped: Option<(Action, f32)>,
+     navigation: Option<(Action,f32)>,
+@@ -215,4 +220,8 @@ impl State {
+             mode: Mode::Play,
+             category: 0,
++            cards: Default::default(),
++            swing_position: false,
++            main_left: false,
++            hud_lens: false,
+             flipped: None,
+             navigation: None,
+@@ -365,9 +374,10 @@ impl State {
+     }
+     pub(super) fn blur(&self) -> Option<f32> {
++        if self.cfg().classic {return None}
+         let k = match self.mode {
+-            Mode::Menu if !self.cfg().classic => 1.,
+-            Mode::Menu => ease((self.now - self.changed) / 0.23),
+-            Mode::Play if self.pinned() => if self.cfg().classic {0.} else {1.},
+-            Mode::Play if self.cfg().world_menu && !self.cfg().classic && self.departure()<1. => 1.,
++            Mode::Menu => 1.,
++            Mode::Play | Mode::Edit if self.hud_lens => 1.,
++            Mode::Play if self.pinned() => 1.,
++            Mode::Play if self.cfg().world_menu && self.departure()<1. => 1.,
+             Mode::Play => 1. - ease(self.departure()),
+             _ => 0.,
+@@ -540,26 +550,11 @@ impl State {
+             pose[6] *= 0.55 + a[6] * 0.9;
+         }
+-        if active
+-            && self.on(Fx::Swing)
+-            && let Some(start) = self.motion.swing
+-        {
+-            let s = self.get(Fx::Swing);
+-            let a = s.value;
+-            let t = ((self.now - start) * (1.5 + 4. * a[0])).clamp(0., 1.);
+-            let x = t + (ease(t) - t) * a[2];
+-            let wave = (x * std::f32::consts::PI).sin() * (0.3 + a[1] * 1.3);
+-            let twist = wave * (1. - 2. * x);
+-            let [pitch, yaw, roll] = match s.style {
+-                0 => [-38. * wave, 55. * twist, -42. * wave],
+-                1 => [-52. * wave, 12. * wave, 40. * twist],
+-                2 => [30. * twist, 60. * wave, 35. * wave],
+-                _ => [-15. * wave, 12. * twist, 90. * wave],
+-            };
+-            pose[0] -= 0.14 * side * wave;
+-            pose[1] += 0.12 * wave;
+-            pose[2] -= 0.17 * wave;
+-            pose[3] += pitch + (a[3] - 0.5) * 80. * wave;
+-            pose[4] += side * yaw;
+-            pose[5] += side * roll;
++        if self.on(Fx::Swing) {
++            let swing = self.get(Fx::Swing);
++            if swing_motion::selected(active, left, self.main_left, swing.flags[0]) {
++                let elapsed = self.motion.swing.map(|start| self.now - start);
++                let delta = swing_motion::offset(swing.style, swing.value, elapsed);
++                swing_motion::apply(&mut pose, left, delta);
++            }
+         }
+         pose
+@@ -873,6 +868,7 @@ impl Game<'_> {
+         }else {self.visuals.motion.companion=None;self.visuals.motion.companion_attack_held=false;}
+         let v = &mut self.visuals;
+-        if v.cfg().columns && (v.mode==Mode::Menu||v.pinned()){v.deck.advance(dt);}
+-        if v.mode == Mode::Menu {
++        v.main_left = self.settings.main_hand_left;
++        if (v.mode == Mode::Menu || v.pinned()) && v.column_home() { v.deck.advance(dt); }
++        if (v.mode == Mode::Menu || v.pinned()) && v.preview_rect().is_some() {
+             v.preview.advance(dt);
+         }
+@@ -1208,4 +1204,5 @@ impl Game<'_> {
+         // frame where no name tag geometry was submitted.
+         self.visuals.displayed_names.clear();
++        self.visuals.hud_lens=canvas.hud_lens;
+         self.renderer.as_mut().unwrap().hv_canvas = canvas;
+     }
+diff --git a/engine/crates/horizon-client/src/game/visuals/panels.rs b/engine/crates/horizon-client/src/game/visuals/panels.rs
+index 5b2777d..6adf2ce 100644
+--- a/engine/crates/horizon-client/src/game/visuals/panels.rs
++++ b/engine/crates/horizon-client/src/game/visuals/panels.rs
+@@ -59,5 +59,11 @@ impl State {
+         let s = self.get(f);
+         let title = f.name(false);
+-        c.text(x, y + 6., title, 18., W, w - 158.);
++        let liquid=!self.cfg().legacy_glass;
++        if liquid {
++            c.panel([x-3.,y-2.,w+6.,37.],12.,self.accent(47),false);
++            c.text(x+7.,y+7.,title,16.,W,w-189.);
++        } else {c.text(x, y + 6., title, 18., W, w - 189.);}
++        center(c,[x+w-186.,y,28.,33.],"i",15.,ICE);
++        self.zone([x,y,w-156.,33.],Info(f));
+         if f != Fx::Watermark {
+             self.toggle(c, x + w - 43., y + 6., s.on, Toggle(f));
+@@ -66,5 +72,6 @@ impl State {
+             center(c,[x+w-155.,y,99.,33.],self.tr("Unavailable","Недоступно"),13.,MUTED);
+         } else if f==Fx::Badge {
+-            self.button(c,[x+w-151.,y,93.,33.],self.tr("My tag","Мой значок"),Info(f),false);
++            if liquid { center(c,[x+w-151.,y,93.,33.],self.tr("My tag","Мой значок"),13.,ICE); }
++            else { self.button(c,[x+w-151.,y,93.,33.],self.tr("My tag","Мой значок"),Info(f),false); }
+         } else {
+         self.button(
+@@ -80,4 +87,8 @@ impl State {
+         );
+         }
++        if f==Fx::Swing {
++            self.swing_controls(c,x,y+41.,w);
++            return;
++        }
+         if matches!(f,Fx::PlayerEsp|Fx::EntityEsp|Fx::ItemTags|Fx::Arrows) {
+             self.marker_settings(c,x,y+40.,w,f);
+@@ -105,5 +116,5 @@ impl State {
+         if f==Fx::Sky {
+             let labels=styles(f);
+-            let room=self.layout()[3]-145.;
++            let room=self.layout()[3]-159.;
+             let tile_h=((room-12.)*0.5).clamp(64.,94.);
+             let tile_w=(w-14.)/3.;
+@@ -153,5 +164,7 @@ impl State {
+         }
+         if has_color(f) {
+-            let a = if labels.is_empty() { b } else { b + 37. };
++            // Leave reset on its own row for widgets with a background picker.
++            let shared=matches!(f,Fx::Watermark|Fx::Pickup);
++            let a = if labels.is_empty() && !shared { b } else { b + 37. };
+             for (i, col) in COLORS.iter().enumerate() {
+                 let left = x + 4. + i as f32 * 32.;
+@@ -236,5 +249,5 @@ impl State {
+         } else {w};
+         let arr = params(f);
+-        let dy = if arr.len() > 6 { 38. } else { 41. };
++        let dy = if arr.len() > 4 || liquid { 37. } else { 41. };
+         for (i, &(en, ru)) in arr.iter().enumerate() {
+             let cw = (w - 34.) / 2.;
+@@ -254,5 +267,6 @@ impl State {
+         b += arr.len().div_ceil(2) as f32 * dy;
+         if matches!(f, Fx::Predict | Fx::Projectiles) && self.notice.is_empty() {
+-            let h=(self.layout()[3]-88.-(b-y)).min(101.);
++            let limit=if liquid {228.}else{self.layout()[3]-88.};
++            let h=(limit-(b-y)).min(101.);
+             let trail=f==Fx::Projectiles;
+             if h>=38. {
+@@ -317,5 +331,5 @@ impl State {
+         }
+         if !self.notice.is_empty() {
+-            c.text(x, y + 206., &self.notice, 14., ICE, w);
++            c.text(x, (y + 213.).max(b+33.), &self.notice, 14., ICE, w);
+         }
+     }
+diff --git a/engine/crates/horizon-client/src/game/visuals/swing_motion.rs b/engine/crates/horizon-client/src/game/visuals/swing_motion.rs
+new file mode 100644
+index 0000000..7036071
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/swing_motion.rs
+@@ -0,0 +1,124 @@
++//! Render poses only. Animation age is in seconds, independent of the attack clock.
++use super::ease;
++use std::f32::consts::PI;
++
++// The existing renderer sets active only on the swinging hand and masks it
++// during a custom blade inspection. Those inspections are main-hand only.
++pub(super) fn selected(active: bool, left: bool, main_left: bool, both: bool) -> bool {
++    if left == main_left { active } else { both }
++}
++
++// Local translation, then pitch/yaw/roll in degrees. Positive X is outwards.
++pub(super) fn offset(style: usize, a: [f32; 8], age: Option<f32>) -> [f32; 6] {
++    let ready = match style {
++        4 => [-0.045, 0.025, -0.02, -8., -12., -26.],
++        5 => [-0.032, -0.018, -0.04, 12., 9., 21.],
++        6 => [-0.055, 0.016, -0.03, -6., -19., -12.],
++        7 => [0.015, -0.032, 0.01, 9., 5., -34.],
++        _ => [0.; 6],
++    };
++    let Some(age) = age else { return ready };
++    let t = age * (1.5 + 4. * a[0]);
++    if !(0.0..1.0).contains(&t) || t == 0. {
++        return ready;
++    }
++    let x = t + (ease(t) - t) * a[2];
++    let power = 0.3 + a[1] * 1.3;
++    let wave = (PI * x).sin();
++    // Different wind-up, contact and recovery times. Interpolate the pose,
++    // never the game or camera. End exactly at the tilted ready position.
++    let mut delta = if style < 4 {
++        let twist = wave * (1. - 2. * x);
++        let [pitch, yaw, roll] = match style {
++            0 => [-38. * wave, 55. * twist, -42. * wave],
++            1 => [-52. * wave, 12. * wave, 40. * twist],
++            2 => [30. * twist, 60. * wave, 35. * wave],
++            _ => [-15. * wave, 12. * twist, 90. * wave],
++        };
++        [-0.14 * wave, 0.12 * wave, -0.17 * wave, pitch, yaw, roll]
++    } else {
++        let (wind, hit, anticipate, strike) = match style {
++            // Diagonal guard to a high-to-low cut.
++            4 => (
++                0.23,
++                0.53,
++                [0.09, 0.10, 0.04, 23., -19., 12.],
++                [-0.23, -0.055, -0.15, -47., 38., -33.],
++            ),
++            // Draw the hilt back then drive the point along Z.
++            5 => (
++                0.31,
++                0.48,
++                [0.055, -0.06, 0.14, 8., 7., -17.],
++                [-0.105, 0.03, -0.33, -33., -9., -21.],
++            ),
++            // Flat cross-body sweep.
++            6 => (
++                0.18,
++                0.62,
++                [0.12, -0.015, 0.01, 10., -26., -23.],
++                [-0.27, 0.02, -0.10, -13., 64., 49.],
++            ),
++            // Low scoop to an upward backhand.
++            _ => (
++                0.28,
++                0.59,
++                [-0.04, -0.12, 0.02, -13., 25., -18.],
++                [0.06, 0.19, -0.12, 44., -24., 82.],
++            ),
++        };
++        let draw = ease(x / wind);
++        let cut = ease((x - wind) / (hit - wind));
++        let recover = 1. - ease((x - hit) / (1. - hit));
++        std::array::from_fn(|i| (anticipate[i] * draw * (1. - cut) + strike[i] * cut) * recover)
++    };
++    delta[3] += (a[3] - 0.5) * 80. * wave;
++    std::array::from_fn(|i| ready[i] + delta[i] * power)
++}
++
++pub(super) fn apply(pose: &mut [f32; 7], left: bool, delta: [f32; 6]) {
++    for (i, d) in delta.into_iter().enumerate() {
++        pose[i] += if left && matches!(i, 0 | 4 | 5) {
++            -d
++        } else {
++            d
++        };
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn selection_and_inspect() {
++        for main in [false, true] {
++            assert!(selected(true, main, main, false));
++            assert!(!selected(false, !main, main, false));
++            assert!(selected(false, !main, main, true));
++            assert!(!selected(false, main, main, true));
++        }
++    }
++    #[test]
++    fn endpoints_mirror_and_distinct_paths() {
++        let mut paths = Vec::new();
++        for n in 0..8 {
++            let a = [0.5; 8];
++            let rest = offset(n, a, None);
++            assert_eq!(rest, offset(n, a, Some(0.)));
++            assert_eq!(rest, offset(n, a, Some(1.)));
++            assert_eq!(rest[5] != 0., n >= 4);
++            let mut path = Vec::new();
++            for frame in 0..=100 {
++                let v = offset(n, a, Some(frame as f32 / 350.));
++                assert!(v.iter().all(|v| v.is_finite()));
++                let (mut l, mut r) = ([0.; 7], [0.; 7]);
++                apply(&mut l, true, v);
++                apply(&mut r, false, v);
++                assert_eq!(l, [-r[0], r[1], r[2], r[3], -r[4], -r[5], 0.]);
++                path.push(r);
++            }
++            assert!(!paths.contains(&path));
++            paths.push(path);
++        }
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index 050bd83..a9b3668 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -20,4 +20,6 @@ pub(super) use instruments::heart;
+ #[path = "panels.rs"]
+ mod panels;
++#[path="liquid.rs"] mod liquid;
++pub(super) use liquid::CardCache;
+ #[path = "palette.rs"]
+ mod palette;
+@@ -78,4 +80,5 @@ pub(super) enum Action {
+     Manage(usize),
+     Setting(usize),
++    SwingTab(bool),
+     Stick,
+     Lift(i8),
+@@ -163,5 +166,5 @@ fn styles(f: Fx) -> &'static [&'static str] {
+         Fx::Pet => PET_LABELS,
+         Fx::Swords=>&["Opal","Ember","Satin"],
+-        Fx::Swing => &["Arc", "Slash", "Lift", "Spin"],
++        Fx::Swing => &["Arc", "Slash", "Lift", "Spin", "Saber", "Lunge", "Sweep", "Rebound"],
+         Fx::Blast => &["Classic", "Nova", "Minimal", "Ember", "Prism"],
+         Fx::Sky => &["Aurora", "Galaxy", "Nebula", "Sunset", "Polar Silk", "Twilight"],
+@@ -223,7 +226,7 @@ fn params(f: Fx) -> &'static [(&'static str, &'static str)] {
+         ],
+         Fx::View => &[
+-            ("X", "X"),
+-            ("Y", "Y"),
+-            ("Z", "Z"),
++            ("Left / right", "Влево / вправо"),
++            ("Up / down", "Выше / ниже"),
++            ("Depth", "Глубина"),
+             ("Pitch", "Наклон"),
+             ("Yaw", "Поворот"),
+@@ -351,9 +354,13 @@ impl State {
+     fn button(&self, c: &mut Canvas, r: Rect, s: &str, a: Action, active: bool) {
+         let down = self.drags.values().any(|d| d.action == a && contains(d.rect, d.last));
+-        let glass = !self.cfg().classic;
+-        let bg = if active || down { self.accent(if down {235} else {157}) } else { [217, 215, 248, 31] };
++        let glass = self.cfg().legacy_glass;
++        let bg = if active || down { self.accent(if down {235} else {177}) }
++            else if glass { [217,215,248,31] } else { [19,17,34,125] };
+         let [x,y,w,h]=r;
+         let k=if down { 1. } else {0.};
+-        c.panel([x+k,y+k,w-k*2.,h-k*2.],h.min(40.)*0.36,bg,glass);
++        let shape=[x+k,y+k,w-k*2.,h-k*2.];
++        let radius=h.min(40.)*0.36;
++        if glass || self.cfg().classic { c.panel(shape,radius,bg,glass); }
++        else {c.inlay(shape,radius,bg);}
+         if down {c.panel(r,h*0.35,[255,255,255,34],false);}
+         match a {
+@@ -361,5 +368,6 @@ impl State {
+             Message=>self.field_caption(c,r,3,s,14.5),
+             ScriptMove(..)|Script(scripts::Command::Push(..))=>center(c,r,s,(14.5*(w/82.)).clamp(10.,22.),W),
+-            _=>center(c,r,s,14.5,W)
++            _=>center(c,r,s,if self.cfg().legacy_glass {14.5}
++                else {((w-6.)/Canvas::width(s,1.).max(1.)).clamp(10.,13.8)},W)
+         }
+         self.zone(r, a);
+@@ -378,7 +386,10 @@ impl State {
+     }
+     fn toggle(&self, c: &mut Canvas, x: f32, y: f32, active: bool, a: Action) {
++        self.toggle_in(c,x,y,active,a,[x-7.,y-6.,52.,34.]);
++    }
++    fn toggle_in(&self, c: &mut Canvas, x: f32, y: f32, active: bool, a: Action, hit: Rect) {
+         if let Toggle(f) = a && !self.available(f) {
+             self.inactive_switch(c,x,y,38.,22.);
+-            self.zone([x-8.,y-10.,54.,42.],Detail(f));
++            self.zone(hit,Detail(f));
+             return;
+         }
+@@ -388,4 +399,10 @@ impl State {
+             .map_or(1., |(_, at)| ease((self.now - at) / 0.17));
+         let offset = if active { t } else { 1. - t };
++        if !self.cfg().legacy_glass && !self.cfg().classic {
++            c.inlay([x,y,38.,22.],11.,if active {self.accent(243)}else{[12,11,22,175]});
++            c.inlay([x+2.5+offset*16.,y+2.5,17.,17.],8.5,[241,241,252,248]);
++            self.zone(hit,a);
++            return;
++        }
+         c.panel(
+             [x, y, 38., 22.],
+@@ -400,9 +417,18 @@ impl State {
+             !self.cfg().classic,
+         );
+-        self.zone([x - 8., y - 10., 54., 42.], a);
++        self.zone(hit, a);
++    }
++    fn card_detail(&self, [x,y,_,h]: Rect, boundary: f32, f: Fx) {
++        // contains() includes both edges. Give the seam to the right strip.
++        // Coordinates are positive, so the previous float ends the title area.
++        let last=if f==Fx::Watermark {boundary} else {f32::from_bits(boundary.to_bits()-1)};
++        self.zone([x,y,last-x,h],Detail(f));
+     }
+     fn slider(&self, c: &mut Canvas, r: Rect, title: &str, val: f32, a: Action) {
+         let [x, y, w, _] = r;
+-        c.text(x, y, title, 15., W, w - 55.);
++        let size = if self.cfg().legacy_glass {15.} else {
++            ((w-53.)/Canvas::width(title,1.).max(1.)).clamp(10.5,13.7)
++        };
++        c.text(x, y, title, size, W, w - 53.);
+         let value = match a {
+             Slide(Some(Fx::Tnt),0) => format!("{} {}",markers::fuse_range(val) as u32,self.tr("bl","бл.")),
+@@ -440,4 +466,8 @@ impl State {
+             Slide(Some(Fx::Target), 0) => format!("{:.1}s", 1.5 + 5. * val),
+             Slide(Some(Fx::Free), _) => format!("{:.1} m/s", photo::speed(val)),
++            Slide(Some(Fx::View), 0..=2) => format!("{:+.2}", (val-0.5)*0.7),
++            Slide(Some(Fx::View), 6) => format!("{:.2}×", 0.55+val*0.9),
++            Slide(Some(Fx::Swing), 0) => format!("{:.2} s", 1./(1.5+4.*val)),
++            Slide(Some(Fx::Swing), 1) => format!("{:.2}×", 0.3+1.3*val),
+             Slide(Some(Fx::View), i) if (3..6).contains(&i) => {
+                 format!("{:.0}°", (val - 0.5) * 130.)
+@@ -455,4 +485,12 @@ impl State {
+         let accent=self.highlight();
+         c.text(x + w - 55., y, &value, 14., accent, 58.);
++        if !self.cfg().legacy_glass && glass {
++            c.inlay([x-2.,y+23.,w+4.,8.],4.,[18,17,30,124]);
++            c.inlay([x,y+24.5,w*val,5.],2.5,self.accent(236));
++            let k=if down {8.}else{6.5};
++            c.inlay([tx-k,y+27.-k,2.*k,2.*k],k,[239,238,255,240]);
++            self.zone(r,a);
++            return
++        }
+         c.panel([x-2., y+23., w+4., 8.], 4., [9,9,22,168], glass);
+         c.panel([x, y+25., w * val, 4.], 2., self.accent(252), false);
+@@ -473,4 +511,6 @@ impl State {
+         }
+         let [w, h] = self.size;
++        let cfg=self.cfg();
++        c.visual_material(cfg.classic,cfg.theme,cfg.glass_density,cfg.dark);
+         if self.mode == Mode::Menu {
+             self.menu(Some(g),c);
+@@ -479,8 +519,4 @@ impl State {
+                 c.pin_alpha=1.-ease((self.now-self.changed)/0.24);
+             }
+-            if (self.typing.is_none() || cfg!(target_os="ios")) && !self.column_home() {
+-                let [x, y, w, h] = self.layout();
+-                self.mannequin(g, c, [x + w - 122., y + 60., 112., h - 88.]);
+-            }
+             return;
+         }
+@@ -488,17 +524,12 @@ impl State {
+         let edit = self.mode == Mode::Edit;
+         if edit {
+-            c.panel([0., 0., w, h], 0., [8, 12, 25, 117], false);
+-            for axis in 0..2 {
+-                let span=if axis==0 {w} else {h};
+-                for i in -(span/56.) as i32..=(span/56.) as i32 {
+-                    let a=span*0.5+i as f32*28.;
+-                    let rect=if axis==0 {[a,0.,0.8,h]} else {[0.,a,w,0.8]};
+-                    c.panel(rect,0.,if i==0 {self.accent(180)} else {[220,218,249,40]},false);
+-                }
+-            }
++            self.editor_grid(c);
+         }
+         if !edit {
+             self.aim(g, c);
+         }
++        // Avoid competing with the spatial plane during departure or pinning.
++        c.hud_frost=cfg.hud_frost && !cfg.classic && cfg.blur>0.01
++            && (edit || (!self.pinned() && self.departure()>=1.)) && self.pausing.is_none();
+         self.hud(g, c, edit);
+         self.script_hud(c);
+@@ -518,5 +549,5 @@ impl State {
+         c.screen_locked = !self.cfg().world_menu;
+         c.scatter = if self.cfg().scatter { t } else { 0. };
+-        c.liquid = (self.pinned() || c.fade>0.) && !self.cfg().classic;
++        c.liquid = c.hud_lens || ((self.pinned() || c.fade>0.) && !self.cfg().classic);
+         let [_, _, width, height] = self.layout();
+         c.extent = [width / w, height / h];
+@@ -547,10 +578,18 @@ impl State {
+         let [dx, dy] = self.safe.map(|v| v + 28.);
+         let (x, y) = ((x * w).clamp(dx, w - dx), (y * h).clamp(dy, h - dy));
+-        c.glow(x,y,39.,self.accent(118));
+-        c.panel([x-22.,y-22.,44.,44.],22.,[211,221,255,208],true);
+-        c.panel([x-20.8,y-20.8,41.6,41.6],20.8,[15,12,32,216],true);
+-        c.panel([x-19.7,y-19.7,39.4,39.4],19.7,self.accent(82),true);
+-        c.glow(x-6.,y-7.,22.,self.accent(116));
+-        c.mark(x,y,21.5);
++        if cfg.classic {
++            c.panel([x-22.,y-22.,44.,44.],22.,[26,25,36,249],false);
++            c.mark(x,y,23.);
++        } else if cfg.legacy_glass {
++            c.glow(x,y,39.,self.accent(118));
++            c.panel([x-22.,y-22.,44.,44.],22.,[211,221,255,208],true);
++            c.panel([x-20.8,y-20.8,41.6,41.6],20.8,[15,12,32,216],true);
++            c.panel([x-19.7,y-19.7,39.4,39.4],19.7,self.accent(82),true);
++            c.glow(x-6.,y-7.,22.,self.accent(116));
++            c.mark(x,y,21.5);
++        } else {
++            c.bubble([x-22.,y-22.,44.,44.],22.,[22,20,46,204]);
++            c.mark(x,y,23.);
++        }
+         self.zone([x - 25., y - 25., 50., 50.], Open);
+         if self.on(Fx::Free) && self.motion.free.is_some() {
+@@ -634,4 +673,7 @@ impl State {
+         let [a, b] = self.cfg().menu_size;
+         let [sx, sy] = self.safe;
++        if !self.cfg().legacy_glass && !self.cfg().columns {
++            return liquid::frame(self.size,self.safe,[a,b]);
++        }
+         let sw = sw - (2. * sx - 46.).max(0.);
+         let sh = sh - (2. * sy - 14.).max(0.);
+@@ -642,5 +684,4 @@ impl State {
+     fn menu(&self, game:Option<&Game<'_>>,c: &mut Canvas) {
+         let p = self.cfg();
+-        let ru = p.ru;
+         let [sw, sh] = self.size;
+         let t = if self.pinned() {1.} else {ease((self.now-self.changed)/0.25)};
+@@ -648,5 +689,5 @@ impl State {
+         // independently changes its transmission and causes a dark pulse.
+         // Ease the silhouette, not the material, its shadows or the dimmer.
+-        c.opacity = if p.classic { t } else { 1. };
++        c.opacity = 1.;
+         if !self.pinned() {
+         c.open = true;
+@@ -654,5 +695,5 @@ impl State {
+             [0., 0., sw, sh],
+             0.,
+-            [4, 6, 18, (p.dark * 202.) as u8],
++            [4, 6, 18, (p.dark * if p.legacy_glass || p.classic {202.} else {43.}) as u8],
+             false,
+         );
+@@ -665,4 +706,17 @@ impl State {
+             return
+         }
++        if p.legacy_glass {
++            self.legacy_menu(game,c,t);
++        } else {
++            self.liquid_menu(game,c,t);
++        }
++        if let (Some(g), Some(r)) = (game,self.preview_rect()) {
++            self.mannequin(g,c,r);
++            self.zone(r,Rotate);
++        }
++    }
++    fn legacy_menu(&self, game:Option<&Game<'_>>, c:&mut Canvas, t:f32) {
++        let p=self.cfg();
++        let ru=p.ru;
+         c.opening = 0.91 + 0.09 * t;
+         let [x, y, w, h] = self.layout();
+@@ -717,8 +771,6 @@ impl State {
+         }
+ 
+-        if self.typing.is_none() || cfg!(target_os="ios") {
+-            let r = [x + w - 122., y + 60., 112., h - 88.];
++        if let Some(r) = self.preview_rect() {
+             c.panel(r, 13., [25, 21, 38, 55], glass);
+-            self.zone(r, Rotate);
+         }
+         let tip = [x + w - 10., y + h - 10.];
+@@ -726,5 +778,5 @@ impl State {
+             c.line([tip[0] - d, tip[1]], [tip[0], tip[1] - d], 1.7, W);
+         }
+-        self.zone([x + w - 35., y + h - 31., 40., 36.], Resize);
++        self.zone([x + w - 35., y + h - 27., 35., 27.], Resize);
+         let title = if p.columns && self.typing.is_none() && self.detail.is_none() && self.help.is_none() && self.picker.is_none() && self.query.is_empty(){
+             "← Columns"
+@@ -745,5 +797,5 @@ impl State {
+         c.text(u, y + 37., &stats, 12.5, MUTED, width - 122.);
+         c.panel([u, y + 54., width, 0.9], 0.4, [255, 255, 255, 38], false);
+-        self.zone([u, y + 6., 130., 42.], Back);
++        self.zone([u, y + 6., 130f32.min(width-155.), 42.], Back);
+         let dot = [x+w-279.,y+13.,34.,31.];
+         c.panel(dot,13.,self.accent(64),glass);
+@@ -769,5 +821,5 @@ impl State {
+         }
+         if !cfg!(target_os = "ios") && let Some(s) = &self.typing {
+-            self.keyboard(c, u, v, width, s);
++            self.fit_keyboard(c,[u,v,width,h-67.],s);
+             return;
+         }
+@@ -789,5 +841,5 @@ impl State {
+             c.panel([u,top,width,(h-68.)*(0.90+0.10*k)],16.,[15,13,30,107],glass);
+             c.panel([u+4.,top+4.,width-8.,40.],12.,self.accent(41),glass);
+-            self.details(game,c,u+10.,top+7.,width-20.,f);
++            self.inspector(game,c,[u+10.,top+7.,width-20.,y+h-top-17.],f);
+             c.opacity=a;
+             return;
+@@ -795,83 +847,5 @@ impl State {
+         if self.category==9 && self.query.is_empty(){self.draw_scripts(c,[u,v,width,h-70.]);return;}
+         if self.category==7 && self.query.is_empty(){
+-            let gap=((h-301.)*0.08).clamp(0.,6.);
+-            let step=(width+6.)/3.;
+-            for (idx,(label,cmd,active)) in [("Glass",1,glass),("Classic",4,!glass),("Columns",9,p.columns)].into_iter().enumerate() {
+-                self.button(c,[u+idx as f32*step,v,step-6.,33.+gap*0.5],label,Setting(cmd),active);
+-            }
+-            let half = width * 0.48;
+-            for (i, (en, ru, val)) in [
+-                ("Background blur", "Размытие фона", p.blur),
+-                ("Dim", "Затемнение", p.dark),
+-                ("UI scale", "Масштаб меню", p.scale),
+-                ("Duration", "Длительность", p.duration),
+-            ]
+-            .iter()
+-            .enumerate()
+-            {
+-                self.slider(
+-                    c,
+-                    [
+-                        u + 6. + (i % 2) as f32 * width * 0.51,
+-                        v + 37. + gap + (i / 2) as f32 * (40.+gap),
+-                        half - 12.,
+-                        40.,
+-                    ],
+-                    self.tr(en, ru),
+-                    *val,
+-                    Slide(None, i),
+-                );
+-            }
+-            let unit=(width-12.)/3.;
+-            self.button(c,[u,v+118.+gap*3.,unit,32.],
+-                if !p.world_menu {self.tr("Screen","На экране")}
+-                else if p.persistent {self.tr("Pinned in world","Закрепить в мире")}
+-                else {self.tr("World space","В мире")},Setting(5),p.world_menu);
+-            if p.persistent && p.world_menu {
+-                self.button(c,[u+unit+6.,v+118.+gap*3.,unit,32.],self.tr("Always visible","Постоянно"),Setting(8),true);
+-            } else {
+-                self.button(c,[u+unit+6.,v+118.+gap*3.,unit,32.],if p.scatter {"Disintegrate"} else {"Fade"},Setting(6),false);
+-            }
+-            if p.world_menu {
+-                self.button(c,[u+(unit+6.)*2.,v+118.+gap*3.,unit,32.],self.tr("Occluded edge","Скрытый контур"),Setting(7),p.hidden_edge);
+-            }
+-            let q = if ru {
+-                ["Экономный", "Баланс", "Высокое"]
+-            } else {
+-                ["Low", "Balanced", "High"]
+-            };
+-            self.button(
+-                c,
+-                [u,v+156.+gap*4.,half,32.],
+-                if p.pixel { "Pixel" } else { "Geist" },
+-                Setting(2),
+-                false,
+-            );
+-            self.button(
+-                c,
+-                [u+width*0.51,v+156.+gap*4.,width*0.49,32.],
+-                q[p.quality],
+-                Setting(3),
+-                false,
+-            );
+-            let top=v+194.+gap*5.;
+-            let own=p.get(Fx::Badge);
+-            let button=(width*0.36).min(180.);
+-            let label=width-button-7.;
+-            let rect=[u,top,label,35.];
+-            c.panel(rect,13.,self.accent(if own.on {51}else{24}),glass);
+-            self.badge_icon(c,u+19.,top+17.5,21.,own);
+-            c.text(u+37.,top+2.,"Client Badge",13.3,W,label-110.);
+-            c.text(u+37.,top+17.,self.tr("My tag","Мой значок"),11.7,MUTED,label-110.);
+-            c.text(u+label-71.,top+6.,"›",19.,ICE,16.);
+-            self.zone([u,top,label-52.,35.],Detail(Fx::Badge));
+-            self.toggle(c,u+label-46.,top+6.5,own.on,Toggle(Fx::Badge));
+-            let pending=self.confirm_pause.pending(Instant::now());
+-            let prompt=if pending {self.tr("Turn off?","Отключить?")}else{self.tr("Panic Mode","Panic Mode")};
+-            self.button(c,[u+label+7.,top,button,35.],prompt,PauseVisuals,pending);
+-            if !self.notice.is_empty() {
+-                c.panel([u,v,width,35.],11.,[55,28,47,249],glass);
+-                center(c,[u,v,width,35.],&self.notice,14.,W);
+-            }
++            self.fit_preferences(c,[u,v,width,h-67.]);
+             return;
+         }
+@@ -881,19 +855,6 @@ impl State {
+         }
+         let binds = self.category == 5 && self.query.is_empty();
+-        let list: Vec<_> = ALL
+-            .iter()
+-            .copied()
+-            .filter(|f| {
+-                if !self.query.is_empty() {
+-                    [f.name(false), f.alias()]
+-                        .iter()
+-                        .any(|s| s.to_lowercase().contains(&self.query.to_lowercase()))
+-                } else if binds {
+-                    f.cat() != 4 && *f != Fx::Badge
+-                } else {
+-                    f.cat() == self.category
+-                }
+-            })
+-            .collect();
++        let cache=self.card_cache();
++        let list=&cache.items;
+         let k = if h < 335. { 4 } else { 5 };
+         let count = k * 2;
+@@ -939,29 +900,18 @@ impl State {
+                 c.panel([a+8.,b+1.,col*0.42,0.7],0.35,[226,223,255,38],false);
+             }
+-            self.zone(rect, Detail(f));
+             let cy = b + (row - 5.) * 0.5;
+             let name = f.name(ru);
+-            let px = 16.4f32.min((col - 111.) / Canvas::width(name, 1.));
+-            c.text(a + 10., cy - px * 0.5, name, px, W, col - 77.);
+-            let mark = a + 23. + Canvas::width(name, px);
+-            c.panel(
+-                [mark - 6.5, cy - 6.5, 13., 13.],
+-                6.5,
+-                [240, 239, 254, 52],
+-                true,
+-            );
+-            center(c, [mark - 7., cy - 7., 14., 14.], "i", 12., W);
+-            self.zone([mark - 11., cy - 16., 22., 32.], Info(f));
+-            let arrow = a + col - if f == Fx::Watermark { 27. } else { 63. };
+-            c.line([arrow - 3., cy - 4.], [arrow + 1., cy], 1.7, ICE);
+-            c.line([arrow + 1., cy], [arrow - 3., cy + 4.], 1.7, ICE);
+-            self.zone([arrow - 10., cy - 16., 20., 32.], Detail(f));
++            let end = a+col;
++            let cut = if f==Fx::Watermark {end} else {end-54.};
++            let space = (cut-a-34.).max(12.);
++            let px = 16.4f32.min(space / Canvas::width(name, 1.).max(1.));
++            c.text(a + 10., cy - px * 0.5, name, px, W, space);
++            c.nav_glyph(cut-11.,cy,17.,39,0.,ICE);
++            self.card_detail(rect,cut,f);
+             if f != Fx::Watermark {
+-                self.toggle(
+-                    c,
+-                    a + col - 46.,
+-                    cy - 11.,
+-                    on,
++                self.toggle_in(
++                    c, end-46., cy-11., on,
+                     if binds { Bind(f) } else { Toggle(f) },
++                    [cut,b,end-cut,row-5.],
+                 );
+             }
+@@ -992,5 +942,5 @@ impl State {
+             self.button(
+                 c,
+-                [u + width - 166., y + h - 45., 166., 33.],
++                [u + width - (width-160.).min(166.), y + h - 45., (width-160.).min(166.), 33.],
+                 self.tr("Edit layout", "Редактор HUD"),
+                 Edit,
+@@ -1002,4 +952,85 @@ impl State {
+         }
+     }
++    fn preferences(&self,c:&mut Canvas,u:f32,v:f32,width:f32,h:f32) {
++        let p=self.cfg();
++        let ru=p.ru;
++        let glass=!p.classic;
++            let gap=((h-301.)*0.08).clamp(0.,6.);
++            let step=(width+6.)/4.;
++            for (idx,(label,cmd,active)) in [("Liquid Glass",1,!p.legacy_glass && !p.classic),("Glass",4,p.legacy_glass),("Classic",10,p.classic),(self.tr("Columns","Колонки"),9,p.columns)].into_iter().enumerate() {
++                self.button(c,[u+idx as f32*step,v,step-6.,33.+gap*0.5],label,Setting(cmd),active);
++            }
++            let half = width * 0.48;
++            for (slot,(i,en,ru,val)) in [
++                (0,"Blur","Размытие",p.blur),
++                (1,"Dim","Темнее",p.dark),
++                (4,"Density","Плотность",p.glass_density),
++                (2,"UI scale","Масштаб",p.scale),
++                (3,"Duration","Время",p.duration),
++            ].into_iter().enumerate() {
++                let col=(width+6.)/3.;
++                let rect=[u+6.+(slot%3) as f32*col,v+37.+gap+(slot/3) as f32*(40.+gap),col-18.,37.];
++                if p.classic && matches!(i,0|4) {continue;}
++                self.slider(c,rect,self.tr(en,ru),val,Slide(None,i));
++            }
++            if !p.classic {
++                self.button(c,[u+2.*(width+6.)/3.,v+78.+gap*2.,(width-12.)/3.,31.],
++                    self.tr("Blur HUD","Размыть HUD"),Setting(11),p.hud_frost);
++            } else {
++                self.button(c,[u,v+37.+gap,(width-12.)/3.,32.],self.tr("Accent","Акцент"),Palette(None),false);
++                let note=self.tr("Matte · No blur","Матовый фон");
++                center(c,[u+2.*(width+6.)/3.,v+37.+gap,(width-12.)/3.,32.],note,12.,MUTED);
++            }
++            let unit=(width-12.)/3.;
++            self.button(c,[u,v+118.+gap*3.,unit,32.],
++                if !p.world_menu {self.tr("Screen","На экране")}
++                else if p.persistent {self.tr("Pinned in world","Закрепить в мире")}
++                else {self.tr("World space","В мире")},Setting(5),p.world_menu);
++            if p.persistent && p.world_menu {
++                self.button(c,[u+unit+6.,v+118.+gap*3.,unit,32.],self.tr("Always visible","Постоянно"),Setting(8),true);
++            } else {
++                self.button(c,[u+unit+6.,v+118.+gap*3.,unit,32.],if p.scatter {self.tr("Disintegrate","Рассыпание")} else {self.tr("Fade","Затухание")},Setting(6),false);
++            }
++            if p.world_menu {
++                self.button(c,[u+(unit+6.)*2.,v+118.+gap*3.,unit,32.],self.tr("Occluded edge","Скрытый контур"),Setting(7),p.hidden_edge);
++            }
++            let q = if ru {
++                ["Экономный", "Баланс", "Высокое"]
++            } else {
++                ["Low", "Balanced", "High"]
++            };
++            self.button(
++                c,
++                [u,v+156.+gap*4.,half,32.],
++                if p.pixel { "Pixel" } else { "Geist" },
++                Setting(2),
++                false,
++            );
++            self.button(
++                c,
++                [u+width*0.51,v+156.+gap*4.,width*0.49,32.],
++                q[p.quality],
++                Setting(3),
++                false,
++            );
++            let top=v+194.+gap*5.;
++            let own=p.get(Fx::Badge);
++            let button=(width*0.36).min(180.);
++            let label=width-button-7.;
++            let rect=[u,top,label,35.];
++            c.panel(rect,13.,self.accent(if own.on {51}else{24}),glass);
++            self.badge_icon(c,u+19.,top+17.5,21.,own);
++            c.text(u+37.,top+2.,"Client Badge",13.3,W,label-110.);
++            c.text(u+37.,top+17.,self.tr("My tag","Мой значок"),11.7,MUTED,label-110.);
++            c.text(u+label-71.,top+6.,"›",19.,ICE,16.);
++            self.zone([u,top,label-55.,35.],Detail(Fx::Badge));
++            self.toggle(c,u+label-46.,top+6.5,own.on,Toggle(Fx::Badge));
++            let pending=self.confirm_pause.pending(Instant::now());
++            let prompt=if pending {self.tr("Turn off?","Отключить?")}else{self.tr("Panic Mode","Panic Mode")};
++            self.button(c,[u+label+7.,top,button,35.],prompt,PauseVisuals,pending);
++            if !self.notice.is_empty() {
++                c.text(u+6.,v+230.+gap*5.,&self.notice,12.,ICE,width-12.);
++            }
++    }
+     fn accept_config(&mut self,p:Profile,replace:bool) {
+         if !self.store.import_visual(p,replace) {
+@@ -1162,4 +1193,9 @@ impl State {
+         if a!=Manage(5){self.confirm_delete=None;}
+         if !matches!(a,Manage(11..=13)){self.replace_profile=None;}
++        if a==Back && (self.picker.is_some() || self.help.is_some()) && !self.cfg().legacy_glass {
++            self.picker=None;
++            self.help=None;
++            return;
++        }
+         if matches!(a, Back | Cat(_) | Close | Search | Detail(_) | Info(_) | Open | Edit) {
+             self.picker = None;
+@@ -1218,5 +1254,9 @@ impl State {
+             }
+             Info(f) => self.help = Some((f, self.now)),
+-            Detail(f) => self.detail = Some(f),
++            Detail(f) => {
++                if self.detail != Some(f) {self.swing_position=false;}
++                self.detail=Some(f);
++            }
++            SwingTab(position) => self.swing_position=position,
+             PlaceAction(f, i) => self.place_action(f, i, mark),
+             Message => {
+@@ -1353,26 +1393,12 @@ impl State {
+             }
+             Page(n) => {
+-                let count = if self.query.is_empty() {
+-                    ALL.iter()
+-                        .filter(|f| {
+-                            if self.category == 5 {
+-                                f.cat() != 4 && **f != Fx::Badge
+-                            } else {
+-                                f.cat() == self.category
+-                            }
+-                        })
+-                        .count()
+-                } else {
+-                    ALL.iter()
+-                        .filter(|f| {
+-                            [f.alias(), f.name(false)]
+-                                .iter()
+-                                .any(|s| s.to_lowercase().contains(&self.query.to_lowercase()))
+-                        })
+-                        .count()
+-                };
+-                let per = if self.layout()[3] < 335. { 8 } else { 10 };
+-                self.page =
+-                    (self.page as i32 + n).rem_euclid(count.div_ceil(per).max(1) as i32) as usize;
++                let count=self.card_cache().items.len();
++                let h=self.layout()[3];
++                let per=if self.cfg().legacy_glass {
++                    if h<335. {8} else {10}
++                } else {liquid::rows(h)*2};
++                let n_pages=count.div_ceil(per).max(1);
++                self.page=self.page.min(n_pages-1);
++                self.page=(self.page as i32+n).rem_euclid(n_pages as i32) as usize;
+             }
+             Edit => {
+@@ -1520,6 +1546,11 @@ impl State {
+                 match i {
+                     0 => p.ru = !p.ru,
+-                    1 => p.classic = false,
+-                    4 => p.classic = true,
++                    11 => p.hud_frost=!p.hud_frost,
++                    1 | 4 | 10 => {
++                        p.legacy_glass=i==4;
++                        p.classic=i==10;
++                        self.page=0;
++                        self.save();
++                    }
+                     9 => {
+                         p.columns=!p.columns;
+@@ -1551,4 +1582,12 @@ impl State {
+             ColumnDrag(k) => self.column_drag(k,at[0]-d.last[0],at[1]-d.last[1]),
+             Resize => {
++                if !self.cfg().legacy_glass && !self.cfg().columns {
++                    let span=liquid::span(self.size,self.safe);
++                    let t=&mut self.cfg_mut().menu_size;
++                    for i in 0..2 {
++                        t[i]=(t[i]+2.*(at[i]-d.last[i])/span[i].max(1.)).clamp(0.,1.);
++                    }
++                    return;
++                }
+                 let t = &mut self.cfg_mut().menu_size;
+                 t[0] = (t[0] + 2. * (at[0] - d.last[0]) / ((sw - 66.).min(874.) - 656.).max(3.))
+@@ -1589,4 +1628,5 @@ impl State {
+                         1 => p.dark = v,
+                         3 => p.duration = v,
++                        4 => p.glass_density = v,
+                         _ => p.scale = v,
+                     }
+@@ -1688,7 +1728,5 @@ impl State {
+         }
+     }
+-    fn editor_tools(&self,c:&mut Canvas)->Rect{
+-        let [sw,sh]=self.size;
+-        let [sx,sy]=self.safe;
++    fn editor_toolbar(&self,c:&mut Canvas)->Rect{
+         let [save,add]=editor_bar::place(self.size,self.safe,self.zones.borrow().iter().map(|(r,_)|*r));
+         c.panel(add,14.,self.accent(193),true);
+@@ -1697,4 +1735,9 @@ impl State {
+         }
+         self.zone(add,AddHud);
++        save
++    }
++    fn editor_tools(&self,c:&mut Canvas)->Rect{
++        let [sw,sh]=self.size;
++        let [sx,sy]=self.safe;
+         let pick={
+             let zones=self.zones.borrow();
+@@ -1707,5 +1750,11 @@ impl State {
+                 };
+                 let [x,y,w,h]=rect;
+-                let col=if selected {self.accent(238)}else{[238,234,255,90]};
++                let col=if selected {self.highlight()}else{[238,234,255,69]};
++                if selected {
++                    for (a,b,dx,dy) in [(x,y,1.,1.),(x+w,y,-1.,1.),(x,y+h,1.,-1.),(x+w,y+h,-1.,-1.)] {
++                        c.line([a+dx*8.,b],[a,b],2.55,W);
++                        c.line([a,b+dy*8.],[a,b],2.55,W);
++                    }
++                }
+                 for (p,q) in [([x,y],[x+w,y]),([x+w,y],[x+w,y+h]),([x+w,y+h],[x,y+h]),([x,y+h],[x,y])]{
+                     c.line(p,q,if selected{1.46}else{0.76},col);
+@@ -1715,5 +1764,5 @@ impl State {
+             active
+         };
+-        let Some(([x,y,w,h],action))=pick else{return save};
++        let Some(([x,y,w,h],action))=pick else{return self.editor_toolbar(c)};
+         // Keep controls separate on compact labels. Position handles outside
+         // the widget and flip them inward at the screen's usable boundary.
+@@ -1722,9 +1771,11 @@ impl State {
+         let mid=(y+h*0.5).clamp(sy+16.,sh-sy-16.);
+         let side=if bottom>mid{1.}else{-1.};
+-        let handle_y=mid+side*(bottom-mid).abs().max(30.);
+-        let delete_y=mid-side*30.;
++        let handle_y=mid+side*(bottom-mid).abs().clamp(33.,sh-2.*sy-68.);
++        let delete_y=mid-side*33.;
+         let shift=(sy+16.-mid.min(delete_y).min(handle_y)).max(0.)
+                    -(mid.max(delete_y).max(handle_y)-(sh-sy-16.)).max(0.);
+-        for (id,cx,cy) in [(0u8,right,mid),(1,x+w*0.5,handle_y),(2,right,handle_y),(3,right,delete_y)]{
++        let corner=right.clamp(sx+16.,sw-sx-16.);
++        let middle=if corner>=sw*0.5 {(x+w*0.5).min(corner-33.)}else{(x+w*0.5).max(corner+33.)};
++        for (id,cx,cy) in [(0u8,right,mid),(1,middle,handle_y),(2,right,handle_y),(3,right,delete_y)]{
+             if id==3&&matches!(action,Move(Fx::Watermark,_,_)){continue}
+             let x0=cx.clamp(sx+16.,sw-sx-16.);
+@@ -1737,7 +1788,8 @@ impl State {
+             let hot=self.drags.values().any(|d|d.action==action);
+             let color=if id==3{[205,53,85,234]}else if hot{self.accent(255)}else{[55,48,87,242]};
+-            let r=if hot{14.}else{12.};
+-            c.glow(x0,y0,19.,[color[0],color[1],color[2],color[3]/2]);
+-            c.panel([x0-r,y0-r,2.*r,2.*r],r,color,true);
++            let r=if hot{14.}else{12.5};
++            let outer=[x0-r-1.,y0-r-1.,2.*r+2.,2.*r+2.];
++            c.panel(outer,9.,if id==3 {[255,184,199,211]}else{self.highlight()},false);
++            c.panel([x0-r,y0-r,2.*r,2.*r],8.,color,!self.cfg().classic);
+             if id==3{
+                 c.line([x0-4.,y0-4.],[x0+4.,y0+4.],1.85,W);
+@@ -1754,5 +1806,5 @@ impl State {
+             self.zone([x0-15.,y0-15.,30.,30.],action);
+         }
+-        save
++        self.editor_toolbar(c)
+     }
+     fn hud(&self, g: &Game<'_>, c: &mut Canvas, editing: bool) {
+@@ -1774,11 +1826,13 @@ impl State {
+                 continue;
+             }
+-            let [u, v, k] = if bind { s.button } else { s.pos };
++            if bind {
++                self.draw_bind(c,f,s,editing);
++                continue;
++            }
++            let [u,v,k]=s.pos;
+             let mut lines = Vec::new();
+             let mut head = None;
+             let example;
+-            if bind {
+-                lines.push(f.name(p.ru).to_string())
+-            } else {
++            {
+                 match f {
+                     Fx::Coords if !g.reduced_debug_info() => lines.push(format!(
+@@ -1838,6 +1892,4 @@ impl State {
+                             example=Victim::sample(self.now);
+                             head=Some(&example);
+-                            lines.push(example.name.clone());
+-                            lines.push("20 HP".into());
+                         } else if let Some(t) = &self.target {
+                             let age = self.now - t.at;
+@@ -1847,8 +1899,4 @@ impl State {
+                                 c.opacity =
+                                     ease((self.now - t.born) / 0.18) * ease((ttl - age) / 0.45);
+-                                lines.push(t.name.clone());
+-                                if let Some(hp) = t.hp {
+-                                    lines.push(format!("{:.1} HP", hp.max(0.)));
+-                                }
+                             }
+                         }
+@@ -1874,5 +1922,6 @@ impl State {
+                                     "∞".into()
+                                 } else {
+-                                    format!("{}:{:02}", secs / 60, secs % 60)
++                                    if p.legacy_glass {format!("{}:{:02}", secs / 60, secs % 60)}
++                                    else {format!("{:02}:{:02}", secs / 60, secs % 60)}
+                                 }
+                             ));
+@@ -1908,5 +1957,5 @@ impl State {
+                 }
+             }
+-            if lines.is_empty() {
++            if lines.is_empty() && head.is_none() {
+                 if !editing {
+                     continue;
+@@ -1919,11 +1968,12 @@ impl State {
+                 k
+             };
+-            let font = 14. * k;
++            let effects=f==Fx::Potion && !p.legacy_glass;
++            let font = if effects {13.*k} else {14.*k};
+             let width = if f == Fx::Inventory {
+                 226. * k
+             } else if head.is_some() {
+                 198. * k
+-            } else if bind {
+-                (Canvas::width(&lines[0], 13.5 * k) + 16. * k).clamp(74. * k, 142. * k)
++            } else if effects {
++                207.*k
+             } else {
+                 (lines
+@@ -1941,7 +1991,7 @@ impl State {
+                 107. * k
+             } else if head.is_some() {
+-                (68. + if s.flags[0] && head.is_some_and(|t|t.equipment.iter().any(Option::is_some)) { 25. } else { 0. }) * k
+-            } else if bind {
+-                39. * k
++                (64. + if s.flags[0] && head.is_some_and(|t|t.equipment.iter().any(Option::is_some)) { 25. } else { 0. }) * k
++            } else if effects {
++                (34.+lines.len() as f32*21.)*k
+             } else {
+                 (12. + lines.len() as f32 * 17.) * k
+@@ -1960,7 +2010,8 @@ impl State {
+                         bg[3] = (91. + 160. * s.value[1]) as u8;
+                     }
++                    if p.classic {bg[3]=(210.+bg[3] as f32*0.17) as u8;}
+                     bg
+-                } else if bind && s.on {
+-                    [65, 121, 164, 217]
++                } else if p.classic {
++                    [24,23,32,243]
+                 } else {
+                     GLASS
+@@ -1968,8 +2019,9 @@ impl State {
+                 !p.classic,
+             );
+-            if bind {
+-                center(c, rect, &lines[0], 13.5 * k, W);
+-                self.zone(shape, Toggle(f));
+-            } else {
++            {
++                if f==Fx::Target && !p.legacy_glass && c.hud_frost {
++                    c.panel(rect,11.*k,[8,8,16,94],false);
++                }
++                if effects {self.effect_header(c,rect,k,s.tint());}
+                 if matches!(f, Fx::Way | Fx::Death)
+                     && !g.reduced_debug_info()
+@@ -2053,11 +2105,26 @@ impl State {
+                         };
+                     if let Some(key) = key {
+-                        let icon = [x + 6. * k, y + (6. + 17. * i as f32) * k, 14. * k, 14. * k];
++                        let icon = if effects {[x+9.*k,y+(30.+21.*i as f32)*k,15.*k,15.*k]}
++                            else {[x + 6. * k, y + (6. + 17. * i as f32) * k, 14. * k, 14. * k]};
+                         if f==Fx::Potion && (s.style%2==0 || !g.gui.atlas.sprites.contains_key(&key)) {
+-                            instruments::potion_icon(c,icon,&key,self.highlight());
++                            let tone=if effects {match key.as_str() {
++                                "mob_effect/speed"=>[85,241,208,255],
++                                "mob_effect/fire_resistance"=>[255,163,87,255],
++                                "mob_effect/strength"=>[255,139,112,255],
++                                "mob_effect/haste"=>[255,217,96,255],
++                                "mob_effect/resistance"=>[160,164,255,255],
++                                "mob_effect/absorption"=>[118,198,255,255],
++                                _=>self.highlight()
++                            }}else{self.highlight()};
++                            instruments::potion_icon(c,icon,&key,tone);
+                         } else if let Some(r)=g.gui.atlas.sprites.get(&key) {
+                             c.icon(icon,[r.u0,r.v0,r.u1-r.u0,r.v1-r.v0]);
+                         }
+                     }
++
++                    if effects {
++                        self.effect_row(c,rect,k,i,line);
++                        continue;
++                    }
+                     c.text(
+                         x + dx * k,
+@@ -2076,8 +2143,9 @@ impl State {
+                 }
+                 if let Some(t) = head {
++                    self.target_text(c,rect,k,t);
+                     let age = self.now - t.at;
+                     let pulse=1.-ease(age/0.34);
+                     let size=40.*k*(1.-0.27*(-age*9.).exp()*(age*29.).sin());
+-                    let (cx, cy) = (x + 30. * k, y + 34. * k);
++                    let (cx, cy) = (x + 31. * k, y + 32. * k);
+                     let hue=s.tint();
+                     if pulse>0. {c.glow(cx,cy,35.*k,[hue[0],hue[1],hue[2],(150.*pulse)as u8]);}
+@@ -2123,5 +2191,5 @@ impl State {
+                     }
+                     if s.flags[0] && t.equipment.iter().any(Option::is_some) {
+-                        self.equipment(c, g, t, x, y + 66. * k, k);
++                        self.equipment(c, g, t, x, y + 62. * k, k);
+                     }
+                     if s.style == 1 {
+@@ -2137,15 +2205,15 @@ impl State {
+                         let ratio=(hp/max).clamp(0.,1.);
+                         let trailing=(t.trail(self.now)/max).clamp(ratio,1.);
+-                        let a=x+61.*k;
+-                        let b=y+54.*k;
++                        let a=x+63.*k;
++                        let b=y+51.*k;
+                         let fill=124.*k*ratio;
+-                        c.panel([a,b,124.*k,6.*k],3.*k,INK,false);
+-                        c.panel([a,b,124.*k*trailing,6.*k],3.*k,[171,174,185,228],false);
++                        c.panel([a,b,124.*k,4.*k],2.*k,INK,false);
++                        c.panel([a,b,124.*k*trailing,4.*k],2.*k,[171,174,185,228],false);
+                         let primary=s.tint();
+                         let secondary=COLORS[s.accent];
+                         if fill>0. {
+-                            c.health_bar([a,b,fill,6.*k],primary,secondary,(self.now*0.54).fract());
++                            c.health_bar([a,b,fill,4.*k],primary,secondary,(self.now*0.54).fract());
+                         }
+-                        instruments::hearts(c,g,a,y+38.*k,k,hp,max,t.absorption);
++                        if s.style==1 {instruments::hearts(c,g,a,y+39.*k,k,hp,max,t.absorption);}
+                     }
+                     if age < 0.44 {
+@@ -2217,8 +2285,7 @@ impl Game<'_> {
+         let v = &mut self.visuals;
+         let at = [x / v.factor, y / v.factor];
+-        if phase == TouchPhase::Started && v.modal() {
+-            let [a, b, w, h] = v.layout();
++        if phase == TouchPhase::Started && v.modal() && let Some([a,b,w,h])=v.preview_rect() {
+             v.preview.look = [
+-                ((at[0] - a - w + 65.) / 250.).clamp(-0.8, 0.8),
++                ((at[0] - a - w * 0.5) / 250.).clamp(-0.8, 0.8),
+                 ((at[1] - b - h * 0.35) / 220.).clamp(-0.48, 0.48),
+             ];
+diff --git a/engine/crates/horizon-client/src/game/visuals/world_panel.rs b/engine/crates/horizon-client/src/game/visuals/world_panel.rs
+index 945390e..5838e8b 100644
+--- a/engine/crates/horizon-client/src/game/visuals/world_panel.rs
++++ b/engine/crates/horizon-client/src/game/visuals/world_panel.rs
+@@ -35,7 +35,4 @@ impl State {
+         self.menu(Some(g),c);
+         let [x,y,w,h]=self.layout();
+-        if (self.typing.is_none() || cfg!(target_os="ios")) && !self.column_home(){
+-            self.mannequin(g,c,[x+w-122.,y+60.,112.,h-88.]);
+-        }
+         let mid=x+w*0.5;
+         let grip=[mid-47.,y-6.,94.,18.];
+diff --git a/engine/crates/horizon-client-render/src/gfx/visuals.rs b/engine/crates/horizon-client-render/src/gfx/visuals.rs
+index 9c1e3e0..21f260b 100644
+--- a/engine/crates/horizon-client-render/src/gfx/visuals.rs
++++ b/engine/crates/horizon-client-render/src/gfx/visuals.rs
+@@ -98,4 +98,8 @@ pub struct Canvas {
+     pub open: bool,
+     pub liquid: bool,
++    matte: bool,
++    glass_grade: Option<([u8;4],f32,f32)>,
++    pub hud_frost: bool,
++    pub hud_lens: bool,
+     pub glint_phase: f32,
+     pub hand_bob: Option<Mat4>,
+@@ -139,4 +143,8 @@ impl Canvas {
+         self.pin_end = 0;
+         self.liquid = false;
++        self.matte = false;
++        self.glass_grade = None;
++        self.hud_frost = false;
++        self.hud_lens = false;
+         self.glint_phase = 0.;
+         self.hand_bob = None;
+@@ -267,5 +275,29 @@ impl Canvas {
+         self.rect(box_, [255; 4], uv, [0., 0., 0., -3.]);
+     }
++    /// Applies to Visuals UI surfaces only, after world labels have been emitted.
++    pub fn visual_material(&mut self, matte:bool, tint:[u8;4], density:f32, dim:f32) {
++        self.matte=matte;
++        self.glass_grade=Some((tint,density,dim));
++    }
++    fn glass_color(&self, mut color:[u8;4])->[u8;4] {
++        let Some((tint,density,dim))=self.glass_grade else { return color; };
++        let mix=0.075*tint[3] as f32/255.;
++        for i in 0..3 {
++            color[i]=((color[i] as f32*(1.-mix)+tint[i] as f32*mix)*(1.08-0.24*dim)) as u8;
++        }
++        color[3]=(color[3] as f32*(0.63+0.74*density)*(0.9+dim*0.3)).min(250.) as u8;
++        color
++    }
+     pub fn panel(&mut self, r: [f32; 4], radius: f32, color: [u8; 4], glass: bool) {
++        let surface=glass && r[2]>=32. && r[3]>=16. && color[3]<251;
++        let color=if surface && !self.matte {self.glass_color(color)}else{color};
++        let glass=glass && !self.matte;
++        // A HUD frame can opt into the existing clipped backdrop. No individual
++        // widget allocates a target, starts a pass or copies the framebuffer.
++        if self.hud_frost && surface && glass && color[3]>=50 {
++            self.hud_lens=true;
++            self.lens_quad(r,radius.min(r[2]*0.5).min(r[3]*0.5),self.glint_phase,color);
++            return
++        }
+         let half = [r[2] * 0.5, r[3] * 0.5];
+         self.rect(
+@@ -281,9 +313,52 @@ impl Canvas {
+         );
+     }
++    // A single analytic rounded quad. 1.x is local, 2.5..3.0 samples the
++    // shared backdrop within the original lens_bounds UV guard band.
++    fn coated_quad(&mut self,r:[f32;4],radius:f32,color:[u8;4],base:f32) {
++        let [w,h]=[r[2]*0.5,r[3]*0.5];
++        let style=base+0.20*self.glint_phase.clamp(0.,1.);
++        self.rect(r,color,[0.,0.,1.,1.],[w,h,radius.min(w).min(h),style]);
++    }
++    pub fn inlay(&mut self,r:[f32;4],radius:f32,color:[u8;4]) {
++        if self.matte {
++            self.panel(r,radius,color,false);
++        } else {
++            self.coated_quad(r,radius,color,1.52);
++        }
++    }
++    pub fn clear_lens(&mut self,r:[f32;4],radius:f32) {
++        if self.matte {
++            self.panel(r,radius,[25,24,31,250],false);
++        } else {
++            self.liquid=true;
++            self.coated_quad(r,radius,self.glass_color([40,39,46,241]),2.52);
++        }
++    }
++    // Only a floating control can request the HUD lens. During a world
++    // transition or with HUD blur disabled the rim needs no scene texture.
++    pub fn bubble(&mut self,r:[f32;4],radius:f32,color:[u8;4]) {
++        if self.matte {
++            self.panel(r,radius,color,false);
++            return
++        }
++        let mode=if self.hud_frost {
++            self.hud_lens=true;
++            self.liquid=true;
++            2.76
++        } else {1.76};
++        self.coated_quad(r,radius,self.glass_color(color),mode);
++    }
+     pub fn lens(&mut self, r: [f32; 4], radius: f32, progress: f32) {
++        if self.matte {
++            self.panel(r,radius,[22,21,30,249],false);
++            return
++        }
++        self.lens_quad(r,radius,progress,self.glass_color([24,23,33,231]));
++    }
++    fn lens_quad(&mut self,r:[f32;4],radius:f32,progress:f32,color:[u8;4]) {
+         self.liquid = true;
+         self.rect(
+             r,
+-            [24, 23, 33, 231],
++            color,
+             [0., 0., 1., 1.],
+             [
+diff --git a/engine/crates/horizon-client-render/src/gfx/visuals.wgsl b/engine/crates/horizon-client-render/src/gfx/visuals.wgsl
+index 611253a..db8d891 100644
+--- a/engine/crates/horizon-client-render/src/gfx/visuals.wgsl
++++ b/engine/crates/horizon-client-render/src/gfx/visuals.wgsl
+@@ -53,5 +53,73 @@ fn rail_glyph(i:Varyings)->vec4f {
+     var d=100.;
+     var back=100.;
+-    if k<0.5 {
++    if k>19.5 {
++        let id=k-20.;
++        let w=0.99+0.08*i.style.y;
++        let q=vec2f(a.x,p.y);
++        if id<0.5 {
++            // Eye from the R2 preview.
++            let lid=length(vec2f(p.x,a.y+4.75))-10.96;
++            d=min(abs(lid)-w,abs(length(p)-2.52)-w);
++        } else if id<5.5 {
++            // Binds: two rows of keys and a space bar.
++            d=abs(box_sdf(p,vec2f(7.2,4.2))-2.35)-w;
++            d=min(d,box_sdf(p-vec2f(0.,2.72),vec2f(4.3,0.))-w);
++            let keys=vec2f(min(a.x,abs(a.x-5.)),p.y+2.03);
++            d=min(d,box_sdf(keys,vec2f(0.53,0.24))-w);
++        } else if id<6.5 {
++            // Configs: tabbed folder and the notch on its flap.
++            let body=box_sdf(p-vec2f(0.,1.2),vec2f(7.38,4.42))-2.1;
++            let tab=box_sdf(p+vec2f(4.88,5.44),vec2f(2.48,1.06))-2.1;
++            d=min(abs(min(body,tab))-w,stroke_seg(p,vec2f(-9.1,-1.45),vec2f(9.1,-1.45))-w);
++            back=max(body,-p.y-1.);
++        } else if id<7.5 {
++            // Settings: two recessed, staggered adjustment rings.
++            let t=vec2f(p.x*select(-1.,1.,p.y<0.),a.y-4.67);
++            let ring=length(t+vec2f(3.4,0.));
++            d=min(abs(ring-2.86)-w,max(4.65-ring,stroke_seg(t,vec2f(-9.,0.),vec2f(9.,0.))-w));
++        } else if id<8.5 {
++            // Movement: leaning runner with separated legs and bent arms.
++            d=length(p-vec2f(3.6,-8.2))-2.08;
++            d=min(d,stroke_seg(p,vec2f(1.53,-4.5),vec2f(-1.5,1.5))-1.65);
++            d=min(d,min(stroke_seg(p,vec2f(-7.7,-2.),vec2f(-4.3,-5.3)),stroke_seg(p,vec2f(-4.3,-5.3),vec2f(1.5,-4.5)))-w);
++            d=min(d,min(stroke_seg(p,vec2f(1.5,-4.5),vec2f(5.,-0.8)),stroke_seg(p,vec2f(5.,-0.8),vec2f(9.3,-4.4)))-w);
++            d=min(d,min(stroke_seg(p,vec2f(-1.5,1.5),vec2f(3.3,4.2)),stroke_seg(p,vec2f(3.3,4.2),vec2f(2.,9.3)))-1.25);
++            d=min(d,min(stroke_seg(p,vec2f(-1.6,1.6),vec2f(-5.55,6.1)),stroke_seg(p,vec2f(-5.55,6.1),vec2f(-9.6,6.1)))-1.19);
++        } else if id<10.5 {
++            // Combat: a shield with a diagonal blade.
++            let side=stroke_seg(q,vec2f(8.2,-5.93),vec2f(8.2,0.));
++            let crest=stroke_seg(q,vec2f(0.,-9.15),vec2f(8.2,-5.93));
++            let lower=abs(length(q+vec2f(2.,0.))-10.2);
++            d=min(min(side,crest),max(lower,-p.y))-w;
++            d=min(d,stroke_seg(p,vec2f(-3.1,3.13),vec2f(3.11,-3.13))-1.22);
++        } else if id<12.5 {
++            // Close.
++            d=stroke_seg(a,vec2f(0.),vec2f(6.9))-1.62;
++        } else if id<13.5 {
++            // Editor.
++            d=abs(box_sdf(a-vec2f(5.02),vec2f(1.61))-1.35)-w;
++        } else if id<14.5 {
++            // Search.
++            d=min(abs(length(p+vec2f(2.25))-6.72)-1.26,stroke_seg(p,vec2f(2.54),vec2f(8.86))-1.42);
++        } else if id<16.5 {
++            let arrow=vec2f(p.x*select(-1.,1.,id>15.5),a.y);
++            d=stroke_seg(arrow,vec2f(-2.85,6.42),vec2f(3.57,0.))-1.45;
++        } else if id<17.5 {
++            d=stroke_seg(p,vec2f(-6.,6.),vec2f(6.,-6.))-1.44;
++            d=min(d,stroke_seg(p,vec2f(-4.,-6.),vec2f(6.,-6.))-1.44);
++            d=min(d,stroke_seg(p,vec2f(6.,4.),vec2f(6.,-6.))-1.44);
++        } else if id<18.5 {
++            d=min(abs(length(p)-8.65)-w,stroke_seg(p,vec2f(0.,0.),vec2f(0.,4.1))-1.19);
++            d=min(d,length(p-vec2f(0.,-3.66))-1.28);
++        } else {
++            // Eight scalloped lobes around a separate circular bore.
++            let major=max(a.x,a.y);
++            let minor=min(a.x,a.y);
++            let fold=vec2f(max(major,(major+minor)*0.70710678),min(minor,(major-minor)*0.70710678));
++            let gear=min(length(p)-7.10,box_sdf(fold-vec2f(7.72,0.),vec2f(0.75,0.64))-1.06);
++            d=min(abs(gear)-0.97,abs(length(p)-2.75)-1.14);
++            back=max(gear,4.4-length(p))+0.4;
++        }
++    } else if k<0.5 {
+         // Two concave stars and a spark, with shining centres.
+         let s=p-vec2f(-1.9,1.6);
+@@ -135,4 +203,70 @@ fn rail_glyph(i:Varyings)->vec4f {
+     return vec4f(i.color.rgb*(1.06-0.16*i.uv.y),coverage*i.color.a);
+ }
++// R3 uses the spare lower half of each material interval. Only the three
++// menu windows and independent HUD lenses can request the shared backdrop.
++// Buttons inside a window draw directly on its glass without sampling it.
++fn liquid_surface(i:Varyings,screen:vec2f,q:vec2f,p:vec2f,d:f32,aa:f32,mask:f32)->vec4f {
++    let mode=i.style.w;
++    let lens=mode>2.5;
++    let control=fract(mode)>0.74;
++    let phase=clamp((fract(mode)-select(0.52,0.76,control))*5.,0.,1.);
++    let depth=max(-d,0.);
++    let outer=1.-smoothstep(0.,0.68+aa,abs(depth-0.48));
++    let v=i.uv.y;
++    let fall=1.-v;
++    let tint=i.color.rgb;
++    let opacity=i.color.a;
++    let streak=1.-smoothstep(0.,0.235,abs(i.uv.x+0.39*v-0.255));
++    let edgeShade=smoothstep(0.58,1.,v);
++    if (!lens && !control) {
++        // Simple clearcoat for controls. The top and foot catch different
++        // light; no exp, texture read, second draw or extra blur surface.
++        let round=clamp((min(q.x,q.y)+2.)*0.38,0.,1.);
++        let broad=0.075*fall*fall+0.065*streak-0.025*edgeShade;
++        let rim=outer*(0.15+0.21*fall+round*0.29);
++        let core=tint+vec3f(0.85,0.9,1.)*broad;
++        return vec4f(mix(core,vec3f(0.96,0.98,1.),rim),mask*(opacity+(1.-opacity)*rim*0.62*smoothstep(0.,0.32,opacity)));
++    }
++    let side=select(vec2f(0.,sign(p.y)),vec2f(sign(p.x),0.),q.x>q.y);
++    let n=max(q,vec2f(0.))*sign(p);
++    let normal=select(side,n/max(length(n),0.00001),dot(n,n)>0.000001);
++    let axis=dot(normal,vec2f(-0.49,-0.8717));
++    let facet=axis*axis*axis*axis;
++    let corner=smoothstep(-max(1.,i.style.z),0.,min(q.x,q.y));
++    let glint=1.-smoothstep(0.,0.12,abs(i.uv.x+0.32*v-phase*1.66+0.16));
++    let bevel=exp(-depth*select(0.164,0.218,control));
++    let lip=1.-smoothstep(0.,1.12,abs(depth-2.1));
++    var col=tint;
++    var a=opacity;
++    if (lens && any(textureDimensions(backdrop)!=textureDimensions(glyphs))) {
++        // Same UV limits as lens_bounds(). Sharper change of direction at
++        // the edge gives two visible bands from ONE bilinear sample.
++        let bend=bevel*(0.78+0.22*facet);
++        let uv=screen-normal*vec2f(0.011,0.022)*bend;
++        let scene=textureSampleLevel(backdrop,linear_sampler,uv,0.).rgb;
++        let y=dot(scene,vec3f(0.213,0.715,0.072));
++        let clear=mix(vec3f(y),scene,1.13);
++        // Preserve the scene in the catalogue. The inspector has unboxed
++        // white labels, so compress highlights further in narrow windows.
++        let narrow=1.-smoothstep(125.,195.,i.style.x);
++        let knee=(0.09+0.31*narrow)*smoothstep(0.36,0.93,y);
++        let transmit=select(0.91-0.118*y-knee,0.47-0.28*y,control);
++        col=mix(tint,clear,transmit-0.09*bevel);
++    } else {
++        a*=select(0.59,0.83,control);
++    }
++    let light=0.5+0.5*axis;
++    let fresnel=outer*clamp(0.20+0.58*facet+0.36*corner+0.32*glint,0.,0.96);
++    let shine=0.022*fall+0.045*streak+bevel*(0.018+0.13*facet+0.11*corner+0.19*glint);
++    col*=1.-lip*(0.11+0.19*(1.-light));
++    col+=vec3f(0.84,0.92,1.)*(shine+lip*light*0.10);
++    if control {
++        let arc=1.-smoothstep(0.,0.065,abs(v-0.134-0.18*(i.uv.x-0.5)*(i.uv.x-0.5)));
++        let body=1.-smoothstep(0.14,0.49,abs(v-0.46));
++        col=col*(1.-0.27*body)+vec3f(0.84,0.91,1.)*(0.145*fall*fall+0.21*streak*arc+0.08*edgeShade);
++    }
++    a+=(1.-a)*fresnel*0.78*smoothstep(0.,0.24,a);
++    return vec4f(mix(col,vec3f(0.97,0.99,1.),fresnel),a*mask);
++}
+ fn shade(i: Varyings, backdrop_uv:vec2f) -> vec4f {
+  let mode = i.style.w;
+@@ -196,4 +330,7 @@ fn shade(i: Varyings, backdrop_uv:vec2f) -> vec4f {
+  let mask = 1.-smoothstep(-aa,0.,d);
+  if (mode < 1.5) { return vec4f(i.color.rgb,i.color.a*mask); }
++ if (mode<1.98 || (mode>2.5 && mode<2.98)) {
++    return liquid_surface(i,backdrop_uv,q,p,d,aa,mask);
++ }
+  let n = max(q,vec2f(0.))*sign(p);
+  let normal = select(select(vec2f(0.,1.),vec2f(1.,0.),q.x > q.y),

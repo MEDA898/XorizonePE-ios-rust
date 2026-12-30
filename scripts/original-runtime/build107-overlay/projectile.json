@@ -1,0 +1,24 @@
+{
+  "base": "5b1caead32feefc7a2530ca38bb222e93444fe5a",
+  "source_patch": "fa4e1f91474f93af13824f8b0e275e2c0cd127ebf923565d6813ddb6d06ea5c7",
+  "manifest": "bdba6bb3df4df851ce7e713ab0c3fd97f2810a8a1c9dc5965e2741410698e13b",
+  "changed": {
+    "engine/crates/horizon-client/src/game/visuals/flight.rs": {
+      "before": "a7d61c2aec5247026bf4c1a12cf79475683a43094cf1c2d29f4458077fbdbfda",
+      "after": "4e77c3269e805f748bc2d93c3a45125e1d18c4095cdbc40294e1fbfe981527e9"
+    },
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": {
+      "before": "844a0ac524ff7b1e81e0cd209514d5f783584ddfa5c563e08c316963871ec80f",
+      "after": "5898258d38d6d717ac356ed546c164999da037f6434d4c8778578d6eeb1c7f7a"
+    },
+    "engine/crates/horizon-client/src/game/visuals/panels.rs": {
+      "before": "acc322cfcfbc05c59c773fdb6472705d99a74612bd9f2480d8f7e4e5fa23d253",
+      "after": "5b575ff87e075760d8f34be2d8543de4d35bb1d0cdfbf58a9ddfbae79561e04c"
+    },
+    "engine/crates/horizon-client/src/game/visuals/scene.rs": {
+      "before": "7d51d032be5f2b4d3e15c6ba0aac7dbaa162b2f707272c1dbebf2b8cd3aa3886",
+      "after": "8ee59834caf044542b01a0aec8f76af6011f83991ab072ad21b68f64baf0a7b7"
+    }
+  },
+  "patch_sha256": "ef9456c585acf14348453d48a3e6fa04d7881844b6539a260903515dc27b1471"
+}

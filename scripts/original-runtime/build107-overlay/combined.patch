@@ -1,0 +1,177 @@
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index 9f949eb..d771307 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -783,11 +783,24 @@ impl Game<'_> {
+             && self.visuals.docs.is_none() && self.visuals.mode!=Mode::Edit {
+             self.visuals.begin_pause();
+         }
++        // Never cache a player, surface, companion or an old access decision.
++        // Capture only the open menu immediately before the normal reset.
++        #[cfg(target_os="ios")]
++        let interrupted = pause::take_return() && self.visuals.was_accessible
++            && self.visuals.mode == Mode::Menu && self.visuals.pausing.is_none()
++            && self.visuals.typing.is_none() && self.visuals.docs.is_none();
+         if !self.visuals.sync_test_access() {
+             return;
+         }
+         self.visuals.badge_tick();
+         let scope = self.visual_world_key();
++        #[cfg(target_os="ios")]
++        if interrupted && self.visuals.location.key == scope && self.visuals.accessible()
++            && self.player.is_some() && !self.shows_panorama() && self.screen == Screen::Playing
++            && !self.screen_over_playing() && !self.ui.hide_gui && !self.pad.touch.editing()
++            && !self.pack_prompt_open() {
++            self.visuals.mode = Mode::Menu;
++        }
+         if self.visuals.location.key != scope {
+             let v = &mut self.visuals;
+             v.location.key = scope;
+@@ -996,13 +1009,15 @@ impl Game<'_> {
+         let custom_blast = v.on(Fx::Blast) && blast::Mode::from_index(v.get(Fx::Blast).style).custom();
+         v.motion.explosions.tick(now, in_world && custom_blast);
+         let jump = v.on(Fx::Jump);
+-        if v.on(Fx::Projectiles) && in_world {
++        if v.on(Fx::Projectiles) && in_world && !player.health.dead_or_dying() {
++            let settings = v.get(Fx::Projectiles);
++            let range = flight::range(settings);
+             let a=self.clock.fraction().clamp(0.,1.);
+             let paths=&mut v.motion.flights;
+-            paths.prune(now);
++            paths.begin(now);
+             let mut sample=|kind,id,from:[f64;3],to:[f64;3]| {
+-                let p=DVec3::from_array(from).lerp(DVec3::from_array(to),a);
+-                paths.sample((kind,id),p,eye,now);
++                paths.observe((kind,id), DVec3::from_array(from), DVec3::from_array(to),
++                              a, eye, range, now);
+             };
+             for e in self.creatures.projectiles.iter().filter(|e|!e.stuck).take(80) {
+                 let (p,q)=(e.previous,e.position);
+@@ -1019,6 +1034,7 @@ impl Game<'_> {
+             for (id,p,q) in self.potions.visual_potions().take(32) {
+                 sample(2,id,[p.x,p.y,p.z],[q.x,q.y,q.z]);
+             }
++            paths.finish();
+         } else { v.motion.flights=Default::default(); }
+         let m = &mut v.motion;
+         if free {
+diff --git a/engine/crates/horizon-client/src/game/visuals/panels.rs b/engine/crates/horizon-client/src/game/visuals/panels.rs
+index 6adf2ce..d0d78ef 100644
+--- a/engine/crates/horizon-client/src/game/visuals/panels.rs
++++ b/engine/crates/horizon-client/src/game/visuals/panels.rs
+@@ -11,8 +11,8 @@ impl State {
+             Fx::Blast=>self.tr("Classic keeps game particles. Minimal removes them. Nova, Ember and Prism use your color and motion settings. Damage and sound stay unchanged.","Classic сохраняет частицы игры, Minimal убирает их. Для Nova, Ember и Prism выберите цвет и настройте разлёт. Звук и урон не меняются."),
+             Fx::Pet=>self.tr("Your companion follows your path, jumps up steps and flashes red on contact with a swing. Adjust size, distance, response and accent colour.","Питомец идёт следом, запрыгивает на блоки и краснеет при попадании. Настройте размер, дистанцию, отклик и цвет деталей."),
+             Fx::Jump=>self.tr("Choose a pattern and set the radius and expansion rate. Look down or switch to third person to see the ring.","Выберите узор, радиус и скорость раскрытия. Кольцо появляется под ногами. Посмотрите вниз или включите вид от третьего лица."),
+-            Fx::Predict=>self.tr("Aim at a surface. The path estimates block impact without spread or entity hits. A solid ring shows splash range. Dashes show the initial cloud.","Прогноз до поверхности без учёта разброса и попаданий в существ. Сплошной круг показывает радиус брызг, пунктир — начальный размер облака."),
+-            Fx::Projectiles=>self.tr("A trail follows a projectile after launch. Choose the ribbon, stars or diamonds and adjust its lifetime and width.","След тянется за летящим снарядом. Выберите ленту, звёзды или ромбы. Настройте время исчезновения и ширину."),
++            Fx::Predict=>self.tr("Block hit and straight distance from launch. Spread and entities can change it. + opens RGBA. Tap the second swatch and range to cycle.","Метка блока и расстояние по прямой от старта. Разброс и существа меняют результат. «+» открывает RGBA. Нажмите второй цвет или дальность для смены."),
++            Fx::Projectiles=>self.tr("Only launched projectiles leave trails. + opens RGBA. Tap the second swatch or range to cycle. Lifetime controls fading.","Только для летящих снарядов. «+» открывает RGBA. Нажмите второй цвет или дальность для смены. Длина задаёт время затухания."),
+             Fx::Look=>self.tr("Drag to orbit the player without changing direction. Pin a button to return to your first-person view.","Вращайте камеру пальцем, сохраняя курс персонажа. Закрепите кнопку для быстрого возврата в вид от первого лица."),
+             Fx::Target|Fx::Focus=>self.tr("Another hit restarts the timer. Drag the duration slider to keep the response visible for longer.","Повторное попадание перезапускает таймер. Увеличьте время, чтобы дольше видеть отклик после удара."),
+             Fx::AutoArmor=>self.tr("Compares armor, toughness, protection enchantments and wear. Keeps bound gear, elytra and other utility items. Swaps only in your private world.","Сравнивает защиту, твёрдость, чары и износ. Сохраняет элитры и предметы с проклятием несъёмности. Меняет броню только в своём закрытом мире."),
+@@ -162,6 +162,10 @@ impl State {
+             c.text(x + 6., b + 49., text, 15., MUTED, w - 12.);
+             return;
+         }
++        if matches!(f, Fx::Predict | Fx::Projectiles) {
++            self.flight_controls(c, x, y, w, f);
++            return;
++        }
+         if has_color(f) {
+             // Leave reset on its own row for widgets with a background picker.
+             let shared=matches!(f,Fx::Watermark|Fx::Pickup);
+@@ -265,16 +269,6 @@ impl State {
+             );
+         }
+         b += arr.len().div_ceil(2) as f32 * dy;
+-        if matches!(f, Fx::Predict | Fx::Projectiles) && self.notice.is_empty() {
+-            let limit=if liquid {228.}else{self.layout()[3]-88.};
+-            let h=(limit-(b-y)).min(101.);
+-            let trail=f==Fx::Projectiles;
+-            if h>=38. {
+-                scene::flight_sample(c,[x,b+4.,w,h],s,trail,self.now,!self.cfg().classic);
+-            } else if trail && w>=280. {
+-                scene::flight_sample(c,[x+w*0.53,b-40.,w*0.46,32.],s,true,self.now,!self.cfg().classic);
+-            }
+-        }
+         if matches!(f, Fx::Sound | Fx::HurtSound) {
+             self.button(
+                 c,
+@@ -333,6 +327,64 @@ impl State {
+             c.text(x, (y + 213.).max(b+33.), &self.notice, 14., ICE, w);
+         }
+     }
++    // Use existing profile actions, including Reset and the RGBA picker.
++    // No additional preference file or gesture handling is needed.
++    fn flight_controls(&self, c: &mut Canvas, x: f32, y: f32, w: f32, f: Fx) {
++        let s = self.get(f);
++        let trail = f == Fx::Projectiles;
++        let row = y + 81.;
++        let stride = ((w - 132.) / COLORS.len() as f32).clamp(12., 32.);
++        let diameter = (stride - 6.).min(22.);
++        for (i, col) in COLORS.iter().enumerate() {
++            let at = x + i as f32 * stride;
++            let left = at + (stride - diameter) * 0.5;
++            let top = row + (26. - diameter) * 0.5;
++            if i == s.color && s.rgba.is_none() {
++                c.panel([left-2.,top-2.,diameter+4.,diameter+4.],diameter*0.5+2.,W,false);
++            }
++            c.panel([left,top,diameter,diameter],diameter*0.5,*col,false);
++            self.zone([at,row-2.,stride,30.], Swatch(f, i));
++        }
++        let left = x + stride * COLORS.len() as f32 + 2.;
++        let chip = [left,row,30.,26.];
++        c.panel(chip,9.,s.tint(),true);
++        center(c,chip,"+",17.,if s.tint()[1]>158 {INK} else {W});
++        self.zone(chip,Palette(Some(f)));
++        let accent = [left+36.,row,27.,26.];
++        c.panel(accent,8.,COLORS[s.accent % COLORS.len()],true);
++        self.zone([left+34.,row-2.,31.,30.],Second(f));
++        let distance = format!("{} {}",flight::range(s) as u32,self.tr("bl","бл."));
++        self.button(c,[x+w-60.,row,60.,27.],&distance,Background(f),false);
++
++        let half = (w - 34.) * 0.5;
++        let top = y + 116.;
++        for (i, &(en,ru)) in params(f).iter().enumerate() {
++            let rect = [x+6.+(i%2) as f32*(half+23.),top+(i/2) as f32*40.,half,34.];
++            self.slider(c,rect,self.tr(en,ru),s.value[i],Slide(Some(f),i));
++        }
++        let b = top + 40.;
++        let gradient = self.tr("Gradient","Градиент");
++        if trail {
++            let start = x + half + 23.;
++            let width = (w - half - 29.) * 0.5;
++            self.button(c,[start,b,width,31.],gradient,Flag(f,0),s.flags[0]);
++            self.button(c,[start+width+6.,b,width,31.],self.tr("Glow","Свет"),Flag(f,1),!s.flags[1]);
++        } else {
++            let width = (w - 12.) / 3.;
++            let labels = [gradient,self.tr("Impact","Метка"),self.tr("Distance","Дистанция")];
++            for (i, name) in labels.iter().enumerate() {
++                let active = if i==0 {s.flags[i]} else {!s.flags[i]};
++                self.button(c,[x+i as f32*(width+6.),b,width,31.],name,Flag(f,i),active);
++            }
++        }
++        let h = (self.layout()[3] - 274.).min(101.);
++        if !self.notice.is_empty() {
++            c.text(x,b+38.,&self.notice,14.,ICE,w);
++        } else if h >= 24. {
++            scene::flight_sample(c,[x,b+39.,w,h],s,trail,self.now,!self.cfg().classic);
++        }
++    }
++
+     pub(in super::super) fn site_index(&self, f: Fx) -> Option<usize> {
+         let list = if f == Fx::Death {
+             &self.cfg().deaths
+diff --git a/engine/crates/horizon-client/src/game/visuals/liquid.rs b/engine/crates/horizon-client/src/game/visuals/liquid.rs
+index 1b051d6..d349995 100644
+--- a/engine/crates/horizon-client/src/game/visuals/liquid.rs
++++ b/engine/crates/horizon-client/src/game/visuals/liquid.rs
+@@ -206,6 +206,7 @@ impl State {
+         let min_h = match f {
+             Fx::Sky => 94. + 2. * ((self.layout()[3] - 171.) * 0.5).clamp(64., 94.),
+             Fx::Swing => 239.,
++            Fx::Predict | Fx::Projectiles => (199. + (self.layout()[3] - 274.).clamp(0., 101.)).max(232.),
+             _ => 232.,
+         };
+         self.fit_panel(c, r, [386., min_h], |c, [x, y, w, h_available]| {

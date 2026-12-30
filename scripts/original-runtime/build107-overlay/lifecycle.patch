@@ -1,0 +1,89 @@
+diff --git a/ios/VisualsTestAccess.swift b/ios/VisualsTestAccess.swift
+--- a/ios/VisualsTestAccess.swift
++++ b/ios/VisualsTestAccess.swift
+@@ -16,2 +16,3 @@
+     static let shared = VisualsTestAccess()
++    private var interruptedMenu = false
+     enum Status: Equatable {
+@@ -40,3 +41,6 @@
+                 MainActor.assumeIsolated {
+-                    if self?.canUse == true && HorizonVisualsSwitch.isOn {
++                    // Capture the presentation edge before suspend invalidates access.
++                    // canUse may already be false during a system gesture.
++                    if HorizonVisualsSwitch.isOn {
++                        if self?.canUse == true { self?.interruptedMenu = true }
+                         visualsPresentationStep(0)
+@@ -47,2 +51,5 @@
+         }
++        lifecycle.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
++            MainActor.assumeIsolated { self?.interruptedMenu = false }
++        })
+         for event in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
+@@ -93,2 +100,3 @@
+         if state != .checking && UIApplication.shared.applicationState == .active {
++            interruptedMenu = false
+             visualsPresentationStep(2)
+@@ -141,3 +149,4 @@
+                         if self.status != .allowed {self.status = .allowed}
+-                        visualsPresentationStep(2)
++                        visualsPresentationStep(self.interruptedMenu ? 3 : 2)
++                        self.interruptedMenu = false
+                         self.expiry=Task { [weak self] in
+diff --git a/engine/crates/horizon-client/src/game/visuals/pause.rs b/engine/crates/horizon-client/src/game/visuals/pause.rs
+--- a/engine/crates/horizon-client/src/game/visuals/pause.rs
++++ b/engine/crates/horizon-client/src/game/visuals/pause.rs
+@@ -99,3 +99,8 @@
+     pub(super) struct Hold(AtomicU64);
++    // One-shot marker, never a substitute for a current engine lease.
++    const RETURNED: u64 = u64::MAX - 1;
+     impl Hold {
++        pub fn take_return(&self) -> bool {
++            self.0.compare_exchange(RETURNED, 0, Ordering::AcqRel, Ordering::Acquire).is_ok()
++        }
+         pub const fn new() -> Self {
+@@ -108,3 +113,5 @@
+                     0 => Some(u64::MAX),
+-                    1 if state == u64::MAX => Some(now.saturating_add(350).min(u64::MAX - 1)),
++                    1 if state == u64::MAX => Some(now.saturating_add(350).min(RETURNED - 1)),
++                    3 if state != u64::MAX && state != RETURNED =>
++                        Some(if now < state { RETURNED } else { 0 }),
+                     2 if state != u64::MAX => Some(0),
+@@ -115,3 +122,3 @@
+             match self.0.load(Ordering::Acquire) {
+-                0 => false,
++                0 | RETURNED => false,
+                 u64::MAX => true,
+@@ -135,2 +142,6 @@
+         CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64
++    }
++    #[cfg(target_os = "ios")]
++    pub(in super::super::super) fn take_return() -> bool {
++        HOLD.take_return()
+     }
+@@ -176,3 +187,3 @@
+ #[cfg(target_os = "ios")]
+-pub(in super::super) use presentation::hold_frame;
++pub(in super::super) use presentation::{hold_frame,take_return};
+ #[cfg(target_os = "ios")]
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -790,2 +790,8 @@
+         }
++        // Never cache a player, surface, companion or an old access decision.
++        // Capture only the open menu immediately before the normal reset.
++        #[cfg(target_os="ios")]
++        let interrupted = pause::take_return() && self.visuals.was_accessible
++            && self.visuals.mode == Mode::Menu && self.visuals.pausing.is_none()
++            && self.visuals.typing.is_none() && self.visuals.docs.is_none();
+         if !self.visuals.sync_test_access() {
+@@ -795,2 +801,9 @@
+         let scope = self.visual_world_key();
++        #[cfg(target_os="ios")]
++        if interrupted && self.visuals.location.key == scope && self.visuals.accessible()
++            && self.player.is_some() && !self.shows_panorama() && self.screen == Screen::Playing
++            && !self.screen_over_playing() && !self.ui.hide_gui && !self.pad.touch.editing()
++            && !self.pack_prompt_open() {
++            self.visuals.mode = Mode::Menu;
++        }
+         if self.visuals.location.key != scope {

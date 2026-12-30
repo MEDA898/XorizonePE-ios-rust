@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "base": "Horizon PE 0.24.38 Build106 (assembled engine)",
+  "commit": "712cff20b182589f5e7739506c735254e65e4706",
+  "apply_root": "directory containing engine/",
+  "ui_version": "v0.1.1",
+  "files": {
+    "engine/crates/horizon-client/src/game/visuals/config.rs": {
+      "before": "d5b6eb39ee0173dcafdd2475a5fb03a2b73fcbae1cdb997c6128ab13a4437bcc",
+      "after": "21c6cbd6413fe7d2f518b7d55dc0f170c3febf36229ac049ca4e1957a04ed717"
+    },
+    "engine/crates/horizon-client/src/game/visuals/liquid.rs": {
+      "before": null,
+      "after": "d03e81a6a64625f2ed5ebaab3a3ed617f9b20ef67f02559b6b1b2a39c5074330"
+    },
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": {
+      "before": "ece23f6cb3084ad7e6e1b69b0067ec52dcbe0e0594fe6afff59cf88194aeca38",
+      "after": "6c8d448b23dd307d4e224926030fe6e6fd89761da6a1aaf27e1e5efc7fb11441"
+    },
+    "engine/crates/horizon-client/src/game/visuals/panels.rs": {
+      "before": "acc322cfcfbc05c59c773fdb6472705d99a74612bd9f2480d8f7e4e5fa23d253",
+      "after": "37445ce7767bd762e7fc9c314e5b368b1b5afc191ce054576994787c00e6c326"
+    },
+    "engine/crates/horizon-client/src/game/visuals/swing_motion.rs": {
+      "before": null,
+      "after": "f2b0ded9e5d73733faf966cc5958e37f79683b0d432401dd97e686a777e92e2e"
+    },
+    "engine/crates/horizon-client/src/game/visuals/ui.rs": {
+      "before": "2b24329fd8fd8c8df2eda5d20e93e5b2e73071b61dac6e7dd79517c9c87a31c8",
+      "after": "823215ba37e6abab587ee03a8775ce1a4a95e00d705a4836243daa7bb0884dd4"
+    },
+    "engine/crates/horizon-client/src/game/visuals/world_panel.rs": {
+      "before": "75a9f435f17e49639d56b75cec585c2a42efd0bf12e46ad39576a5fb69df7931",
+      "after": "a0836266068b362198b8d6052e42fa574e397b7971a6fe48f1731d3507f31cd2"
+    },
+    "engine/crates/horizon-client-render/src/gfx/visuals.rs": {
+      "before": "527e457b7adf12089fd912925cea1937a7bdc5e06c5bc344e9b2a39fcf727f8a",
+      "after": "834109634b8409cf73702579848b56401dc417410bde4bf21047f439840be846"
+    },
+    "engine/crates/horizon-client-render/src/gfx/visuals.wgsl": {
+      "before": "e1aa8a5b97d413cf82cfb38d5b7329ec38392c2ee3d3f2374e1c3f2d270324b1",
+      "after": "9e0d99c1fdd2948852955ff4d6bff4d10e7d6e6c476a0a0cb5129ac65b8c29cc"
+    }
+  },
+  "revision": 3,
+  "patch_sha256": "124fb758c8c4729d62459ffa294b6bfec5d13bf89286e39cc070a9328559b3fe"
+}

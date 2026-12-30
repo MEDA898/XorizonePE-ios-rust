@@ -1,0 +1,17 @@
+{
+  "files": {
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": {
+      "before": "6c8d448b23dd307d4e224926030fe6e6fd89761da6a1aaf27e1e5efc7fb11441",
+      "after": "5fe4cd9240a1d175568c81788b4cb05e5d251d31a9dd9759ad1298109cd26538"
+    },
+    "engine/crates/horizon-client/src/game/visuals/panels.rs": {
+      "before": "37445ce7767bd762e7fc9c314e5b368b1b5afc191ce054576994787c00e6c326",
+      "after": "741a8f6e4f0a0b0c20fac74d3523c35ef06fa0b32cff31d4714c9f1b3a74b519"
+    },
+    "engine/crates/horizon-client/src/game/visuals/liquid.rs": {
+      "before": "d03e81a6a64625f2ed5ebaab3a3ed617f9b20ef67f02559b6b1b2a39c5074330",
+      "after": "bfac0119fa464934994cb43765db5baa9721d10ccfc05017aa7d641e9b1ea19e"
+    }
+  },
+  "patch_sha256": "2b26736235dc8641278bd351db5849285f9a404c51ea9f7610edaba3577694d9"
+}
