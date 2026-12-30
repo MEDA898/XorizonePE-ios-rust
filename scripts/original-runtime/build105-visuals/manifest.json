@@ -2,7 +2,7 @@
   "schema": 1,
   "base_build": 103,
   "base_commit": "e063ad110c2a40856589c34767cf570ef482c51c",
-  "source_patch_sha256": "cec7c91b38633b739185f3ef9e2e25ec8a745a5eda33e651d785c8806276c428",
+  "source_patch_sha256": "0594a31b70bfb085f673581ac80ed7b562e84244191b1f637334e3bebf8291c8",
   "files": {
     "engine/crates/horizon-client/src/game/visuals/markers.rs": {
       "before": "1972cf400fca18508f82cc76e89a3311282ab241ead5efbdb9e1e1c6ee8a38d6",
@@ -15,6 +15,26 @@
     "engine/crates/horizon-client/src/game/render_tick.rs": {
       "before": "b92d3ae2004953e67de336c0abf7bc22b53fea2f4e11a5b71f1b0db4c5917c7a",
       "after": "6c0c8f10061f63ce765a5b24cfb26648dff902f9fd2c3e1ca4ca284f124eeae2"
+    },
+    "engine/crates/horizon-client/src/game/visuals/ui.rs": {
+      "before": "d57a790094c08e6e9ac7d22810550acad27b542f67594f8293ee6db1ee852c27",
+      "after": "cd3e80835b66eaf39175adfd63307bb44667c16b72d9a92ce5da8b4be68e7d5e"
+    },
+    "engine/crates/horizon-client/src/game/visuals/config.rs": {
+      "before": "5a8f88028ba5aa2174ee5c06a3a24ec33030685a808098d21ee9cbcc7a0ea30d",
+      "after": "c2caa994b28243a9d3022121d7c43b92f699e226d9dd760f5aef1ef65d94aba4"
+    },
+    "engine/crates/horizon-client/src/game/visuals/instruments.rs": {
+      "before": "0afcbf5cf7948d3202ce4fdf87752c98f24add9bf4ae0d384d90ae3068251d40",
+      "after": "71445aa747b70cb5d6294740921f68c221dfdc0f6c60f4bc02d51c8ca859622b"
+    },
+    "engine/crates/horizon-client/src/game/visuals/work_panel.rs": {
+      "before": "82be80c50e4594d717e070ecfd2860a87da40c4b9853a4be8aad75f0170c471f",
+      "after": "4b3b4498ebb7b35e22bd6672e9d655ae96f8c6fdc04c5f253fad24bf7fd74b09"
+    },
+    "engine/crates/horizon-client-render/src/gfx/visuals.rs": {
+      "before": "72954166698404508455a1ea76c4ae34c5b72c5cc58a475131a6fa02ec0d6ddb",
+      "after": "527e457b7adf12089fd912925cea1937a7bdc5e06c5bc344e9b2a39fcf727f8a"
     }
   },
   "exact_anchor": {

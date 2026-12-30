@@ -30,3 +30,19 @@ with tempfile.TemporaryDirectory() as d:
     out=Path(d)/'pointer-tests'
     subprocess.run(['rustc','--edition','2024','--test',str(p),'-o',str(out)],check=True)
     subprocess.run([str(out)],check=True)
+
+ui=(root/'engine/crates/horizon-client/src/game/visuals/ui.rs').read_text()
+unit='type Rect = [f32;4];\n'+ui[ui.index('pub(super) fn stretch_rect'):ui.index('fn contains(')].replace('pub(super) fn','fn')
+with tempfile.TemporaryDirectory() as d:
+    p=Path(d)/'resize.rs';p.write_text(unit)
+    out=Path(d)/'resize-tests'
+    subprocess.run(['rustc','--edition','2024','--test',str(p),'-o',str(out)],check=True)
+    subprocess.run([str(out)],check=True)
+canvas=(root/'engine/crates/horizon-client-render/src/gfx/visuals.rs').read_text()
+method=canvas[canvas.index('    pub fn hud_checkpoint'):canvas.index('    /// These view-dependent labels',canvas.index('    pub fn hud_checkpoint'))]
+unit='#[derive(Clone,Copy)] struct Vertex {pos:[f32;4],style:[f32;4]}\nstruct Canvas {ui:Vec<Vertex>,size:[f32;2],opening:f32}\nimpl Canvas {\n'+method+'}\n#[test]\nfn scoped_canvas_stretch_keeps_previous_geometry_and_shader() {\n let v=Vertex{pos:[-0.8,0.8,0.,1.],style:[50.,25.,8.,2.]};\n let w=Vertex{pos:[-0.6,0.6,0.,1.],style:[50.,25.,8.,2.]};\n let mut c=Canvas{ui:vec![v,w],size:[1000.,500.],opening:1.};\n c.stretch_hud_since(1,[100.,50.,100.,50.],[100.,50.,200.,50.]);\n assert_eq!(c.ui[0].pos,v.pos);\n assert!((c.ui[1].pos[0]+0.4).abs()<0.00001);\n assert!((c.ui[1].pos[1]-0.6).abs()<0.00001);\n assert_eq!(c.ui[1].style,[100.,25.,8.,2.]);\n}\n'
+with tempfile.TemporaryDirectory() as d:
+    p=Path(d)/'canvas_resize.rs';p.write_text(unit)
+    out=Path(d)/'canvas-resize-tests'
+    subprocess.run(['rustc','--edition','2024','--test',str(p),'-o',str(out)],check=True)
+    subprocess.run([str(out)],check=True)
