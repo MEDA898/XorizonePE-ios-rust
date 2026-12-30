@@ -1,0 +1,2636 @@
+diff --git a/engine/crates/horizon-client-render/src/packs.rs b/engine/crates/horizon-client-render/src/packs.rs
+index 6a9d3f2..7db3ffa 100644
+--- a/engine/crates/horizon-client-render/src/packs.rs
++++ b/engine/crates/horizon-client-render/src/packs.rs
+@@ -1049,6 +1049,7 @@ fn server_metadata(path: &Path) -> Result<serde_json::Value, &'static str> {
+             && file.read_exact(&mut tail).is_ok()
+             && tail.windows(4).any(|w| w == b"PK\x05\x06");
+         log::warn!("Horizon: unreadable ZIP structure: header={head}, eocd-marker={footer}");
++        log::warn!("Horizon: unreadable ZIP footer: {}", Zip::footer_diagnostics(path));
+     }
+     let archive = Zip::open(path).map_err(|error| {
+         report_zip_failure(path, &error);
+diff --git a/engine/crates/horizon-client-render/src/zip.rs b/engine/crates/horizon-client-render/src/zip.rs
+index a2e0900..c09c285 100644
+--- a/engine/crates/horizon-client-render/src/zip.rs
++++ b/engine/crates/horizon-client-render/src/zip.rs
+@@ -190,18 +190,27 @@ impl Zip {
+     pub fn open(path: &Path) -> io::Result<Self> {
+         let file = fs::File::open(path)?;
+         let len = file.metadata()?.len();
+-        let mut tail_at = len.saturating_sub((END_HEADER + u16::MAX as usize) as u64);
++        let mut tail_at = len.saturating_sub(FOOTER_SCAN as u64);
+         let mut tail = read_range(&file, tail_at, len)?;
+         if let Some(end) = find_end(&tail) {
+-            let directory = u32_at(&tail, end + 12);
+-            let start = (tail_at + end as u64).saturating_sub(directory.into());
+-            // All ones says the real length is in the Zip64 record instead.
+-            if directory != u32::MAX && start < tail_at {
++            // The ZIP64 footer lies between the central directory and legacy
++            // EOCD; never count its bytes as central-directory entries.
++            let start = if let Some(z) = fixed_zip64(&tail, end) {
++                // At most the existing server-download maximum; larger local
++                // directories remain readable by the file-backed Reader.
++                (z.size <= 262_144_000).then(|| (tail_at + z.at as u64).checked_sub(z.size)).flatten()
++            } else if locator_at(&tail, end).is_none() {
++                let size = u32_at(&tail, end + 12);
++                (size != u32::MAX).then(|| (tail_at + end as u64).checked_sub(size as u64)).flatten()
++            } else {
++                None
++            };
++            if let Some(start) = start.filter(|&start| start < tail_at) {
+                 tail_at = start;
+                 tail = read_range(&file, tail_at, len)?;
+             }
+         }
+-        normalize_end(&mut tail);
++        normalize_end(&mut tail, tail_at, Some(&file))?;
+         Self::new(Reader {
+             file: Some(Arc::new(file)),
+             tail: Arc::from(tail),
+@@ -210,7 +219,7 @@ impl Zip {
+         })
+     }
+     pub fn from_bytes(mut data: Vec<u8>) -> io::Result<Self> {
+-        normalize_end(&mut data);
++        normalize_end(&mut data, 0, None)?;
+         Self::new(Reader {
+             file: None,
+             tail: Arc::from(data),
+@@ -300,8 +309,11 @@ impl Zip {
+     }
+ }
+ 
+-/// The 22 fixed bytes of the end-of-central-directory record.
++/// EOCD, optional ZIP64 locator and fixed record; bounded even with a maximum comment.
+ const END_HEADER: usize = 22;
++const LOCATOR: usize = 20;
++const ZIP64_FIXED: usize = 56;
++const FOOTER_SCAN: usize = END_HEADER + u16::MAX as usize + LOCATOR + ZIP64_FIXED;
+ 
+ fn u16_at(data: &[u8], at: usize) -> u16 {
+     u16::from_le_bytes(data[at..at + 2].try_into().unwrap())
+@@ -309,51 +321,158 @@ fn u16_at(data: &[u8], at: usize) -> u16 {
+ fn u32_at(data: &[u8], at: usize) -> u32 {
+     u32::from_le_bytes(data[at..at + 4].try_into().unwrap())
+ }
++fn u64_at(data: &[u8], at: usize) -> u64 {
++    u64::from_le_bytes(data[at..at + 8].try_into().unwrap())
++}
+ 
+-/// Where the END record starts. Its comment can hide the signature: scan back
+-/// through the last 64 KiB, like every zip reader.
++/// Prefer the EOCD whose comment really reaches EOF. Also retain the prior
++/// relaxed search for archives with trailing bytes; markers inside comments
++/// must not be preferred merely because they occur at a larger offset.
+ fn find_end(data: &[u8]) -> Option<usize> {
+-    if data.len() < END_HEADER {
+-        return None;
+-    }
++    if data.len() < END_HEADER { return None; }
+     let start = data.len().saturating_sub(END_HEADER + u16::MAX as usize);
+-    (start..=data.len() - END_HEADER).rev().find(|&pos| {
+-        data[pos..pos + 4] == [0x50, 0x4b, 0x05, 0x06]
+-            && pos + END_HEADER + u16_at(data, pos + 20) as usize <= data.len()
+-    })
++    let candidates = || (start..=data.len()-END_HEADER).rev().filter(|&p| {
++        data[p..p+4] == *b"PK\x05\x06"
++            && p + END_HEADER + u16_at(data,p+20) as usize <= data.len()
++    });
++    candidates().find(|&p| p + END_HEADER + u16_at(data,p+20) as usize == data.len())
++        .or_else(|| candidates().next())
++}
++fn locator_at(data: &[u8], end: usize) -> Option<usize> {
++    let at = end.checked_sub(LOCATOR)?;
++    (data[at..at+4] == *b"PK\x06\x07").then_some(at)
++}
++struct FixedZip64 {
++    at: usize,
++    disk: u32,
++    cd_disk: u32,
++    entries_disk: u64,
++    entries: u64,
++    size: u64,
++    offset: u64,
++}
++/// A minimal ZIP64 record immediately preceding its locator. Extended sectors
++/// and unusual layouts are left byte-for-byte to the pinned reader.
++fn fixed_zip64(data: &[u8], end: usize) -> Option<FixedZip64> {
++    let locator = locator_at(data, end)?;
++    let at = locator.checked_sub(ZIP64_FIXED)?;
++    if data[at..at+4] != *b"PK\x06\x06" || u64_at(data,at+4)!=44 { return None; }
++    Some(FixedZip64 { at, disk:u32_at(data,at+16), cd_disk:u32_at(data,at+20),
++        entries_disk:u64_at(data,at+24), entries:u64_at(data,at+32), size:u64_at(data,at+40), offset:u64_at(data,at+48) })
++}
++fn fail_footer(reason: &'static str) -> io::Error {
++    io::Error::new(io::ErrorKind::InvalidData, OpenFailure { phase:"central-directory", reason })
++}
++fn match16(legacy:u16, actual:u64)->bool {legacy==u16::MAX || u64::from(legacy)==actual}
++fn match32(legacy:u32, actual:u64)->bool {legacy==u32::MAX || u64::from(legacy)==actual}
++
++/// Preserve real ZIP64 metadata. Only repair the specific legacy streamed
++/// placeholder (disk 0 or FFFF, central disk 0, both counts 0, nonempty CD)
++/// if every central entry is present in this one file with disk-start=0 and
++/// has an in-file local header. Never zero actual split-disk declarations.
++fn normalize_end(data:&mut [u8], tail_at:u64, file:Option<&fs::File>)->io::Result<()> {
++    let Some(end)=find_end(data) else {return Ok(())};
++    // Two EOF-ending candidates can occur when an ordinary comment contains a
++    // complete fake footer. Do not repair or reject an ambiguous candidate;
++    // the pinned reader must select the real archive from the pristine bytes.
++    let start=data.len().saturating_sub(END_HEADER + u16::MAX as usize);
++    if end>=END_HEADER && (start..=end-END_HEADER).any(|p| {
++        data[p..p+4]==*b"PK\x05\x06"
++            && p+END_HEADER+u16_at(data,p+20) as usize==data.len()
++    }) {return Ok(())}
++    let disk=u16_at(data,end+4);let cd_disk=u16_at(data,end+6);
++    let entries_disk=u16_at(data,end+8);let entries=u16_at(data,end+10);
++    let size=u32_at(data,end+12);let offset=u32_at(data,end+16);
++    if let Some(locator)=locator_at(data,end) {
++        // A genuine ZIP64 locator declares the number of volumes regardless
++        // of optional extensible bytes or the legacy EOCD's sentinel choices.
++        if u32_at(data,locator+4)!=0 || u32_at(data,locator+16)!=1 {
++            return Err(fail_footer("multi-disk-unsupported"));
++        }
++        // Unlike the previous implementation, never erase ZIP64 sentinels
++        // merely because no CDFH is immediately adjacent to the legacy END.
++        if let Some(z)=fixed_zip64(data,end) {
++            if z.disk!=0 || z.cd_disk!=0 || z.entries_disk!=z.entries
++                || !match16(disk,0) || !match16(cd_disk,0) {
++                return Err(fail_footer("multi-disk-unsupported"));
++            }
++            if !match16(entries_disk,z.entries_disk) || !match16(entries,z.entries)
++                || !match32(size,z.size) || !match32(offset,z.offset) {
++                return Err(fail_footer("zip64-inconsistent"));
++            }
++            let dir_end=tail_at+z.at as u64;
++            let Some(base)=dir_end.checked_sub(z.size).and_then(|v|v.checked_sub(z.offset)) else {
++                return Err(fail_footer("zip64-inconsistent"))
++            };
++            if base.checked_add(u64_at(data,locator+8))!=Some(dir_end) {
++                return Err(fail_footer("zip64-inconsistent"));
++            }
++            // Some writers emit a redundant valid fixed ZIP64 footer even
++            // when every legacy field fits. Signal its already-proven record
++            // to zip9's count/size/offset based EOCD64 detection.
++            if entries!=u16::MAX && size!=u32::MAX && offset!=u32::MAX {
++                data[end+10..end+12].copy_from_slice(&u16::MAX.to_le_bytes());
++            }
++        }
++        return Ok(());
++    }
++    // Ordinary ZIPs and true split declarations are left to zip9 unchanged.
++    if !matches!(disk,0|u16::MAX) || cd_disk!=0 || entries_disk!=0 || entries!=0
++        || size==0 || size==u32::MAX || offset==u32::MAX {
++        return Ok(());
++    }
++    // A fake signature can appear at the end of a perfectly valid ZIP
++    // comment. If this candidate is not fully proven, leave all bytes alone
++    // so the normal reader can reject it and find the real EOCD.
++    let proven = (|| -> Option<u32> {
++        let cenpos=end.checked_sub(size as usize)?;
++        let absolute=tail_at+cenpos as u64;
++        if absolute!=u64::from(offset) {return None;}
++        let mut p=cenpos;let mut count=0u32;
++        while p<end {
++            if end-p<46 || data[p..p+4]!=*b"PK\x01\x02" || u16_at(data,p+34)!=0 {return None;}
++            let local=u64::from(u32_at(data,p+42));
++            if local.checked_add(30).is_none_or(|v|v>absolute) {return None;}
++            let mut sig=[0u8;4];
++            if let Some(relative)=local.checked_sub(tail_at) {
++                let at=usize::try_from(relative).ok()?;
++                sig.copy_from_slice(data.get(at..at.checked_add(4)?)?);
++            } else if read_at(file?,&mut sig,local).ok()?!=sig.len() {
++                return None;
++            }
++            if sig!=*b"PK\x03\x04" {return None;}
++            p=p.checked_add(46+u16_at(data,p+28) as usize+u16_at(data,p+30) as usize+u16_at(data,p+32) as usize).filter(|&v|v<=end)?;
++            count+=1;
++            if count>=u16::MAX as u32 {return None;}
++        }
++        (count!=0).then_some(count)
++    })();
++    let Some(count)=proven else {return Ok(())};
++    data[end+4..end+8].fill(0);
++    data[end+8..end+10].copy_from_slice(&(count as u16).to_le_bytes());
++    data[end+10..end+12].copy_from_slice(&(count as u16).to_le_bytes());
++    Ok(())
+ }
+ 
+-/// Java's `ZipFile` ignores the END record's disk numbers and file counts,
+-/// reading the central directory from `cenpos` to `cenpos + cenlen` whatever
+-/// they say; the `zip` crate insists the record agrees with the directory.
+-/// Packs written while streaming (Nexo serves them for gommehd.net, for one)
+-/// leave every file's local header a stub and the END counts and disk number
+-/// at 0 and 0xFFFF: archives Java opens but the crate refuses. Count the real
+-/// directory entries and normalize the record so it does not look multi-disk
+-/// or empty.
+-fn normalize_end(data: &mut [u8]) {
+-    let Some(end) = find_end(data) else { return };
+-    // The directory's real position and length, as Java derives them; the
+-    // recorded offset is relative to the archive's start.
+-    let cenlen = u32_at(data, end + 12) as usize;
+-    let cenpos = end.saturating_sub(cenlen);
+-    let mut count = 0u16;
+-    let mut p = cenpos;
+-    while p + 46 <= end && data[p..p + 4] == [0x50, 0x4b, 0x01, 0x02] {
+-        count = count.saturating_add(1);
+-        p += 46
+-            + u16_at(data, p + 28) as usize
+-            + u16_at(data, p + 30) as usize
+-            + u16_at(data, p + 32) as usize;
+-    }
+-    let disk = u16_at(data, end + 4);
+-    let with_directory = u16_at(data, end + 6);
+-    if disk == with_directory && u16_at(data, end + 8) == count && u16_at(data, end + 10) == count {
+-        return;
+-    }
+-    data[end + 4..end + 10].fill(0);
+-    data[end + 8..end + 10].copy_from_slice(&count.to_le_bytes());
+-    data[end + 10..end + 12].copy_from_slice(&count.to_le_bytes());
++impl Zip {
++    /// Original bounded footer metadata, for local diagnostics only. Never
++    /// return archive bytes, filenames/comments, ids, URLs or header values.
++    pub fn footer_diagnostics(path:&Path)->String {
++        let result=(||->io::Result<String>{
++            let file=fs::File::open(path)?;let len=file.metadata()?.len();let start=len.saturating_sub(FOOTER_SCAN as u64);
++            let data=read_range(&file,start,len)?;
++            let Some(e)=find_end(&data) else {return Ok("candidate=missing".into())};
++            let mut out=format!("candidate=present disk={} cd-disk={} entries-disk={} entries-total={} cd-size={} cd-offset={} comment-to-eof={} locator={}",
++                u16_at(&data,e+4),u16_at(&data,e+6),u16_at(&data,e+8),u16_at(&data,e+10),u32_at(&data,e+12),u32_at(&data,e+16),
++                e+END_HEADER+u16_at(&data,e+20) as usize==data.len(),locator_at(&data,e).is_some());
++            if let Some(l)=locator_at(&data,e) {
++                out.push_str(&format!(" locator-disk={} locator-disks={} fixed-zip64={}",u32_at(&data,l+4),u32_at(&data,l+16),fixed_zip64(&data,e).is_some()));
++                if let Some(z)=fixed_zip64(&data,e) {out.push_str(&format!(" zip64-disk={} zip64-cd-disk={} zip64-entries-disk={} zip64-entries-total={}",z.disk,z.cd_disk,z.entries_disk,z.entries));}
++            }
++            Ok(out)
++        })();
++        result.unwrap_or_else(|_|"candidate=unavailable".into())
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/engine/crates/horizon-client/src/game.rs b/engine/crates/horizon-client/src/game.rs
+index 82a0fa3..df9719b 100644
+--- a/engine/crates/horizon-client/src/game.rs
++++ b/engine/crates/horizon-client/src/game.rs
+@@ -395,7 +395,7 @@ mod vehicle_teleport;
+ mod villagers;
+ mod visuals;
+ #[cfg(target_os="ios")]
+-pub use visuals::volume_step;
++pub use visuals::{volume_step,presentation_step};
+ #[doc(hidden)] pub mod visual_text;
+ #[doc(hidden)] pub mod visuals_test_access;
+ pub use visuals::{poll_visual_badges,reply_visual_badges};
+@@ -17284,6 +17284,9 @@ impl Game<'_> {
+             }
+             return Ok(());
+         }
++        if button==MouseButton::Left && pressed && !self.spectator() && self.visuals.on(visuals::Fx::Pet) {
++            self.companion_press();
++        }
+         // Observe button edges only. Never consume an interaction or insert an attack.
+         if self.visuals.on(visuals::Fx::Swords) && !self.spectator() {
+             match button {
+@@ -19229,6 +19232,13 @@ impl Game<'_> {
+                     self.mapped_key_event(key, event.state == ElementState::Pressed, event.repeat)?;
+                 }
+                 WindowEvent::RedrawRequested => {
++                    // No new Metal frame between UIKit resignation and a fresh
++                    // foreground decision. Input, quit and save events still flow.
++                    #[cfg(target_os="ios")]
++                    if visuals::hold_frame() {
++                        self.previous=Instant::now();
++                        return Ok(());
++                    }
+                     horizon_client::spans::time("recover_device", || self.recover_device())?;
+                     self.observe_fullscreen();
+                     self.sync_ime();
+diff --git a/engine/crates/horizon-client/src/game/visuals/avatar.rs b/engine/crates/horizon-client/src/game/visuals/avatar.rs
+index ba55c8b..e61fcd3 100644
+--- a/engine/crates/horizon-client/src/game/visuals/avatar.rs
++++ b/engine/crates/horizon-client/src/game/visuals/avatar.rs
+@@ -285,42 +285,13 @@ impl State {
+                 );
+             }
+         }
+-        if self.on(Fx::Pet) && self.get(Fx::Pet).style!=0 {
++        if self.on(Fx::Pet) {
+             let cfg=self.get(Fx::Pet);
+             let offset=Vec3::new(11.6,-15.65,2.);
+             let yaw=Quat::from_rotation_y(-0.26);
+             super::companion::model(cfg,t,0.47,t*5.1,|points,col|{
+                 m.add(points.map(|p|offset+yaw*p*super::companion::scale(cfg)),None,col);
+             });
+-        } else if self.on(Fx::Pet) {
+-            let a = t * 1.15;
+-            let q = Vec3::new(11. * a.sin(), 5. + (3. * t).sin() * 2., 11. * a.cos());
+-            let r = scale(Fx::Pet) * 1.7;
+-            for i in 0..8 {
+-                let v = |j: f32| Vec3::new(j.sin(), 0., j.cos()) * r;
+-                m.add(
+-                    [
+-                        q + v(i as f32 * PI / 4.),
+-                        q + Vec3::Y * r,
+-                        q + v((i + 1) as f32 * PI / 4.),
+-                        q - Vec3::Y * r,
+-                    ],
+-                    None,
+-                    colour(Fx::Pet),
+-                );
+-            }
+-            for k in [-1., 1.] {
+-                m.add(
+-                    [
+-                        q,
+-                        q + Vec3::new(k * 3., (t * 18.).sin(), 0.),
+-                        q + Vec3::new(k * 3.4, 1.2, 0.),
+-                        q,
+-                    ],
+-                    None,
+-                    [253, 247, 255, 208],
+-                );
+-            }
+         }
+         m.faces.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+         let [cx, cy, unit] = p.projection([x, y, w, h], self.on(Fx::Wings) || self.on(Fx::Pet));
+diff --git a/engine/crates/horizon-client/src/game/visuals/ballistics.rs b/engine/crates/horizon-client/src/game/visuals/ballistics.rs
+new file mode 100644
+index 0000000..7347410
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/ballistics.rs
+@@ -0,0 +1,225 @@
++//! Centerline in blocks/tick. No random draws, entity queries or world writes.
++//! Movement order follows arrows.rs, projectiles.rs and game/potions.rs.
++use glam::{DQuat, DVec3};
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(super) enum Kind {
++    Arrow,
++    Trident,
++    Bottle(f64),
++    Throwable,
++    Straight,
++}
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Shot {
++    pub origin: DVec3,
++    pub velocity: DVec3,
++    pub kind: Kind,
++    pub ticks: usize,
++    pub footprint: Option<Footprint>,
++}
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(super) enum Footprint {
++    Splash,
++    Cloud,
++}
++impl Footprint {
++    pub fn radius(self) -> f32 {
++        match self {
++            Self::Splash => 4.,
++            Self::Cloud => 3.,
++        }
++    }
++}
++
++impl Shot {
++    pub fn from_hand(
++        item: &str,
++        eye: DVec3,
++        yaw: f32,
++        pitch: f32,
++        movement: DVec3,
++        bow_speed: Option<f32>,
++    ) -> Option<Self> {
++        use Kind::*;
++        let (speed, offset, kind) = match item {
++            "bow" => (f64::from(bow_speed?), 0., Arrow),
++            "trident" => (2.5, 0., Trident),
++            "splash_potion" | "lingering_potion" => (0.5, -20., Bottle(0.05)),
++            "experience_bottle" => (0.7, -20., Bottle(0.07)),
++            "egg" | "brown_egg" | "blue_egg" | "ender_pearl" | "snowball" => (1.5, 0., Throwable),
++            "wind_charge" => (1.5, 0., Straight),
++            _ => return None,
++        };
++        let (p, y, o) = (
++            pitch.to_radians(),
++            yaw.to_radians(),
++            (pitch + offset).to_radians(),
++        );
++        let dir = DVec3::new(
++            (-y.sin() * p.cos()).into(),
++            (-o.sin()).into(),
++            (y.cos() * p.cos()).into(),
++        );
++        let footprint = match item {
++            "splash_potion" => Some(Footprint::Splash),
++            "lingering_potion" => Some(Footprint::Cloud),
++            _ => None,
++        };
++        Some(Self {
++            origin: if item == "wind_charge" {
++                eye
++            } else {
++                eye - DVec3::Y * 0.1
++            },
++            velocity: dir.normalize_or_zero() * speed + movement,
++            kind,
++            ticks: 88,
++            footprint,
++        })
++    }
++
++    // The loaded projectile list, not the held bow, determines the launch fan.
++    // Firework lifetime has a random part. Only draw the guaranteed interval.
++    pub fn crossbow(
++        eye: DVec3,
++        view: DVec3,
++        up: DVec3,
++        count: usize,
++        index: usize,
++        slow: bool,
++        rocket: Option<u8>,
++    ) -> Option<Self> {
++        if index >= count || count > 5 {
++            return None;
++        }
++        let angle: f64 = match count {
++            1 => 0.,
++            3 => [0., -10., 10.][index],
++            _ => -10. + 20. * index as f64 / (count - 1) as f64,
++        };
++        let axis = up.try_normalize()?;
++        let dir = DQuat::from_axis_angle(axis, angle.to_radians()) * view;
++        Some(Self {
++            origin: eye
++                - DVec3::Y
++                    * if rocket.is_some() {
++                        f64::from(0.15_f32)
++                    } else {
++                        0.1
++                    },
++            velocity: dir.normalize_or_zero()
++                * if slow {
++                    f64::from(1.6f32)
++                } else {
++                    f64::from(3.15_f32)
++                },
++            kind: if rocket.is_some() {
++                Kind::Straight
++            } else {
++                Kind::Arrow
++            },
++            ticks: rocket.map_or(88, |flight| (10 * (1 + usize::from(flight))).min(88)),
++            footprint: None,
++        })
++    }
++
++    pub fn next(&mut self, water: bool) -> DVec3 {
++        let air = f64::from(0.99_f32);
++        let v = &mut self.velocity;
++        match self.kind {
++            Kind::Bottle(gravity) => {
++                v.y -= gravity;
++                *v *= if water { 0.8 } else { 0.99 };
++                *v
++            }
++            Kind::Throwable => {
++                v.y -= 0.03;
++                *v *= if water { f64::from(0.8_f32) } else { air };
++                *v
++            }
++            Kind::Arrow | Kind::Trident => {
++                // arrows.rs snapshots movement before water inertia. Collision
++                // uses that snapshot. Only next tick sees the slower velocity.
++                let step = *v;
++                *v *= if water && self.kind == Kind::Arrow {
++                    f64::from(0.6_f32)
++                } else {
++                    air
++                };
++                v.y -= 0.05;
++                step
++            }
++            Kind::Straight => *v,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn hand(id: &str) -> Shot {
++        Shot::from_hand(id, DVec3::Y, 0., 0., DVec3::ZERO, None).unwrap()
++    }
++    #[test]
++    fn launch_offsets_and_no_guess_for_bow() {
++        assert!(Shot::from_hand("bow", DVec3::ZERO, 0., 0., DVec3::ZERO, None).is_none());
++        assert!(Shot::from_hand("stick", DVec3::ZERO, 0., 0., DVec3::ZERO, None).is_none());
++        let mut wind = hand("wind_charge");
++        assert_eq!(wind.origin, DVec3::Y);
++        for _ in 0..30 {
++            assert_eq!(wind.next(true), 1.5 * DVec3::Z);
++        }
++        assert_eq!(hand("snowball").origin.y, 0.9);
++        let mut bow = Shot::from_hand("bow", DVec3::Y, 90., 0., DVec3::Y, Some(1.25)).unwrap();
++        assert!((bow.next(false) - DVec3::new(-1.25, 1., 0.)).length() < 1e-6);
++    }
++    #[test]
++    fn arrow_water_is_not_trident_water() {
++        let mut arrow = Shot::from_hand("bow", DVec3::Y, 0., 0., DVec3::ZERO, Some(2.5)).unwrap();
++        let mut spear = hand("trident");
++        assert_eq!(arrow.next(false), spear.next(false));
++        assert_eq!(arrow.velocity.y, -0.05);
++        assert_eq!(arrow.next(true), spear.next(true));
++        assert!((arrow.next(false).z - 1.485).abs() < 1e-6);
++        assert!((spear.next(false).z - 2.45025).abs() < 1e-6);
++    }
++    #[test]
++    fn thrown_gravity_before_inertia() {
++        let mut pearl = hand("ender_pearl");
++        assert_eq!(
++            pearl.next(false),
++            DVec3::new(0., -0.03, 1.5) * f64::from(0.99_f32)
++        );
++        let v = pearl.velocity;
++        assert_eq!(pearl.next(true), (v - 0.03 * DVec3::Y) * f64::from(0.8_f32));
++        let mut xp = hand("experience_bottle");
++        let start = xp.velocity;
++        assert!(start.y > 0.);
++        assert_eq!(xp.next(false), (start - 0.07 * DVec3::Y) * 0.99);
++    }
++    #[test]
++    fn separate_potion_envelopes() {
++        let a = hand("splash_potion");
++        let b = hand("lingering_potion");
++        assert_eq!(a.velocity, b.velocity);
++        assert_eq!(a.footprint.unwrap().radius(), 4.);
++        assert_eq!(b.footprint.unwrap().radius(), 3.);
++        assert!(hand("experience_bottle").footprint.is_none());
++    }
++    #[test]
++    fn multishot_fan_and_rocket_limit() {
++        let make = |n, i, r: Option<u8>| {
++            Shot::crossbow(DVec3::Y, DVec3::Z, DVec3::Y, n, i, r.is_some(), r)
++        };
++        assert!(make(0, 0, None).is_none() && make(6, 1, None).is_none());
++        let [a, b, c] = [0, 1, 2].map(|i| make(3, i, None).unwrap().velocity);
++        assert_eq!(a.x, 0.);
++        assert_eq!(b.x, -c.x);
++        assert!((b.angle_between(a).to_degrees() - 10.).abs() < 1e-6);
++        let mut rocket = make(1, 0, Some(1)).unwrap();
++        assert_eq!(rocket.ticks, 20);
++        assert_eq!(rocket.next(false), rocket.next(true));
++        assert!((rocket.velocity.length() - 1.6).abs() < 1e-6);
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/companion.rs b/engine/crates/horizon-client/src/game/visuals/companion.rs
+index 06edfc2..55682eb 100644
+--- a/engine/crates/horizon-client/src/game/visuals/companion.rs
++++ b/engine/crates/horizon-client/src/game/visuals/companion.rs
+@@ -8,6 +8,14 @@ type Ink = [u8; 4];
+ mod labubu;
+ pub(super) const LABUBU: usize = 4;
+ 
++#[derive(Debug, PartialEq, Copy, Clone)]
++pub(super) enum Ground {
++    Floor(f64),
++    Air,
++    Wall,
++    Unknown,
++}
++
+ #[derive(Default)]
+ pub(super) struct Chase {
+     pub foot: DVec3,
+@@ -18,6 +26,10 @@ pub(super) struct Chase {
+     last: Option<DVec3>,
+     route: VecDeque<DVec3>,
+     blocked: f32,
++    vy: f64,
++    contact: bool,
++    impulse: DVec3,
++    flash: f32,
+     initialized: bool,
+ }
+ impl Chase {
+@@ -29,7 +41,7 @@ impl Chase {
+         yaw: f32,
+         dt: f32,
+         cfg: Settings,
+-        surface: impl Fn(DVec3, DVec3) -> Option<f64>,
++        surface: impl Fn(DVec3, DVec3) -> Ground,
+     ) {
+         let dt = dt.clamp(0., 0.08);
+         let lead = 0.8 + 1.32 * f64::from(cfg.value[1]);
+@@ -39,7 +51,7 @@ impl Chase {
+         {
+             *self = Self::default();
+         }
+-        if !self.initialized || self.blocked > 0.85 {
++        if !self.initialized {
+             let a = f64::from(yaw).to_radians();
+             let back = DVec3::new(a.sin(), 0., -a.cos());
+             let side = DVec3::new(a.cos(), 0., a.sin());
+@@ -52,7 +64,9 @@ impl Chase {
+             .into_iter()
+             .find_map(|axis| {
+                 let q = at + axis * lead;
+-                let y = surface(at, q)?;
++                let Ground::Floor(y) = surface(at, q) else {
++                    return None;
++                };
+                 ((at.y - y).abs() <= 1.08).then_some(q.with_y(y))
+             });
+             let Some(spot) = spot else {
+@@ -93,45 +107,99 @@ impl Chase {
+             at
+         };
+         let offset = (target - self.foot).with_y(0.);
+-        // Step aside if the owner turns back. A small dead band avoids
+-        // alternating forward/back steps near the resting distance.
+-        let reverse = length < lead * 0.97;
+-        let dir = if offset.length_squared() > 1e-8 {
+-            offset.normalize()
+-        } else {
+-            DVec3::new(self.yaw.sin() as f64, 0., self.yaw.cos() as f64)
+-        };
+-        let drive = if reverse {
+-            (lead * 0.97 - length) * 0.7
+-        } else {
+-            (length - lead).max(0.)
+-        };
++        // Standing near the owner is not an impulse. Only a genuine volume
++        // overlap starts a nudge. A latch prevents a sustained contact firing
++        // once per tick, and excludes an owner directly above or below.
++        let radius = f64::from(scale(cfg)) * 0.225 + 0.30;
++        let near = length < radius
++            && self.foot.y < at.y + 1.79
++            && self.foot.y + 0.65 * f64::from(scale(cfg)) > at.y;
++        if near && !self.contact {
++            let push = (self.foot - at)
++                .with_y(0.)
++                .try_normalize()
++                .unwrap_or(DVec3::new(
++                    -self.yaw.sin() as f64,
++                    0.,
++                    -self.yaw.cos() as f64,
++                ));
++            self.impulse = push * 4.8;
++        }
++        self.contact = near;
++        self.flash = (self.flash - dt * 3.4).max(0.);
++        let dir = offset.try_normalize().unwrap_or(DVec3::ZERO);
+         let gain = 4. + 4. * f64::from(cfg.value[2]);
+-        let amount = (drive * (1. - (-gain * f64::from(dt)).exp()))
+-            .min(f64::from(dt) * 10.)
+-            .min(if reverse {
+-                length.max(0.07)
+-            } else {
+-                offset.length()
+-            });
+-        let mut dest = self.foot + dir * if reverse { -amount } else { amount };
++        let steps = (dt * 90.).ceil().max(1.) as i32;
++        let h = f64::from(dt) / f64::from(steps);
+         let mut travelled = 0.;
+-        if let Some(y) = surface(self.foot, dest)
+-            && (self.foot.y - y).abs() < 1.24
+-            && (y - at.y).abs() < 3.0
+-            && length < 9.
+-        {
+-            if y > self.foot.y + 0.05 {
+-                dest.y = y;
++        for _ in 0..steps {
++            let len = (self.foot - at).with_y(0.).length();
++            let amount = ((len - lead).max(0.) * (1. - (-gain * h).exp()))
++                .min(h * 10.)
++                .min((target - self.foot).with_y(0.).length());
++            let damping = (-6.8 * h).exp();
++            let nudge = self.impulse * ((1. - damping) / 6.8);
++            self.impulse *= damping;
++            let start = self.foot;
++            let mut dest = start + dir * amount + nudge;
++            let current = surface(start, start);
++            if matches!(current, Ground::Unknown | Ground::Wall) {
++                self.blocked += dt;
++                self.impulse = DVec3::ZERO;
++                break;
++            }
++            let grounded =
++                matches!(current,Ground::Floor(y) if (start.y-y).abs()<0.004) && self.vy <= 0.;
++            let mut under = if start.distance_squared(dest) > 1e-12 {
++                surface(start, dest)
++            } else {
++                current
++            };
++            match under {
++                Ground::Floor(y) if y > start.y + 1e-6 => {
++                    // Keep the feet on this side of the riser until the
++                    // jump clears it. No second jump while airborne.
++                    if grounded && y - start.y <= 1.04 {
++                        self.vy = (2. * 19. * (y - start.y + 0.112)).sqrt();
++                    }
++                    if start.y < y {
++                        dest = start;
++                        under = current;
++                    }
++                }
++                Ground::Wall | Ground::Unknown => {
++                    dest = start;
++                    under = current;
++                    self.impulse = DVec3::ZERO;
++                }
++                _ => {}
++            }
++            let floor = if let Ground::Floor(y) = under {
++                Some(y)
++            } else {
++                None
++            };
++            if grounded && self.vy <= 0. && floor.is_some_and(|y| (y - start.y).abs() < 0.021) {
++                self.vy = 0.;
++                dest.y = floor.unwrap();
+             } else {
+-                dest.y = self.foot.y + (y - self.foot.y) * (1. - (-22. * f64::from(dt)).exp());
++                let next = (self.vy - 19. * h).max(-21.);
++                dest.y += (self.vy + next) * h * 0.5;
++                self.vy = next;
++                if let Some(y) = floor
++                    && dest.y <= y
++                    && y <= start.y + 0.021
++                    && self.vy <= 0.
++                {
++                    dest.y = y;
++                    self.vy = 0.;
++                }
+             }
++            travelled += (dest - start).with_y(0.).length() as f32;
+             self.foot = dest;
+-            travelled = amount as f32;
+             self.blocked = 0.;
+-        } else {
+-            self.blocked += dt;
+         }
++
+         if offset.length_squared() > 0.001 {
+             let angle = dir.x.atan2(dir.z) as f32;
+             let diff = (angle - self.yaw).rem_euclid(TAU);
+@@ -144,6 +212,52 @@ impl Chase {
+         self.walk += (pace - self.walk) * (1. - (-14. * dt).exp());
+         self.gait = (self.gait + (travelled * 8.4).min(28. * dt)).rem_euclid(TAU);
+     }
++    pub fn strike(&mut self, eye: DVec3, dir: DVec3, limit: f64, s: Settings, t: f32) -> bool {
++        if !self.initialized
++            || self.opacity < 0.08
++            || !limit.is_finite()
++            || limit <= 0.
++            || eye.distance_squared(self.foot) > (limit + 2.5).powi(2)
++        {
++            return false;
++        }
++        let p = (self.foot - eye).as_vec3();
++        let mat = Mat4::from_scale_rotation_translation(
++            Vec3::splat(scale(s) / 16.),
++            Quat::from_rotation_y(self.yaw),
++            p,
++        );
++        let ray = dir.as_vec3().normalize_or_zero();
++        let mut hit = false;
++        // Reuse this frame's pose, including scarf, articulated limbs and
++        // animations. A ray passing between legs must not hit the bounds.
++        model(s, t, self.walk, self.gait, |q, color| {
++            if hit || color[3] < 16 {
++                return;
++            }
++            let [a, b, c, d] = q.map(|v| mat.transform_point3(v));
++            let inside = |a: Vec3, b: Vec3, c: Vec3| {
++                let e = b - a;
++                let f = c - a;
++                let p = ray.cross(f);
++                let det = e.dot(p);
++                if det.abs() < 1e-8 {
++                    return false;
++                }
++                let u = (-a).dot(p) / det;
++                let q = (-a).cross(e);
++                let v = ray.dot(q) / det;
++                let z = f.dot(q) / det;
++                u >= 0. && v >= 0. && u + v <= 1. && z >= 0.01 && z < limit as f32
++            };
++            hit = inside(a, b, c) || inside(a, c, d);
++        });
++        if hit {
++            self.flash = 1.;
++        }
++        hit
++    }
++
+     pub fn draw(&self, c: &mut Canvas, cam: DVec3, s: Settings, t: f32) {
+         if !self.initialized || self.opacity <= 0. {
+             return;
+@@ -158,12 +272,18 @@ impl Chase {
+             p,
+         );
+         if s.style == LABUBU {
+-            return labubu::draw(c, mat, s.tint(), t, self.walk, self.gait, self.opacity);
++            return labubu::draw(c, mat, s.tint(), t, self.walk, self.gait, self.opacity, self.flash);
+         }
+         let mut faces = Vec::with_capacity(240);
+         model(s, t, self.walk, self.gait, |q, mut color| {
+             let q = q.map(|a| mat.transform_point3(a));
+             let center = (q[0] + q[1] + q[2] + q[3]) * 0.25;
++            if self.flash > 0. {
++                let hit = self.flash * self.flash * (3. - 2. * self.flash);
++                color[0] = (color[0] as f32 + (255. - color[0] as f32) * hit * 0.87) as u8;
++                color[1] = (color[1] as f32 * (1. - hit * 0.79)) as u8;
++                color[2] = (color[2] as f32 * (1. - hit * 0.73)) as u8;
++            }
+             color[3] = (color[3] as f32 * self.opacity) as u8;
+             faces.push((center.length_squared(), q, color));
+         });
+@@ -174,7 +294,8 @@ impl Chase {
+     }
+ }
+ pub(super) fn scale(s: Settings) -> f32 {
+-    0.63 + 0.74 * s.value[0]
++    let size = 0.63 + 0.74 * s.value[0];
++    if s.style == LABUBU { size * 2. } else { size }
+ }
+ fn lit(mut ink: Ink, brightness: f32) -> Ink {
+     for v in &mut ink[..3] {
+diff --git a/engine/crates/horizon-client/src/game/visuals/companion/labubu.rs b/engine/crates/horizon-client/src/game/visuals/companion/labubu.rs
+index 7d6ea9a..cd76a82 100644
+--- a/engine/crates/horizon-client/src/game/visuals/companion/labubu.rs
++++ b/engine/crates/horizon-client/src/game/visuals/companion/labubu.rs
+@@ -99,7 +99,7 @@ pub(super) fn preview(
+     }
+ }
+ 
+-pub(super) fn draw(c: &mut Canvas, root: Mat4, tint: Ink, t: f32, walk: f32, gait: f32, opacity: f32) {
++pub(super) fn draw(c: &mut Canvas, root: Mat4, tint: Ink, t: f32, walk: f32, gait: f32, opacity: f32, flash: f32) {
+     let v = vertices(root, tint, t, walk, gait);
+     let mut order = Vec::with_capacity(FACES);
+     for (ids, double) in faces() {
+@@ -114,6 +114,12 @@ pub(super) fn draw(c: &mut Canvas, root: Mat4, tint: Ink, t: f32, walk: f32, gai
+     for (_, ids) in order {
+         c.gradient(ids.map(|i| v[i].position), ids.map(|i| {
+             let mut ink = v[i].ink;
++            if flash > 0. {
++                let hit = flash * flash * (3. - 2. * flash);
++                ink[0] = (ink[0] as f32 + (255. - ink[0] as f32) * hit * 0.87) as u8;
++                ink[1] = (ink[1] as f32 * (1. - hit * 0.79)) as u8;
++                ink[2] = (ink[2] as f32 * (1. - hit * 0.73)) as u8;
++            }
+             ink[3] = (f32::from(ink[3]) * opacity) as u8;
+             ink
+         }));
+diff --git a/engine/crates/horizon-client/src/game/visuals/config.rs b/engine/crates/horizon-client/src/game/visuals/config.rs
+index 00d4bde..f05b94f 100644
+--- a/engine/crates/horizon-client/src/game/visuals/config.rs
++++ b/engine/crates/horizon-client/src/game/visuals/config.rs
+@@ -1,6 +1,16 @@
+ use serde::{Deserialize, Serialize};
+ use std::collections::BTreeMap;
+ use std::path::Path;
++
++// Storage IDs are persistent. Only the display order is indexed by the UI.
++// An optional bundled companion can be prepended without renumbering saves.
++pub(super) const PET_IDS:&[usize]=&[4,1,2,3];
++pub(super) const PET_LABELS:&[&str]=&["Labubu","Fox","Penguin","Kettle"];
++const _:()=assert!(PET_LABELS.len()==PET_IDS.len());
++pub(super) fn pet_index(id:usize)->usize{
++    PET_IDS.iter().position(|v|*v==id).unwrap_or(0)
++}
++
+ /// Old profiles keep their 48-block default and all values up to that
+ /// position. Give the long end of the slider room for distant chunks.
+ pub(crate) fn mineral_range(v:f32)->u32{
+@@ -64,7 +74,7 @@ catalog! {
+  Halo 3 "Halo" "Нимб" "Floating crown" "Кольцо над головой";
+  Cape 3 "Cape" "Плащ" "Flowing fabric" "Движение ткани";
+  Wings 3 "Wings" "Крылья" "Articulated feathers" "Взмахи за спиной";
+- Pet 3 "Companion" "Питомец" "A flying light or a walking companion" "Светлячок или шагающий питомец";
++ Pet 3 "Companion" "Питомец" "A little companion that walks and jumps" "Питомец идёт и прыгает следом";
+  Emote 3 "Emote" "Эмоция" "Send a heart" "Сердце над головой";
+  Target 4 "Target HUD" "Карточка цели" "Last confirmed hit" "Последнее попадание";
+  Potion 4 "Potion HUD" "Эффекты" "Buffs and time left" "Усиления и время";
+@@ -297,6 +307,7 @@ impl Default for Profile {
+                 s.value[0]=40./120.;
+                 s.flags[0]=f==Fx::Minerals;
+             }
++            if f == Fx::Pet { s.style=PET_IDS[0]; }
+             if f == Fx::Blast {
+                 s.style = 1
+             }
+@@ -514,7 +525,8 @@ impl Profile {
+             let s = self.mods.entry(f).or_insert(template.mods[&f]);
+             s.color %= COLORS.len();
+             s.trace%=3;
+-            s.style %= match f {Fx::Blast|Fx::Jump|Fx::PlayerEsp|Fx::EntityEsp|Fx::Pet=>5,Fx::Badge=>3,Fx::Sky=>6,Fx::Arrows|Fx::Totem=>2,Fx::Aura|Fx::ItemTags|Fx::Swords|Fx::Storage|Fx::Minerals=>3,_=>4};
++            if f==Fx::Pet { s.style=PET_IDS[pet_index(s.style)]; }
++            else { s.style %= match f {Fx::Blast|Fx::Jump|Fx::PlayerEsp|Fx::EntityEsp=>5,Fx::Badge=>3,Fx::Sky=>6,Fx::Arrows|Fx::Totem=>2,Fx::Aura|Fx::ItemTags|Fx::Swords|Fx::Storage|Fx::Minerals=>3,_=>4}; }
+             s.back %= 4;
+             s.accent %= COLORS.len();
+             if f == Fx::Watermark {
+diff --git a/engine/crates/horizon-client/src/game/visuals/flight.rs b/engine/crates/horizon-client/src/game/visuals/flight.rs
+index 4e0551c..faad804 100644
+--- a/engine/crates/horizon-client/src/game/visuals/flight.rs
++++ b/engine/crates/horizon-client/src/game/visuals/flight.rs
+@@ -2,97 +2,191 @@ use super::*;
+ use std::collections::BTreeMap;
+ 
+ #[derive(Default)]
+-pub(super) struct Flights(BTreeMap<(u8,u64),VecDeque<(DVec3,f32)>>);
++pub(super) struct Flights(BTreeMap<(u8, u64), VecDeque<(DVec3, f32)>>);
+ impl Flights {
+-    pub fn prune(&mut self,now:f32) {
+-        self.0.retain(|_,path|{
+-            while path.front().is_some_and(|p|now-p.1>1.25) {path.pop_front();}
++    pub fn prune(&mut self, now: f32) {
++        self.0.retain(|_, path| {
++            while path.front().is_some_and(|p| now - p.1 > 1.25) {
++                path.pop_front();
++            }
+             !path.is_empty()
+         });
+     }
+-    pub fn sample(&mut self,key:(u8,u64),p:DVec3,eye:DVec3,t:f32){
+-        if !p.is_finite() || eye.distance_squared(p)>96.*96. {return}
+-        if self.0.len()>=48 && !self.0.contains_key(&key){return}
+-        let path=self.0.entry(key).or_default();
+-        if let Some((last,time))=path.back().copied(){
+-            if p.distance_squared(last)>49. || t-time>0.32 {path.clear()}
+-            else if p.distance_squared(last)<0.000025 {return}
+-            else if path.len()>1 && t-path[path.len()-2].1<0.021 {path.pop_back();}
++    pub fn sample(&mut self, key: (u8, u64), p: DVec3, eye: DVec3, t: f32) {
++        if !t.is_finite() || !p.is_finite() || eye.distance_squared(p) > 96. * 96. {
++            return;
++        }
++        if self.0.len() >= 48 && !self.0.contains_key(&key) {
++            return;
++        }
++        let path = self.0.entry(key).or_default();
++        if let Some((last, time)) = path.back().copied() {
++            if t < time || p.distance_squared(last) > 49. || t - time > 0.32 {
++                path.clear()
++            } else if t == time {
++                path.pop_back();
++            } else if p.distance_squared(last) < 0.000025 {
++                return;
++            } else if path.len() > 1 && t - path[path.len() - 2].1 < 0.021 {
++                path.pop_back();
++            }
++        }
++        while path.len() >= 80 {
++            path.pop_front();
+         }
+-        while path.len()>=80 {path.pop_front();}
+-        path.push_back((p,t));
++        path.push_back((p, t));
+     }
+-    pub fn draw(&self,c:&mut Canvas,cam:DVec3,right:Vec3,up:Vec3,t:f32,s:Settings){
+-        use super::scene::{strip,tint};
+-        let ttl=0.22+0.98*s.value[1];
+-        let width=0.007+s.value[0]*0.037;
+-        for path in self.0.values(){
+-            let mut prev:Option<Vec3>=None;
+-            let mut stamp=-1.;
+-            for &(point,at) in path {
+-                let age=((t-at)/ttl).clamp(0.,1.);
+-                if age>=1. {continue}
+-                let a=(1.-age).powi(2);
+-                let v=(point-cam).as_vec3();
+-                if let Some(before)=prev {
+-                    let r=width*(1.+v.length()*0.018);
+-                    strip(c,before,v,r*2.4,tint(s.tint(),0.18*a));
+-                    strip(c,before,v,r,tint(s.tint(),0.96*a));
+-                    if s.style>0 && at-stamp>0.065 {
+-                        stamp=at;
+-                        let size=r*(2.+s.value[2]*3.)*(1.-age);
+-                        let angle=(t-at)*2.+at*0.18;
+-                        let u=(up*angle.sin()+right*angle.cos())*size;
+-                        let w=(up*angle.cos()-right*angle.sin())*size;
+-                        if s.style==1 {
+-                            super::scene::sparkle(c,v,1.,u,w,tint(s.tint(),a));
+-                        } else {
+-                            let outline=[v+u,v+w,v-u,v-w,v+u];
+-                            for pair in outline.windows(2) {
+-                                strip(c,pair[0],pair[1],0.12*size,tint(s.tint(),a));
+-                            }
++}
++impl Flights {
++    pub fn draw(&self, c: &mut Canvas, cam: DVec3, right: Vec3, up: Vec3, t: f32, s: Settings) {
++        use super::scene::{sparkle, strip};
++        let tint = |f: f32| {
++            let mut color = s.tint();
++            color[3] = (f.clamp(0., 1.) * color[3] as f32).round() as u8;
++            color
++        };
++        let ttl = 0.22 + 0.98 * s.value[1];
++        let width = 0.007 + s.value[0] * 0.037;
++        let weight = |stamp: f32| (1. - (t - stamp) / ttl).clamp(0., 1.);
++        for path in self.0.values() {
++            for (&(start, t0), &(point, t1)) in path.iter().zip(path.iter().skip(1)) {
++                let (a, b) = (weight(t0), weight(t1));
++                if b <= 0. {
++                    continue;
++                }
++                let (p, q) = ((start - cam).as_vec3(), (point - cam).as_vec3());
++                let side = (q - p).cross(p).normalize_or_zero();
++                let radius = |at: Vec3| width * (at.length() * 0.18).min(1. + at.length() * 0.018);
++                let (u, v) = (side * (radius(p) * a), side * (radius(q) * b));
++                for (scale, alpha) in [(2.6, 0.16), (1., 0.91)] {
++                    let (old, new) = (tint(a * a * alpha), tint(b * b * alpha));
++                    c.gradient(
++                        [p - u * scale, p + u * scale, q + v * scale, q - v * scale],
++                        [old, old, new, new],
++                    );
++                }
++                if s.style == 0 {
++                    continue;
++                }
++                for stamp in stamps(t0, t1) {
++                    let k = weight(stamp);
++                    if k < 0.03 {
++                        continue;
++                    }
++                    let center = p.lerp(q, ((stamp - t0) / (t1 - t0)).clamp(0., 1.));
++                    let size = radius(center) * (2. + s.value[2] * 3.) * k;
++                    let (sin, cos) = ((t - stamp) * 2. + stamp * 0.18).sin_cos();
++                    let x = (up * sin + right * cos) * size;
++                    let y = (up * cos - right * sin) * size;
++                    let alpha = k * k;
++                    if s.style == 1 {
++                        sparkle(c, center, 1.56, x, y, tint(0.23 * alpha));
++                        sparkle(c, center, 1., x, y, tint(alpha));
++                    } else {
++                        let outline = [center + x, center + y, center - x, center - y, center + x];
++                        c.quad(
++                            [center + x, center + y, center - x, center - y],
++                            tint(0.25 * alpha),
++                        );
++                        for pair in outline.windows(2) {
++                            strip(c, pair[0], pair[1], 0.10 * size, tint(alpha));
+                         }
+                     }
+                 }
+-                prev=Some(v);
+             }
+         }
+     }
+ }
++
++// Fixed emission times, open at the start and closed at the end. Removing
++// the oldest sample cannot move or restart the remaining sparks.
++pub(super) fn stamps(start: f32, end: f32) -> impl Iterator<Item = f32> {
++    const INTERVAL: f64 = 0.065;
++    let bucket = |s: f32| ((s as f64) / INTERVAL).floor() as i64;
++    (bucket(start).saturating_add(1)..=bucket(end))
++        .take(6)
++        .map(|i| (i as f64 * INTERVAL) as f32)
++}
++
++#[cfg(test)]
++mod emission {
++    use super::*;
++    #[test]
++    fn independent_of_frames_and_tail() {
++        let sample = |times: &[f32]| {
++            times
++                .windows(2)
++                .flat_map(|w| stamps(w[0], w[1]))
++                .collect::<Vec<_>>()
++        };
++        let full = sample(&[0., 0.11, 0.18, 0.231, 0.29]);
++        assert_eq!(full, sample(&[0., 0.065, 0.1, 0.13, 0.18, 0.26, 0.29]));
++        assert_eq!(&full[2..], &sample(&[0.18, 0.231, 0.29]));
++        assert_eq!(full.len(), 4);
++    }
++    #[test]
++    fn no_duplicate_on_same_frame_or_rewind() {
++        let mut paths = Flights::default();
++        let key = (0, 73);
++        for (x, t) in [(1., 0.1), (2., 0.12), (2.5, 0.12)] {
++            paths.sample(key, DVec3::X * x, DVec3::ZERO, t);
++        }
++        assert_eq!(paths.0[&key].len(), 2);
++        paths.sample(key, DVec3::X, DVec3::ZERO, 0.);
++        assert_eq!(paths.0[&key].len(), 1);
++        paths.sample(key, DVec3::ZERO, DVec3::ZERO, f32::NAN);
++        assert_eq!(paths.0[&key].len(), 1);
++    }
++}
++
+ #[derive(Default)]
+-pub(super) struct Pairing(Option<((i32,u64),bool,f64)>);
++pub(super) struct Pairing(Option<((i32, u64), bool, f64)>);
+ impl Pairing {
+-    pub fn accept(&mut self,key:(i32,u64),animation:bool,now:f64)->bool {
+-        if let Some((k,part,t))=self.0 && k==key && animation!=part && (0.0..=0.16).contains(&(now-t)) {
+-            self.0=None;
+-            return true
++    pub fn accept(&mut self, key: (i32, u64), animation: bool, now: f64) -> bool {
++        if let Some((k, part, t)) = self.0
++            && k == key
++            && animation != part
++            && (0.0..=0.16).contains(&(now - t))
++        {
++            self.0 = None;
++            return true;
+         }
+-        self.0=Some((key,animation,now));
++        self.0 = Some((key, animation, now));
+         false
+     }
+ }
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    #[test]fn real_pairs_only(){
+-        let mut p=Pairing::default();
+-        for first in [true,false] {
+-            assert!(!p.accept((1,1),first,0.));
+-            assert!(!p.accept((2,1),!first,0.01));
+-            assert!(!p.accept((2,2),first,0.02));
+-            assert!(!p.accept((2,2),!first,0.20));
+-            assert!(p.accept((2,2),first,0.23));
+-            assert!(!p.accept((2,2),first,0.23));
++    #[test]
++    fn real_pairs_only() {
++        let mut p = Pairing::default();
++        for first in [true, false] {
++            assert!(!p.accept((1, 1), first, 0.));
++            assert!(!p.accept((2, 1), !first, 0.01));
++            assert!(!p.accept((2, 2), first, 0.02));
++            assert!(!p.accept((2, 2), !first, 0.20));
++            assert!(p.accept((2, 2), first, 0.23));
++            assert!(!p.accept((2, 2), first, 0.23));
+         }
+     }
+-    #[test]fn identities_limits_and_expiry(){
+-        let mut a=Flights::default();
+-        for k in 0..60 {for n in 0..150{
+-            a.sample((0,k),DVec3::X*(n as f64*0.02),DVec3::ZERO,n as f32*0.03);
+-        }}
+-        assert_eq!(a.0.len(),48);assert_eq!(a.0[&(0,0)].len(),80);
+-        a.sample((0,1),DVec3::Z*30.,DVec3::ZERO,4.51);
+-        assert_eq!(a.0[&(0,1)].len(),1);
++    #[test]
++    fn identities_limits_and_expiry() {
++        let mut a = Flights::default();
++        for k in 0..60 {
++            for n in 0..150 {
++                a.sample(
++                    (0, k),
++                    DVec3::X * (n as f64 * 0.02),
++                    DVec3::ZERO,
++                    n as f32 * 0.03,
++                );
++            }
++        }
++        assert_eq!(a.0.len(), 48);
++        assert_eq!(a.0[&(0, 0)].len(), 80);
++        a.sample((0, 1), DVec3::Z * 30., DVec3::ZERO, 4.51);
++        assert_eq!(a.0[&(0, 1)].len(), 1);
+         a.prune(6.);
+         assert!(a.0.is_empty());
+     }
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index 43faa31..68d7a5e 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -11,7 +11,9 @@ mod pause;
+ mod portrait;
+ mod companion;
+ #[cfg(target_os="ios")]
+-pub use pause::volume_step;
++pub use pause::{volume_step,presentation_step};
++#[cfg(target_os="ios")]
++pub(super) use pause::hold_frame;
+ pub(super) mod permissions;
+ mod motes;
+ mod impact;
+@@ -164,6 +166,7 @@ pub(super) struct State {
+     edit_text: Option<Fx>,
+     badges: badge::Badges,
+     // Runtime availability is never written back into the user's profiles.
++    confirm_pause: pause::Confirmation,
+     pausing: Option<Instant>,
+     camera_ready: bool,
+     walk_ready: bool,
+@@ -243,6 +246,7 @@ impl State {
+             selected_mark: 0,
+             edit_text: None,
+             badges: Default::default(),
++            confirm_pause: Default::default(),
+             pausing: None,
+             camera_ready: true,
+             walk_ready: true,
+@@ -297,6 +301,7 @@ impl State {
+             self.notice=self.tr("Pause could not be saved","Не удалось сохранить паузу").into();
+             return
+         }
++        self.confirm_pause=Default::default();
+         self.pausing=Some(Instant::now());
+         self.scripts.clear();
+         if self.work.job.is_some(){self.work.finish("manual");}
+@@ -324,6 +329,7 @@ impl State {
+         let next = super::visuals_test_access::epoch();
+         let admitted = self.enabled && super::visuals_test_access::allowed();
+         if next != self.lease_epoch || (self.was_accessible && !admitted) {
++            self.confirm_pause=Default::default();
+             self.mode = Mode::Play;
+             self.cancel_native();
+             self.scripts.clear();self.column_release();self.survey=Default::default();self.work=Default::default();self.assist=Default::default();self.totems=Default::default();self.wardrobe=Default::default();
+@@ -571,6 +577,52 @@ impl State {
+     }
+ }
+ impl Game<'_> {
++    // Cosmetic ray only. No entity creation, modification of the pick target,
++    // consumption of input or submission of a second interaction.
++    pub(super) fn companion_press(&mut self) {
++        use scene::{Contact,collider};
++        if self.visuals.detached() || self.visuals.mode != Mode::Play {return}
++        let Some((eye,dir))=self.aim() else{return};
++        let eye=DVec3::from_array(eye);
++        let dir=DVec3::from_array(dir).normalize_or_zero();
++        let mut limit=self.entity_reach.min(3.);
++        if let Some((_,d))=self.mob_hit(){limit=limit.min(d)}
++        match collider(self,eye,eye+dir*limit){
++            Contact::Unknown=>return,
++            Contact::Face(p,_)=>limit=limit.min(eye.distance(p)),
++            Contact::Open=>{}
++        }
++        let cfg=self.visuals.get(Fx::Pet);
++        if let Some(p)=self.visuals.motion.companion.as_mut(){
++            p.strike(eye,dir,limit,cfg,self.visuals.now);
++        }
++    }
++    fn companion_surface(&self,a:DVec3,b:DVec3,s:Settings)->companion::Ground{
++        use companion::Ground::*;
++        use scene::{Contact,collider};
++        let up=DVec3::Y;
++        if !self.world.loaded(b.x.floor() as i32,b.z.floor() as i32){return Unknown}
++        let height=f64::from(companion::scale(s))*0.70;
++        // Short vertical probes distinguish a drop into loaded air from
++        // missing terrain. A ray beginning inside solid is not a ledge.
++        let y=match collider(self,b+up*1.14,b-up*1.65){
++            Contact::Face(p,n) if n.y>0.99 && p.y-b.y<1.07 => Some(p.y+0.012),
++            Contact::Unknown=>return Unknown,
++            Contact::Open=>None,
++            _=>return Wall,
++        };
++        let rise=(y.unwrap_or(b.y)-a.y).max(0.);
++        let top=if rise>0.025 {1.17+height} else {height};
++        let clear=|p,q|matches!(collider(self,p,q),Contact::Open);
++        if !clear(a+up*0.03,a+up*top){return Wall}
++        if (a-b).length_squared()>0.0000001 {
++            for h in [rise+0.03,top]{
++                if !clear(a+up*h,b+up*h){return Wall}
++            }
++        }
++        if !clear(b+up*(rise+0.03),b+up*top) {return Wall}
++        y.map_or(Air,Floor)
++    }
+     fn visual_world_key(&self) -> String {
+         use std::hash::{Hash, Hasher};
+         let mut key = std::collections::hash_map::DefaultHasher::new();
+@@ -785,30 +837,11 @@ impl Game<'_> {
+         let now = self.visuals.start.elapsed().as_secs_f32();
+         let dt = (now - self.visuals.now).clamp(0., 0.1);
+         let pet=self.visuals.get(Fx::Pet);
+-        if in_world && self.visuals.on(Fx::Pet) && pet.style!=0
++        if in_world && self.visuals.on(Fx::Pet)
+             && let Some(player)=self.player.as_ref().filter(|p|!p.health.dead_or_dying()) {
+             let at=DVec3::new(player.position.x,player.position.y,player.position.z);
+             let mut follower=self.visuals.motion.companion.take().unwrap_or_default();
+-            follower.step(at,self.yaw,dt,pet,|a,b|{
+-                if !self.world.loaded(b.x.floor() as i32,b.z.floor() as i32){return None}
+-                let origin=b+DVec3::Y*1.18;
+-                let hit=self.clip_ray(origin.to_array(),[0.,-1.,0.],2.45)?;
+-                if hit.face[1]!=1 {return None}
+-                // Follow the upper edge of a step. A diagonal ray alone gets
+-                // stuck against its riser. Keep solid walls and ceilings closed.
+-                let y=a.y.max(hit.point[1])+0.43;
+-                let start=a.with_y(y);
+-                let delta=b.with_y(y)-start;
+-                if y>a.y+0.48 &&
+-                    self.clip_ray((a+DVec3::Y*0.43).to_array(),[0.,1.,0.],y-a.y-0.43).is_some(){
+-                    return None;
+-                }
+-                if delta.length_squared()>0.00001 &&
+-                    self.clip_ray(start.to_array(),delta.normalize().to_array(),delta.length()).is_some(){
+-                    return None;
+-                }
+-                Some(hit.point[1]+0.012)
+-            });
++            follower.step(at,self.yaw,dt,pet,|a,b|self.companion_surface(a,b,pet));
+             self.visuals.motion.companion=Some(follower);
+         }else {self.visuals.motion.companion=None;}
+         let v = &mut self.visuals;
+@@ -956,6 +989,10 @@ impl Game<'_> {
+                 let (p,q)=(e.previous,e.position);
+                 sample(1,e.join.get(),[p.x,p.y,p.z],[q.x,q.y,q.z]);
+             }
++            for e in self.rockets.iter().filter(|e|e.angled && !e.attached && e.attached_to.is_none()).take(24) {
++                let (p,q)=(e.previous,e.position);
++                sample(3,e.join.get(),[p.x,p.y,p.z],[q.x,q.y,q.z]);
++            }
+             for (id,p,q) in self.potions.visual_potions().take(32) {
+                 sample(2,id,[p.x,p.y,p.z],[q.x,q.y,q.z]);
+             }
+diff --git a/engine/crates/horizon-client/src/game/visuals/palette.rs b/engine/crates/horizon-client/src/game/visuals/palette.rs
+index 70864f4..cce9e13 100644
+--- a/engine/crates/horizon-client/src/game/visuals/palette.rs
++++ b/engine/crates/horizon-client/src/game/visuals/palette.rs
+@@ -74,7 +74,8 @@ impl State {
+     pub(super) fn variants(&self, c: &mut Canvas, r: Rect, f: Fx, labels: &[&str]) {
+         let [x, y, w, h] = r;
+         let n = labels.len();
+-        let current = self.get(f).style % n;
++        let id = self.get(f).style;
++        let current = if f==Fx::Pet { pet_index(id) } else { id % n };
+         let mut index = current as f32;
+         if let Some((fx, from, at)) = self.segment
+             && fx == f
+diff --git a/engine/crates/horizon-client/src/game/visuals/panels.rs b/engine/crates/horizon-client/src/game/visuals/panels.rs
+index c15f7b2..5b2777d 100644
+--- a/engine/crates/horizon-client/src/game/visuals/panels.rs
++++ b/engine/crates/horizon-client/src/game/visuals/panels.rs
+@@ -9,13 +9,10 @@ impl State {
+         let desc = f.desc(self.cfg().ru);
+         let extra=match f {
+             Fx::Blast=>self.tr("Classic keeps game particles. Minimal removes them. Nova, Ember and Prism use your color and motion settings. Damage and sound stay unchanged.","Classic сохраняет частицы игры, Minimal убирает их. Для Nova, Ember и Prism выберите цвет и настройте разлёт. Звук и урон не меняются."),
+-            Fx::Pet if self.get(f).style == companion::LABUBU => self.tr(
+-                "Labubu follows your steps. Set size, distance and response. Colour changes the rim of the pendant.",
+-                "Labubu идёт по следу. Настройте размер, дистанцию и отклик. Цвет меняет ободок медальона.",
+-            ),
+-            Fx::Pet=>self.tr("Firefly orbits you. Walking pets follow your steps. Set size, distance and response. Colour changes the scarf, collar or shell.","Светлячок кружит вокруг. Остальные питомцы идут по следу. Задайте размер, дистанцию и отклик. Цвет меняет шарф, ошейник или корпус."),
++            Fx::Pet=>self.tr("Your companion follows your path, jumps up steps and flashes red on contact with a swing. Adjust size, distance, response and accent colour.","Питомец идёт следом, запрыгивает на блоки и краснеет при попадании. Настройте размер, дистанцию, отклик и цвет деталей."),
+             Fx::Jump=>self.tr("Choose a pattern and set the radius and expansion rate. Look down or switch to third person to see the ring.","Выберите узор, радиус и скорость раскрытия. Кольцо появляется под ногами. Посмотрите вниз или включите вид от третьего лица."),
+-            Fx::Predict=>self.tr("Hold a throwable. The curve follows your aim and bow draw to the first block. Spread can change the impact.","Возьмите метательный предмет. Линия учитывает направление и натяжение лука до первого блока. Разброс может изменить точку попадания."),
++            Fx::Predict=>self.tr("Aim at a surface. The path estimates block impact without spread or entity hits. A solid ring shows splash range. Dashes show the initial cloud.","Прогноз до поверхности без учёта разброса и попаданий в существ. Сплошной круг показывает радиус брызг, пунктир — начальный размер облака."),
++            Fx::Projectiles=>self.tr("A trail follows a projectile after launch. Choose the ribbon, stars or diamonds and adjust its lifetime and width.","След тянется за летящим снарядом. Выберите ленту, звёзды или ромбы. Настройте время исчезновения и ширину."),
+             Fx::Look=>self.tr("Drag to orbit the player without changing direction. Pin a button to return to your first-person view.","Вращайте камеру пальцем, сохраняя курс персонажа. Закрепите кнопку для быстрого возврата в вид от первого лица."),
+             Fx::Target|Fx::Focus=>self.tr("Another hit restarts the timer. Drag the duration slider to keep the response visible for longer.","Повторное попадание перезапускает таймер. Увеличьте время, чтобы дольше видеть отклик после удара."),
+             Fx::AutoArmor=>self.tr("Compares armor, toughness, protection enchantments and wear. Keeps bound gear, elytra and other utility items. Swaps only in your private world.","Сравнивает защиту, твёрдость, чары и износ. Сохраняет элитры и предметы с проклятием несъёмности. Меняет броню только в своём закрытом мире."),
+@@ -237,7 +234,7 @@ impl State {
+             self.sight(c,center_x,center_y,f==Fx::Confirm);
+             w-d-14.
+         } else {w};
+-        let arr = if f==Fx::Pet && s.style==0 { &params(f)[..1] } else { params(f) };
++        let arr = params(f);
+         let dy = if arr.len() > 6 { 38. } else { 41. };
+         for (i, &(en, ru)) in arr.iter().enumerate() {
+             let cw = (w - 34.) / 2.;
+@@ -255,6 +252,15 @@ impl State {
+             );
+         }
+         b += arr.len().div_ceil(2) as f32 * dy;
++        if matches!(f, Fx::Predict | Fx::Projectiles) && self.notice.is_empty() {
++            let h=(self.layout()[3]-88.-(b-y)).min(101.);
++            let trail=f==Fx::Projectiles;
++            if h>=38. {
++                scene::flight_sample(c,[x,b+4.,w,h],s,trail,self.now,!self.cfg().classic);
++            } else if trail && w>=280. {
++                scene::flight_sample(c,[x+w*0.53,b-40.,w*0.46,32.],s,true,self.now,!self.cfg().classic);
++            }
++        }
+         if matches!(f, Fx::Sound | Fx::HurtSound) {
+             self.button(
+                 c,
+diff --git a/engine/crates/horizon-client/src/game/visuals/pause.rs b/engine/crates/horizon-client/src/game/visuals/pause.rs
+index 1fbf032..549a063 100644
+--- a/engine/crates/horizon-client/src/game/visuals/pause.rs
++++ b/engine/crates/horizon-client/src/game/visuals/pause.rs
+@@ -88,3 +88,130 @@ mod tests {
+         }
+     }
+ }
++// Keep the already presented Metal image when UIKit is inactive. This
++// latch has no authority over the admission lease. Re-entry gets a bounded
++// wait for the NEW decision, so a failed request cannot freeze gameplay.
++#[cfg(any(test, target_os = "ios"))]
++mod presentation {
++    use super::*;
++    use std::sync::atomic::{AtomicU64, Ordering};
++    #[derive(Default)]
++    pub(super) struct Hold(AtomicU64);
++    impl Hold {
++        pub const fn new() -> Self {
++            Self(AtomicU64::new(0))
++        }
++        pub fn event(&self, step: i32, now: u64) {
++            let _ = self
++                .0
++                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| match step {
++                    0 => Some(u64::MAX),
++                    1 if state == u64::MAX => Some(now.saturating_add(350).min(u64::MAX - 1)),
++                    2 if state != u64::MAX => Some(0),
++                    _ => None,
++                });
++        }
++        pub fn held(&self, now: impl Fn() -> u64) -> bool {
++            match self.0.load(Ordering::Acquire) {
++                0 => false,
++                u64::MAX => true,
++                deadline => {
++                    if now() < deadline {
++                        return true;
++                    }
++                    // A simultaneous second interruption always wins.
++                    self.0
++                        .compare_exchange(deadline, 0, Ordering::AcqRel, Ordering::Acquire)
++                        .is_err_and(|other| other != 0)
++                }
++            }
++        }
++    }
++    #[cfg(target_os = "ios")]
++    static HOLD: Hold = Hold::new();
++    #[cfg(target_os = "ios")]
++    fn millis() -> u64 {
++        static CLOCK: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
++        CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64
++    }
++    #[cfg(target_os = "ios")]
++    pub fn presentation_step(step: i32) {
++        HOLD.event(step, millis())
++    }
++    #[cfg(target_os = "ios")]
++    pub(in super::super::super) fn hold_frame() -> bool {
++        HOLD.held(millis)
++    }
++    #[cfg(test)]
++    mod tests {
++        use super::*;
++        #[test]
++        fn pause_across_late_callbacks() {
++            let gate = Hold::new();
++            gate.event(1, 0);
++            assert!(!gate.held(|| 0));
++            gate.event(0, 11);
++            gate.event(2, 20);
++            assert!(gate.held(|| 10400));
++            gate.event(1, 10500);
++            assert!(gate.held(|| 10551));
++            gate.event(2, 10599);
++            assert!(!gate.held(|| 10600));
++        }
++        #[test]
++        fn reactivation_is_bounded_and_idempotent() {
++            let gate = Hold::new();
++            gate.event(0, 0);
++            gate.event(1, 100);
++            gate.event(1, 420);
++            assert!(gate.held(|| 449));
++            assert!(!gate.held(|| 450));
++            gate.event(0, 500);
++            gate.event(1, 520);
++            gate.event(0, 540);
++            assert!(gate.held(|| 5000));
++        }
++    }
++}
++#[cfg(target_os = "ios")]
++pub(in super::super) use presentation::hold_frame;
++#[cfg(target_os = "ios")]
++pub use presentation::presentation_step;
++
++/// Short, explicit second tap on the visible settings control. Any other
++/// action or loss of access drops the confirmation.
++#[derive(Default)]
++pub(super) struct Confirmation(Option<Instant>);
++impl Confirmation {
++    pub fn pending(&self, now: Instant) -> bool {
++        self.0
++            .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(4))
++    }
++    pub fn tap(&mut self, now: Instant) -> bool {
++        if self.pending(now) {
++            if self
++                .0
++                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(180))
++            {
++                return false;
++            }
++            self.0 = None;
++            true
++        } else {
++            self.0 = Some(now);
++            false
++        }
++    }
++}
++#[cfg(test)]
++#[test]
++fn confirm_requires_fresh_distinct_tap() {
++    let mut c = Confirmation::default();
++    let now = Instant::now();
++    assert!(!c.tap(now));
++    assert!(!c.tap(now + Duration::from_millis(45)));
++    assert!(c.tap(now + Duration::from_millis(350)));
++    assert!(!c.pending(now + Duration::from_millis(351)));
++    assert!(!c.tap(now + Duration::from_secs(1)));
++    assert!(!c.tap(now + Duration::from_secs(5)));
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/scene.rs b/engine/crates/horizon-client/src/game/visuals/scene.rs
+index 76fe674..4185fac 100644
+--- a/engine/crates/horizon-client/src/game/visuals/scene.rs
++++ b/engine/crates/horizon-client/src/game/visuals/scene.rs
+@@ -43,25 +43,8 @@ pub(super) fn sparkle(c: &mut Canvas, p: Vec3, r: f32, right: Vec3, up: Vec3, co
+         c.quad([p + a, p + b, p - a, p - b], col);
+     }
+ }
+-fn trajectory(item: &str, ticks: Option<u32>) -> Option<(f64, f64, f64, bool)> {
+-    Some(match item {
+-        "bow" => {
+-            let t = ticks.unwrap_or(20).min(20) as f64 / 20.;
+-            let power = (t * t + 2. * t) / 3.;
+-            if power < 0.1 {
+-                return None;
+-            }
+-            (power * 3., 0.05, 0., false)
+-        }
+-        "crossbow" => (3.15, 0.05, 0., false),
+-        "trident" => (2.5, 0.05, 0., false),
+-        "splash_potion" | "lingering_potion" => (0.5, 0.05, -20., true),
+-        "experience_bottle" => (0.7, 0.07, -20., true),
+-        "egg" | "brown_egg" | "blue_egg" | "ender_pearl" | "snowball" => (1.5, 0.03, 0., true),
+-        "wind_charge" => (1.5, 0., 0., false),
+-        _ => return None,
+-    })
+-}
++#[path = "ballistics.rs"]
++mod ballistics;
+ impl State {
+     pub(super) fn scene(&self, g: &Game<'_>, c: &mut Canvas, camera: DVec3, yaw: f32, pitch: f32) {
+         c.sky_time=((g.world.game_time%24000) as f32+g.clock.fraction() as f32)/24000.;
+@@ -339,7 +322,7 @@ impl State {
+             }
+         }
+         if self.on(Fx::Predict) && !self.detached() {
+-            self.path(g, c, camera);
++            self.path(g, c, camera, right, up);
+         }
+         if (g.own_body_in_view() && !g.own_invisible()) || self.on(Fx::Pet) {
+             c.begin_accessories();
+@@ -352,38 +335,8 @@ impl State {
+             let side = rot * Vec3::X;
+             let back = rot * Vec3::NEG_Z;
+             let shape = |f| 0.55 + self.get(f).value[0] * 0.9;
+-            if self.on(Fx::Pet) && self.get(Fx::Pet).style!=0 {
++            if self.on(Fx::Pet) {
+                 if let Some(pet)=&self.motion.companion {pet.draw(c,camera,self.get(Fx::Pet),t);}
+-            } else if self.on(Fx::Pet) {
+-                let center =
+-                    p + ring_point(t * 1.15) * 1.25 + Vec3::Y * (1.34 + 0.13 * (t * 3.).sin());
+-                let r = 0.115 * shape(Fx::Pet);
+-                let color = col(Fx::Pet);
+-                for i in 0..8 {
+-                    let a = ring_point(i as f32 * PI / 4.) * r;
+-                    let b = ring_point((i + 1) as f32 * PI / 4.) * r;
+-                    c.quad(
+-                        [
+-                            center + a,
+-                            center + Vec3::Y * r,
+-                            center + b,
+-                            center - Vec3::Y * r,
+-                        ],
+-                        tint(color, 0.87),
+-                    );
+-                }
+-                for k in [-1., 1.] {
+-                    let end = center + side * k * r * 2.1 + Vec3::Y * (t * 19.).sin() * r;
+-                    c.quad(
+-                        [
+-                            center,
+-                            end + back * r * 0.6,
+-                            end + Vec3::Y * r * 0.4,
+-                            end - back * r * 0.6,
+-                        ],
+-                        tint([232, 249, 255, 255], 0.7),
+-                    );
+-                }
+             }
+             if g.own_body_in_view() && !g.own_invisible() {
+                 self.regalia(|head, vertices, col| {
+@@ -459,101 +412,488 @@ impl State {
+             c.end_accessories();
+         }
+     }
+-    fn path(&self, g: &Game<'_>, c: &mut Canvas, camera: DVec3) {
+-        let Some(stack) = g.held() else { return };
+-        let item = stack.item.trim_start_matches("minecraft:");
+-        let Some((speed, gravity, offset, first)) =
+-            trajectory(item, g.using.map(|(_, ticks)| ticks))
+-        else {
++}
++impl State {
++    fn path(&self, g: &Game<'_>, c: &mut Canvas, camera: DVec3, right: Vec3, up: Vec3) {
++        use super::super::{item_use, shield::OFFHAND_SLOT, view_vector};
++        use ballistics::Shot;
++        let Some(eye) = g.eye_position().map(DVec3::from_array) else {
++            return;
++        };
++        let Some(player) = g.player.as_ref() else {
+             return;
+         };
+-        let Some(eye) = g.eye_position() else { return };
+-        let yaw = (g.yaw as f64).to_radians();
+-        let pitch = (g.pitch as f64).to_radians();
+-        let mut p = DVec3::from_array(eye) - DVec3::Y * 0.1;
+         let mv = g.known_player_movement();
+-        let mut v = DVec3::new(
+-            -yaw.sin() * pitch.cos(),
+-            -(pitch + offset.to_radians()).sin(),
+-            yaw.cos() * pitch.cos(),
+-        )
+-        .normalize_or_zero()
+-            * speed
+-            + DVec3::new(mv.x, if self.motion.ground { 0. } else { mv.y }, mv.z);
++        let inherited = DVec3::new(mv.x, if player.ground.on_ground { 0. } else { mv.y }, mv.z);
+         let cfg = self.get(Fx::Predict);
+-        let rgba = cfg.tint();
+-        for i in 0..88 {
+-            let [x, y, z] = p.floor().as_ivec3().to_array();
+-            let water =
+-                g.res.facts().get(g.world.block(x, y, z)).fluid == super::super::Fluid::Water;
+-            let drag = if item == "wind_charge" {
+-                1.
+-            } else if water {
+-                if first { 0.8 } else { 0.6 }
+-            } else {
+-                0.99
++        let mut draw = |shot| forecast(g, c, shot, camera, right, up, self.now, cfg);
++        // An active hand owns the draw clock. Never apply an offhand's charge
++        // to a different weapon or invoke a mutable mod callback from render.
++        for slot in [g.selected, OFFHAND_SLOT] {
++            if g.using.is_some_and(|(s, _)| slot != s) {
++                continue;
++            }
++            let Some(stack) = g.stack_in(slot) else {
++                continue;
++            };
++            let Some(item) = stack.item.strip_prefix("minecraft:") else {
++                continue;
+             };
+-            if first {
+-                v.y -= gravity;
+-                v *= drag;
++            if item == "crossbow" {
++                let Some(load) = stack.data().map(|d| &d.charged) else {
++                    return;
++                };
++                if load.is_empty() || load.len() > 5 {
++                    return;
++                }
++                let is_rocket =
++                    |a: &horizon_client::items::ItemStack| &*a.item == "minecraft:firework_rocket";
++                let slow = load.iter().any(is_rocket);
++                let forward = DVec3::from_array(view_vector(g.yaw, g.pitch));
++                let axis = DVec3::from_array(view_vector(g.yaw, g.pitch - 90.));
++                for (index, ammo) in load.iter().enumerate() {
++                    let flight = is_rocket(ammo).then(|| {
++                        ammo.data()
++                            .and_then(|d| d.fireworks.as_ref())
++                            .map_or(1, |f| f.0)
++                    });
++                    if let Some(shot) =
++                        Shot::crossbow(eye, forward, axis, load.len(), index, slow, flight)
++                    {
++                        draw(shot);
++                    }
++                }
++                return;
+             }
+-            let dist = v.length();
+-            if dist < 0.0001 {
+-                break;
++            if item == "trident"
++                && (stack.enchantment_level("minecraft:riptide") > 0
++                    || stack.damage >= g.trident_max_damage(stack).saturating_sub(1)
++                    || g.using.is_some_and(|(_, t)| t < 10))
++            {
++                return;
+             }
+-            let hit = g.clip_ray(p.to_array(), (v / dist).to_array(), dist);
+-            let next = hit
+-                .as_ref()
+-                .map_or(p + v, |hit| DVec3::from_array(hit.point));
+-            let a = (p - camera).as_vec3();
+-            let b = (next - camera).as_vec3();
+-            if i > 0 {
+-                strip(
+-                    c,
+-                    a,
+-                    b,
+-                    (0.006 + cfg.value[0] * 0.022) * (1. + a.length() * 0.08),
+-                    rgba,
+-                );
++            let mut speed = None;
++            if item == "bow" {
++                let ammo = g.creative || g.projectile_slot(&stack.item).is_some();
++                let ticks = g.using.map_or(20, |(_, t)| t.min(20));
++                let Some(power) = item_use::bow_release_power(ammo, ticks as i32, false) else {
++                    return;
++                };
++                speed = Some(power * 3.);
+             }
+-            if hit.is_some() {
+-                ring(c, b + Vec3::Y * 0.015, 0.16, 0.032, rgba, 24, 0., 0);
+-                // Horizontal envelope on a predicted floor impact only. The
+-                // game's splash strength drops to zero at 4, and a lingering
+-                // cloud starts at 3 then shrinks. No entity hit is asserted.
+-                if hit.as_ref().is_some_and(|h|h.face==[0,1,0]) &&
+-                     matches!(item,"splash_potion"|"lingering_potion") {
+-                    let lingering=item=="lingering_potion";
+-                    let radius=if lingering {3.} else {4.};
+-                    let pos=b+Vec3::Y*0.023;
+-                    ring(c,pos,radius,0.05,tint(rgba,0.94),96,0.,if lingering {3}else{0});
+-                    ring(c,pos,radius-0.16,0.15,tint(rgba,0.18),96,0.,0);
+-                    if lingering {
+-                        let u=(self.now*0.53).fract();
+-                        ring(c,pos,(1.-u)*radius,0.043,tint(rgba,0.47*(1.-u)),80,0.,0);
+-                    }
++            if let Some(shot) = Shot::from_hand(item, eye, g.yaw, g.pitch, inherited, speed) {
++                draw(shot);
++                return;
++            }
++        }
++    }
++}
++
++pub(super) enum Contact {
++    Open,
++    Unknown,
++    Face(DVec3, Vec3),
++}
++
++pub(super) fn collider(g: &Game<'_>, a: DVec3, b: DVec3) -> Contact {
++    use horizon_client::collisions::SceneCollisions;
++    use horizon_core::{
++        geometry::{Vec3 as WorldPoint, traverse_blocks},
++        position::BlockPos,
++    };
++    let from = WorldPoint::new(a.x, a.y, a.z);
++    let to = WorldPoint::new(b.x, b.y, b.z);
++    let mut scene = SceneCollisions {
++        world: &g.world,
++        binding: g.collision,
++        subject: None,
++    };
++    // Same COLLIDER query as the game's projectiles. Stop at a missing chunk
++    // or unknown shape: neither an unobstructed continuation nor a false hit.
++    let hit = traverse_blocks(from, to, 64, |p: BlockPos| {
++        if !g.world.loaded(p.x, p.z) {
++            return Some(Contact::Unknown);
++        }
++        let state = g.world.block(p.x, p.y, p.z);
++        if g.res.facts().is_air(state) {
++            return None;
++        }
++        let Ok(shape) = g
++            .collision
++            .collision_shape(&mut scene, state, [p.x, p.y, p.z])
++        else {
++            return Some(Contact::Unknown);
++        };
++        let hit = shape.clip(from, to, p)?;
++        let q = hit.location;
++        Some(Contact::Face(
++            DVec3::new(q.x, q.y, q.z),
++            Vec3::from_array(hit.direction.normal().map(|n| n as f32)),
++        ))
++    });
++    match hit {
++        Ok(Some(face)) => face,
++        Ok(None) => Contact::Open,
++        Err(_) => Contact::Unknown,
++    }
++}
++
++fn opacity(mut color: Rgba, fraction: f32) -> Rgba {
++    color[3] = (color[3] as f32 * fraction.clamp(0., 1.)).round() as u8;
++    color
++}
++
++#[allow(clippy::too_many_arguments)]
++fn forecast(
++    g: &Game<'_>,
++    c: &mut Canvas,
++    mut shot: ballistics::Shot,
++    camera: DVec3,
++    right: Vec3,
++    up: Vec3,
++    now: f32,
++    cfg: Settings,
++) {
++    let rgba = cfg.tint();
++    let mut p = shot.origin;
++    let mut distance = 0.;
++    let mut next_bead = 0.65 + (now * 1.6).rem_euclid(0.84);
++    let width = 0.005 + cfg.value[0] * 0.020;
++    for _ in 0..shot.ticks {
++        let [x, y, z] = p.floor().as_ivec3().to_array();
++        if !g.world.loaded(x, z) {
++            break;
++        }
++        let water = g.res.facts().get(g.world.block(x, y, z)).fluid == super::super::Fluid::Water;
++        let delta = shot.next(water);
++        if !delta.is_finite() || delta.length_squared() > 256. {
++            break;
++        }
++        let contact = collider(g, p, p + delta);
++        let q = match contact {
++            Contact::Unknown => break,
++            Contact::Face(point, _) => point,
++            Contact::Open => p + delta,
++        };
++        let start = (p - camera).as_vec3();
++        let end = (q - camera).as_vec3();
++        let len = p.distance(q) as f32;
++        if len > 0.00001 {
++            // A fixed world width so close to the eye becomes a large fan.
++            // Keep the near end angular, with an upper world-space bound.
++            let radius = |p: Vec3| {
++                let d = p.length();
++                width * (d * 0.185).min(1. + d * 0.083)
++            };
++            // Clip the very first segment at a fixed world distance. Skipping
++            // a whole tick used to remove close hits at full bow charge.
++            let origin = start.lerp(end, ((0.38_f32 - distance) / len).clamp(0., 1.));
++            if cfg.style != 2 && distance + len > 0.38 {
++                let side = (end - origin).cross(origin).normalize_or_zero();
++                for (weight, alpha) in [(2.7, 0.16), (1., 0.9)] {
++                    let a = side * radius(origin) * weight;
++                    let b = side * radius(end) * weight;
++                    c.quad([origin-a, origin+a, end+b, end-b], opacity(rgba, alpha));
+                 }
+-                break;
+             }
+-            p = next;
+-            if !first {
+-                v *= drag;
+-                v.y -= gravity;
++            if cfg.style != 0 {
++                while next_bead <= distance + len {
++                    let pt = start.lerp(end, ((next_bead - distance) / len).clamp(0., 1.));
++                    let s = radius(pt) * if cfg.style == 2 { 1.8 } else { 3.1 };
++                    if cfg.style == 2 {
++                        let u = right * s;
++                        let v = up * s;
++                        c.quad([pt + u, pt + v, pt - u, pt - v], rgba);
++                    } else {
++                        sparkle(c, pt, s, right, up, rgba);
++                    }
++                    next_bead += 0.84;
++                }
+             }
+-            if p.distance_squared(camera) > 96. * 96. {
+-                break;
++            distance += len;
++        }
++        if let Contact::Face(point, normal) = contact {
++            impact_marker(c, end, normal, rgba, cfg.value[1], now);
++            if normal == Vec3::Y
++                && let Some(area) = shot.footprint
++            {
++                potion_range(g, c, point, camera, area, rgba, now);
+             }
++            break;
++        }
++        p = q;
++        if p.distance_squared(camera) > 96. * 96. {
++            break;
++        }
++    }
++}
++
++fn impact_marker(c: &mut Canvas, end: Vec3, normal: Vec3, rgba: Rgba, size: f32, now: f32) {
++    let u = if normal.x == 0. { Vec3::X } else { Vec3::Z };
++    let v = normal.cross(u);
++    let center = end + normal * 0.016;
++    let radius = (0.10 + 0.16 * size) * (1. + end.length() * 0.009);
++    let axis = |angle: f32| u * angle.cos() + v * angle.sin();
++    let glow = opacity(rgba, 0.20 + 0.08 * (now * 4.).cos());
++    for i in 0..40 {
++        let a = axis(TAU * i as f32 / 40.) * radius;
++        let b = axis(TAU * (i + 1) as f32 / 40.) * radius;
++        c.gradient(
++            [center + a * 0.5, center + a, center + b, center + b * 0.5],
++            [opacity(rgba, 0.), glow, glow, opacity(rgba, 0.)],
++        );
++        c.quad(
++            [center + a * 0.90, center + a, center + b, center + b * 0.90],
++            rgba,
++        );
++        if i % 10 == 0 {
++            let t = normal.cross(a) * 0.065;
++            c.quad(
++                [
++                    center + a * 1.08 - t,
++                    center + a * 1.32 - t,
++                    center + a * 1.32 + t,
++                    center + a * 1.08 + t,
++                ],
++                rgba,
++            );
++        }
++    }
++    c.quad(
++        [
++            center + u * radius * 0.21,
++            center + v * radius * 0.21,
++            center - u * radius * 0.21,
++            center - v * radius * 0.21,
++        ],
++        rgba,
++    );
++}
++
++fn potion_range(
++    g: &Game<'_>,
++    c: &mut Canvas,
++    point: DVec3,
++    camera: DVec3,
++    area: ballistics::Footprint,
++    color: Rgba,
++    t: f32,
++) {
++    // A nominal footprint, not a claim about affected entities. Sample the
++    // support under both ends and omit gaps/steps instead of bridging cliffs.
++    let cloud = area == ballistics::Footprint::Cloud;
++    let radius = area.radius();
++    let mut previous: Option<(Vec3, Vec3)> = None;
++    for i in 0..=96 {
++        let unit = ring_point(TAU * (i % 96) as f32 / 96.);
++        let edge = point + unit.as_dvec3() * radius as f64;
++        let Contact::Face(hit, normal) =
++            collider(g, edge + 0.18 * DVec3::Y, edge - 0.18 * DVec3::Y)
++        else {
++            previous = None;
++            continue;
++        };
++        if normal != Vec3::Y {
++            previous = None;
++            continue;
++        }
++        let p = (hit - camera).as_vec3() + Vec3::Y * 0.019;
++        if let Some((before, axis)) = previous
++            && (p.y - before.y).abs() < 0.03
++            && (!cloud || i % 4 != 0)
++        {
++            let pulse = (t * if cloud { 3.2 } else { 2. } - TAU * i as f32 / 48.).cos();
++            let fade = opacity(color, 0.);
++            let rim = opacity(color, 0.78 + pulse * 0.21);
++            let glow = opacity(color, 0.25 + pulse * 0.10);
++            let w = if cloud { 0.19 + pulse * 0.08 } else { 0.15 };
++            c.gradient(
++                [before - axis * w, before, p, p - unit * w],
++                [fade, glow, glow, fade],
++            );
++            // Preserve the outer radius at grazing angles. Extend the light
++            // inward only, so the far edge does not alias into a dashed arc.
++            let stroke = (0.0035 * p.length_squared() / p.y.abs().max(0.25)).clamp(0.038, 0.19);
++            c.quad([before - axis * stroke, before, p, p - unit * stroke], rim);
+         }
++        previous = Some((p, unit));
+     }
+ }
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-    #[test]
+-    fn draw_changes_speed() {
+-        assert!(trajectory("bow", Some(0)).is_none());
+-        assert_eq!(trajectory("bow", Some(20)).unwrap().0, 3.);
+-        assert_eq!(trajectory("bow", Some(10)).unwrap().0, 1.25);
+-        assert!(trajectory("stick", None).is_none());
++/// Side elevation of a snowball in air. The launch and tick math are the
++/// same as in the scene. No projectile or terrain is created by the inspector.
++pub(super) fn flight_sample(
++    c: &mut Canvas,
++    [x, y, w, h]: [f32; 4],
++    s: Settings,
++    trail: bool,
++    time: f32,
++    glass: bool,
++) {
++    use ballistics::Shot;
++    let small = h < 45.;
++    let inset = if small { 10. } else { 18. };
++    let ground = y + h - if small { 6. } else { 12. };
++    c.panel([x, y, w, h], 12., [100, 92, 130, 98], glass);
++    c.panel(
++        [x + 1., y + 1., w - 2., h - 2.],
++        11.,
++        [14, 13, 30, 221],
++        false,
++    );
++    let stroke = |alpha| opacity(s.tint(), alpha);
++    let start = x + inset;
++    let end = x + w - inset;
++    let mut points = [DVec3::ZERO; 48];
++    let Some(mut shot) = Shot::from_hand("snowball", DVec3::Y * 1.62, 0., -19., DVec3::ZERO, None)
++    else {
++        return;
++    };
++    points[0] = shot.origin;
++    let mut apex = shot.origin.y;
++    let mut last = 0;
++    while last + 1 < points.len() {
++        let p = points[last];
++        let delta = shot.next(false);
++        last += 1;
++        points[last] = p + delta;
++        if points[last].y <= 0. {
++            points[last] = p + delta * (p.y / -delta.y);
++            break;
++        }
++        apex = apex.max(points[last].y);
++    }
++    let view = |p: DVec3| {
++        [
++            start + (p.z / points[last].z) as f32 * (end - start),
++            ground - (p.y / apex) as f32 * (ground - y - inset * 0.73),
++        ]
++    };
++    let point_at = |t: f32| {
++        let sample = (t * 20.).clamp(0., last as f32);
++        let i = (sample.floor() as usize).min(last - 1);
++        view(points[i].lerp(points[i + 1], (sample - i as f32) as f64))
++    };
++    let total = last as f32 / 20.;
++    let ttl = 0.22 + 0.98 * s.value[1];
++    let cursor = if trail {
++        time.rem_euclid(total + 0.40)
++    } else {
++        total
++    };
++    let fade = |at: f32| {
++        if trail {
++            (1. - (cursor - at) / ttl).clamp(0., 1.)
++        } else {
++            1.
++        }
++    };
++    let width = 0.8 + s.value[0] * 2.35;
++    let size = if small { 0.65 } else { 1. };
++    c.line([start, ground], [end, ground], 0.9, [191, 188, 220, 54]);
++    for j in 0..=10 {
++        let px = start + (end - start) * j as f32 * 0.1;
++        c.line(
++            [px, ground - 2.],
++            [px, ground + 2.],
++            1.,
++            [201, 195, 231, 70],
++        );
++    }
++    for i in 0..last {
++        let at = i as f32 / 20.;
++        let (a, b) = (view(points[i]), view(points[i + 1]));
++        if trail {
++            c.line(a, b, 0.85, [210, 210, 243, 40]);
++        }
++        if at >= cursor || (!trail && s.style == 2) {
++            continue;
++        }
++        let b = if at + 0.05 > cursor {
++            point_at(cursor)
++        } else {
++            b
++        };
++        let k = fade(at + 0.025);
++        if k > 0.01 {
++            c.line(a, b, width * 3. * k, stroke(0.15 * k * k));
++            c.line(a, b, width * k, stroke(0.94 * k * k));
++        }
++    }
++    if s.style != 0 {
++        let until = cursor.min(total);
++        let mut bead = |at: f32| {
++            let [a, b] = point_at(at);
++            let k = fade(at);
++            let d = if trail {
++                2.2 + 4.4 * s.value[2]
++            } else {
++                width * 1.35
++            };
++            let d = d * size * k;
++            if d < 0.1 {
++                return;
++            }
++            if (trail && s.style == 1) || (!trail && s.style == 2) {
++                let r = if trail { 0.26 } else { 1. };
++                for (u, v) in [(d, d * r), (d * r, d)] {
++                    c.face(
++                        [[a - u, b], [a, b - v], [a + u, b], [a, b + v]],
++                        None,
++                        stroke(k * k),
++                    );
++                }
++            } else if trail {
++                let p = [[a - d, b], [a, b - d], [a + d, b], [a, b + d], [a - d, b]];
++                for pair in p.windows(2) {
++                    c.line(pair[0], pair[1], 1.1, stroke(k * k));
++                }
++            } else {
++                c.glow(a, b, d * 2., stroke(0.55));
++                c.panel(
++                    [a - d * 0.45, b - d * 0.45, d * 0.9, d * 0.9],
++                    d * 0.45,
++                    stroke(1.),
++                    false,
++                );
++            }
++        };
++        if trail {
++            for j in 0..last {
++                let start = j as f32 * 0.05;
++                if start >= until {
++                    break;
++                }
++                for stamp in super::flight::stamps(start, ((j + 1) as f32 * 0.05).min(until)) {
++                    bead(stamp);
++                }
++            }
++        } else {
++            for i in 0..18 {
++                bead(total * (i as f32 + (time * 1.3).fract()) / 18.);
++            }
++        }
++    }
++    let [px, py] = point_at(cursor);
++    if trail {
++        let d = 2.8 * size;
++        c.glow(px, py, 11. * size, stroke(0.72));
++        c.panel(
++            [px - d, py - d, d * 2., d * 2.],
++            d,
++            [235, 241, 253, 255],
++            false,
++        );
++    } else {
++        let r = (4. + s.value[1] * 7.) * size;
++        c.glow(px, py, r * 1.8, stroke(0.50));
++        let at = |i: f32| {
++            [
++                px + r * (TAU * i / 24.).cos(),
++                py + r * 0.49 * (TAU * i / 24.).sin(),
++            ]
++        };
++        for i in 0..24 {
++            c.line(at(i as f32), at((i + 1) as f32), 1.35, stroke(1.));
++        }
+     }
+ }
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index dfa9aa9..22ea95e 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -127,7 +127,7 @@ fn styles(f: Fx) -> &'static [&'static str] {
+         Fx::ItemTags=>&["Glass","Ribbon","Lite"],
+         Fx::Storage|Fx::Minerals=>&["Outline","Glass","Corners"],
+         Fx::Hat => &["Classic", "Silk", "Spectrum"],
+-        Fx::Pet => &["Firefly","Fox","Penguin","Kettle","Labubu"],
++        Fx::Pet => PET_LABELS,
+         Fx::Swords=>&["Opal","Ember","Satin"],
+         Fx::Swing => &["Arc", "Slash", "Lift", "Spin"],
+         Fx::Blast => &["Classic", "Nova", "Minimal", "Ember", "Prism"],
+@@ -140,6 +140,7 @@ fn styles(f: Fx) -> &'static [&'static str] {
+         Fx::Target => &["Glass", "Ribbon", "Compact"],
+         Fx::Focus => &["Corners", "Orbit", "Arrows", "Helix"],
+         Fx::Dust => &["Stars", "Snow", "Fireflies"],
++        Fx::Predict => &["Arc", "Pulse", "Diamonds"],
+         Fx::Projectiles => &["Ribbon", "Stars", "Diamonds"],
+         Fx::Crit => &["Starlight", "Prism", "Comet"],
+         Fx::Hit => &["Spark", "Blood", "Nova", "Petals"],
+@@ -224,7 +225,8 @@ fn params(f: Fx) -> &'static [(&'static str, &'static str)] {
+         ],
+         Fx::Time => &[("Time", "Время")],
+         Fx::Jump => &[("Radius", "Радиус"), ("Speed", "Скорость")],
+-        Fx::Block | Fx::Trail | Fx::Predict => &[("Width", "Толщина")],
++        Fx::Predict => &[("Width", "Толщина"), ("Impact size", "Метка попадания")],
++        Fx::Block | Fx::Trail => &[("Width", "Толщина")],
+         Fx::Fog => &[
+             ("Tint", "Оттенок"),
+             ("Distance", "Дальность"),
+@@ -491,16 +493,20 @@ impl State {
+             c.fade=1.-ease((self.now-self.changed)/0.23);
+             self.zones.borrow_mut().clear();
+             if let Some((digit,phase))=pause::remaining(start,Instant::now()) {
+-                let x=w*0.5-102.;
++                let wide=(w-2.*self.safe[0]-10.).clamp(192.,336.);
++                let x=self.safe[0]+(w-2.*self.safe[0]-wide)*0.5;
+                 // Keep the countdown clear of the top-left identity strip.
+                 let y=(self.safe[1]+56.).min(h*0.5-55.).max(self.safe[1]);
+-                c.panel([x,y,204.,50.],21.,[18,15,32,225],true);
++                c.panel([x,y,wide,70.],21.,[18,15,32,225],true);
+                 c.panel([x+8.,y+6.,38.,38.],19.,self.accent(180),true);
+                 center(c,[x+8.,y+6.,38.,38.],&digit.to_string(),22.+5.*(1.-ease(phase*4.)),W);
+                 c.text(x+55.,y+8.,self.tr("Panic Mode","Panic Mode"),15.4,W,141.);
+                 let remaining=(digit as f32-phase)/3.;
+-                c.panel([x+56.,y+32.,131.,4.],2.,[226,220,252,52],false);
+-                c.panel([x+56.,y+32.,(131.*remaining).max(1.),4.],2.,self.accent(255),false);
++                let bar=wide-74.;
++                c.panel([x+56.,y+32.,bar,4.],2.,[226,220,252,52],false);
++                c.panel([x+56.,y+32.,(bar*remaining).max(1.),4.],2.,self.accent(255),false);
++                let hint=self.tr("All Horizon Visuals features will be turned off","Все функции Horizon Visuals будут отключены");
++                center(c,[x+7.,y+43.,wide-14.,21.],hint,(wide/26.).min(12.8),[234,230,250,247]);
+             }
+             return;
+         }
+@@ -827,7 +833,9 @@ impl State {
+             c.text(u+label-71.,top+6.,"›",19.,ICE,16.);
+             self.zone([u,top,label-52.,35.],Detail(Fx::Badge));
+             self.toggle(c,u+label-46.,top+6.5,own.on,Toggle(Fx::Badge));
+-            self.button(c,[u+label+7.,top,button,35.],self.tr("Panic Mode","Panic Mode"),PauseVisuals,false);
++            let pending=self.confirm_pause.pending(Instant::now());
++            let prompt=if pending {self.tr("Turn off?","Отключить?")}else{self.tr("Panic Mode","Panic Mode")};
++            self.button(c,[u+label+7.,top,button,35.],prompt,PauseVisuals,pending);
+             if !self.notice.is_empty() {
+                 c.panel([u,v,width,35.],11.,[55,28,47,249],glass);
+                 center(c,[u,v,width,35.],&self.notice,14.,W);
+@@ -1117,6 +1125,7 @@ impl State {
+             _=>{}
+         }
+         self.notice.clear();
++        if a!=PauseVisuals {self.confirm_pause=Default::default();}
+         if a!=Manage(5){self.confirm_delete=None;}
+         if !matches!(a,Manage(11..=13)){self.replace_profile=None;}
+         if matches!(a, Back | Cat(_) | Close | Search | Detail(_) | Info(_) | Open | Edit) {
+@@ -1138,7 +1147,9 @@ impl State {
+             self.flipped = Some((a, self.now));
+         }
+         match a {
+-            PauseVisuals => self.begin_pause(),
++            PauseVisuals => {
++                if self.confirm_pause.tap(Instant::now()){self.begin_pause();}
++            }
+             Script(cmd)=>self.command(cmd),
+             ScriptHide(id,n)=>self.adjust_widget(id,n,[0.;2],None,true),
+             Open => {
+@@ -1296,9 +1307,10 @@ impl State {
+             Variant(f,n) => {
+                 let len = styles(f).len();
+                 if n>=len {return;}
+-                self.segment = Some((f,self.get(f).style % len,self.now));
++                let id=self.get(f).style;
++                self.segment = Some((f,if f==Fx::Pet {pet_index(id)}else{id % len},self.now));
+                 let s = self.cfg_mut().set(f);
+-                s.style = n;
++                s.style = if f==Fx::Pet {PET_IDS[n]}else{n};
+                 if f == Fx::Time {
+                     s.value[0] = [0.25, 0.5, 0.75, 0.][s.style];
+                 }
+@@ -2152,6 +2164,15 @@ impl Game<'_> {
+         } else {
+             Some(self.visuals.location.clone())
+         };
++        let work_point = if phase == TouchPhase::Ended
++            && self.visuals.drags.get(&id).is_some_and(|d| {
++                matches!(d.action, Job(Fx::Excavate, 3 | 4))
++            })
++        {
++            self.work_selection_target()
++        } else {
++            None
++        };
+         let v = &mut self.visuals;
+         let at = [x / v.factor, y / v.factor];
+         if phase == TouchPhase::Started && v.modal() {
+@@ -2229,6 +2250,9 @@ impl Game<'_> {
+                         self.audio.visual_cue(s.style, s.value[0]);
+                         return true;
+                     }
++                    if matches!(d.action, Job(Fx::Excavate, 3 | 4)) {
++                        v.work.aimed = work_point;
++                    }
+                     v.act(d.action, free, mark);
+                     if matches!(d.action, PauseVisuals | Close | Open | Edit | Done | AddHud | Toggle(Fx::Free|Fx::Look)) {
+                         v.zones.get_mut().clear();
+@@ -2254,8 +2278,10 @@ mod tests {
+     #[test]
+     fn companion_selection_and_profile_round_trip() {
+         let f = Fx::Pet;
+-        assert_eq!(styles(f), &["Firefly", "Fox", "Penguin", "Kettle", "Labubu"]);
+-        assert_eq!(styles(f)[companion::LABUBU], "Labubu");
++        assert_eq!(styles(f), &["Labubu", "Fox", "Penguin", "Kettle"]);
++        assert_eq!(PET_IDS, &[companion::LABUBU, 1, 2, 3]);
++        assert_eq!(styles(f)[pet_index(companion::LABUBU)], "Labubu");
++        assert_eq!(Profile::default().get(f).style, companion::LABUBU);
+         let mut s = State::load();
+         s.store = Store { active: 0, profiles: vec![Profile::default()] };
+         s.enabled = true;
+@@ -2269,11 +2295,13 @@ mod tests {
+             let bytes = serde_json::to_vec(s.cfg()).unwrap();
+             let mut p: Profile = serde_json::from_slice(&bytes).unwrap();
+             p.sane();
+-            assert_eq!(p.get(f).style, id);
++            assert_eq!(p.get(f).style, PET_IDS[id]);
+             assert_eq!(&p.get(f).value[..3], &[0.8, 0.3, 0.7]);
+             assert_eq!(p.get(f).tint(), [56, 120, 239, 220]);
+         }
+-        s.act(Variant(f, 5), false, None);
++        s.act(Variant(f, 4), false, None);
++        assert_eq!(s.get(f).style, 3);
++        s.act(Variant(f, 0), false, None);
+         assert_eq!(s.get(f).style, companion::LABUBU);
+     }
+ 
+diff --git a/engine/crates/horizon-client/src/game/visuals/work_panel.rs b/engine/crates/horizon-client/src/game/visuals/work_panel.rs
+index db3272f..7f86e42 100644
+--- a/engine/crates/horizon-client/src/game/visuals/work_panel.rs
++++ b/engine/crates/horizon-client/src/game/visuals/work_panel.rs
+@@ -23,6 +23,9 @@ impl State {
+         match self.work.reason {
+             "done" => self.tr("Complete", "Готово"),
+             "area" => self.tr("Select up to 4096 blocks", "Выберите до 4096 блоков"),
++            "target" => self.tr("Aim at a block", "Наведитесь на блок"),
++            "point-a" => self.tr("Point A set", "Точка A выбрана"),
++            "point-b" => self.tr("Point B set", "Точка B выбрана"),
+             "stop" => self.tr("Stopped", "Остановлено"),
+             "unsafe" => self.tr("Unsafe ground", "Опасный участок"),
+             "route?" => self.tr("No safe path", "Нет пути"),
+@@ -96,7 +99,9 @@ impl State {
+                     self.work.b = Some(p)
+                 }
+                 self.cfg_mut().set(f).on = true;
+-                self.work.reason = "";
++                self.work.reason = if n == 3 { "point-a" } else { "point-b" };
++            } else {
++                self.work.reason = "target";
+             }
+             return;
+         }
+@@ -316,7 +321,11 @@ impl State {
+         center(
+             c,
+             [x + w * 0.51, y + 145., w * 0.49, 28.],
+-            self.work_reason(),
++            if f == Fx::Excavate && game.is_some_and(|g| !g.work_permitted()) {
++                self.tr("Private world only", "Только личный мир")
++            } else {
++                self.work_reason()
++            },
+             13.5,
+             ICE,
+         );
+diff --git a/engine/crates/horizon-client/src/game/visuals/works.rs b/engine/crates/horizon-client/src/game/visuals/works.rs
+index e36d800..7a09780 100644
+--- a/engine/crates/horizon-client/src/game/visuals/works.rs
++++ b/engine/crates/horizon-client/src/game/visuals/works.rs
+@@ -704,19 +704,37 @@ impl Game<'_> {
+               "totem":[self.visuals.totems.phase,self.visuals.totems.swaps,self.visuals.totems.returns],"placements":self.visuals.assist.placing.confirmed,"attack_clicks":self.visuals.assist.attacks,"flying":self.player.as_ref().is_some_and(|p|p.flying),"water":self.player.as_ref().is_some_and(|p|p.fluids.was_touching_water),"active":w.active(),"phase":w.reason,"a":w.a,"b":w.b,"queued":w.queue,"index":w.index,"collected":w.collected,"walked":w.walked,"mined":w.mined,"tool_checked":w.checked,"pending":w.waiting.is_some(),"route":w.route.len(),"current":w.aim_target,"selected":self.selected,"inventory":tools}),
+         )
+     }
+-    pub(super) fn work_tick(&mut self) {
+-        if !self.visuals.modal()
+-            && (self.visuals.on(Fx::Excavate) || self.visuals.work.aimed.is_some())
++    /// Read the ordinary current aim ray, even when the Excavator card is
++    /// first opened with the module off. Never consume a stale cached hit,
++    /// move the player, or grant permission to start a work session.
++    pub(super) fn work_selection_target(&self) -> Option<Cell> {
++        if self.visuals.work.job.is_some()
++            || self.visuals.pausing.is_some()
++            || self.ui.hide_gui
++            || !self.job_input_ok(Some(Fx::Excavate))
++            || self.entity_targeted()
+         {
+-            self.visuals.work.aimed = if self.visuals.on(Fx::Excavate)
+-                && self.screen == Screen::Playing
+-                && self.work_permitted()
+-            {
+-                self.pick().map(|h| h.pos)
+-            } else {
+-                None
+-            };
++            return None;
++        }
++        let (origin, dir) = self.aim()?;
++        let hit = self.clip_ray(origin, dir, self.reach())?;
++        let p = hit.pos;
++        if !self.world.loaded(p[0], p[2]) || air(self, p) {
++            return None;
+         }
++        Some(p)
++    }
++    pub(super) fn work_tick(&mut self) {
++        // Refresh the preview only for the existing tool or its own open
++        // card (including the pinned world card). Always clear stale aim.
++        self.visuals.work.aimed = if self.visuals.on(Fx::Excavate)
++            || self.visuals.work_card(Some(Fx::Excavate))
++            || (self.visuals.pinned() && self.visuals.detail == Some(Fx::Excavate))
++        {
++            self.work_selection_target()
++        } else {
++            None
++        };
+         if self.visuals.work.job.is_none() && !self.visuals.work.pending_return {
+             return;
+         }
+@@ -841,7 +859,7 @@ impl State {
+             }
+         };
+         if self.on(Fx::Excavate)
+-            && let Some(a) = w.a
++            && let Some(a) = w.a.or(w.b)
+         {
+             frame(
+                 c,
+diff --git a/engine/crates/horizon-client/src/game/visuals/world_panel.rs b/engine/crates/horizon-client/src/game/visuals/world_panel.rs
+index 0fbba2c..945390e 100644
+--- a/engine/crates/horizon-client/src/game/visuals/world_panel.rs
++++ b/engine/crates/horizon-client/src/game/visuals/world_panel.rs
+@@ -120,6 +120,11 @@ impl Game<'_> {
+             .find(|(r,_)|contains(*r,at)) else {return false};
+         let free=self.private_photo_allowed();
+         let mark=(!self.reduced_debug_info()).then(||self.visuals.location.clone());
++        let work_point = if matches!(action, Job(Fx::Excavate, 3 | 4)) {
++            self.work_selection_target()
++        } else {
++            None
++        };
+         let v=&mut self.visuals;
+         v.pin.consumed=true;
+         v.pin.flash=Some((rect,v.now));
+@@ -134,6 +139,9 @@ impl Game<'_> {
+                 self.audio.visual_cue(s.style,s.value[0]);
+             }
+             _ => {
++                if matches!(action, Job(Fx::Excavate, 3 | 4)) {
++                    v.work.aimed = work_point;
++                }
+                 v.act(action,free,mark);
+                 v.pin.zones.get_mut().clear();
+                 if matches!(action,Open|Edit) {
+diff --git a/engine/crates/horizon-client/src/ios_ffi.rs b/engine/crates/horizon-client/src/ios_ffi.rs
+index d81d80e..d1c3062 100644
+--- a/engine/crates/horizon-client/src/ios_ffi.rs
++++ b/engine/crates/horizon-client/src/ios_ffi.rs
+@@ -487,6 +487,13 @@ pub extern "C" fn hpe_visuals_volume_step(direction: i32) {
+     horizon_client::game::volume_step(direction)
+ }
+ 
++/// Only controls whether a fresh image should replace the last drawable.
++#[cfg(target_os="ios")]
++#[unsafe(no_mangle)]
++pub extern "C" fn hpe_visuals_presentation_step(event: i32) {
++    horizon_client::game::presentation_step(event)
++}
++
+ /// Private Swift test-admission bridge. Not registered in command, profile or mod APIs.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn hpe_visuals_test_access_set_lease(ms:u32)->i32 {
+diff --git a/engine/crates/horizon-client/src/server_packs.rs b/engine/crates/horizon-client/src/server_packs.rs
+index 71a35af..8a12cb7 100644
+--- a/engine/crates/horizon-client/src/server_packs.rs
++++ b/engine/crates/horizon-client/src/server_packs.rs
+@@ -101,6 +101,7 @@ enum Removal {
+     Discarded,
+     ServerRemoved,
+     ServerReplaced,
++    Disconnected,
+ }
+ impl Removal {
+     fn reply(self) -> Option<i32> {
+@@ -109,7 +110,7 @@ impl Removal {
+             Self::ActivationFailed => Some(action::FAILED_RELOAD),
+             Self::Declined => Some(action::DECLINED),
+             Self::Discarded => Some(action::DISCARDED),
+-            Self::ServerRemoved | Self::ServerReplaced => None,
++            Self::ServerRemoved | Self::ServerReplaced | Self::Disconnected => None,
+         }
+     }
+ }
+@@ -214,7 +215,12 @@ impl ServerPacks {
+     /// `DownloadedPackSource.cleanupAfterDisconnect`: every pack goes, and
+     /// the next server starts from its own setting.
+     pub fn disconnect(&mut self) {
+-        self.pop_all();
++        // Every existing pack belongs to the old connection, including packs
++        // already pending removal. No old status may reach the next server.
++        for pack in &mut self.packs {
++            pack.removal = Some(Removal::Disconnected);
++        }
++        self.update = true;
+         self.reporting = false;
+         self.replies.clear();
+         self.prompt = Prompt::Pending;
+@@ -336,9 +342,9 @@ impl ServerPacks {
+         if !issued.is_empty() {
+             self.issued.push_back(issued);
+         }
+-        if !downloading {
+-            out.reload = self.reload_if_needed();
+-        }
++        // Old-connection packs must unload even while the next connection
++        // downloads. Keep replacement batching within the same connection.
++        out.reload = self.reload_if_needed(!downloading);
+         let mut gone = Vec::new();
+         self.packs.retain(|p| {
+             let keep = p.activation != Activation::Inactive || p.removal.is_none();
+@@ -352,7 +358,7 @@ impl ServerPacks {
+         }
+         out
+     }
+-    fn reload_if_needed(&mut self) -> Option<Vec<(u128, PathBuf)>> {
++    fn reload_if_needed(&mut self, allow_new: bool) -> Option<Vec<(u128, PathBuf)>> {
+         if self.reload.is_some()
+             || self
+                 .packs
+@@ -366,11 +372,11 @@ impl ServerPacks {
+         for pack in &self.packs {
+             let wanted = pack.accepted && pack.download == Download::Done && !pack.removed();
+             match pack.activation {
+-                Activation::Inactive if wanted => {
++                Activation::Inactive if wanted && allow_new => {
+                     load.push(pack.key);
+                     changed = true;
+                 }
+-                Activation::Active if wanted => load.push(pack.key),
++                Activation::Active if wanted || (!allow_new && pack.removal != Some(Removal::Disconnected)) => load.push(pack.key),
+                 Activation::Active => {
+                     unload.push(pack.key);
+                     changed = true;
+diff --git a/ios/HorizonVisuals.swift b/ios/HorizonVisuals.swift
+index 309bf85..77ffc64 100644
+--- a/ios/HorizonVisuals.swift
++++ b/ios/HorizonVisuals.swift
+@@ -143,9 +143,10 @@ struct HorizonVisualsHome: View {
+                         .padding(.horizontal,20).padding(.bottom,20)
+                 }.padding(.top,62)
+                 Button { dismiss() } label: {
+-                    Image(systemName:"chevron.left").font(.headline).frame(width:44,height:44)
+-                        .background(.ultraThinMaterial,in:Circle())
+-                        .overlay(Circle().stroke(.white.opacity(0.32)))
++                    Image(systemName:"chevron.left")
++                        .font(.system(size:17,weight:.semibold))
++                        .frame(width:44,height:44).floatingBar()
++                        .contentShape(Circle())
+                 }.padding(.leading,16).padding(.top,8).buttonStyle(FloatPress())
+                     .accessibilityLabel(ru ? "Назад" : "Back")
+             }
+diff --git a/ios/VisualsTestAccess.swift b/ios/VisualsTestAccess.swift
+index 0960804..a087be0 100644
+--- a/ios/VisualsTestAccess.swift
++++ b/ios/VisualsTestAccess.swift
+@@ -7,6 +7,11 @@ import UIKit
+ @_silgen_name("hpe_visuals_test_access_set_lease")
+ private func nativeVisualsTestLease(_ milliseconds: UInt32) -> Int32
+ 
++// Freeze presentation only. 0 holds the last frame, 1 starts a bounded
++// foreground wait, 2 releases it after the new access decision.
++@_silgen_name("hpe_visuals_presentation_step")
++private func visualsPresentationStep(_ event: Int32)
++
+ @MainActor final class VisualsTestAccess: ObservableObject {
+     static let shared = VisualsTestAccess()
+     enum Status: Equatable {
+@@ -32,7 +37,12 @@ private func nativeVisualsTestLease(_ milliseconds: UInt32) -> Int32
+             lifecycle.append(center.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
+                 // UIKit posts these on the main queue. Close synchronously, before
+                 // suspension, and invalidate any old in-flight response generation.
+-                MainActor.assumeIsolated { self?.suspend() }
++                MainActor.assumeIsolated {
++                    if self?.canUse == true && HorizonVisualsSwitch.isOn {
++                        visualsPresentationStep(0)
++                    }
++                    self?.suspend()
++                }
+             })
+         }
+         for event in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
+@@ -40,9 +50,9 @@ private func nativeVisualsTestLease(_ milliseconds: UInt32) -> Int32
+                 // Do not renew an old lease. Coalesce UIKit and scene notifications
+                 // before starting a new, account-bound authenticated request.
+                 DispatchQueue.main.async {
+-                    guard let self, self.job == nil,
+-                          UIApplication.shared.applicationState == .active else { return }
+-                    self.restart()
++                    guard let self, UIApplication.shared.applicationState == .active else { return }
++                    visualsPresentationStep(1)
++                    if self.job == nil { self.restart() }
+                 }
+             })
+         }
+@@ -80,6 +90,9 @@ private func nativeVisualsTestLease(_ milliseconds: UInt32) -> Int32
+         expiry?.cancel();expiry=nil
+         _ = nativeVisualsTestLease(0)
+         if status != state { status=state }
++        if state != .checking && UIApplication.shared.applicationState == .active {
++            visualsPresentationStep(2)
++        }
+     }
+     private func suspend() {
+         generation=UUID();job?.cancel();job=nil
+@@ -126,6 +139,7 @@ private func nativeVisualsTestLease(_ milliseconds: UInt32) -> Int32
+                         self.expiry?.cancel();self.expiry=nil
+                         guard nativeVisualsTestLease(milliseconds)==1 else {self.close(.unavailable);break}
+                         if self.status != .allowed {self.status = .allowed}
++                        visualsPresentationStep(2)
+                         self.expiry=Task { [weak self] in
+                             do {try await Task.sleep(for:.milliseconds(Int64(milliseconds)))} catch {return}
+                             guard let self,self.generation==attempt,self.account==actor else {return}

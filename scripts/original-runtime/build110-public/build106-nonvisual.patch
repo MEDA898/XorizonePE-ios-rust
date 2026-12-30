@@ -1,0 +1,138 @@
+diff --git a/engine/crates/horizon-client/src/game/fov.rs b/engine/crates/horizon-client/src/game/fov.rs
+--- a/engine/crates/horizon-client/src/game/fov.rs
++++ b/engine/crates/horizon-client/src/game/fov.rs
+@@ -194,9 +194,10 @@
+             return (glam::Mat4::IDENTITY,glam::Mat4::IDENTITY);
+         };
+         let hurt = &p.health.hurt;
++        let no_hurt = self.visuals.on(super::visuals::Fx::NoHurt);
+         let state = BobState {
+             living: Some(HurtBob {
+-                hurt_time: p.health.hurt_animation_time as f32 - partial,
++                hurt_time: if no_hurt { -1. } else { p.health.hurt_animation_time as f32 - partial },
+                 hurt_duration: hurt.hurt_duration,
+                 hurt_dir: p.health.hurt_dir,
+                 death_time: self.death_time().map(|t| t as f32 + partial),
+@@ -206,12 +207,19 @@
+                 self.avatar.interpolated_bob(partial),
+             )),
+         };
+-        let tilt = if self.visuals.on(super::visuals::Fx::NoHurt) {
++        let tilt = if no_hurt {
+             0.
+         } else {
+             self.settings.file.double("damageTiltStrength")
+         };
+-        let shake=self.native_shake_matrix(partial);
++        // Damage packets still update real health and the player model.
++        // Ignore camera-only shake during the local hurt interval, including
++        // native visual hooks, without disabling walking bob or death pose.
++        let shake=if no_hurt && p.health.hurt_animation_time > 0 {
++            glam::Mat4::IDENTITY
++        } else {
++            self.native_shake_matrix(partial)
++        };
+         let build=|walking|glam::Mat4::from_cols_array(&bob_matrix(&state,tilt,walking).m)*shake;
+         let world=build(self.settings.view_bobbing);
+         let hands=if self.settings.view_bobbing && self.visuals.on(super::visuals::Fx::NoBob) {
+diff --git a/engine/crates/horizon-client/src/game/render_tick.rs b/engine/crates/horizon-client/src/game/render_tick.rs
+--- a/engine/crates/horizon-client/src/game/render_tick.rs
++++ b/engine/crates/horizon-client/src/game/render_tick.rs
+@@ -100,9 +100,13 @@
+     }
+     /// `FogRenderer.setupFog` for the frame's camera, and Horizon's Fog option.
+     pub(super) fn suppress_vision_effect(&self,i:usize)->bool {
++        use super::visuals::permissions as scope;
++        let local = self.has_singleplayer_server() && !self.is_published();
++        let remote = self.remote.as_ref().is_some_and(|r|
++            scope::render_scope(r.visual_permits) & scope::PHOTO != 0);
+         self.visuals.on(super::visuals::Fx::Filters)
+             && self.visuals.get(super::visuals::Fx::Filters).flags[i]
+-            && self.has_singleplayer_server() && !self.is_published()
++            && (local || remote)
+     }
+     pub(super) fn frame_fog(
+         &self,
+diff --git a/engine/crates/horizon-client-render/src/gfx/visuals.rs b/engine/crates/horizon-client-render/src/gfx/visuals.rs
+--- a/engine/crates/horizon-client-render/src/gfx/visuals.rs
++++ b/engine/crates/horizon-client-render/src/gfx/visuals.rs
+@@ -293,6 +293,29 @@
+                 3. + progress.clamp(0., 1.) * 0.49,
+             ],
+         );
++    }
++    /// Count of already emitted vertices in the active HUD layer.
++    pub fn hud_checkpoint(&self) -> usize { self.ui.len() }
++    pub fn stretch_hud_since(&mut self, start: usize, from: [f32; 4], to: [f32; 4]) {
++        if from == to || from[2] <= 0. || from[3] <= 0.
++            || self.size[0] <= 0. || self.size[1] <= 0. { return; }
++        let [sx,sy]=[to[2]/from[2],to[3]/from[3]];
++        let x=|p:f32| (p*2./self.size[0]-1.)*self.opening;
++        let y=|p:f32| (1.-p*2./self.size[1])*self.opening;
++        let [a,b]=[x(from[0]),y(from[1])];
++        let [c,d]=[x(to[0]),y(to[1])];
++        if let Some(vertices)=self.ui.get_mut(start..) {
++            for v in vertices {
++                v.pos[0]=c+(v.pos[0]-a)*sx;
++                v.pos[1]=d+(v.pos[1]-b)*sy;
++                // Rounded panels retain their shader dimensions. Other
++                // styles (text, atlas icons, health gradients) keep UVs.
++                if (1.0..3.5).contains(&v.style[3]) || v.style[3]==11. {
++                    v.style[0]*=sx; v.style[1]*=sy;
++                    v.style[2]=(v.style[2]*sx.min(sy)).min(v.style[0]).min(v.style[1]);
++                }
++            }
++        }
+     }
+     /// These view-dependent labels must never enter the captured pane.
+     pub fn annotation_layer(&mut self, draw:impl FnOnce(&mut Self)) {
+diff --git a/engine/crates/horizon-client/src/game/remote.rs b/engine/crates/horizon-client/src/game/remote.rs
+--- a/engine/crates/horizon-client/src/game/remote.rs
++++ b/engine/crates/horizon-client/src/game/remote.rs
+@@ -5901,6 +5901,10 @@
+     /// ClientPacketListener.handleMovePlayer.
+     fn remote_teleport(&mut self, p: &play::PlayerPosition) -> Result<()> {
+         use play::relative as rel;
++        if self.player.is_some() {
++            self.stop_remote_flight_assist();
++            self.stop_remote_water_assist();
++        }
+         let current = self
+             .player
+             .as_ref()
+@@ -6540,6 +6544,9 @@
+         player.flying = a.flags & 2 != 0;
+         player.may_fly = a.flags & 4 != 0;
+         player.flying_speed = a.flying_speed;
++        if !player.may_fly {
++            self.stop_remote_flight_assist();
++        }
+     }
+     /// The local player's share of every touching entity's
+     /// `LivingEntity.pushEntities`, and of the boats' pushes: on a client
+@@ -9128,6 +9135,13 @@
+             }
+             return false;
+         }
++        if self.visual_companion_attack() {
++            self.stop_remote_mining();
++            self.mining=None;
++            self.reset_attack_strength();
++            self.swing_hand(Hand::Main,SwingAnimation::DEFAULT);
++            return false; // no entity attack / block dig / Punch packet for a cosmetic pet
++        }
+         // A spear jabs (`MultiPlayerGameMode.piercingAttack`): the server
+         // stabs, this client swings, plays the sound and starts its charge
+         // again.
+@@ -9272,6 +9286,11 @@
+     }
+ 
+     fn remote_continue_attack(&mut self, down: bool) {
++        if self.visual_companion_holds_attack(down) {
++            self.stop_remote_mining();
++            self.mining=None;
++            return;
++        }
+         if !down {
+             self.clicks.miss_time = 0;
+         }
