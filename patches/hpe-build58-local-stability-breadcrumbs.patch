@@ -1,0 +1,400 @@
+diff --git a/crates/horizon-client-render/src/logging.rs b/crates/horizon-client-render/src/logging.rs
+--- a/crates/horizon-client-render/src/logging.rs
++++ b/crates/horizon-client-render/src/logging.rs
+@@ -18,3 +18,6 @@
+ use chrono::{DateTime, Local, NaiveDate};
+ 
++#[cfg(any(target_os = "ios", test))]
++pub mod hpe_stability;
++
+ /// DefaultRolloverStrategy's default `max`: archives kept for one date.
+@@ -525,4 +528,8 @@
+     };
+     let logger = LOGGER.get_or_init(|| {
++        #[cfg(target_os = "ios")]
++        if file.is_some() {
++            hpe_stability::start(dir.clone());
++        }
+         let (out, receive) = mpsc::channel();
+         let writer = Writer {
+diff --git a/crates/horizon-threads/src/process_memory.rs b/crates/horizon-threads/src/process_memory.rs
+--- a/crates/horizon-threads/src/process_memory.rs
++++ b/crates/horizon-threads/src/process_memory.rs
+@@ -1,2 +1,15 @@
+ //! Read-only process memory diagnostics.
++
++/// Advisory bytes available before this iOS app's current memory limit.
++/// Zero also means the calling process is not considered an app.
++#[cfg(target_os = "ios")]
++pub fn available_to_limit_bytes() -> usize {
++    unsafe extern "C" {
++        fn os_proc_available_memory() -> usize;
++    }
++    // SAFETY: public <os/proc.h> iOS API (available since iOS 13).
++    // C size_t maps to usize; no arguments or buffers. This is a read-only query.
++    unsafe { os_proc_available_memory() }
++}
++
+ /// The process's memory counters.
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -22096,30 +22096,63 @@
++#[cfg(target_os = "ios")]
++use horizon_client::logging::hpe_stability;
++
+ impl<A: ApplicationHandler> ApplicationHandler for BigStack<'_, A> {
+     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
+         self.run(|a| a.new_events(event_loop, cause));
+     }
+     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
++        #[cfg(target_os = "ios")]
++        hpe_stability::begin(hpe_stability::Callback::Resume);
+         self.run(|a| a.resumed(event_loop));
++        #[cfg(target_os = "ios")]
++        hpe_stability::end(hpe_stability::Callback::Resume);
+     }
+     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: ()) {
+         self.run(|a| a.user_event(event_loop, event));
+     }
+     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
++        #[cfg(target_os = "ios")]
++        let cb = if matches!(&event, WindowEvent::RedrawRequested) {
++            hpe_stability::Callback::Redraw
++        } else {
++            hpe_stability::Callback::Window
++        };
++        #[cfg(target_os = "ios")]
++        hpe_stability::begin(cb);
+         self.run(|a| a.window_event(event_loop, id, event));
++        #[cfg(target_os = "ios")]
++        hpe_stability::end(cb);
+     }
+     fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
+         self.run(|a| a.device_event(event_loop, id, event));
+     }
+     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
++        #[cfg(target_os = "ios")]
++        hpe_stability::begin(hpe_stability::Callback::Wait);
+         self.run(|a| a.about_to_wait(event_loop));
++        #[cfg(target_os = "ios")]
++        hpe_stability::end(hpe_stability::Callback::Wait);
+     }
+     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
++        #[cfg(target_os = "ios")]
++        hpe_stability::begin(hpe_stability::Callback::Suspend);
+         self.run(|a| a.suspended(event_loop));
++        #[cfg(target_os = "ios")]
++        hpe_stability::end(hpe_stability::Callback::Suspend);
+     }
+     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
++        #[cfg(target_os = "ios")]
++        hpe_stability::begin(hpe_stability::Callback::Exit);
+         self.run(|a| a.exiting(event_loop));
++        #[cfg(target_os = "ios")]
++        hpe_stability::end(hpe_stability::Callback::Exit);
+     }
+     fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
++        #[cfg(target_os = "ios")]
++        hpe_stability::begin(hpe_stability::Callback::MemoryWarning);
+         self.run(|a| a.memory_warning(event_loop));
++        #[cfg(target_os = "ios")]
++        hpe_stability::end(hpe_stability::Callback::MemoryWarning);
+     }
+ }
+ 
+diff --git a/crates/horizon-client-render/src/logging/hpe_stability.rs b/crates/horizon-client-render/src/logging/hpe_stability.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client-render/src/logging/hpe_stability.rs
+@@ -0,0 +1,290 @@
++//! Bounded, local-only iOS stability breadcrumbs. Not a crash detector.
++use std::{
++    fs::{self, File, OpenOptions},
++    io::{self, Write},
++    path::{Path, PathBuf},
++    sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
++    time::Duration,
++};
++
++#[cfg(target_os = "ios")]
++use std::time::Instant;
++
++const LIMIT: usize = 64 * 1024;
++const MAX_RECORD: usize = 512;
++const PERIOD: Duration = Duration::from_secs(15);
++const URGENT_PERIOD: Duration = Duration::from_secs(2);
++const LATEST: &str = "hpe-stability-latest.log";
++const PREVIOUS: &str = "hpe-stability-previous.log";
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++#[repr(u8)]
++pub enum Callback {
++    Idle = 0,
++    Redraw = 1,
++    Window = 2,
++    Wait = 3,
++    Resume = 4,
++    Suspend = 5,
++    Exit = 6,
++    MemoryWarning = 7,
++}
++
++static PHASE: AtomicU8 = AtomicU8::new(0);
++static LIFECYCLE: AtomicU8 = AtomicU8::new(0);
++static REDRAWS: AtomicU64 = AtomicU64::new(0);
++static WARNINGS: AtomicU64 = AtomicU64::new(0);
++static CHANGED: AtomicU64 = AtomicU64::new(0);
++
++#[cfg(target_os = "ios")]
++static WORKER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
++
++pub fn begin(cb: Callback) {
++    PHASE.store(cb as u8, Relaxed);
++    match cb {
++        Callback::Resume => LIFECYCLE.store(1, Relaxed),
++        Callback::Suspend => LIFECYCLE.store(2, Relaxed),
++        Callback::Exit => LIFECYCLE.store(3, Relaxed),
++        Callback::MemoryWarning => { WARNINGS.fetch_add(1, Relaxed); }
++        _ => return,
++    }
++    CHANGED.fetch_add(1, Relaxed);
++    #[cfg(target_os = "ios")]
++    if let Some(worker) = WORKER.get() {
++        worker.unpark();
++    }
++}
++
++pub fn end(cb: Callback) {
++    if cb == Callback::Redraw {
++        REDRAWS.fetch_add(1, Relaxed);
++    }
++    PHASE.store(Callback::Idle as u8, Relaxed);
++}
++
++#[derive(Default)]
++struct Sample {
++    utc_s: u64,
++    elapsed_s: u64,
++    phase: u8,
++    lifecycle: u8,
++    redraw_callbacks: u64,
++    memory_warnings: u64,
++    available_mib: usize,
++    allocator_commit_mib: usize,
++    allocator_peak_mib: usize,
++}
++
++impl Sample {
++    fn line(&self) -> String {
++        format!(
++            "hpe_stability_v1 utc_s={} elapsed_s={} phase={} lifecycle={} redraw_callbacks={} memory_warnings={} available_mib={} allocator_commit_mib={} allocator_peak_mib={}\n",
++            self.utc_s, self.elapsed_s, self.phase, self.lifecycle, self.redraw_callbacks,
++            self.memory_warnings, self.available_mib, self.allocator_commit_mib,
++            self.allocator_peak_mib
++        )
++    }
++
++    #[cfg(target_os = "ios")]
++    fn read(start: Instant) -> Self {
++        let (commit, peak) = horizon_threads::allocator_commit();
++        let mib = 1usize << 20;
++        Self {
++            utc_s: std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
++            elapsed_s: start.elapsed().as_secs(),
++            phase: PHASE.load(Relaxed),
++            lifecycle: LIFECYCLE.load(Relaxed),
++            redraw_callbacks: REDRAWS.load(Relaxed),
++            memory_warnings: WARNINGS.load(Relaxed),
++            available_mib: horizon_threads::process_memory::available_to_limit_bytes() / mib,
++            allocator_commit_mib: commit / mib,
++            allocator_peak_mib: peak / mib,
++        }
++    }
++}
++
++/// Keep only the most recent two files. Never truncate an unrelated path or the
++/// prior nonempty trace when the previous run stopped before its first sample.
++fn rotate(dir: &Path) -> io::Result<File> {
++    let latest = dir.join(LATEST);
++    match fs::symlink_metadata(&latest) {
++        Ok(meta) if meta.file_type().is_file() && meta.len() != 0 => {
++            fs::rename(&latest, dir.join(PREVIOUS))?;
++        }
++        // A crash between creating latest and writing its first sample.
++        Ok(meta) if meta.file_type().is_file() => fs::remove_file(&latest)?,
++        Ok(_) => return Err(io::Error::from(io::ErrorKind::InvalidData)),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
++        Err(e) => return Err(e),
++    }
++    OpenOptions::new().write(true).create_new(true).open(latest)
++}
++
++struct Journal {
++    dir: PathBuf,
++    file: File,
++    bytes: usize,
++}
++
++impl Journal {
++    fn new(dir: PathBuf) -> io::Result<Self> {
++        let file = rotate(&dir)?;
++        Ok(Self { dir, file, bytes: 0 })
++    }
++
++    fn append(&mut self, line: &str) -> io::Result<()> {
++        if line.len() > MAX_RECORD || !line.ends_with('\n') {
++            return Err(io::Error::from(io::ErrorKind::InvalidData));
++        }
++        if self.bytes.saturating_add(line.len()) > LIMIT {
++            self.file = rotate(&self.dir)?;
++            self.bytes = 0;
++        }
++        self.file.write_all(line.as_bytes())?;
++        // Off the UI and render threads. A killed process may still interrupt
++        // a current write; the preceding completed records remain useful.
++        self.file.sync_data()?;
++        self.bytes += line.len();
++        Ok(())
++    }
++}
++
++fn wait_time(first: bool, elapsed: Duration, urgent: bool) -> Duration {
++    if first {
++        return Duration::ZERO;
++    }
++    (if urgent { URGENT_PERIOD } else { PERIOD }).saturating_sub(elapsed)
++}
++
++/// Only called when the regular logger owns its directory lock; no additional
++/// network, telemetry, user strings, signal handlers, GPU or world APIs.
++#[cfg(target_os = "ios")]
++pub(super) fn start(dir: PathBuf) {
++    let result = std::thread::Builder::new().name("HPE stability".into()).spawn(move || {
++        let Ok(mut journal) = Journal::new(dir) else { return; };
++        let start = Instant::now();
++        let mut last = start;
++        let mut observed = CHANGED.load(Relaxed);
++        let mut first = true;
++        loop {
++            let change = CHANGED.load(Relaxed);
++            let delay = wait_time(first, last.elapsed(), observed != change);
++            if !delay.is_zero() {
++                std::thread::park_timeout(delay);
++                continue;
++            }
++            if journal.append(&Sample::read(start).line()).is_err() {
++                return; // diagnostics may fail without preventing gameplay
++            }
++            first = false;
++            last = Instant::now();
++            observed = change;
++        }
++    });
++    if let Ok(handle) = result {
++        let _ = WORKER.set(handle.thread().clone());
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    static ID: AtomicU64 = AtomicU64::new(0);
++    struct Temp(PathBuf);
++    impl Temp {
++        fn new() -> Self {
++            let path = std::env::temp_dir().join(format!(
++                "hpe-stability-{}-{}-{}", std::process::id(),
++                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
++                ID.fetch_add(1, Relaxed)
++            ));
++            fs::create_dir(&path).unwrap();
++            Self(path)
++        }
++    }
++    impl Drop for Temp {
++        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
++    }
++
++    #[test]
++    fn bounded_and_previous_retained() {
++        let temp = Temp::new();
++        let line = "x".repeat(MAX_RECORD - 1) + "\n";
++        {
++            let mut j = Journal::new(temp.0.clone()).unwrap();
++            // Fill the cap in one fixture write, not 128 fsyncs in CI.
++            j.file.write_all(line.repeat(LIMIT / MAX_RECORD).as_bytes()).unwrap();
++            j.file.sync_data().unwrap();
++            j.bytes = LIMIT;
++            j.append(&line).unwrap();
++            assert_eq!(fs::metadata(temp.0.join(LATEST)).unwrap().len(), MAX_RECORD as u64);
++            assert_eq!(fs::metadata(temp.0.join(PREVIOUS)).unwrap().len(), LIMIT as u64);
++            assert!(j.append(&("x".repeat(MAX_RECORD) + "\n")).is_err());
++        }
++        let mut new_run = Journal::new(temp.0.clone()).unwrap();
++        new_run.append("restart\n").unwrap();
++        assert_eq!(fs::read_to_string(temp.0.join(PREVIOUS)).unwrap(), line);
++        assert_eq!(fs::read_to_string(temp.0.join(LATEST)).unwrap(), "restart\n");
++    }
++
++    #[test]
++    fn empty_restart_does_not_replace_previous() {
++        let temp = Temp::new();
++        fs::write(temp.0.join(PREVIOUS), "last useful sample\n").unwrap();
++        fs::write(temp.0.join(LATEST), "").unwrap();
++        let _ = Journal::new(temp.0.clone()).unwrap();
++        assert_eq!(fs::read_to_string(temp.0.join(PREVIOUS)).unwrap(), "last useful sample\n");
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn refuses_nonregular_latest() {
++        let temp = Temp::new();
++        let other = temp.0.join("other");
++        fs::write(&other, "unchanged").unwrap();
++        std::os::unix::fs::symlink(&other, temp.0.join(LATEST)).unwrap();
++        assert!(Journal::new(temp.0.clone()).is_err());
++        assert_eq!(fs::read_to_string(other).unwrap(), "unchanged");
++    }
++
++    #[test]
++    fn rates_and_closed_numeric_format() {
++        assert_eq!(wait_time(true, Duration::ZERO, false), Duration::ZERO);
++        assert_eq!(wait_time(false, Duration::from_secs(1), true), Duration::from_secs(1));
++        assert_eq!(wait_time(false, Duration::from_secs(3), true), Duration::ZERO);
++        assert_eq!(wait_time(false, Duration::from_secs(3), false), Duration::from_secs(12));
++        let sample = Sample {
++            utc_s: u64::MAX, elapsed_s: u64::MAX, phase: 7, lifecycle: 3,
++            redraw_callbacks: u64::MAX, memory_warnings: u64::MAX,
++            available_mib: usize::MAX, allocator_commit_mib: usize::MAX,
++            allocator_peak_mib: usize::MAX,
++        };
++        let line = sample.line();
++        assert!(line.len() <= MAX_RECORD);
++        let mut fields = line.split_whitespace();
++        assert_eq!(fields.next(), Some("hpe_stability_v1"));
++        assert_eq!(fields.count(), 9);
++        assert!(line.split_whitespace().skip(1).all(|field| {
++            field.split_once('=').is_some_and(|(_, value)| value.parse::<u64>().is_ok())
++        }));
++    }
++
++    #[test]
++    fn callback_state_and_counts() {
++        let frames = REDRAWS.load(Relaxed);
++        let warnings = WARNINGS.load(Relaxed);
++        begin(Callback::Redraw);
++        assert_eq!(PHASE.load(Relaxed), Callback::Redraw as u8);
++        assert_eq!(REDRAWS.load(Relaxed), frames);
++        end(Callback::Redraw);
++        assert_eq!(REDRAWS.load(Relaxed), frames + 1);
++        assert_eq!(PHASE.load(Relaxed), Callback::Idle as u8);
++        begin(Callback::MemoryWarning);
++        end(Callback::MemoryWarning);
++        assert_eq!(WARNINGS.load(Relaxed), warnings + 1);
++        begin(Callback::Suspend);
++        end(Callback::Suspend);
++        assert_eq!(LIFECYCLE.load(Relaxed), 2);
++    }
++}

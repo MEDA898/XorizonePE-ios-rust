@@ -3,12 +3,12 @@ name: Horizon PE 0.24.36 Fix · iPhone17 Metal stability
 on:
   push:
     branches: [horizon-pe-02436-fix-iphone17-stability]
-    paths: ['.github/workflows/horizon-pe-build58-ios17-stability.yml', 'patches/hpe-build58-ios17-metal-timeout.patch']
+    paths: ['.github/workflows/horizon-pe-build58-ios17-stability.yml', 'patches/hpe-build58-ios17-metal-timeout.patch', 'patches/hpe-build58-local-stability-breadcrumbs.patch']
 permissions:
   contents: read
 concurrency:
   group: horizon-pe-02436-fix-iphone17-stability
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   ios-engine-bridge:
     runs-on: macos-26
@@ -38,16 +38,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - name: Apply verified Build 56 and the separate no-strip candidate patch
         run: |
           set -euo pipefail
-          # Exact server-crash-corrected B58, not the pre-hotfix build.
-          test "$(git rev-parse HEAD^)" = e3741ba06444731665ecd7c3db49e63ad947b251
-          test "$(git rev-parse HEAD^^{tree})" = a3f9c39cf228f1a6cfe88e359a4d5c920273e889
-          test "$(git rev-parse HEAD^^)" = fabb85be9477d70be12495ca11f6343b4fe1d6e2
-          test "$(git rev-parse HEAD^^^)" = c17e16abbbaf128ff1da59d1b40d5a70bb9a611f
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-build58-ios17-stability.yml patches/hpe-build58-ios17-metal-timeout.patch | LC_ALL=C sort)"
+          # Exact first stability revision and the server-crash-corrected B58.
+          test "$(git rev-parse HEAD^)" = 719e7e4520440981ffba7fef019ff4b50e522492
+          test "$(git rev-parse HEAD^^{tree})" = ec2301ce8e49659e35a2a218b44ae769522ddee3
+          test "$(git rev-parse HEAD^^)" = e3741ba06444731665ecd7c3db49e63ad947b251
+          test "$(git rev-parse HEAD^^^{tree})" = a3f9c39cf228f1a6cfe88e359a4d5c920273e889
+          test "$(git rev-parse HEAD^^^)" = fabb85be9477d70be12495ca11f6343b4fe1d6e2
+          test "$(git rev-parse HEAD^^^^)" = c17e16abbbaf128ff1da59d1b40d5a70bb9a611f
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-build58-ios17-stability.yml patches/hpe-build58-local-stability-breadcrumbs.patch | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD^^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-build58-ios17-stability.yml patches/hpe-build58-ios17-metal-timeout.patch patches/hpe-build58-local-stability-breadcrumbs.patch | LC_ALL=C sort)"
           patch="patches/hpe-build51-assistant-release.patch"
           printf '%s  %s\n' "07aa52fc93637df086dcf8bb1f19eb8e03dcad5c1015041d8febed422f981651" "$patch" | shasum -a 256 -c -
           git apply --check "$patch"
@@ -1791,7 +1794,56 @@ jobs:
           printf '%s  %s\n' "0b1bbf931fdd3ea8b0ef7cd8a3b4a907daf6343b28780fb04b6f2edb29ce4f65" "$stability_src" | shasum -a 256 -c -
           git -C engine apply --whitespace=error-all "$stability_patch"
           printf '%s  %s\n' "001b101645023fc5bfd6a16826563e0106017229ee11e106fb1bcef6ce8e24c6" "$stability_src" | shasum -a 256 -c -
+          # Owner-approved hidden diagnostics only: two bounded local logs, no UI/network.
+          diag_patch="$GITHUB_WORKSPACE/patches/hpe-build58-local-stability-breadcrumbs.patch"
+          diag_logger="engine/crates/horizon-client-render/src/logging.rs"
+          diag_mem="engine/crates/horizon-threads/src/process_memory.rs"
+          diag_module="engine/crates/horizon-client-render/src/logging/hpe_stability.rs"
+          diag_game="engine/crates/horizon-client/src/game.rs"
+          test ! -e "$diag_module"
+          printf '%s  %s\n' "e7b8972b95434e3e825b26f986f56e20792ce12ad2788db3954df8c973aec5b9" "$diag_patch" | shasum -a 256 -c -
+          printf '%s  %s\n' "2e55d6df3816398ca7206dcd27cb4441fcb2338b7d411d840d85f764f10cb01a" "$diag_logger" "272d2790458b849ec9c611f8b9a5748985f3a1425e18e22e284e893a0c512769" "$diag_mem" | shasum -a 256 -c -
+          # BigStack is unchanged by the verified B58 staging layers. Check its
+          # exact fragment as well as the entire staged pre/post game.rs receipt.
+          python3 - "$diag_game" "186455a6c6074e641481df116edf42056792ccf625b3131acc659b82b4edaf9f" <<'PY_HPE_DIAG_PRE'
+          import hashlib, sys
+          from pathlib import Path
+          source = Path(sys.argv[1]).read_bytes()
+          begin = b"impl<A: ApplicationHandler> ApplicationHandler for BigStack<'_, A> {"
+          end = b"/// `attributes` sized"
+          assert source.count(begin) == 1 and source.count(end) == 1
+          fragment = source[source.index(begin):source.index(end)]
+          assert hashlib.sha256(fragment).hexdigest() == sys.argv[2]
+          PY_HPE_DIAG_PRE
+          diag_game_before="$(shasum -a 256 "$diag_game" | awk '{print $1}')"
+          git -C engine apply --check --whitespace=error-all "$diag_patch"
+          git -C engine apply --whitespace=error-all "$diag_patch"
+          printf '%s  %s\n' "063e6315979c2fc2766f051735083b1a900ca75d524f8532ee8c36a43070de03" "$diag_logger" "54cd49ecf6281d932b0b9c57f629edd44af813d24cc7cc8874ecce3dbad52321" "$diag_mem" "fa5d627cdc8ec714117a3f85c1bb87f552a5b36f603b148c05d91bc181b85711" "$diag_module" | shasum -a 256 -c -
+          python3 - "$diag_game" "bf213857850cfde8d057e66aa185961537994334c3a6dc9ee08ca976a464215b" <<'PY_HPE_DIAG_POST'
+          import hashlib, sys
+          from pathlib import Path
+          source = Path(sys.argv[1]).read_bytes()
+          begin = b'#[cfg(target_os = "ios")]\nuse horizon_client::logging::hpe_stability;\n\nimpl<A: ApplicationHandler> ApplicationHandler for BigStack'
+          end = b"/// `attributes` sized"
+          assert source.count(begin) == 1 and source.count(end) == 1
+          fragment = source[source.index(begin):source.index(end)]
+          assert hashlib.sha256(fragment).hexdigest() == sys.argv[2]
+          PY_HPE_DIAG_POST
+          diag_game_after="$(shasum -a 256 "$diag_game" | awk '{print $1}')"
+          printf 'HPE_B58_DIAGNOSTIC_GAME_PRE=%s HPE_B58_DIAGNOSTIC_GAME_POST=%s\n' "$diag_game_before" "$diag_game_after"
+          git -C engine apply --reverse --check "$diag_patch"
+          git -C engine apply --reverse "$diag_patch"
+          test ! -e "$diag_module"
+          printf '%s  %s\n' "2e55d6df3816398ca7206dcd27cb4441fcb2338b7d411d840d85f764f10cb01a" "$diag_logger" "272d2790458b849ec9c611f8b9a5748985f3a1425e18e22e284e893a0c512769" "$diag_mem" | shasum -a 256 -c -
+          printf '%s  %s\n' "$diag_game_before" "$diag_game" | shasum -a 256 -c -
+          git -C engine apply --whitespace=error-all "$diag_patch"
+          printf '%s  %s\n' "063e6315979c2fc2766f051735083b1a900ca75d524f8532ee8c36a43070de03" "$diag_logger" "54cd49ecf6281d932b0b9c57f629edd44af813d24cc7cc8874ecce3dbad52321" "$diag_mem" "fa5d627cdc8ec714117a3f85c1bb87f552a5b36f603b148c05d91bc181b85711" "$diag_module" | shasum -a 256 -c -
+          printf '%s  %s\n' "$diag_game_after" "$diag_game" | shasum -a 256 -c -
+          rustc --edition=2024 --test "$diag_module" -o "$RUNNER_TEMP/hpe-local-stability-tests"
+          "$RUNNER_TEMP/hpe-local-stability-tests" --test-threads=1
           HPE_INTERNAL_LEGACY=0 bash scripts/package.sh
+          printf '%s  %s\n' "063e6315979c2fc2766f051735083b1a900ca75d524f8532ee8c36a43070de03" "$diag_logger" "54cd49ecf6281d932b0b9c57f629edd44af813d24cc7cc8874ecce3dbad52321" "$diag_mem" "fa5d627cdc8ec714117a3f85c1bb87f552a5b36f603b148c05d91bc181b85711" "$diag_module" | shasum -a 256 -c -
+          printf '%s  %s\n' "$diag_game_after" "$diag_game" | shasum -a 256 -c -
           printf '%s  %s\n' "001b101645023fc5bfd6a16826563e0106017229ee11e106fb1bcef6ce8e24c6" "$stability_src" | shasum -a 256 -c -
           # Check both actual consumers: the component producer and the iOS app.
           # orbital-engine supplies a path dependency; its standalone workspace lockfile is unused.
