@@ -1,0 +1,50 @@
+diff --git a/engine/crates/horizon-client/src/game/remote.rs b/engine/crates/horizon-client/src/game/remote.rs
+--- a/engine/crates/horizon-client/src/game/remote.rs
++++ b/engine/crates/horizon-client/src/game/remote.rs
+@@ -5901,6 +5901,10 @@
+     /// ClientPacketListener.handleMovePlayer.
+     fn remote_teleport(&mut self, p: &play::PlayerPosition) -> Result<()> {
+         use play::relative as rel;
++        if self.player.is_some() {
++            self.stop_remote_flight_assist();
++            self.stop_remote_water_assist();
++        }
+         let current = self
+             .player
+             .as_ref()
+@@ -6540,6 +6544,9 @@
+         player.flying = a.flags & 2 != 0;
+         player.may_fly = a.flags & 4 != 0;
+         player.flying_speed = a.flying_speed;
++        if !player.may_fly {
++            self.stop_remote_flight_assist();
++        }
+     }
+     /// The local player's share of every touching entity's
+     /// `LivingEntity.pushEntities`, and of the boats' pushes: on a client
+@@ -9128,6 +9135,13 @@
+             }
+             return false;
+         }
++        if self.visual_companion_attack() {
++            self.stop_remote_mining();
++            self.mining=None;
++            self.reset_attack_strength();
++            self.swing_hand(Hand::Main,SwingAnimation::DEFAULT);
++            return false; // no entity attack / block dig / Punch packet for a cosmetic pet
++        }
+         // A spear jabs (`MultiPlayerGameMode.piercingAttack`): the server
+         // stabs, this client swings, plays the sound and starts its charge
+         // again.
+@@ -9272,6 +9286,11 @@
+     }
+ 
+     fn remote_continue_attack(&mut self, down: bool) {
++        if self.visual_companion_holds_attack(down) {
++            self.stop_remote_mining();
++            self.mining=None;
++            return;
++        }
+         if !down {
+             self.clicks.miss_time = 0;
+         }

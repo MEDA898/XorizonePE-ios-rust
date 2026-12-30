@@ -1,0 +1,1518 @@
+diff --git a/engine/crates/horizon-client/src/game/visuals/assist.rs b/engine/crates/horizon-client/src/game/visuals/assist.rs
+--- a/engine/crates/horizon-client/src/game/visuals/assist.rs
++++ b/engine/crates/horizon-client/src/game/visuals/assist.rs
+@@ -66,6 +66,22 @@
+     }
+ }
+ impl Game<'_> {
++    /// A remote correction or revoked flight grant ends the optional helper.
++    /// The server's position, velocity and abilities are still authoritative.
++    /// Do not schedule another automatic jump sequence after a correction.
++    pub(in super::super) fn stop_remote_flight_assist(&mut self) {
++        if self.has_singleplayer_server() { return; }
++        if self.visuals.get(Fx::Fly).on || self.visuals.assist.fly.requested
++            || self.visuals.assist.fly.pulse.is_some() {
++            self.visuals.cfg_mut().set(Fx::Fly).on = false;
++            self.visuals.assist.fly = Flight::default();
++        }
++    }
++    pub(in super::super) fn stop_remote_water_assist(&mut self) {
++        if !self.has_singleplayer_server() && self.visuals.get(Fx::WaterSpeed).on {
++            self.visuals.cfg_mut().set(Fx::WaterSpeed).on = false;
++        }
++    }
+     pub(in super::super) fn assists_movement(&mut self, mut keys: Keys) -> Keys {
+         if !self.visuals.on(Fx::Fly)
+             && !self.visuals.on(Fx::WaterSpeed)
+@@ -82,7 +98,12 @@
+         let private = self.work_permitted();
+         let flight_granted = self.visuals.accessible() && self.remote.as_ref().is_some_and(|r|
+             r.abilities.as_ref().is_some_and(|packet| packet.flags & 4 != 0));
+-        if (!private && !flight_granted)
++        // On a standard server this is only ordinary swimming input:
++        // no local physics multiplier or modified server movement speed.
++        let remote_swim = self.visuals.on(Fx::WaterSpeed) && self.remote.is_some()
++            && self.player.as_ref().is_some_and(|p|
++                p.fluids.was_touching_water && !p.flying && !p.health.dead_or_dying());
++        if (!private && !flight_granted && !remote_swim)
+             || self.visuals.detached()
+             || self.visuals.work_active()
+             || self.visuals.looking()
+@@ -98,7 +119,7 @@
+         let Some(p) = &self.player else { return keys };
+         let f = self.visuals.get(Fx::Fly);
+         let w = self.visuals.get(Fx::WaterSpeed);
+-        if p.may_fly && !p.health.dead_or_dying() {
++        if (private || flight_granted) && p.may_fly && !p.health.dead_or_dying() {
+             if self
+                 .visuals
+                 .assist
+@@ -110,9 +131,9 @@
+         } else {
+             self.visuals.assist.fly = Flight::default();
+         }
+-        let mode = if f.on && p.may_fly && p.flying {
++        let mode = if (private || flight_granted) && f.on && p.may_fly && p.flying {
+             f
+-        } else if private && w.on && p.fluids.was_touching_water && !p.flying {
++        } else if (private || remote_swim) && w.on && p.fluids.was_touching_water && !p.flying {
+             w
+         } else {
+             return keys;
+@@ -120,7 +141,7 @@
+         if keys.forward && !keys.backward && !keys.shift && mode.flags[0] {
+             keys.sprint = true
+         }
+-        let speed = 0.25 + 0.75 * mode.value[0];
++        let speed = 0.25 + 0.75 * mode.value[0].clamp(0.,1.);
+         let axes = keys.direction();
+         keys.analog = Some(axes.map(|axis| axis * speed));
+         keys
+diff --git a/engine/crates/horizon-client/src/game/visuals/block_tags.rs b/engine/crates/horizon-client/src/game/visuals/block_tags.rs
+--- a/engine/crates/horizon-client/src/game/visuals/block_tags.rs
++++ b/engine/crates/horizon-client/src/game/visuals/block_tags.rs
+@@ -177,8 +177,8 @@
+         pitch: f32,
+         fov: f32,
+     ) {
+-        let through_route=self.work.job.filter(|&f|self.on(f)&&self.get(f).flags[0]&&self.get(f).flags[1]&&!self.work.route.is_empty());
+-        if (self.survey.hits.is_empty()&&through_route.is_none()) || !g.has_singleplayer_server() || g.is_published() {
++        let through_route=self.work.job.filter(|&f|g.work_permitted()&&self.on(f)&&self.get(f).flags[0]&&self.get(f).flags[1]&&!self.work.route.is_empty());
++        if (self.survey.hits.is_empty()&&through_route.is_none()) || !g.world_visual_scope() {
+             return;
+         }
+         let Some(feet) = self.motion.feet else { return };
+@@ -222,8 +222,8 @@
+             if !self.survey.matches(id,f,i){continue}
+             selected.add(at-feet,p,f,i);
+         }
+-        // This layer exists only inside an unpublished integrated world.
+-        // Only accepted, still loaded blocks can enter the selection.
++        // This render layer only uses accepted, still loaded blocks.
++        // Remote chunk data may be incomplete or intentionally obscured.
+         for (_,p,f,i) in selected.finish().into_iter().rev() {
+             let at=survey::center(p);
+             let Some(pt)=lens.point((at-eye).as_vec3()) else {continue};
+diff --git a/engine/crates/horizon-client/src/game/visuals/companion.rs b/engine/crates/horizon-client/src/game/visuals/companion.rs
+--- a/engine/crates/horizon-client/src/game/visuals/companion.rs
++++ b/engine/crates/horizon-client/src/game/visuals/companion.rs
+@@ -16,8 +16,60 @@
+     route: VecDeque<DVec3>,
+     blocked: f32,
+     initialized: bool,
++    airborne: bool,
++    hurt: f32,
++    knock: DVec3,
++}
++fn recovery_needed(distance2:f64, vertical:f64, blocked:f32)->bool {
++    distance2>144. || vertical.abs()>3.5 || blocked>0.85
++}
++fn ray_box(eye:[f64;3],dir:[f64;3],lo:[f64;3],hi:[f64;3],reach:f64)->Option<f64> {
++    if !reach.is_finite() || reach<=0. {return None}
++    let mut near=0.0f64;let mut far=reach;
++    for i in 0..3 {
++        if !eye[i].is_finite() || !dir[i].is_finite(){return None}
++        if dir[i].abs()<1e-9 {
++            if eye[i]<lo[i] || eye[i]>hi[i]{return None}
++        }else{
++            let a=(lo[i]-eye[i])/dir[i];let b=(hi[i]-eye[i])/dir[i];
++            near=near.max(a.min(b));far=far.min(a.max(b));
++            if near>far{return None}
++        }
++    }
++    (near>=0.06 && near<=reach).then_some(near)
++}
++fn recovery_spot(at:DVec3,yaw:f32,lead:f64,
++    surface:&impl Fn(DVec3,DVec3)->Option<f64>,
++    clear:&impl Fn(DVec3,DVec3)->bool)->Option<(DVec3,bool)> {
++    let a=f64::from(yaw).to_radians();
++    let back=DVec3::new(a.sin(),0.,-a.cos());
++    let side=DVec3::new(a.cos(),0.,a.sin());
++    let spots=[back*0.38+side*0.92,back*0.38-side*0.92,back,-back,DVec3::ZERO]
++        .map(|axis|at+axis*lead);
++    for q in spots {
++        if let Some(y)=surface(at,q) && (at.y-y).abs()<=1.35 && clear(at,q.with_y(y)){
++            return Some((q.with_y(y),false))
++        }
++    }
++    // A ground sample may be absent while the owner is flying. Stay close
++    // only in loaded, clear space; never request a chunk or place an entity.
++    spots.into_iter().find(|&q|clear(at,q)).map(|q|(q,true))
+ }
+ impl Chase {
++    pub fn hit_distance(&self,eye:[f64;3],dir:[f64;3],reach:f64,s:Settings)->Option<f64>{
++        if !self.initialized || self.opacity<0.15 {return None}
++        let k=f64::from(scale(s));
++        let p=self.foot;
++        let half=0.42*k;
++        ray_box(eye,dir,[p.x-half,p.y,p.z-half],[p.x+half,p.y+1.10*k,p.z+half],reach)
++    }
++    pub fn hit(&mut self,eye:DVec3,dir:DVec3){
++        let away=(self.foot-eye).with_y(0.).normalize_or_zero();
++        let fallback=dir.with_y(0.).normalize_or_zero();
++        self.knock=if away.length_squared()>0. {away*4.8}else{fallback*4.8};
++        self.hurt=0.28;
++        self.walk=0.;
++    }
+     // Only already visible terrain samples are used for grounding. A missed
+     // sample cannot select an unloaded cell or trigger a chunk request.
+     pub fn step(
+@@ -27,43 +79,49 @@
+         dt: f32,
+         cfg: Settings,
+         surface: impl Fn(DVec3, DVec3) -> Option<f64>,
++        clear: impl Fn(DVec3,DVec3)->bool,
+     ) {
+         let dt = dt.clamp(0., 0.08);
+         let lead = 0.8 + 1.32 * f64::from(cfg.value[1]);
+-        if self
+-            .last
+-            .is_some_and(|last| last.distance_squared(at) > 144.)
+-        {
+-            *self = Self::default();
+-        }
+-        if !self.initialized || self.blocked > 0.85 {
+-            let a = f64::from(yaw).to_radians();
+-            let back = DVec3::new(a.sin(), 0., -a.cos());
+-            let side = DVec3::new(a.cos(), 0., a.sin());
+-            let spot = [
+-                back * 0.38 + side * 0.92,
+-                back * 0.38 - side * 0.92,
+-                back,
+-                -back,
+-            ]
+-            .into_iter()
+-            .find_map(|axis| {
+-                let q = at + axis * lead;
+-                let y = surface(at, q)?;
+-                ((at.y - y).abs() <= 1.08).then_some(q.with_y(y))
+-            });
+-            let Some(spot) = spot else {
+-                self.opacity = 0.;
+-                self.initialized = false;
+-                return;
++        if self.last.is_some_and(|last|last.distance_squared(at)>144.)
++            || self.initialized && recovery_needed(self.foot.distance_squared(at),self.foot.y-at.y,self.blocked) {
++            *self=Self::default();
++        }
++        if !self.initialized || self.airborne || self.blocked>0.85 {
++            let Some((spot,airborne))=recovery_spot(at,yaw,lead,&surface,&clear) else {
++                self.opacity=0.;self.initialized=false;self.last=Some(at);
++                self.route.clear();return;
+             };
+-            self.foot = spot;
+-            self.yaw = (at.x - spot.x).atan2(at.z - spot.z) as f32;
+-            self.walk = 0.;
+-            self.opacity = 0.;
+-            self.blocked = 0.;
+-            self.initialized = true;
+-            self.route.clear();
++            let was_airborne=self.airborne;
++            if !self.initialized || !was_airborne || !airborne {
++                self.foot=spot;self.opacity=0.;
++            } else {
++                self.foot=self.foot.lerp(spot,1.-(-12.*f64::from(dt)).exp());
++            }
++            self.yaw=(at.x-spot.x).atan2(at.z-spot.z) as f32;
++            self.walk=0.;self.blocked=0.;self.initialized=true;
++            self.airborne=airborne;self.route.clear();
++            if airborne {
++                self.last=Some(at);
++                if self.hurt>0. {
++                    let q=self.foot+self.knock*f64::from(dt);
++                    if clear(self.foot,q){self.foot=q;}
++                }
++                self.hurt=(self.hurt-dt).max(0.);
++                self.knock*=(-10.*f64::from(dt)).exp();
++                self.opacity=(self.opacity+dt*4.2).clamp(0.,1.);return
++            }
++        }
++        if self.hurt>0. {
++            self.last=Some(at);
++            let q=self.foot+self.knock*f64::from(dt);
++            if let Some(y)=surface(self.foot,q) && (y-self.foot.y).abs()<1.24 && clear(self.foot,q.with_y(y)) {
++                self.foot=q.with_y(y);
++            }else{self.knock=DVec3::ZERO;}
++            self.knock*=(-10.*f64::from(dt)).exp();
++            self.hurt=(self.hurt-dt).max(0.);
++            self.opacity=(self.opacity+dt*4.2).clamp(0.,1.);
++            return
+         }
+         self.last = Some(at);
+         if self
+@@ -145,7 +203,8 @@
+         if !self.initialized || self.opacity <= 0. {
+             return;
+         }
+-        let p = (self.foot - cam).as_vec3();
++        let lift=if self.hurt>0. {((1.-self.hurt/0.28)*std::f32::consts::PI).sin()*0.16}else{0.};
++        let p=(self.foot+DVec3::Y*f64::from(lift)-cam).as_vec3();
+         if !(0.12..=52.).contains(&p.length()) {
+             return;
+         }
+diff --git a/engine/crates/horizon-client/src/game/visuals/config.rs b/engine/crates/horizon-client/src/game/visuals/config.rs
+--- a/engine/crates/horizon-client/src/game/visuals/config.rs
++++ b/engine/crates/horizon-client/src/game/visuals/config.rs
+@@ -139,9 +139,14 @@
+     pub value: [f32; 8],
+     pub pos: [f32; 3],
+     pub button: [f32; 3],
++    pub pos_stretch: [f32; 2],
++    pub button_stretch: [f32; 2],
+ }
+ fn all_visible(values:&[bool;6])->bool { values.iter().all(|&v|v) }
+ impl Settings {
++    pub fn stretch(self, bind: bool) -> [f32; 2] {
++        if bind { self.button_stretch } else { self.pos_stretch }
++    }
+     pub fn tint(self) -> [u8;4] {
+         self.rgba.unwrap_or(COLORS[self.color % COLORS.len()])
+     }
+@@ -161,6 +166,8 @@
+             value: [0.5; 8],
+             pos: [0.05, 0.12, 1.],
+             button: [0.82, 0.38, 1.],
++            pos_stretch: [1., 1.],
++            button_stretch: [1., 1.],
+         }
+     }
+ }
+@@ -514,7 +521,7 @@
+             let s = self.mods.entry(f).or_insert(template.mods[&f]);
+             s.color %= COLORS.len();
+             s.trace%=3;
+-            s.style %= match f {Fx::Blast|Fx::Jump|Fx::PlayerEsp|Fx::EntityEsp=>5,Fx::Badge=>3,Fx::Sky=>6,Fx::Arrows|Fx::Totem=>2,Fx::Aura|Fx::ItemTags|Fx::Swords|Fx::Storage|Fx::Minerals=>3,_=>4};
++            s.style %= match f {Fx::Blast|Fx::Jump|Fx::PlayerEsp|Fx::EntityEsp=>5,Fx::Badge=>3,Fx::Sky=>6,Fx::Swing=>8,Fx::Arrows|Fx::Totem=>2,Fx::Predict|Fx::Projectiles|Fx::Aura|Fx::ItemTags|Fx::Swords|Fx::Storage|Fx::Minerals=>3,_=>4};
+             s.back %= 4;
+             s.accent %= COLORS.len();
+             if f == Fx::Watermark {
+@@ -523,6 +530,11 @@
+             }
+             for n in &mut s.value {
+                 *n = n.clamp(0., 1.)
++            }
++            for shape in [&mut s.pos_stretch, &mut s.button_stretch] {
++                for axis in shape {
++                    *axis = if axis.is_finite() { axis.clamp(0.55, 2.5) } else { 1. };
++                }
+             }
+             for [x, y, k] in [&mut s.pos, &mut s.button] {
+                 *x = x.clamp(0., 1.);
+diff --git a/engine/crates/horizon-client/src/game/visuals/flight.rs b/engine/crates/horizon-client/src/game/visuals/flight.rs
+--- a/engine/crates/horizon-client/src/game/visuals/flight.rs
++++ b/engine/crates/horizon-client/src/game/visuals/flight.rs
+@@ -1,5 +1,19 @@
+ use super::*;
+ use std::collections::BTreeMap;
++
++pub(super) fn range(s: Settings) -> f64 { [96.,24.,48.,72.][s.back % 4] }
++pub(super) fn ink(s: Settings, mix:f32, alpha:f32)->[u8;4] {
++    let mut color=s.tint();
++    if s.flags[0] {
++        let accent=COLORS[s.accent % COLORS.len()];
++        for i in 0..3 {
++            let a=f32::from(color[i]);
++            color[i]=(a+(f32::from(accent[i])-a)*mix.clamp(0.,1.)).round() as u8;
++        }
++    }
++    color[3]=(f32::from(color[3])*alpha.clamp(0.,1.)).round() as u8;
++    color
++}
+ 
+ #[derive(Default)]
+ pub(super) struct Flights(BTreeMap<(u8,u64),VecDeque<(DVec3,f32)>>);
+@@ -11,11 +25,14 @@
+         });
+     }
+     pub fn sample(&mut self,key:(u8,u64),p:DVec3,eye:DVec3,t:f32){
+-        if !p.is_finite() || eye.distance_squared(p)>96.*96. {return}
++        self.sample_with_range(key,p,eye,t,96.);
++    }
++    pub fn sample_with_range(&mut self,key:(u8,u64),p:DVec3,eye:DVec3,t:f32,range:f64){
++        if !t.is_finite() || !p.is_finite() || !eye.is_finite() || eye.distance_squared(p)>range*range {return}
+         if self.0.len()>=48 && !self.0.contains_key(&key){return}
+         let path=self.0.entry(key).or_default();
+         if let Some((last,time))=path.back().copied(){
+-            if p.distance_squared(last)>49. || t-time>0.32 {path.clear()}
++            if t<time || p.distance_squared(last)>49. || t-time>0.32 {path.clear()}
+             else if p.distance_squared(last)<0.000025 {return}
+             else if path.len()>1 && t-path[path.len()-2].1<0.021 {path.pop_back();}
+         }
+@@ -23,7 +40,7 @@
+         path.push_back((p,t));
+     }
+     pub fn draw(&self,c:&mut Canvas,cam:DVec3,right:Vec3,up:Vec3,t:f32,s:Settings){
+-        use super::scene::{strip,tint};
++        use super::scene::strip;
+         let ttl=0.22+0.98*s.value[1];
+         let width=0.007+s.value[0]*0.037;
+         for path in self.0.values(){
+@@ -36,8 +53,8 @@
+                 let v=(point-cam).as_vec3();
+                 if let Some(before)=prev {
+                     let r=width*(1.+v.length()*0.018);
+-                    strip(c,before,v,r*2.4,tint(s.tint(),0.18*a));
+-                    strip(c,before,v,r,tint(s.tint(),0.96*a));
++                    if !s.flags[1] { strip(c,before,v,r*2.4,ink(s,age,0.18*a)); }
++                    strip(c,before,v,r,ink(s,age,0.96*a));
+                     if s.style>0 && at-stamp>0.065 {
+                         stamp=at;
+                         let size=r*(2.+s.value[2]*3.)*(1.-age);
+@@ -45,11 +62,11 @@
+                         let u=(up*angle.sin()+right*angle.cos())*size;
+                         let w=(up*angle.cos()-right*angle.sin())*size;
+                         if s.style==1 {
+-                            super::scene::sparkle(c,v,1.,u,w,tint(s.tint(),a));
++                            super::scene::sparkle(c,v,1.,u,w,ink(s,age,a));
+                         } else {
+                             let outline=[v+u,v+w,v-u,v-w,v+u];
+                             for pair in outline.windows(2) {
+-                                strip(c,pair[0],pair[1],0.12*size,tint(s.tint(),a));
++                                strip(c,pair[0],pair[1],0.12*size,ink(s,age,a));
+                             }
+                         }
+                     }
+diff --git a/engine/crates/horizon-client/src/game/visuals/instruments.rs b/engine/crates/horizon-client/src/game/visuals/instruments.rs
+--- a/engine/crates/horizon-client/src/game/visuals/instruments.rs
++++ b/engine/crates/horizon-client/src/game/visuals/instruments.rs
+@@ -154,6 +154,8 @@
+         let x = (sw * u).clamp(4., (sw - w - 5.).max(4.));
+         let y = (sh * v).clamp(4., (sh - h - 5.).max(4.));
+         let rect = [x, y, w, h];
++        let shape=ui::stretch_rect(rect,s.stretch(false),self.size);
++        let stamp=c.hud_checkpoint();
+         match f {
+             Fx::Watermark => {
+                 bg[3] = 175 + (s.value[0] * 74.) as u8;
+@@ -273,8 +275,9 @@
+                 }
+             }
+         }
++        c.stretch_hud_since(stamp,rect,shape);
+         if editing {
+-            self.zone(rect, Move(f, false, false));
++            self.zone(shape, Move(f, false, false));
+         }
+     }
+     pub(super) fn equipment(
+diff --git a/engine/crates/horizon-client/src/game/visuals/markers.rs b/engine/crates/horizon-client/src/game/visuals/markers.rs
+--- a/engine/crates/horizon-client/src/game/visuals/markers.rs
++++ b/engine/crates/horizon-client/src/game/visuals/markers.rs
+@@ -51,6 +51,34 @@
+     dist > 0.05
+         && g.clip_ray(eye.to_array(), (v / dist).to_array(), dist - 0.02)
+             .is_none()
++}
++// A screen projection alone does not mean a player is visible: a loaded
++// wall can still hide them. Preserve the existing transition only when a
++// sampled point is actually visible. The callback stays lazy for offscreen
++// targets so their pointers do not require a block ray.
++fn pointer_weight(edge: f32, visible: impl FnOnce() -> bool) -> f32 {
++    if edge.is_finite() && edge > 0. && visible() {
++        1. - 0.60 * ease((edge / 36.).clamp(0., 1.))
++    } else {
++        1.
++    }
++}
++#[cfg(test)]
++mod visibility_tests {
++    use super::*;
++    #[test]
++    fn occluded_on_screen_pointer_keeps_normal_opacity() {
++        assert_eq!(pointer_weight(100., || false), 1.);
++        assert!((pointer_weight(100., || true) - 0.40).abs() < 0.00001);
++        assert!((pointer_weight(18., || true) - 0.70).abs() < 0.00001);
++        assert_eq!(pointer_weight(18., || false), 1.);
++    }
++    #[test]
++    fn off_screen_pointer_never_tests_sight_or_fades() {
++        for edge in [-50., 0., f32::NAN] {
++            assert_eq!(pointer_weight(edge, || panic!("offscreen ray")), 1.);
++        }
++    }
+ }
+ fn pointer_mark(c: &mut Canvas, point: Vec2, dir: Vec2, s: Settings, blocks: f32, k: f32) {
+     let col = s.tint();
+@@ -468,7 +496,7 @@
+         let host = g.has_singleplayer_server();
+         let remote = g.remote.as_ref();
+         let own = host || remote.is_some_and(|r|r.memory_play);
+-        let grants = remote.map_or(0, |r| r.visual_permits);
++        let grants = remote.map_or(0, |r| permissions::render_scope(r.visual_permits));
+         let players_ok = own || remote.is_some_and(|r| r.player_labels != Some(false));
+         let world_ok = own || grants & permissions::WORLD != 0;
+         let tracked = own || grants & permissions::PLAYERS != 0;
+@@ -529,9 +557,16 @@
+                 let half_width = m.kind.width * 0.35;
+                 let tangent = DVec3::new(pos.z-eye.z,0.,eye.x-pos.x).normalize_or_zero()*half_width;
+                 let torso = pos + DVec3::Y*(h*0.58);
+-                let see = if player { tracked } else { own && !detached };
+-                if !see && ![torso, pos+DVec3::Y*(h*0.89),pos+DVec3::Y*(h*0.17),
+-                    torso+tangent,torso-tangent].iter().any(|&p|sight(g,eye,p)) {continue;}
++                // WORLD already gates loaded non-player entities above. Do not
++                // apply the player-label LOS fallback to an enabled Entity ESP.
++                // Keep the explicit player scope fallback and cache sight for
++                // the arrow fade, when actually needed on this frame.
++                let mut visible = None;
++                let mut direct_sight = || *visible.get_or_insert_with(|| {
++                    [torso, pos+DVec3::Y*(h*0.89),pos+DVec3::Y*(h*0.17),
++                        torso+tangent,torso-tangent].iter().any(|&p|sight(g,eye,p))
++                });
++                if player && !tracked && !direct_sight() {continue;}
+                 let bounds = lens.bounds(relative, m.kind.width as f32, h as f32);
+                 if arrow {
+                     let span = half - Vec2::new(sx + 22., sy + 51.);
+@@ -547,7 +582,7 @@
+                         // hiding an off-screen pointer or storing a position.
+                         let weight = lens.point((torso-eye).as_vec3()).map_or(1.,|p| {
+                             let edge=(half-(p-half).abs()).min_element();
+-                            1.-0.60*ease((edge/36.).clamp(0.,1.))
++                            pointer_weight(edge, &mut direct_sight)
+                         });
+                         c.opacity *= weight;
+                         pointer_mark(c, point, dir, arrows, distance, factor(arrows));
+@@ -642,14 +677,14 @@
+             if pt.min_element() < 0. || pt.cmpgt(half * 2.).any() {
+                 continue;
+             }
+-            labels.push((feet.distance_squared(pos), item, at, pt));
++            labels.push((feet.distance_squared(pos), item, pt));
+         }
+         labels.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+         labels.truncate(64);
+-        for (d2, item, at, pt) in labels.into_iter().rev() {
+-            if (!own || detached) && !sight(g, eye, at) {
+-                continue;
+-            }
++        // The WORLD scope above governs locally loaded dropped items.
++        // Do not hide their existing labels solely because a block lies between
++        // the camera and the item.
++        for (d2, item, pt) in labels.into_iter().rev() {
+             let distance = d2.sqrt() as f32;
+             let k = factor(s) * (1.1 - distance * 0.01).clamp(0.68, 1.);
+             self.trace_line(c, s, frame, pt, k);
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -24,6 +24,7 @@
+ mod wardrobe;
+ mod assist;
+ mod sword;
++mod swing_motion;
+ mod ui;
+ mod utility;
+ use super::{Game, Screen};
+@@ -97,6 +98,7 @@
+ #[derive(Default)]
+ struct Motion {
+     companion: Option<companion::Chase>,
++    companion_attack_held: bool,
+     flights: flight::Flights,
+     critical: flight::Pairing,
+     potion_times: HashMap<String, f32>,
+@@ -130,6 +132,8 @@
+     dir: std::path::PathBuf,
+     mode: Mode,
+     category: usize,
++    swing_position: bool,
++    main_left: bool,
+     flipped: Option<(Action, f32)>,
+     navigation: Option<(Action,f32)>,
+     rail_from: (f32,f32),
+@@ -210,6 +214,8 @@
+             dir: dir.clone(),
+             mode: Mode::Play,
+             category: 0,
++            swing_position: false,
++            main_left: false,
+             flipped: None,
+             navigation: None,
+             rail_from: (0.,-1.),
+@@ -532,28 +538,13 @@
+             }
+             pose[6] *= 0.55 + a[6] * 0.9;
+         }
+-        if active
+-            && self.on(Fx::Swing)
+-            && let Some(start) = self.motion.swing
+-        {
+-            let s = self.get(Fx::Swing);
+-            let a = s.value;
+-            let t = ((self.now - start) * (1.5 + 4. * a[0])).clamp(0., 1.);
+-            let x = t + (ease(t) - t) * a[2];
+-            let wave = (x * std::f32::consts::PI).sin() * (0.3 + a[1] * 1.3);
+-            let twist = wave * (1. - 2. * x);
+-            let [pitch, yaw, roll] = match s.style {
+-                0 => [-38. * wave, 55. * twist, -42. * wave],
+-                1 => [-52. * wave, 12. * wave, 40. * twist],
+-                2 => [30. * twist, 60. * wave, 35. * wave],
+-                _ => [-15. * wave, 12. * twist, 90. * wave],
+-            };
+-            pose[0] -= 0.14 * side * wave;
+-            pose[1] += 0.12 * wave;
+-            pose[2] -= 0.17 * wave;
+-            pose[3] += pitch + (a[3] - 0.5) * 80. * wave;
+-            pose[4] += side * yaw;
+-            pose[5] += side * roll;
++        if self.on(Fx::Swing) {
++            let swing = self.get(Fx::Swing);
++            if swing_motion::selected(active, left, self.main_left, swing.flags[0]) {
++                let elapsed = self.motion.swing.map(|start| self.now - start);
++                let delta = swing_motion::offset(swing.style, swing.value, elapsed);
++                swing_motion::apply(&mut pose, left, delta);
++            }
+         }
+         pose
+     }
+@@ -571,6 +562,38 @@
+     }
+ }
+ impl Game<'_> {
++    fn visual_companion_distance(&self)->Option<f64> {
++        if !self.visuals.on(Fx::Pet) || self.spectator()
++            || self.camera_mob().is_some() || self.visuals.free_position().is_some() {
++            return None;
++        }
++        let pet=self.visuals.get(Fx::Pet);
++        if pet.style==0 {return None}
++        let (eye,dir)=self.aim()?;
++        let d=self.visuals.motion.companion.as_ref()?.hit_distance(eye,dir,self.entity_reach,pet)?;
++        if !self.before_block(d)
++            || self.mob_hit().is_some_and(|(_,other)|other<=d)
++            || self.redirectable_hit().is_some_and(|(_,other)|other<=d)
++            || self.remote.as_ref().is_some() && self.remote_object_hit(true).is_some_and(|other|other.distance<=d) {
++            return None;
++        }
++        Some(d)
++    }
++    // A companion has no network entity id. Consume only a genuine nearest
++    // local cosmetic hit, so actual mobs and walls in front still win.
++    pub(super) fn visual_companion_attack(&mut self)->bool {
++        if self.visual_companion_distance().is_none(){return false}
++        let Some((eye,dir))=self.aim() else{return false};
++        let Some(follower)=self.visuals.motion.companion.as_mut() else{return false};
++        follower.hit(DVec3::from_array(eye),DVec3::from_array(dir));
++        self.visuals.motion.companion_attack_held=true;
++        true
++    }
++    pub(super) fn visual_companion_holds_attack(&mut self,down:bool)->bool {
++        if !down {self.visuals.motion.companion_attack_held=false;return false;}
++        if self.visual_companion_distance().is_some(){self.visuals.motion.companion_attack_held=true;}
++        self.visuals.motion.companion_attack_held
++    }
+     fn visual_world_key(&self) -> String {
+         use std::hash::{Hash, Hasher};
+         let mut key = std::collections::hash_map::DefaultHasher::new();
+@@ -581,9 +604,17 @@
+         }
+         format!("{}-{:016x}", self.dim.id(), key.finish())
+     }
++    // Client-only world overlays read actual loaded block states. A server
++    // may withhold or obfuscate blocks; never synthesize or request them.
++    pub(super) fn world_visual_scope(&self) -> bool {
++        self.visuals.accessible()
++            && ((self.has_singleplayer_server() && !self.is_published())
++                || self.remote.as_ref().is_some_and(|r|
++                    permissions::render_scope(r.visual_permits) & permissions::WORLD != 0))
++    }
+     pub(super) fn walk_scope(&self) -> bool {
+         (self.has_singleplayer_server() && !self.is_published())
+-            || self.remote.as_ref().is_some_and(|r| r.visual_permits & permissions::WALK != 0)
++            || self.remote.as_ref().is_some_and(|r| permissions::inventory_walk_supported(r.visual_permits))
+     }
+     pub(super) fn visuals_walk(&self) -> bool {
+         matches!(self.screen, Screen::Inventory | Screen::Creative)
+@@ -687,6 +718,13 @@
+         }
+     }
+     pub(super) fn visuals_tick(&mut self) {
++        // The title/loading renderer can tick before WorldRest is published.
++        // Never call a world-only getter (including res.items()) on this frame.
++        // Access revocation must still be observed while resources are loading.
++        if self.res.rest.get().is_none() {
++            self.visuals.sync_test_access();
++            return;
++        }
+         if let Some(start) = self.visuals.pausing
+             && (pause::remaining(start,Instant::now()).is_none() || !self.visuals.accessible()
+                 || self.player.is_none() || self.shows_panorama()) {
+@@ -754,7 +792,7 @@
+         self.visuals.camera_ready = allowed;
+         self.visuals.walk_ready = self.walk_scope();
+         let cross_solid = self.work_permitted()
+-            || self.remote.as_ref().is_some_and(|r| permissions::can_cross(r.visual_permits));
++            || self.remote.as_ref().is_some_and(|r| permissions::can_cross(permissions::render_scope(r.visual_permits)));
+         let can_look = playing && self.camera_mob().is_none() && self.sleeping.is_none();
+         let walk = self.visuals_walk();
+         let container = self.visual_container();
+@@ -800,10 +838,19 @@
+                     return None;
+                 }
+                 Some(hit.point[1]+0.012)
++            },|a,b|{
++                if !self.world.loaded(b.x.floor()as i32,b.z.floor()as i32){return false}
++                let delta=b-a;
++                if delta.length_squared()>0.00001
++                    && self.clip_ray((a+DVec3::Y*0.52).to_array(),delta.normalize().to_array(),delta.length()).is_some(){
++                    return false;
++                }
++                self.clip_ray((b+DVec3::Y*0.07).to_array(),[0.,1.,0.],1.10*f64::from(companion::scale(pet))).is_none()
+             });
+             self.visuals.motion.companion=Some(follower);
+         }else {self.visuals.motion.companion=None;}
+         let v = &mut self.visuals;
++        v.main_left = self.settings.main_hand_left;
+         if v.cfg().columns && (v.mode==Mode::Menu||v.pinned()){v.deck.advance(dt);}
+         if v.mode == Mode::Menu {
+             v.preview.advance(dt);
+@@ -932,13 +979,14 @@
+         let custom_blast = v.on(Fx::Blast) && blast::Mode::from_index(v.get(Fx::Blast).style).custom();
+         v.motion.explosions.tick(now, in_world && custom_blast);
+         let jump = v.on(Fx::Jump);
+-        if v.on(Fx::Projectiles) && in_world {
++        if v.on(Fx::Projectiles) && in_world && !player.health.dead_or_dying() {
++            let range=flight::range(v.get(Fx::Projectiles));
+             let a=self.clock.fraction().clamp(0.,1.);
+             let paths=&mut v.motion.flights;
+             paths.prune(now);
+             let mut sample=|kind,id,from:[f64;3],to:[f64;3]| {
+                 let p=DVec3::from_array(from).lerp(DVec3::from_array(to),a);
+-                paths.sample((kind,id),p,eye,now);
++                if from != to {paths.sample_with_range((kind,id),p,eye,now,range);}
+             };
+             for e in self.creatures.projectiles.iter().filter(|e|!e.stuck).take(80) {
+                 let (p,q)=(e.previous,e.position);
+diff --git a/engine/crates/horizon-client/src/game/visuals/panels.rs b/engine/crates/horizon-client/src/game/visuals/panels.rs
+--- a/engine/crates/horizon-client/src/game/visuals/panels.rs
++++ b/engine/crates/horizon-client/src/game/visuals/panels.rs
+@@ -78,6 +78,10 @@
+             s.bind,
+         );
+         }
++        if f==Fx::Swing {
++            self.swing_controls(c,x,y+41.,w);
++            return;
++        }
+         if matches!(f,Fx::PlayerEsp|Fx::EntityEsp|Fx::ItemTags|Fx::Arrows) {
+             self.marker_settings(c,x,y+40.,w,f);
+             return;
+@@ -148,6 +152,10 @@
+                 self.tr("Use the game's explosion particles.", "Используются стандартные частицы игры.")
+             };
+             c.text(x + 6., b + 49., text, 15., MUTED, w - 12.);
++            return;
++        }
++        if matches!(f, Fx::Predict | Fx::Projectiles) {
++            self.flight_controls(c, x, y, w, f);
+             return;
+         }
+         if has_color(f) {
+@@ -309,6 +317,183 @@
+             c.text(x, y + 206., &self.notice, 14., ICE, w);
+         }
+     }
++    fn swing_controls(&self, c: &mut Canvas, x: f32, y: f32, w: f32) {
++        let f = Fx::Swing;
++        let s = self.get(f);
++        let model = self.get(Fx::View);
++        let position = self.swing_position;
++        let unit = (w + 5.) / 3.;
++        for (i, (label, a, on)) in [
++            (self.tr("Motion", "Взмах"), SwingTab(false), !position),
++            (self.tr("Position", "Положение"), SwingTab(true), position),
++            (
++                self.tr("No hand bob", "Без качания"),
++                Toggle(Fx::NoBob),
++                self.get(Fx::NoBob).on,
++            ),
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            self.button(c, [x + i as f32 * unit, y, unit - 5., 27.], label, a, on);
++        }
++        let half = (w - 14.) * 0.5;
++        let slider = |c: &mut Canvas, k: Fx, i: usize, base: f32| {
++            let (en, ru) = params(k)[i];
++            let r = [
++                x + 4. + (half + 14.) * (i % 2) as f32,
++                base + 30. * (i / 2) as f32,
++                half - 8.,
++                29.,
++            ];
++            self.slider(
++                c,
++                r,
++                self.tr(en, ru),
++                self.get(k).value[i],
++                Slide(Some(k), i),
++            );
++        };
++        if position {
++            self.button(
++                c,
++                [x, y + 32., w - 92., 27.],
++                "View Model",
++                Toggle(Fx::View),
++                model.on,
++            );
++            self.button(
++                c,
++                [x + w - 86., y + 32., 86., 27.],
++                self.tr("Reset", "Сброс"),
++                Reset(Fx::View),
++                false,
++            );
++            for i in 0..7 {
++                slider(c, Fx::View, i, y + 61.);
++            }
++            return;
++        }
++        let cell = (w + 5.) / 4.;
++        for (i, label) in styles(f).iter().enumerate() {
++            let a = x + cell * (i % 4) as f32;
++            let b = y + 30. + 28. * (i / 4) as f32;
++            let r = [a, b, cell - 5., 26.];
++            let selected = s.style == i;
++            c.panel(
++                r,
++                9.,
++                if selected {
++                    self.accent(193)
++                } else {
++                    [9, 8, 19, 130]
++                },
++                !self.cfg().classic,
++            );
++            // Each thumbnail is a distinct stroke. No extra scene or preview pass.
++            let (dx, dy) = [
++                (0., -7.),
++                (6., -6.),
++                (-4., -7.),
++                (7., 0.),
++                (-7., -6.),
++                (3., -8.),
++                (8., -2.),
++                (-6., 5.),
++            ][i];
++            let mid = [a + 14., b + 14.];
++            let tint = if selected { W } else { MUTED };
++            c.line(
++                [mid[0] - dx, mid[1] - dy],
++                [mid[0] + dx, mid[1] + dy],
++                2.,
++                tint,
++            );
++            let guard = [mid[0] - dx * 0.5, mid[1] - dy * 0.5];
++            c.line(
++                [guard[0] - dy * 0.5, guard[1] + dx * 0.5],
++                [guard[0] + dy * 0.5, guard[1] - dx * 0.5],
++                1.6,
++                tint,
++            );
++            c.text(a + 28., b + 7.5, label, 12.4, W, cell - 35.);
++            self.zone(r, Variant(f, i));
++        }
++        let hand = if s.flags[0] {
++            self.tr("Both hands", "Обе руки")
++        } else {
++            self.tr("Main hand", "Основная рука")
++        };
++        self.button(c, [x, y + 88., w - 92., 27.], hand, Flag(f, 0), s.flags[0]);
++        self.button(
++            c,
++            [x + w - 86., y + 88., 86., 27.],
++            self.tr("Reset", "Сброс"),
++            Reset(f),
++            false,
++        );
++        for i in 0..4 {
++            slider(c, f, i, y + 117.);
++        }
++    }
++
++    fn flight_controls(&self, c: &mut Canvas, x: f32, y: f32, w: f32, f: Fx) {
++        let s = self.get(f);
++        let trail = f == Fx::Projectiles;
++        let row = y + 81.;
++        let stride = ((w - 132.) / COLORS.len() as f32).clamp(12., 32.);
++        let diameter = (stride - 6.).min(22.);
++        for (i, col) in COLORS.iter().enumerate() {
++            let at = x + i as f32 * stride;
++            let left = at + (stride - diameter) * 0.5;
++            let top = row + (26. - diameter) * 0.5;
++            if i == s.color && s.rgba.is_none() {
++                c.panel([left-2.,top-2.,diameter+4.,diameter+4.],diameter*0.5+2.,W,false);
++            }
++            c.panel([left,top,diameter,diameter],diameter*0.5,*col,false);
++            self.zone([at,row-2.,stride,30.], Swatch(f, i));
++        }
++        let left = x + stride * COLORS.len() as f32 + 2.;
++        let chip = [left,row,30.,26.];
++        c.panel(chip,9.,s.tint(),true);
++        center(c,chip,"+",17.,if s.tint()[1]>158 {INK} else {W});
++        self.zone(chip,Palette(Some(f)));
++        let accent = [left+36.,row,27.,26.];
++        c.panel(accent,8.,COLORS[s.accent % COLORS.len()],true);
++        self.zone([left+34.,row-2.,31.,30.],Second(f));
++        let distance = format!("{} {}",flight::range(s) as u32,self.tr("bl","бл."));
++        self.button(c,[x+w-60.,row,60.,27.],&distance,Background(f),false);
++
++        let half = (w - 34.) * 0.5;
++        let top = y + 116.;
++        for (i, &(en,ru)) in params(f).iter().enumerate() {
++            let rect = [x+6.+(i%2) as f32*(half+23.),top+(i/2) as f32*40.,half,34.];
++            self.slider(c,rect,self.tr(en,ru),s.value[i],Slide(Some(f),i));
++        }
++        let b = top + 40.;
++        let gradient = self.tr("Gradient","Градиент");
++        if trail {
++            let start = x + half + 23.;
++            let width = (w - half - 29.) * 0.5;
++            self.button(c,[start,b,width,31.],gradient,Flag(f,0),s.flags[0]);
++            self.button(c,[start+width+6.,b,width,31.],self.tr("Glow","Свет"),Flag(f,1),!s.flags[1]);
++        } else {
++            let width = (w - 12.) / 3.;
++            let labels = [gradient,self.tr("Impact","Метка"),self.tr("Distance","Дистанция")];
++            for (i, name) in labels.iter().enumerate() {
++                let active = if i==0 {s.flags[i]} else {!s.flags[i]};
++                self.button(c,[x+i as f32*(width+6.),b,width,31.],name,Flag(f,i),active);
++            }
++        }
++        let h = (self.layout()[3] - 274.).min(101.);
++        if !self.notice.is_empty() {
++            c.text(x,b+38.,&self.notice,14.,ICE,w);
++        } else if h >= 24. {
++            scene::flight_sample(c,[x,b+39.,w,h],s,trail,self.now,!self.cfg().classic);
++        }
++    }
++
++
+     pub(in super::super) fn site_index(&self, f: Fx) -> Option<usize> {
+         let list = if f == Fx::Death {
+             &self.cfg().deaths
+diff --git a/engine/crates/horizon-client/src/game/visuals/permissions.rs b/engine/crates/horizon-client/src/game/visuals/permissions.rs
+--- a/engine/crates/horizon-client/src/game/visuals/permissions.rs
++++ b/engine/crates/horizon-client/src/game/visuals/permissions.rs
+@@ -1,11 +1,33 @@
+-//! Server-sent scope for a single connection. Never infer a permission
+-//! from an address, a world name, or a client-side switch.
++//! Optional server-sent scope for a single connection. Ordinary servers
++//! may not implement the Horizon extension. In that case only locally
++//! rendered visuals can be used when the player enables the feature on a
++//! server whose rules permit it. Explicit scopes and revocations win.
+ pub const PLAYERS: u8 = 1;
+ pub const WORLD: u8 = 2;
+ pub const PHOTO: u8 = 4;
+ pub const PASS: u8 = 8;
+ pub const WALK: u8 = 16;
+ const LEGACY: u8 = PLAYERS | WORLD | PHOTO;
++
++// Local rendering/camera capabilities never authorize actions or request
++// additional packets, entities, chunks, or hidden server metadata.
++const LOCAL_VISUALS: u8 = PLAYERS | WORLD | PHOTO | PASS;
++
++pub fn render_scope(advertised: Option<u8>) -> u8 {
++    advertised.unwrap_or(LOCAL_VISUALS)
++}
++
++// Inventory movement uses ordinary user-directed movement input. An
++// absent optional Horizon extension is not a prohibition; an explicit
++// scope (including malformed/empty denial) still wins. This does not
++// grant WALK to other automation or change the server's movement checks.
++pub fn inventory_walk_supported(advertised: Option<u8>) -> bool {
++    advertised.is_none_or(|mask| mask & WALK != 0)
++}
++pub fn input_scope(advertised: Option<u8>) -> u8 {
++    // Inventory movement and other input are not part of the fallback.
++    advertised.unwrap_or(0)
++}
+ 
+ pub fn decode(data: &[u8]) -> u8 {
+     match data {
+@@ -24,6 +46,40 @@
+ mod tests {
+     use super::*;
+     #[test]
++    fn ordinary_server_is_local_only() {
++        assert_eq!(render_scope(None), PLAYERS | WORLD | PHOTO | PASS);
++        assert!(can_cross(render_scope(None)));
++        assert_eq!(render_scope(None) & WALK, 0);
++        assert_eq!(input_scope(None), 0);
++        for mask in 0..=255 {
++            let explicit = Some(decode(&[2, mask]));
++            assert_eq!(render_scope(explicit), decode(&[2, mask]));
++            assert_eq!(input_scope(explicit), decode(&[2, mask]));
++        }
++        for malformed in [&[][..], &[1], &[2, 0, 1], &[3, 31], &[2, 8]] {
++            let explicit = Some(decode(malformed));
++            assert_eq!(render_scope(explicit), 0);
++            assert!(!can_cross(render_scope(explicit)));
++            assert_eq!(input_scope(explicit), 0);
++        }
++        assert!(!can_cross(render_scope(Some(PHOTO))));
++        assert!(!can_cross(render_scope(Some(0))));
++        assert!(can_cross(render_scope(Some(PHOTO | PASS))));
++    }
++    #[test]
++    fn inventory_walk_only_preserves_explicit_denial() {
++        assert!(inventory_walk_supported(None));
++        assert_eq!(input_scope(None), 0);
++        for mask in 0..=255 {
++            let decoded=decode(&[2,mask]);
++            assert_eq!(inventory_walk_supported(Some(decoded)),decoded&WALK!=0);
++            assert_eq!(input_scope(Some(decoded)),decoded);
++        }
++        assert!(!inventory_walk_supported(Some(decode(&[3,31]))));
++        assert!(!inventory_walk_supported(Some(0)));
++        assert!(inventory_walk_supported(Some(WALK)));
++    }
++    #[test]
+     fn explicit_and_revocable() {
+         for mask in 0..=255 {
+             let v1 = decode(&[1, mask]);
+diff --git a/engine/crates/horizon-client/src/game/visuals/photo.rs b/engine/crates/horizon-client/src/game/visuals/photo.rs
+--- a/engine/crates/horizon-client/src/game/visuals/photo.rs
++++ b/engine/crates/horizon-client/src/game/visuals/photo.rs
+@@ -26,7 +26,7 @@
+                 && self
+                     .remote
+                     .as_ref()
+-                    .is_some_and(|r| r.visual_permits & super::permissions::PHOTO != 0)))
++                    .is_some_and(|r| super::permissions::render_scope(r.visual_permits) & super::permissions::PHOTO != 0)))
+             && self.camera_mob().is_none()
+             && self.sleeping.is_none()
+             && self.riding.is_none()
+diff --git a/engine/crates/horizon-client/src/game/visuals/scene.rs b/engine/crates/horizon-client/src/game/visuals/scene.rs
+--- a/engine/crates/horizon-client/src/game/visuals/scene.rs
++++ b/engine/crates/horizon-client/src/game/visuals/scene.rs
+@@ -64,6 +64,7 @@
+ }
+ impl State {
+     pub(super) fn scene(&self, g: &Game<'_>, c: &mut Canvas, camera: DVec3, yaw: f32, pitch: f32) {
++        if g.res.rest.get().is_none() { return; }
+         c.sky_time=((g.world.game_time%24000) as f32+g.clock.fraction() as f32)/24000.;
+         if self.on(Fx::Sky) && g.dim==super::super::Dim::Overworld
+             && g.potions.effects.get("darkness").is_none()
+@@ -339,7 +340,7 @@
+             }
+         }
+         if self.on(Fx::Predict) && !self.detached() {
+-            self.path(g, c, camera);
++            self.path(g, c, camera, right, up);
+         }
+         if (g.own_body_in_view() && !g.own_invisible()) || self.on(Fx::Pet) {
+             c.begin_accessories();
+@@ -459,7 +460,7 @@
+             c.end_accessories();
+         }
+     }
+-    fn path(&self, g: &Game<'_>, c: &mut Canvas, camera: DVec3) {
++    fn path(&self, g: &Game<'_>, c: &mut Canvas, camera: DVec3, right: Vec3, up: Vec3) {
+         let Some(stack) = g.held() else { return };
+         let item = stack.item.trim_start_matches("minecraft:");
+         let Some((speed, gravity, offset, first)) =
+@@ -471,6 +472,8 @@
+         let yaw = (g.yaw as f64).to_radians();
+         let pitch = (g.pitch as f64).to_radians();
+         let mut p = DVec3::from_array(eye) - DVec3::Y * 0.1;
++        if !p.is_finite() || !camera.is_finite() || !yaw.is_finite() || !pitch.is_finite() { return; }
++        let origin=p;
+         let mv = g.known_player_movement();
+         let mut v = DVec3::new(
+             -yaw.sin() * pitch.cos(),
+@@ -481,9 +484,11 @@
+             * speed
+             + DVec3::new(mv.x, if self.motion.ground { 0. } else { mv.y }, mv.z);
+         let cfg = self.get(Fx::Predict);
+-        let rgba = cfg.tint();
++        let range=flight::range(cfg);
++        if cfg.tint()[3]==0 {return;}
+         for i in 0..88 {
+             let [x, y, z] = p.floor().as_ivec3().to_array();
++            if !g.world.loaded(x,z) { break; }
+             let water =
+                 g.res.facts().get(g.world.block(x, y, z)).fluid == super::super::Fluid::Water;
+             let drag = if item == "wind_charge" {
+@@ -498,26 +503,43 @@
+                 v *= drag;
+             }
+             let dist = v.length();
+-            if dist < 0.0001 {
++            if !dist.is_finite() || dist < 0.0001 {
+                 break;
+             }
+-            let hit = g.clip_ray(p.to_array(), (v / dist).to_array(), dist);
++            // Clip only the portion inside the selected radial budget.
++            let offset=p-origin;
++            let a=v.length_squared();
++            let b=offset.dot(v);
++            let cc=offset.length_squared()-range*range;
++            let fraction=if (offset+v).length_squared()<=range*range {1.}
++            else {((-b+(b*b-a*cc).max(0.).sqrt())/a).clamp(0.,1.)};
++            if fraction<=0. {break;}
++            let delta=v*fraction;
++            let hit = g.clip_ray(p.to_array(), (v / dist).to_array(), dist*fraction);
+             let next = hit
+                 .as_ref()
+-                .map_or(p + v, |hit| DVec3::from_array(hit.point));
++                .map_or(p + delta, |hit| DVec3::from_array(hit.point));
++            let rgba=flight::ink(cfg,(next.distance(origin)/range) as f32,1.);
+             let a = (p - camera).as_vec3();
+             let b = (next - camera).as_vec3();
+             if i > 0 {
+-                strip(
+-                    c,
+-                    a,
+-                    b,
+-                    (0.006 + cfg.value[0] * 0.022) * (1. + a.length() * 0.08),
+-                    rgba,
+-                );
++                let width=(0.006 + cfg.value[0] * 0.022) * (1. + a.length() * 0.08);
++                if cfg.style != 2 { strip(c,a,b,width,rgba); }
++                if cfg.style != 0 {
++                    let center=(a+b)*0.5;
++                    let r=width*3.;
++                    if cfg.style==1 {sparkle(c,center,1.,right*r,up*r,rgba);}
++                    else {let r=right*r;let u=up*r;c.quad([center+r,center+u,center-r,center-u],rgba);}
++                }
+             }
+             if hit.is_some() {
+-                ring(c, b + Vec3::Y * 0.015, 0.16, 0.032, rgba, 24, 0., 0);
++                if !cfg.flags[2] && !g.ui.hide_gui && !g.reduced_debug_info() {
++                    let scale=(b.length()*0.06).clamp(0.08,2.);
++                    let text=format!("{:.1} m",next.distance(origin));
++                    c.label(b+up*(scale*0.5),right*scale,up*scale,&text,rgba);
++                }
++                if cfg.flags[1] { break; }
++                ring(c, b + Vec3::Y * 0.015, 0.10+cfg.value[1]*0.18, 0.032, rgba, 24, 0., 0);
+                 // Horizontal envelope on a predicted floor impact only. The
+                 // game's splash strength drops to zero at 4, and a lingering
+                 // cloud starts at 3 then shrinks. No entity hit is asserted.
+@@ -540,12 +562,31 @@
+                 v *= drag;
+                 v.y -= gravity;
+             }
+-            if p.distance_squared(camera) > 96. * 96. {
++            if fraction < 1. || p.distance_squared(origin) >= range * range {
+                 break;
+             }
+         }
+     }
+ }
++pub(super) fn flight_sample(c:&mut Canvas, rect:[f32;4], s:Settings, trail:bool, now:f32, glass:bool) {
++    let [x,y,w,h]=rect;
++    c.panel(rect,9.,[14,13,30,160],glass);
++    let point=|u:f32| [x+8.+(w-16.)*u,y+6.+(h-12.)*(0.78-2.2*u*(1.-u))];
++    for i in 0..24 {
++        let u=i as f32/24.; let v=(i+1) as f32/24.;
++        let alpha=if trail {0.25+0.75*u}else{1.};
++        let rgba=flight::ink(s,if trail {1.-u}else{u},alpha);
++        let width=1.+s.value[0]*2.;
++        if s.style!=2 { c.line(point(u),point(v),width,rgba); }
++        if s.style!=0 && i%4==0 {
++            let [px,py]=point(u);let r=2.+s.value[2]*2.;
++            c.panel([px-r,py-r,2.*r,2.*r],if s.style==1 {r}else{1.},rgba,false);
++        }
++    }
++    let [px,py]=point(if trail {(now*0.6).fract()}else{1.});
++    if trail || !s.flags[1] {c.panel([px-3.,py-3.,6.,6.],3.,s.tint(),false);}
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/engine/crates/horizon-client/src/game/visuals/survey.rs b/engine/crates/horizon-client/src/game/visuals/survey.rs
+--- a/engine/crates/horizon-client/src/game/visuals/survey.rs
++++ b/engine/crates/horizon-client/src/game/visuals/survey.rs
+@@ -176,8 +176,8 @@
+     pub(super) fn index_visual_blocks(&mut self) {
+         let st = self.visuals.get(Fx::Storage);
+         let ore = self.visuals.get(Fx::Minerals);
+-        let mining=self.visuals.work.job==Some(Fx::Harvest)&&self.visuals.work.active();
+-        let allowed = self.has_singleplayer_server() && !self.is_published();
++        let mining=self.work_permitted() && self.visuals.work.job==Some(Fx::Harvest)&&self.visuals.work.active();
++        let allowed = self.world_visual_scope();
+         let Some(p) = self
+             .player
+             .as_ref()
+diff --git a/engine/crates/horizon-client/src/game/visuals/swing_motion.rs b/engine/crates/horizon-client/src/game/visuals/swing_motion.rs
+new file mode 100644
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/swing_motion.rs
+@@ -0,0 +1,124 @@
++//! Render poses only. Animation age is in seconds, independent of the attack clock.
++use super::ease;
++use std::f32::consts::PI;
++
++// The existing renderer sets active only on the swinging hand and masks it
++// during a custom blade inspection. Those inspections are main-hand only.
++pub(super) fn selected(active: bool, left: bool, main_left: bool, both: bool) -> bool {
++    if left == main_left { active } else { both }
++}
++
++// Local translation, then pitch/yaw/roll in degrees. Positive X is outwards.
++pub(super) fn offset(style: usize, a: [f32; 8], age: Option<f32>) -> [f32; 6] {
++    let ready = match style {
++        4 => [-0.045, 0.025, -0.02, -8., -12., -26.],
++        5 => [-0.032, -0.018, -0.04, 12., 9., 21.],
++        6 => [-0.055, 0.016, -0.03, -6., -19., -12.],
++        7 => [0.015, -0.032, 0.01, 9., 5., -34.],
++        _ => [0.; 6],
++    };
++    let Some(age) = age else { return ready };
++    let t = age * (1.5 + 4. * a[0]);
++    if !(0.0..1.0).contains(&t) || t == 0. {
++        return ready;
++    }
++    let x = t + (ease(t) - t) * a[2];
++    let power = 0.3 + a[1] * 1.3;
++    let wave = (PI * x).sin();
++    // Different wind-up, contact and recovery times. Interpolate the pose,
++    // never the game or camera. End exactly at the tilted ready position.
++    let mut delta = if style < 4 {
++        let twist = wave * (1. - 2. * x);
++        let [pitch, yaw, roll] = match style {
++            0 => [-38. * wave, 55. * twist, -42. * wave],
++            1 => [-52. * wave, 12. * wave, 40. * twist],
++            2 => [30. * twist, 60. * wave, 35. * wave],
++            _ => [-15. * wave, 12. * twist, 90. * wave],
++        };
++        [-0.14 * wave, 0.12 * wave, -0.17 * wave, pitch, yaw, roll]
++    } else {
++        let (wind, hit, anticipate, strike) = match style {
++            // Diagonal guard to a high-to-low cut.
++            4 => (
++                0.23,
++                0.53,
++                [0.09, 0.10, 0.04, 23., -19., 12.],
++                [-0.23, -0.055, -0.15, -47., 38., -33.],
++            ),
++            // Draw the hilt back then drive the point along Z.
++            5 => (
++                0.31,
++                0.48,
++                [0.055, -0.06, 0.14, 8., 7., -17.],
++                [-0.105, 0.03, -0.33, -33., -9., -21.],
++            ),
++            // Flat cross-body sweep.
++            6 => (
++                0.18,
++                0.62,
++                [0.12, -0.015, 0.01, 10., -26., -23.],
++                [-0.27, 0.02, -0.10, -13., 64., 49.],
++            ),
++            // Low scoop to an upward backhand.
++            _ => (
++                0.28,
++                0.59,
++                [-0.04, -0.12, 0.02, -13., 25., -18.],
++                [0.06, 0.19, -0.12, 44., -24., 82.],
++            ),
++        };
++        let draw = ease(x / wind);
++        let cut = ease((x - wind) / (hit - wind));
++        let recover = 1. - ease((x - hit) / (1. - hit));
++        std::array::from_fn(|i| (anticipate[i] * draw * (1. - cut) + strike[i] * cut) * recover)
++    };
++    delta[3] += (a[3] - 0.5) * 80. * wave;
++    std::array::from_fn(|i| ready[i] + delta[i] * power)
++}
++
++pub(super) fn apply(pose: &mut [f32; 7], left: bool, delta: [f32; 6]) {
++    for (i, d) in delta.into_iter().enumerate() {
++        pose[i] += if left && matches!(i, 0 | 4 | 5) {
++            -d
++        } else {
++            d
++        };
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn selection_and_inspect() {
++        for main in [false, true] {
++            assert!(selected(true, main, main, false));
++            assert!(!selected(false, !main, main, false));
++            assert!(selected(false, !main, main, true));
++            assert!(!selected(false, main, main, true));
++        }
++    }
++    #[test]
++    fn endpoints_mirror_and_distinct_paths() {
++        let mut paths = Vec::new();
++        for n in 0..8 {
++            let a = [0.5; 8];
++            let rest = offset(n, a, None);
++            assert_eq!(rest, offset(n, a, Some(0.)));
++            assert_eq!(rest, offset(n, a, Some(1.)));
++            assert_eq!(rest[5] != 0., n >= 4);
++            let mut path = Vec::new();
++            for frame in 0..=100 {
++                let v = offset(n, a, Some(frame as f32 / 350.));
++                assert!(v.iter().all(|v| v.is_finite()));
++                let (mut l, mut r) = ([0.; 7], [0.; 7]);
++                apply(&mut l, true, v);
++                apply(&mut r, false, v);
++                assert_eq!(l, [-r[0], r[1], r[2], r[3], -r[4], -r[5], 0.]);
++                path.push(r);
++            }
++            assert!(!paths.contains(&path));
++            paths.push(path);
++        }
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -77,6 +77,7 @@
+     Accept,
+     Manage(usize),
+     Setting(usize),
++    SwingTab(bool),
+     Stick,
+     Lift(i8),
+     Info(Fx),
+@@ -104,6 +105,39 @@
+     last: [f32; 2],
+     moved: bool,
+ }
++pub(super) fn stretch_rect(r: Rect, factor: [f32; 2], size: [f32; 2]) -> Rect {
++    if factor == [1.,1.] { return r; }
++    let [x,y,w,h]=r;
++    let [sw,sh]=size;
++    let nw=(w*factor[0]).clamp(1.,(sw-8.).max(1.));
++    let nh=(h*factor[1]).clamp(1.,(sh-8.).max(1.));
++    [x.clamp(4.,(sw-nw-4.).max(4.)),y.clamp(4.,(sh-nh-4.).max(4.)),nw,nh]
++}
++fn resize_factors(mut factor:[f32;2], delta:[f32;2], extent:[f32;2], axis:u8) -> [f32;2] {
++    for i in 0..2 {
++        if axis==2 || axis as usize==i {
++            factor[i]=(factor[i]*(1.+delta[i]/extent[i].max(1.))).clamp(0.55,2.5);
++        }
++    }
++    factor
++}
++#[cfg(test)]
++mod independent_resize_tests {
++    use super::*;
++    #[test]
++    fn sides_and_corner_are_independent() {
++        let r=[20.,30.,100.,40.]; let size=[800.,400.];
++        let f=resize_factors([1.,1.],[50.,90.],[100.,40.],0);
++        assert_eq!(f,[1.5,1.]);assert_eq!(stretch_rect(r,f,size),[20.,30.,150.,40.]);
++        let f=resize_factors(f,[90.,20.],[150.,40.],1);
++        assert_eq!(f,[1.5,1.5]);assert_eq!(stretch_rect(r,f,size),[20.,30.,150.,60.]);
++        let f=resize_factors([1.,1.],[50.,-20.],[100.,40.],2);
++        assert_eq!(f,[1.5,0.55]);
++        assert_eq!(stretch_rect(r,[1.,1.],size),r);
++        let b=stretch_rect([740.,360.,60.,30.],[2.,2.],size);
++        assert!(b[0]+b[2]<=796. && b[1]+b[3]<=396.);
++    }
++}
+ fn contains([x, y, w, h]: Rect, [u, v]: [f32; 2]) -> bool {
+     u >= x && v >= y && u <= x + w && v <= y + h
+ }
+@@ -129,7 +163,7 @@
+         Fx::Hat => &["Classic", "Silk", "Spectrum"],
+         Fx::Pet => &["Firefly","Fox","Penguin","Kettle"],
+         Fx::Swords=>&["Opal","Ember","Satin"],
+-        Fx::Swing => &["Arc", "Slash", "Lift", "Spin"],
++        Fx::Swing => &["Arc", "Slash", "Lift", "Spin", "Saber", "Lunge", "Sweep", "Rebound"],
+         Fx::Blast => &["Classic", "Nova", "Minimal", "Ember", "Prism"],
+         Fx::Sky => &["Aurora", "Galaxy", "Nebula", "Sunset", "Polar Silk", "Twilight"],
+         Fx::Cross => &["Plus", "Dot", "Circle", "Chevron"],
+@@ -140,6 +174,7 @@
+         Fx::Target => &["Glass", "Ribbon", "Compact"],
+         Fx::Focus => &["Corners", "Orbit", "Arrows", "Helix"],
+         Fx::Dust => &["Stars", "Snow", "Fireflies"],
++        Fx::Predict => &["Ribbon", "Beads", "Diamonds"],
+         Fx::Projectiles => &["Ribbon", "Stars", "Diamonds"],
+         Fx::Crit => &["Starlight", "Prism", "Comet"],
+         Fx::Hit => &["Spark", "Blood", "Nova", "Petals"],
+@@ -224,7 +259,8 @@
+         ],
+         Fx::Time => &[("Time", "Время")],
+         Fx::Jump => &[("Radius", "Радиус"), ("Speed", "Скорость")],
+-        Fx::Block | Fx::Trail | Fx::Predict => &[("Width", "Толщина")],
++        Fx::Block | Fx::Trail => &[("Width", "Толщина")],
++        Fx::Predict => &[("Width", "Толщина"), ("Impact size", "Размер метки")],
+         Fx::Fog => &[
+             ("Tint", "Оттенок"),
+             ("Distance", "Дальность"),
+@@ -428,6 +464,7 @@
+         self.zone(r, a)
+     }
+     pub(super) fn draw(&self, g: &Game<'_>, c: &mut Canvas,camera:DVec3,yaw:f32,pitch:f32,fov:f32) {
++        if g.res.rest.get().is_none() { return; }
+         c.glint_phase = ((self.now.rem_euclid(5.5)-0.45)/1.55).clamp(0.,1.);
+         if self.mode!=Mode::Edit {
+             c.annotation_layer(|c| {
+@@ -1173,7 +1210,11 @@
+                 self.page = 0;
+             }
+             Info(f) => self.help = Some((f, self.now)),
+-            Detail(f) => self.detail = Some(f),
++            Detail(f) => {
++                if self.detail != Some(f) {self.swing_position=false;}
++                self.detail=Some(f);
++            }
++            SwingTab(position) => self.swing_position=position,
+             PlaceAction(f, i) => self.place_action(f, i, mark),
+             Message => {
+                 self.edit_text = Some(Fx::Gg);
+@@ -1548,11 +1589,16 @@
+                 }
+             }
+             ScaleHud(f,bind,axis) => {
+-                let cfg=self.cfg_mut().set(f);
+-                let p=if bind{&mut cfg.button}else{&mut cfg.pos};
+-                let (dx,dy)=(at[0]-d.last[0],at[1]-d.last[1]);
+-                let k=match axis{0=>dx,1=>dy,_=>(dx+dy)*0.70710677};
+-                p[2]=(p[2]+k*0.011).clamp(0.6,2.);
++                let target=self.zones.borrow().iter().rev().find_map(|&(r,a)|
++                    matches!(a,Move(g,b,_) if g==f && b==bind).then_some(r));
++                if let Some([rx,ry,rw,rh])=target {
++                    let sx=if d.last[0]<rx+rw*0.5 {-1.}else{1.};
++                    let sy=if d.last[1]<ry+rh*0.5 {-1.}else{1.};
++                    let delta=[(at[0]-d.last[0])*sx,(at[1]-d.last[1])*sy];
++                    let cfg=self.cfg_mut().set(f);
++                    let shape=if bind{&mut cfg.button_stretch}else{&mut cfg.pos_stretch};
++                    *shape=resize_factors(*shape,delta,[rw,rh],axis);
++                }
+             }
+             Move(f, bind, scale) => {
+                 let cfg = self.cfg_mut().set(f);
+@@ -1899,6 +1945,8 @@
+             let x = (u * sw).clamp(4., (sw - width - 4.).max(4.));
+             let y = (v * sh).clamp(4., (sh - height - 4.).max(4.));
+             let rect = [x, y, width, height];
++            let shape = stretch_rect(rect,s.stretch(bind),self.size);
++            let stamp=c.hud_checkpoint();
+             c.panel(
+                 rect,
+                 11. * k,
+@@ -1917,7 +1965,7 @@
+             );
+             if bind {
+                 center(c, rect, &lines[0], 13.5 * k, W);
+-                self.zone(rect, Toggle(f));
++                self.zone(shape, Toggle(f));
+             } else {
+                 if matches!(f, Fx::Way | Fx::Death)
+                     && !g.reduced_debug_info()
+@@ -2111,8 +2159,9 @@
+                 }
+             }
+             c.opacity = 1.;
++            c.stretch_hud_since(stamp,rect,shape);
+             if editing {
+-                self.zone(rect, Move(f, bind, false));
++                self.zone(shape, Move(f, bind, false));
+             }
+         }
+     }
+diff --git a/engine/crates/horizon-client/src/game/visuals/work_panel.rs b/engine/crates/horizon-client/src/game/visuals/work_panel.rs
+--- a/engine/crates/horizon-client/src/game/visuals/work_panel.rs
++++ b/engine/crates/horizon-client/src/game/visuals/work_panel.rs
+@@ -355,6 +355,8 @@
+         let x = (u * sw).clamp(5., (sw - w - 5.).max(5.));
+         let y = (v * sh).clamp(5., (sh - h - 5.).max(5.));
+         let r = [x, y, w, h];
++        let shape=ui::stretch_rect(r,s.stretch(false),self.size);
++        let stamp=c.hud_checkpoint();
+         let glass = !self.cfg().classic;
+         c.panel(r, 14. * k, [23, 25, 44, 188], glass);
+         let exc = wk.last_mode == Some(Fx::Excavate);
+@@ -439,8 +441,9 @@
+             11.5 * k,
+             MUTED,
+         );
++        c.stretch_hud_since(stamp,r,shape);
+         if edit {
+-            self.zone(r, Move(Fx::WorkHud, false, false));
++            self.zone(shape, Move(Fx::WorkHud, false, false));
+         }
+     }
+ }
+diff --git a/ios/VisualsTestAccess.swift b/ios/VisualsTestAccess.swift
+--- a/ios/VisualsTestAccess.swift
++++ b/ios/VisualsTestAccess.swift
+@@ -23,29 +23,53 @@
+     private var lifecycle = [NSObjectProtocol]()
+     private var knownUpdate: Status?
+     private var shownUpdate: Status?
++    // In-memory noninteractive presentation only. Never preserve a lease,
++    // execute an action, or save a captured window to disk.
++    private weak var gestureSnapshot: UIView?
+ 
+     private init() {
+         // Static native state already defaults to deny. Revoke again explicitly.
+         _ = nativeVisualsTestLease(0)
+         let center = NotificationCenter.default
+-        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
+-            lifecycle.append(center.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
+-                // UIKit posts these on the main queue. Close synchronously, before
+-                // suspension, and invalidate any old in-flight response generation.
+-                MainActor.assumeIsolated { self?.suspend() }
+-            })
+-        }
++        lifecycle.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object:nil, queue:.main) { [weak self] _ in
++            MainActor.assumeIsolated {
++                // Capture only the already visible authorized frame, then perform
++                // the unchanged synchronous revocation of the engine lease.
++                self?.holdGestureFrame()
++                self?.suspend()
++            }
++        })
++        lifecycle.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object:nil, queue:.main) { [weak self] _ in
++            MainActor.assumeIsolated { self?.releaseGestureFrame(); self?.suspend() }
++        })
+         for event in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
+             lifecycle.append(center.addObserver(forName:event,object:nil,queue:.main) { [weak self] _ in
+                 // Do not renew an old lease. Coalesce UIKit and scene notifications
+                 // before starting a new, account-bound authenticated request.
+                 DispatchQueue.main.async {
++                    self?.releaseGestureFrame()
+                     guard let self, self.job == nil,
+                           UIApplication.shared.applicationState == .active else { return }
+                     self.restart()
+                 }
+             })
+         }
++    }
++    private func holdGestureFrame() {
++        releaseGestureFrame()
++        guard canUse, Feedback.shared.starting,
++              let window = UIApplication.shared.windows.first(where: {$0.isKeyWindow}),
++              let snapshot = window.snapshotView(afterScreenUpdates:false) else { return }
++        snapshot.frame=window.bounds
++        snapshot.autoresizingMask=[.flexibleWidth,.flexibleHeight]
++        snapshot.isUserInteractionEnabled=false
++        snapshot.accessibilityElementsHidden=true
++        window.addSubview(snapshot)
++        gestureSnapshot=snapshot
++    }
++    private func releaseGestureFrame() {
++        gestureSnapshot?.removeFromSuperview()
++        gestureSnapshot=nil
+     }
+     var canUse: Bool { status == .allowed }
+     var updateRequired: Bool { if case .updateRequired = status { return true }; return false }
+@@ -70,11 +94,11 @@
+         }
+     }
+     func accountChanged(_ next: LauncherChatModel) {
+-        if model !== next || account != next.myID { knownUpdate=nil; shownUpdate=nil }
++        if model !== next || account != next.myID { releaseGestureFrame(); knownUpdate=nil; shownUpdate=nil }
+         model=next;account=next.myID
+         restart()
+     }
+-    func releasePolicyChanged() { restart() }
++    func releasePolicyChanged() { releaseGestureFrame(); restart() }
+ 
+     private func close(_ state: Status) {
+         expiry?.cancel();expiry=nil
