@@ -22,6 +22,32 @@ diff --git a/engine/crates/horizon-client/src/game/remote.rs b/engine/crates/hor
      }
      /// The local player's share of every touching entity's
      /// `LivingEntity.pushEntities`, and of the boats' pushes: on a client
+@@ -9128,6 +9135,13 @@
+             }
+             return false;
+         }
++        if self.visual_companion_attack() {
++            self.stop_remote_mining();
++            self.mining=None;
++            self.reset_attack_strength();
++            self.swing_hand(Hand::Main,SwingAnimation::DEFAULT);
++            return false; // no entity attack / block dig / Punch packet for a cosmetic pet
++        }
+         // A spear jabs (`MultiPlayerGameMode.piercingAttack`): the server
+         // stabs, this client swings, plays the sound and starts its charge
+         // again.
+@@ -9272,6 +9286,11 @@
+     }
+ 
+     fn remote_continue_attack(&mut self, down: bool) {
++        if self.visual_companion_holds_attack(down) {
++            self.stop_remote_mining();
++            self.mining=None;
++            return;
++        }
+         if !down {
+             self.clicks.miss_time = 0;
+         }
 diff --git a/engine/crates/horizon-client/src/game/visuals/assist.rs b/engine/crates/horizon-client/src/game/visuals/assist.rs
 --- a/engine/crates/horizon-client/src/game/visuals/assist.rs
 +++ b/engine/crates/horizon-client/src/game/visuals/assist.rs
@@ -92,10 +118,214 @@ diff --git a/engine/crates/horizon-client/src/game/visuals/assist.rs b/engine/cr
          let axes = keys.direction();
          keys.analog = Some(axes.map(|axis| axis * speed));
          keys
+diff --git a/engine/crates/horizon-client/src/game/visuals/companion.rs b/engine/crates/horizon-client/src/game/visuals/companion.rs
+--- a/engine/crates/horizon-client/src/game/visuals/companion.rs
++++ b/engine/crates/horizon-client/src/game/visuals/companion.rs
+@@ -19,8 +19,60 @@
+     route: VecDeque<DVec3>,
+     blocked: f32,
+     initialized: bool,
++    airborne: bool,
++    hurt: f32,
++    knock: DVec3,
++}
++fn recovery_needed(distance2:f64, vertical:f64, blocked:f32)->bool {
++    distance2>144. || vertical.abs()>3.5 || blocked>0.85
++}
++fn ray_box(eye:[f64;3],dir:[f64;3],lo:[f64;3],hi:[f64;3],reach:f64)->Option<f64> {
++    if !reach.is_finite() || reach<=0. {return None}
++    let mut near=0.0f64;let mut far=reach;
++    for i in 0..3 {
++        if !eye[i].is_finite() || !dir[i].is_finite(){return None}
++        if dir[i].abs()<1e-9 {
++            if eye[i]<lo[i] || eye[i]>hi[i]{return None}
++        }else{
++            let a=(lo[i]-eye[i])/dir[i];let b=(hi[i]-eye[i])/dir[i];
++            near=near.max(a.min(b));far=far.min(a.max(b));
++            if near>far{return None}
++        }
++    }
++    (near>=0.06 && near<=reach).then_some(near)
++}
++fn recovery_spot(at:DVec3,yaw:f32,lead:f64,
++    surface:&impl Fn(DVec3,DVec3)->Option<f64>,
++    clear:&impl Fn(DVec3,DVec3)->bool)->Option<(DVec3,bool)> {
++    let a=f64::from(yaw).to_radians();
++    let back=DVec3::new(a.sin(),0.,-a.cos());
++    let side=DVec3::new(a.cos(),0.,a.sin());
++    let spots=[back*0.38+side*0.92,back*0.38-side*0.92,back,-back,DVec3::ZERO]
++        .map(|axis|at+axis*lead);
++    for q in spots {
++        if let Some(y)=surface(at,q) && (at.y-y).abs()<=1.35 && clear(at,q.with_y(y)){
++            return Some((q.with_y(y),false))
++        }
++    }
++    // A ground sample may be absent while the owner is flying. Stay close
++    // only in loaded, clear space; never request a chunk or place an entity.
++    spots.into_iter().find(|&q|clear(at,q)).map(|q|(q,true))
+ }
+ impl Chase {
++    pub fn hit_distance(&self,eye:[f64;3],dir:[f64;3],reach:f64,s:Settings)->Option<f64>{
++        if !self.initialized || self.opacity<0.15 {return None}
++        let k=f64::from(scale(s));
++        let p=self.foot;
++        let half=0.42*k;
++        ray_box(eye,dir,[p.x-half,p.y,p.z-half],[p.x+half,p.y+1.10*k,p.z+half],reach)
++    }
++    pub fn hit(&mut self,eye:DVec3,dir:DVec3){
++        let away=(self.foot-eye).with_y(0.).normalize_or_zero();
++        let fallback=dir.with_y(0.).normalize_or_zero();
++        self.knock=if away.length_squared()>0. {away*4.8}else{fallback*4.8};
++        self.hurt=0.28;
++        self.walk=0.;
++    }
+     // Only already visible terrain samples are used for grounding. A missed
+     // sample cannot select an unloaded cell or trigger a chunk request.
+     pub fn step(
+@@ -30,43 +82,49 @@
+         dt: f32,
+         cfg: Settings,
+         surface: impl Fn(DVec3, DVec3) -> Option<f64>,
++        clear: impl Fn(DVec3,DVec3)->bool,
+     ) {
+         let dt = dt.clamp(0., 0.08);
+         let lead = 0.8 + 1.32 * f64::from(cfg.value[1]);
+-        if self
+-            .last
+-            .is_some_and(|last| last.distance_squared(at) > 144.)
+-        {
+-            *self = Self::default();
+-        }
+-        if !self.initialized || self.blocked > 0.85 {
+-            let a = f64::from(yaw).to_radians();
+-            let back = DVec3::new(a.sin(), 0., -a.cos());
+-            let side = DVec3::new(a.cos(), 0., a.sin());
+-            let spot = [
+-                back * 0.38 + side * 0.92,
+-                back * 0.38 - side * 0.92,
+-                back,
+-                -back,
+-            ]
+-            .into_iter()
+-            .find_map(|axis| {
+-                let q = at + axis * lead;
+-                let y = surface(at, q)?;
+-                ((at.y - y).abs() <= 1.08).then_some(q.with_y(y))
+-            });
+-            let Some(spot) = spot else {
+-                self.opacity = 0.;
+-                self.initialized = false;
+-                return;
++        if self.last.is_some_and(|last|last.distance_squared(at)>144.)
++            || self.initialized && recovery_needed(self.foot.distance_squared(at),self.foot.y-at.y,self.blocked) {
++            *self=Self::default();
++        }
++        if !self.initialized || self.airborne || self.blocked>0.85 {
++            let Some((spot,airborne))=recovery_spot(at,yaw,lead,&surface,&clear) else {
++                self.opacity=0.;self.initialized=false;self.last=Some(at);
++                self.route.clear();return;
+             };
+-            self.foot = spot;
+-            self.yaw = (at.x - spot.x).atan2(at.z - spot.z) as f32;
+-            self.walk = 0.;
+-            self.opacity = 0.;
+-            self.blocked = 0.;
+-            self.initialized = true;
+-            self.route.clear();
++            let was_airborne=self.airborne;
++            if !self.initialized || !was_airborne || !airborne {
++                self.foot=spot;self.opacity=0.;
++            } else {
++                self.foot=self.foot.lerp(spot,1.-(-12.*f64::from(dt)).exp());
++            }
++            self.yaw=(at.x-spot.x).atan2(at.z-spot.z) as f32;
++            self.walk=0.;self.blocked=0.;self.initialized=true;
++            self.airborne=airborne;self.route.clear();
++            if airborne {
++                self.last=Some(at);
++                if self.hurt>0. {
++                    let q=self.foot+self.knock*f64::from(dt);
++                    if clear(self.foot,q){self.foot=q;}
++                }
++                self.hurt=(self.hurt-dt).max(0.);
++                self.knock*=(-10.*f64::from(dt)).exp();
++                self.opacity=(self.opacity+dt*4.2).clamp(0.,1.);return
++            }
++        }
++        if self.hurt>0. {
++            self.last=Some(at);
++            let q=self.foot+self.knock*f64::from(dt);
++            if let Some(y)=surface(self.foot,q) && (y-self.foot.y).abs()<1.24 && clear(self.foot,q.with_y(y)) {
++                self.foot=q.with_y(y);
++            }else{self.knock=DVec3::ZERO;}
++            self.knock*=(-10.*f64::from(dt)).exp();
++            self.hurt=(self.hurt-dt).max(0.);
++            self.opacity=(self.opacity+dt*4.2).clamp(0.,1.);
++            return
+         }
+         self.last = Some(at);
+         if self
+@@ -148,7 +206,8 @@
+         if !self.initialized || self.opacity <= 0. {
+             return;
+         }
+-        let p = (self.foot - cam).as_vec3();
++        let lift=if self.hurt>0. {((1.-self.hurt/0.28)*std::f32::consts::PI).sin()*0.16}else{0.};
++        let p=(self.foot+DVec3::Y*f64::from(lift)-cam).as_vec3();
+         if !(0.12..=52.).contains(&p.length()) {
+             return;
+         }
 diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
 --- a/engine/crates/horizon-client/src/game/visuals/mod.rs
 +++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
-@@ -591,7 +591,7 @@
+@@ -97,6 +97,7 @@
+ #[derive(Default)]
+ struct Motion {
+     companion: Option<companion::Chase>,
++    companion_attack_held: bool,
+     flights: flight::Flights,
+     critical: flight::Pairing,
+     potion_times: HashMap<String, f32>,
+@@ -571,6 +572,38 @@
+     }
+ }
+ impl Game<'_> {
++    fn visual_companion_distance(&self)->Option<f64> {
++        if !self.visuals.on(Fx::Pet) || self.spectator()
++            || self.camera_mob().is_some() || self.visuals.free_position().is_some() {
++            return None;
++        }
++        let pet=self.visuals.get(Fx::Pet);
++        if pet.style==0 {return None}
++        let (eye,dir)=self.aim()?;
++        let d=self.visuals.motion.companion.as_ref()?.hit_distance(eye,dir,self.entity_reach,pet)?;
++        if !self.before_block(d)
++            || self.mob_hit().is_some_and(|(_,other)|other<=d)
++            || self.redirectable_hit().is_some_and(|(_,other)|other<=d)
++            || self.remote.as_ref().is_some() && self.remote_object_hit(true).is_some_and(|other|other.distance<=d) {
++            return None;
++        }
++        Some(d)
++    }
++    // A companion has no network entity id. Consume only a genuine nearest
++    // local cosmetic hit, so actual mobs and walls in front still win.
++    pub(super) fn visual_companion_attack(&mut self)->bool {
++        if self.visual_companion_distance().is_none(){return false}
++        let Some((eye,dir))=self.aim() else{return false};
++        let Some(follower)=self.visuals.motion.companion.as_mut() else{return false};
++        follower.hit(DVec3::from_array(eye),DVec3::from_array(dir));
++        self.visuals.motion.companion_attack_held=true;
++        true
++    }
++    pub(super) fn visual_companion_holds_attack(&mut self,down:bool)->bool {
++        if !down {self.visuals.motion.companion_attack_held=false;return false;}
++        if self.visual_companion_distance().is_some(){self.visuals.motion.companion_attack_held=true;}
++        self.visuals.motion.companion_attack_held
++    }
+     fn visual_world_key(&self) -> String {
+         use std::hash::{Hash, Hasher};
+         let mut key = std::collections::hash_map::DefaultHasher::new();
+@@ -591,7 +624,7 @@
      }
      pub(super) fn walk_scope(&self) -> bool {
          (self.has_singleplayer_server() && !self.is_published())
@@ -104,6 +334,21 @@ diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crate
      }
      pub(super) fn visuals_walk(&self) -> bool {
          matches!(self.screen, Screen::Inventory | Screen::Creative)
+@@ -808,6 +841,14 @@
+                     return None;
+                 }
+                 Some(hit.point[1]+0.012)
++            },|a,b|{
++                if !self.world.loaded(b.x.floor()as i32,b.z.floor()as i32){return false}
++                let delta=b-a;
++                if delta.length_squared()>0.00001
++                    && self.clip_ray((a+DVec3::Y*0.52).to_array(),delta.normalize().to_array(),delta.length()).is_some(){
++                    return false;
++                }
++                self.clip_ray((b+DVec3::Y*0.07).to_array(),[0.,1.,0.],1.10*f64::from(companion::scale(pet))).is_none()
+             });
+             self.visuals.motion.companion=Some(follower);
+         }else {self.visuals.motion.companion=None;}
 diff --git a/engine/crates/horizon-client/src/game/visuals/permissions.rs b/engine/crates/horizon-client/src/game/visuals/permissions.rs
 --- a/engine/crates/horizon-client/src/game/visuals/permissions.rs
 +++ b/engine/crates/horizon-client/src/game/visuals/permissions.rs

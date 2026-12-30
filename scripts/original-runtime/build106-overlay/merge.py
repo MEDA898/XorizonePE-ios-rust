@@ -23,7 +23,7 @@ for layer in layers:
     m=json.loads((layer/'manifest.json').read_text())
     names.extend(m['files'])
     if 'exact_anchor' in m: names.append(m['exact_anchor']['path'])
-need(len(names)==len(set(names))==13,'unexpected overlay scope')
+need(len(names)==len(set(names))==14,'unexpected overlay scope')
 names=sorted(names)
 def clone(src,dst):
     for n in names:

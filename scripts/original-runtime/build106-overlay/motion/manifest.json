@@ -2,24 +2,28 @@
   "schema": 1,
   "base_build": 105,
   "base_commit": "524800553c19222dbd5783b6fa11014c3f66b3b7",
-  "source_patch_sha256": "ce930834209f893cad0255d1be3345727265d22d0cb1e48d059c304694f7f7aa",
+  "source_patch_sha256": "b32bfd6b3020e0352e3279519ad40a703801a6f87bc9e91a13dcbafe71ee9064",
   "files": {
     "engine/crates/horizon-client/src/game/remote.rs": {
       "before": "01deddf5b1f07f0cfeaf44917d8105139936c74cafbdc5a19a2cec868722c2e7",
-      "after": "391af15bb159d6afcd17852dae2979eb78757ea16c768c506f89c8e8ffa4c07f"
+      "after": "21f8b3abc328a78aa45592303d79e73405759c126d0bca8f043ee6172d0d1c82"
     },
     "engine/crates/horizon-client/src/game/visuals/assist.rs": {
       "before": "255ff2e3a153d231dbd3a4c9efa18ef7e77be1e42aacefd7b4e90e06078fb25d",
       "after": "78026f3981612261c2a053d2f551ba4d62812497d50fc264630aad609c25bb90"
     },
+    "engine/crates/horizon-client/src/game/visuals/companion.rs": {
+      "before": "c166b332e620b42b66af27302ea5e487e47105a2259085f82db8d25e57b34811",
+      "after": "5b4edab060a652c53451e820789558fe90cfe99303106e5ec2e530255d3b6839"
+    },
     "engine/crates/horizon-client/src/game/visuals/mod.rs": {
       "before": "a2cf986415ee784da2488afdd9824fccb2a6d98f397258856ff49b2713334f29",
-      "after": "9fca4393600c31ee67ea74e477bcfc88fa9dacb11ba0731d42464aff161ec530"
+      "after": "74cbb150b10d6f636a4b9371d1620a78289345215a466c0b392b35f45be6d196"
     },
     "engine/crates/horizon-client/src/game/visuals/permissions.rs": {
       "before": "fa0acb7cf67bcd8d86d0994743a23349e6bb649c5c2c72a933cd8e4f91c50ca2",
       "after": "071171384c613a354b54cf33dcac16acbb4833bb8b19dd27e459d516771aec2b"
     }
   },
-  "scope": "Inventory Walk, authorized Fly, normal swimming; explicit server denial and correction retained"
+  "scope": "Inventory Walk, authorized Fly, normal swimming; explicit server denial and correction retained; cosmetic Companion recovery and local hit"
 }
