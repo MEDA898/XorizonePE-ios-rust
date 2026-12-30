@@ -1,0 +1,26 @@
+{
+  "base": "712cff20b182589f5e7739506c735254e65e4706",
+  "files": {
+    "engine/crates/horizon-client/src/game/visuals/config.rs": {
+      "before": "d5b6eb39ee0173dcafdd2475a5fb03a2b73fcbae1cdb997c6128ab13a4437bcc",
+      "after": "73a4acf5fc6fb637913ca683e5e1876200d2a32c8d0554eb4a32268d324ed906"
+    },
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": {
+      "before": "ece23f6cb3084ad7e6e1b69b0067ec52dcbe0e0594fe6afff59cf88194aeca38",
+      "after": "160a5b90d0f0652d2acdf61be5ad846797bcf4b40528f233de9c14a147176b19"
+    },
+    "engine/crates/horizon-client/src/game/visuals/panels.rs": {
+      "before": "acc322cfcfbc05c59c773fdb6472705d99a74612bd9f2480d8f7e4e5fa23d253",
+      "after": "2d302d9e4c1f856c1a0f69a9bd8ead13be09a6d6400e2f058aa7710437d821f8"
+    },
+    "engine/crates/horizon-client/src/game/visuals/ui.rs": {
+      "before": "2b24329fd8fd8c8df2eda5d20e93e5b2e73071b61dac6e7dd79517c9c87a31c8",
+      "after": "2fdcc11ed8853aba4f3ffbdf2d0210e63962ee4a47b49dd782b015db86ee1ab9"
+    },
+    "engine/crates/horizon-client/src/game/visuals/swing_motion.rs": {
+      "before": null,
+      "after": "f2b0ded9e5d73733faf966cc5958e37f79683b0d432401dd97e686a777e92e2e"
+    }
+  },
+  "patch_sha256": "301830e728c257d4b2427c4e991750199834b40b6996153d8f948517b4dea074"
+}

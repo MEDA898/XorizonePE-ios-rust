@@ -1,0 +1,23 @@
+{
+  "commit": "712cff20b182589f5e7739506c735254e65e4706",
+  "base": "assembled B106 before R2",
+  "files": {
+    "ios/VisualsTestAccess.swift": {
+      "before": "e016686386a1b41dcbf55c7bd4dcc9a2b8bcc0e5b3045013dc6e9a234242e599",
+      "after": null
+    },
+    "engine/crates/horizon-client/src/game/visuals/pause.rs": {
+      "before": "c43d1b82ed76da13831da3344ee77631a2556d99008161e18af144f35ff380a9",
+      "after": null
+    },
+    "engine/crates/horizon-client/src/game/visuals/mod.rs": {
+      "before": "ece23f6cb3084ad7e6e1b69b0067ec52dcbe0e0594fe6afff59cf88194aeca38",
+      "after": "eac7f79c95744ed997e3df094ff378d08b1bd50c250fa43c238583bbfa0dcbf7"
+    }
+  },
+  "patch_sha256": "c5bdac533d3da5e97a8f1258115132d2ef93390567830d769d8a5720218500f6",
+  "r2_mod": {
+    "before": "6c8d448b23dd307d4e224926030fe6e6fd89761da6a1aaf27e1e5efc7fb11441",
+    "after": "1b3b06a6fba8be54f86bd5523737fa88808844977b050b438052809dbba91443"
+  }
+}
