@@ -5,7 +5,7 @@ deadlines, and the optional prepared-file writer are actual source.
 Usage: python3 test_reentry.py path/to/engine
 """
 from pathlib import Path
-import subprocess,sys,tempfile
+import os,subprocess,sys,tempfile
 root=Path(sys.argv[1]).resolve()
 game=root/'crates/horizon-client/src/game'
 rt=root/'crates/horizon-client/src/pe_original_runtime'
@@ -150,6 +150,23 @@ tests=r'''
    std::fs::write(p.join("data/demo/a"),vec![42u8;65536]).unwrap();
    p
   }
+  // The production private-mount guard must keep refusing noncanonical
+  // aliases even when the target belongs to the same test generation.
+  #[cfg(unix)]
+  #[test]fn noncanonical_private_mount_is_still_rejected(){
+   use std::{fs,os::unix::fs::symlink};
+   let base=cache_root("mount-base");let out=cache_root("mount-out");
+   prepared_files::write(&base).unwrap();
+   fs::remove_dir_all(out.join("data")).unwrap();
+   symlink(base.join("data"),out.join("data")).unwrap();
+   let alias=out.with_extension("alias");symlink(&out,&alias).unwrap();
+   assert_eq!(alias.canonicalize().unwrap(),out);
+   assert!(prepared_files::borrow_unmodified_subtrees(&alias,&base).is_none());
+   let lease=prepared_files::borrow_unmodified_subtrees(&out,&base).unwrap();
+   assert!(prepared_files::find(&out.join("data/demo/a")).is_some());
+   drop(lease);fs::remove_file(alias).unwrap();
+   fs::remove_dir_all(out).unwrap();fs::remove_dir_all(base).unwrap();
+  }
   #[test]fn full_play_exit_second_play_cancels_optional_writer_but_waits_actual_join(){
    let el=ActiveEventLoop::default();let mut host=Host::new();launch(&mut host,&el);
    assert_eq!(count("admission"),1);assert_eq!(count("open"),1);
@@ -225,4 +242,10 @@ code=preamble.replace('PREPARED',str(prepared)).replace('OWNED',str(rt/'owned_wo
 with tempfile.TemporaryDirectory() as d:
  p=Path(d)/'fixture.rs';p.write_text(code);exe=p.with_suffix('')
  subprocess.run(['rustc','--edition=2024','--cfg','feature="pe-original-code-runtime"','--test',str(p),'-o',str(exe)],check=True)
- subprocess.run([str(exe),'--test-threads=1',*sys.argv[2:]],check=True)
+ # A macOS runner's TMPDIR commonly traverses /var -> /private/var.
+ # The production private-mount guard requires canonical root paths and
+ # exact absolute link destinations. Give the unchanged unit tests their
+ # own canonical temporary root; never normalize inside the mount guard.
+ test_tmp=Path(d).resolve()/'test-data'
+ test_tmp.mkdir()
+ subprocess.run([str(exe),'--test-threads=1',*sys.argv[2:]],env={**os.environ,'TMPDIR':str(test_tmp),'TEMP':str(test_tmp),'TMP':str(test_tmp)},check=True)

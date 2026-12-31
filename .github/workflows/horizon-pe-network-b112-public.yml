@@ -59,81 +59,85 @@ jobs:
             !*.mid
             !*.midi
             !**/music/**
-          fetch-depth: 49
-      - name: Pin exact public B111, B110 and B102; isolate reviewed overlays
+          fetch-depth: 50
+      - name: Pin exact public B112, B111, B110 and B102; isolate reviewed overlays
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 90c3f755b70172aeeaca7a7aef1ae375ebfcd32e
-          test "$(git rev-parse HEAD^1^{tree})" = 5d09f602eb88e0d59251c41e9bde1ac9e23e8771
+          test "$(git rev-parse HEAD^)" = 3eea77fedd305fc9ef7b1d80b4b149cf380e69e0
+          test "$(git rev-parse HEAD^1^{tree})" = 09d05aba2a096adde8f01c16c0ea7ed95d3b4fea
           test "$(git rev-list --parents -n 1 HEAD^ | awk '{print NF}')" = 2
-          test "$(git rev-parse HEAD~2)" = 5fc734657d3a20d31b574ae064ed1a88f566a1df
-          test "$(git rev-parse HEAD~2^{tree})" = 8401cdd2a95f1bb0263df7bd3e237f59b1d67a78
+          test "$(git rev-parse HEAD~2)" = 90c3f755b70172aeeaca7a7aef1ae375ebfcd32e
+          test "$(git rev-parse HEAD~2^{tree})" = 5d09f602eb88e0d59251c41e9bde1ac9e23e8771
           test "$(git rev-list --parents -n 1 HEAD~2 | awk '{print NF}')" = 2
-          test "$(git rev-parse HEAD~3)" = 4a407b13adf8b3dddca5b67a7e6e8e8926b31f44
-          test "$(git rev-parse HEAD~3^{tree})" = 67049f22a6cd130d7cc1355d6da99103920c96e5
+          test "$(git rev-parse HEAD~3)" = 5fc734657d3a20d31b574ae064ed1a88f566a1df
+          test "$(git rev-parse HEAD~3^{tree})" = 8401cdd2a95f1bb0263df7bd3e237f59b1d67a78
+          test "$(git rev-list --parents -n 1 HEAD~3 | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD~4)" = 4a407b13adf8b3dddca5b67a7e6e8e8926b31f44
+          test "$(git rev-parse HEAD~4^{tree})" = 67049f22a6cd130d7cc1355d6da99103920c96e5
           test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD~3 HEAD~2 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b110-public.yml scripts/original-runtime/build110-public/build103-network.patch scripts/original-runtime/build110-public/build104-owner-approved.patch scripts/original-runtime/build110-public/build106-nonvisual.patch scripts/original-runtime/build110-public/build110-visuals.patch scripts/original-runtime/build110-public/manifest.json scripts/original-runtime/build110-public/owner-approved-companion.patch scripts/original-runtime/build110-public/stage110.py | LC_ALL=C sort)"
-          test "$(git diff --name-only HEAD~2 HEAD^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b111-public.yml scripts/original-runtime/build111-public/catalog-network-alltabs.patch scripts/original-runtime/build111-public/catalog-network-engine.patch scripts/original-runtime/build111-public/catalog-network-swift.patch scripts/original-runtime/build111-public/check_catalog.py scripts/original-runtime/build111-public/launcher-reentry.patch scripts/original-runtime/build111-public/local-mod-import.patch scripts/original-runtime/build111-public/manifest.json scripts/original-runtime/build111-public/metal-drawable.patch scripts/original-runtime/build111-public/stability-journal.patch scripts/original-runtime/build111-public/stage111.py scripts/original-runtime/build111-public/test_import.py scripts/original-runtime/build111-public/test_metal.py scripts/original-runtime/build111-public/test_reentry.py scripts/original-runtime/build111-public/test_stability.py | LC_ALL=C sort)"
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b112-public.yml scripts/original-runtime/build112-public/catalog-metadata-routes-b112.patch scripts/original-runtime/build112-public/check_catalog_b112.py scripts/original-runtime/build112-public/launcher-reentry-cache-cancel.patch scripts/original-runtime/build112-public/manifest.json scripts/original-runtime/build112-public/stage112.py scripts/original-runtime/build112-public/test_catalog_routes.py scripts/original-runtime/build112-public/test_reentry.py | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~4 HEAD~3 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b110-public.yml scripts/original-runtime/build110-public/build103-network.patch scripts/original-runtime/build110-public/build104-owner-approved.patch scripts/original-runtime/build110-public/build106-nonvisual.patch scripts/original-runtime/build110-public/build110-visuals.patch scripts/original-runtime/build110-public/manifest.json scripts/original-runtime/build110-public/owner-approved-companion.patch scripts/original-runtime/build110-public/stage110.py | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~3 HEAD~2 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b111-public.yml scripts/original-runtime/build111-public/catalog-network-alltabs.patch scripts/original-runtime/build111-public/catalog-network-engine.patch scripts/original-runtime/build111-public/catalog-network-swift.patch scripts/original-runtime/build111-public/check_catalog.py scripts/original-runtime/build111-public/launcher-reentry.patch scripts/original-runtime/build111-public/local-mod-import.patch scripts/original-runtime/build111-public/manifest.json scripts/original-runtime/build111-public/metal-drawable.patch scripts/original-runtime/build111-public/stability-journal.patch scripts/original-runtime/build111-public/stage111.py scripts/original-runtime/build111-public/test_import.py scripts/original-runtime/build111-public/test_metal.py scripts/original-runtime/build111-public/test_reentry.py scripts/original-runtime/build111-public/test_stability.py | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~2 HEAD^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b112-public.yml scripts/original-runtime/build112-public/catalog-metadata-routes-b112.patch scripts/original-runtime/build112-public/check_catalog_b112.py scripts/original-runtime/build112-public/launcher-reentry-cache-cancel.patch scripts/original-runtime/build112-public/manifest.json scripts/original-runtime/build112-public/stage112.py scripts/original-runtime/build112-public/test_catalog_routes.py scripts/original-runtime/build112-public/test_reentry.py | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b112-public.yml scripts/original-runtime/build112-public/test_reentry.py | LC_ALL=C sort)"
           mkdir "$RUNNER_TEMP/hpe112-public"
-          git show "HEAD:scripts/original-runtime/build112-public/catalog-metadata-routes-b112.patch" > "$RUNNER_TEMP/hpe112-public/catalog-metadata-routes-b112.patch"
+          git show "HEAD^:scripts/original-runtime/build112-public/catalog-metadata-routes-b112.patch" > "$RUNNER_TEMP/hpe112-public/catalog-metadata-routes-b112.patch"
           printf '%s  %s\n' "6d6338b0e0a3b251218218bfb6d69ec890b3b4ff7d33b40a0103deae55f4fdd4" "$RUNNER_TEMP/hpe112-public/catalog-metadata-routes-b112.patch" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build112-public/check_catalog_b112.py" > "$RUNNER_TEMP/hpe112-public/check_catalog_b112.py"
+          git show "HEAD^:scripts/original-runtime/build112-public/check_catalog_b112.py" > "$RUNNER_TEMP/hpe112-public/check_catalog_b112.py"
           printf '%s  %s\n' "35f0e6a943be3d5ab161c3908d083ae254e84014dbc40a7e005caf26534e4b19" "$RUNNER_TEMP/hpe112-public/check_catalog_b112.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build112-public/launcher-reentry-cache-cancel.patch" > "$RUNNER_TEMP/hpe112-public/launcher-reentry-cache-cancel.patch"
+          git show "HEAD^:scripts/original-runtime/build112-public/launcher-reentry-cache-cancel.patch" > "$RUNNER_TEMP/hpe112-public/launcher-reentry-cache-cancel.patch"
           printf '%s  %s\n' "a3e710403939254e9c238daa34d67e2d738e3c273b772a9ec31c1767552e1a9f" "$RUNNER_TEMP/hpe112-public/launcher-reentry-cache-cancel.patch" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build112-public/manifest.json" > "$RUNNER_TEMP/hpe112-public/manifest.json"
+          git show "HEAD^:scripts/original-runtime/build112-public/manifest.json" > "$RUNNER_TEMP/hpe112-public/manifest.json"
           printf '%s  %s\n' "56fd1f5fd83694092842ec85faf830761b195193e496be6edaac82aac8ee61aa" "$RUNNER_TEMP/hpe112-public/manifest.json" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build112-public/stage112.py" > "$RUNNER_TEMP/hpe112-public/stage112.py"
+          git show "HEAD^:scripts/original-runtime/build112-public/stage112.py" > "$RUNNER_TEMP/hpe112-public/stage112.py"
           printf '%s  %s\n' "0844399fbfda6cdce1883f08a48987b24a74a7f3e1d44279cd82a37f487c1136" "$RUNNER_TEMP/hpe112-public/stage112.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build112-public/test_catalog_routes.py" > "$RUNNER_TEMP/hpe112-public/test_catalog_routes.py"
+          git show "HEAD^:scripts/original-runtime/build112-public/test_catalog_routes.py" > "$RUNNER_TEMP/hpe112-public/test_catalog_routes.py"
           printf '%s  %s\n' "86007e63b73e4b83fb610f8e16ddef4270470f30b959bcffda839bdc410270fe" "$RUNNER_TEMP/hpe112-public/test_catalog_routes.py" | shasum -a 256 -c -
           git show "HEAD:scripts/original-runtime/build112-public/test_reentry.py" > "$RUNNER_TEMP/hpe112-public/test_reentry.py"
-          printf '%s  %s\n' "9dabc1e62a2e608853a5a2357c12f3081cdc8b4fe99af937cbd5306566377684" "$RUNNER_TEMP/hpe112-public/test_reentry.py" | shasum -a 256 -c -
+          printf '%s  %s\n' "a52e5508131216133cea560fe3a9cb610c8769e212dd6a24717349b6e5d7d80d" "$RUNNER_TEMP/hpe112-public/test_reentry.py" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/hpe111-public"
-          git show "HEAD^:scripts/original-runtime/build111-public/catalog-network-alltabs.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-alltabs.patch"
+          git show "HEAD~2:scripts/original-runtime/build111-public/catalog-network-alltabs.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-alltabs.patch"
           printf '%s  %s\n' "ce77848b959f3f221eb03c83b0a89adc9725ddede1fa8480e045f8fdc42af598" "$RUNNER_TEMP/hpe111-public/catalog-network-alltabs.patch" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/catalog-network-engine.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-engine.patch"
+          git show "HEAD~2:scripts/original-runtime/build111-public/catalog-network-engine.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-engine.patch"
           printf '%s  %s\n' "ddea928d1932264c40b34675e0d31e770dee580d32f3425653b752e7bf9145a8" "$RUNNER_TEMP/hpe111-public/catalog-network-engine.patch" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/catalog-network-swift.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-swift.patch"
+          git show "HEAD~2:scripts/original-runtime/build111-public/catalog-network-swift.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-swift.patch"
           printf '%s  %s\n' "b6375a8f171600ef264fec5370a906eba5761bd5fecf4630ce7abc6ebf0fc568" "$RUNNER_TEMP/hpe111-public/catalog-network-swift.patch" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/check_catalog.py" > "$RUNNER_TEMP/hpe111-public/check_catalog.py"
+          git show "HEAD~2:scripts/original-runtime/build111-public/check_catalog.py" > "$RUNNER_TEMP/hpe111-public/check_catalog.py"
           printf '%s  %s\n' "2deb8090e008995209de7361b00f7c52f4faa353dca432756ee5ab71ae0ad241" "$RUNNER_TEMP/hpe111-public/check_catalog.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/launcher-reentry.patch" > "$RUNNER_TEMP/hpe111-public/launcher-reentry.patch"
+          git show "HEAD~2:scripts/original-runtime/build111-public/launcher-reentry.patch" > "$RUNNER_TEMP/hpe111-public/launcher-reentry.patch"
           printf '%s  %s\n' "a956e33d551b4f0e826a4ffd1081aa37f569ade4ed5d252fa501222baabd73a0" "$RUNNER_TEMP/hpe111-public/launcher-reentry.patch" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/local-mod-import.patch" > "$RUNNER_TEMP/hpe111-public/local-mod-import.patch"
+          git show "HEAD~2:scripts/original-runtime/build111-public/local-mod-import.patch" > "$RUNNER_TEMP/hpe111-public/local-mod-import.patch"
           printf '%s  %s\n' "80fc29da444e7b7b5d900ed2c460399c57afd1bcdcc45d6cdafc1f87ecf62bc6" "$RUNNER_TEMP/hpe111-public/local-mod-import.patch" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/manifest.json" > "$RUNNER_TEMP/hpe111-public/manifest.json"
+          git show "HEAD~2:scripts/original-runtime/build111-public/manifest.json" > "$RUNNER_TEMP/hpe111-public/manifest.json"
           printf '%s  %s\n' "ac6641e890f9348b77de26cc5881254fc99b290919280a16dfbe108c7992effb" "$RUNNER_TEMP/hpe111-public/manifest.json" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/metal-drawable.patch" > "$RUNNER_TEMP/hpe111-public/metal-drawable.patch"
+          git show "HEAD~2:scripts/original-runtime/build111-public/metal-drawable.patch" > "$RUNNER_TEMP/hpe111-public/metal-drawable.patch"
           printf '%s  %s\n' "caf93d823c7769bd568f6c49c825af4a2facf0c92b71b5dd8cbf3be3263539ec" "$RUNNER_TEMP/hpe111-public/metal-drawable.patch" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/stability-journal.patch" > "$RUNNER_TEMP/hpe111-public/stability-journal.patch"
+          git show "HEAD~2:scripts/original-runtime/build111-public/stability-journal.patch" > "$RUNNER_TEMP/hpe111-public/stability-journal.patch"
           printf '%s  %s\n' "e4dcad22713b43cb0d832d6476c7fe9a2e6ba5e7a95b0993e17a72880ba307c3" "$RUNNER_TEMP/hpe111-public/stability-journal.patch" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/stage111.py" > "$RUNNER_TEMP/hpe111-public/stage111.py"
+          git show "HEAD~2:scripts/original-runtime/build111-public/stage111.py" > "$RUNNER_TEMP/hpe111-public/stage111.py"
           printf '%s  %s\n' "67bdcdb88f850c0d5c33d4343df22d38f19094934d23e28c15b405a91aad8243" "$RUNNER_TEMP/hpe111-public/stage111.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/test_import.py" > "$RUNNER_TEMP/hpe111-public/test_import.py"
+          git show "HEAD~2:scripts/original-runtime/build111-public/test_import.py" > "$RUNNER_TEMP/hpe111-public/test_import.py"
           printf '%s  %s\n' "8e7f902c34d22a84315c4be8e5bec6323699fdca6b184c868127f33703773b34" "$RUNNER_TEMP/hpe111-public/test_import.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/test_metal.py" > "$RUNNER_TEMP/hpe111-public/test_metal.py"
+          git show "HEAD~2:scripts/original-runtime/build111-public/test_metal.py" > "$RUNNER_TEMP/hpe111-public/test_metal.py"
           printf '%s  %s\n' "2af81f0bc3669243eed33b82ba2029762c03dcb5915e80593b17bd5cc434b970" "$RUNNER_TEMP/hpe111-public/test_metal.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/test_reentry.py" > "$RUNNER_TEMP/hpe111-public/test_reentry.py"
+          git show "HEAD~2:scripts/original-runtime/build111-public/test_reentry.py" > "$RUNNER_TEMP/hpe111-public/test_reentry.py"
           printf '%s  %s\n' "d9b15a81b87d37a4580872250fbce0d3fbf2388ca4bada7bb49e3b6f97a32dbf" "$RUNNER_TEMP/hpe111-public/test_reentry.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build111-public/test_stability.py" > "$RUNNER_TEMP/hpe111-public/test_stability.py"
+          git show "HEAD~2:scripts/original-runtime/build111-public/test_stability.py" > "$RUNNER_TEMP/hpe111-public/test_stability.py"
           printf '%s  %s\n' "1b790da93cf1613663978e8925bec468f6da79675e5ebfb918387815abba1ee0" "$RUNNER_TEMP/hpe111-public/test_stability.py" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/hpe110-public"
-          git show "HEAD~2:scripts/original-runtime/build110-public/build103-network.patch" > "$RUNNER_TEMP/hpe110-public/build103-network.patch"
+          git show "HEAD~3:scripts/original-runtime/build110-public/build103-network.patch" > "$RUNNER_TEMP/hpe110-public/build103-network.patch"
           printf '%s  %s\n' "0627fd5f433385f26da32fe6dbe93213dc9bab7691f35713bf7ce8738f5562aa" "$RUNNER_TEMP/hpe110-public/build103-network.patch" | shasum -a 256 -c -
-          git show "HEAD~2:scripts/original-runtime/build110-public/build104-owner-approved.patch" > "$RUNNER_TEMP/hpe110-public/build104-owner-approved.patch"
+          git show "HEAD~3:scripts/original-runtime/build110-public/build104-owner-approved.patch" > "$RUNNER_TEMP/hpe110-public/build104-owner-approved.patch"
           printf '%s  %s\n' "fa4e1f91474f93af13824f8b0e275e2c0cd127ebf923565d6813ddb6d06ea5c7" "$RUNNER_TEMP/hpe110-public/build104-owner-approved.patch" | shasum -a 256 -c -
-          git show "HEAD~2:scripts/original-runtime/build110-public/build106-nonvisual.patch" > "$RUNNER_TEMP/hpe110-public/build106-nonvisual.patch"
+          git show "HEAD~3:scripts/original-runtime/build110-public/build106-nonvisual.patch" > "$RUNNER_TEMP/hpe110-public/build106-nonvisual.patch"
           printf '%s  %s\n' "c3a048b019d4be7916e1d0ab7cf017bdd5dd864acc569a7380f2983c300e9565" "$RUNNER_TEMP/hpe110-public/build106-nonvisual.patch" | shasum -a 256 -c -
-          git show "HEAD~2:scripts/original-runtime/build110-public/build110-visuals.patch" > "$RUNNER_TEMP/hpe110-public/build110-visuals.patch"
+          git show "HEAD~3:scripts/original-runtime/build110-public/build110-visuals.patch" > "$RUNNER_TEMP/hpe110-public/build110-visuals.patch"
           printf '%s  %s\n' "e444232a5825f945999237ffa98867d9ce875e2ef364d3c67fc5e0e1dff083d0" "$RUNNER_TEMP/hpe110-public/build110-visuals.patch" | shasum -a 256 -c -
-          git show "HEAD~2:scripts/original-runtime/build110-public/manifest.json" > "$RUNNER_TEMP/hpe110-public/manifest.json"
+          git show "HEAD~3:scripts/original-runtime/build110-public/manifest.json" > "$RUNNER_TEMP/hpe110-public/manifest.json"
           printf '%s  %s\n' "4dbaa25ab0939024687bc99af75d9ca354f4fb5d385ac6c85a89a26953620fce" "$RUNNER_TEMP/hpe110-public/manifest.json" | shasum -a 256 -c -
-          git show "HEAD~2:scripts/original-runtime/build110-public/owner-approved-companion.patch" > "$RUNNER_TEMP/hpe110-public/owner-approved-companion.patch"
+          git show "HEAD~3:scripts/original-runtime/build110-public/owner-approved-companion.patch" > "$RUNNER_TEMP/hpe110-public/owner-approved-companion.patch"
           printf '%s  %s\n' "53cb8fb4c094d37d090d7007b483f8f81043d6aa96851ecf6adfc4d714cc5f50" "$RUNNER_TEMP/hpe110-public/owner-approved-companion.patch" | shasum -a 256 -c -
-          git show "HEAD~2:scripts/original-runtime/build110-public/stage110.py" > "$RUNNER_TEMP/hpe110-public/stage110.py"
+          git show "HEAD~3:scripts/original-runtime/build110-public/stage110.py" > "$RUNNER_TEMP/hpe110-public/stage110.py"
           printf '%s  %s\n' "3a0c8f18f5ddf3dca0a302d96240409ab1e65241df801697312f11b2af9a5dc5" "$RUNNER_TEMP/hpe110-public/stage110.py" | shasum -a 256 -c -
           git checkout --detach 4a407b13adf8b3dddca5b67a7e6e8e8926b31f44
           test "$(git rev-parse HEAD)" = 4a407b13adf8b3dddca5b67a7e6e8e8926b31f44
