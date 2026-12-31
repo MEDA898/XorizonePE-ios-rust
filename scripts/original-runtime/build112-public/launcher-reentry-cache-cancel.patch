@@ -1,0 +1,329 @@
+diff --git a/engine/crates/horizon-core/src/prepared_files.rs b/engine/crates/horizon-core/src/prepared_files.rs
+--- a/engine/crates/horizon-core/src/prepared_files.rs
++++ b/engine/crates/horizon-core/src/prepared_files.rs
+@@ -25,7 +25,7 @@
+     fs::{self, File},
+     io::{self, BufWriter, Read, Write},
+     path::{Path, PathBuf},
+-    sync::{Arc, Mutex, PoisonError},
++    sync::{Arc, Mutex, PoisonError, atomic::{AtomicBool, Ordering}},
+ };
+ 
+ /// The file, in the prepared folder's root.
+@@ -179,10 +179,21 @@
+ 
+ type Opened = Vec<(PathBuf, Option<Arc<PreparedFiles>>)>;
+ static OPENED: Mutex<Opened> = Mutex::new(Vec::new());
+-static ACTIVE_WRITES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
++// Only the optional MissingWrite optimization is cancellable; explicit
++// preparation, package validation, and native worker ownership are unchanged.
++type ReservedWrite = (PathBuf, Arc<AtomicBool>);
++static ACTIVE_WRITES: Mutex<Vec<ReservedWrite>> = Mutex::new(Vec::new());
++
++/// Ask all outstanding background cache writes to stop. Their reservation
++/// stays live until the ticket is dropped, and callers must still join the
++/// actual worker. This neither abandons a thread nor permits a new writer.
++pub fn cancel_background_writes() -> usize {
++    let active = ACTIVE_WRITES.lock().unwrap_or_else(PoisonError::into_inner);
++    active.iter().filter(|(_, cancel)| !cancel.swap(true, Ordering::Relaxed)).count()
++}
+ 
+ /// An unpublished optimization for the immutable vanilla prepared root, not a game/mod permit.
+-pub struct MissingWrite { canonical: PathBuf, requested: PathBuf }
++pub struct MissingWrite { canonical: PathBuf, requested: PathBuf, cancel: Arc<AtomicBool> }
+ impl MissingWrite {
+     /// Reserve before spawning IO. Only one background writer for this directory in this process.
+     /// Returned None means disabled, cache ready or another writer already owns this work.
+@@ -191,19 +202,20 @@
+             return Ok(None);
+         }
+         let canonical = fs::canonicalize(root)?;
++        let cancel = Arc::new(AtomicBool::new(false));
+         {
+             let mut active = ACTIVE_WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+-            if active.contains(&canonical) { return Ok(None); }
+-            active.push(canonical.clone());
+-        }
+-        let permit = Self { canonical, requested: root.into() };
++            if active.iter().any(|(root, _)| root == &canonical) { return Ok(None); }
++            active.push((canonical.clone(), cancel.clone()));
++        }
++        let permit = Self { canonical, requested: root.into(), cancel };
+         // Recheck after gaining ownership: a preceding writer may just have published.
+         Ok(if open(&permit.canonical).is_some() { None } else { Some(permit) })
+     }
+ 
+     /// The caller's worker consumes this one-shot permit.
+     pub fn write(self) -> io::Result<()> {
+-        write(&self.canonical)?;
++        write_checked(&self.canonical, &|| check_cancel(&self.cancel))?;
+         forget_absent(&self.requested);
+         Ok(())
+     }
+@@ -211,7 +223,7 @@
+ impl Drop for MissingWrite {
+     fn drop(&mut self) {
+         ACTIVE_WRITES.lock().unwrap_or_else(PoisonError::into_inner)
+-            .retain(|root| root != &self.canonical);
++            .retain(|(_, cancel)| !Arc::ptr_eq(cancel, &self.cancel));
+     }
+ }
+ fn forget_absent(root: &Path) {
+@@ -369,13 +381,25 @@
+ /// into place, so a reader sees the old file or the new one. Nothing is
+ /// written for a root without `horizon-resources.json`.
+ pub fn write(root: &Path) -> io::Result<()> {
++    write_checked(root, &|| Ok(()))
++}
++
++fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
++    if cancel.load(Ordering::Relaxed) {
++        Err(io::Error::new(io::ErrorKind::Interrupted, "optional prepared data write cancelled"))
++    } else { Ok(()) }
++}
++
++fn write_checked(root: &Path, check: &impl Fn() -> io::Result<()>) -> io::Result<()> {
++    check()?;
+     let source = fs::read(root.join(SOURCE))?;
+     let canonical = fs::canonicalize(root)?;
+     let root_bytes = canonical.as_os_str().as_encoded_bytes();
+     let mut files = Vec::new();
+     for folder in FOLDERS {
+-        walk(&root.join(folder), folder, &mut files)?;
+-    }
++        walk(&root.join(folder), folder, &mut files, check)?;
++    }
++    check()?;
+     files.sort_by(|a, b| a.0.cmp(&b.0));
+     let pool_len: usize = files.iter().map(|(n, _, _)| n.len()).sum();
+     let data_start = HEADER as u64
+@@ -388,6 +412,7 @@
+     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+     let mut reserved = None;
+     for _ in 0..64 {
++        check()?;
+         let serial = NEXT.fetch_update(std::sync::atomic::Ordering::Relaxed,
+             std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1))
+             .map_err(|_| io::Error::other("prepared-file write serial exhausted"))?;
+@@ -401,6 +426,7 @@
+     let (tmp,file) = reserved.ok_or_else(||io::Error::other("unable to reserve prepared-file temporary name"))?;
+     let result = (|| {
+         let mut out = BufWriter::new(file);
++        check()?;
+         out.write_all(&MAGIC)?;
+         out.write_all(&VERSION.to_le_bytes())?;
+         out.write_all(
+@@ -415,6 +441,7 @@
+         write_padded(&mut out, &source)?;
+         let (mut name_at, mut data_at) = (0u32, data_start);
+         for (name, _, len) in &files {
++            check()?;
+             out.write_all(&name_at.to_le_bytes())?;
+             out.write_all(&(name.len() as u32).to_le_bytes())?;
+             out.write_all(&data_at.to_le_bytes())?;
+@@ -431,19 +458,24 @@
+                 .as_slice(),
+         )?;
+         for (_, path, len) in &files {
++            check()?;
+             let bytes = fs::read(path)?;
+             // Changed since it was listed: the offsets would be wrong.
+             if bytes.len() as u64 != *len {
+                 return Err(io::Error::other(format!("{} changed", path.display())));
+             }
++            check()?;
+             out.write_all(&bytes)?;
+         }
++        check()?;
+         out.into_inner()
+             .map_err(io::IntoInnerError::into_error)?
+             .sync_all()?;
++        check()?;
+         if fs::read(root.join(SOURCE))? != source {
+             return Err(io::Error::other("preparation changed while writing"));
+         }
++        check()?;
+         fs::rename(&tmp, root.join(FILE_NAME))?;
+         forget_absent(root);
+         if root != canonical { forget_absent(&canonical); }
+@@ -457,13 +489,15 @@
+ 
+ /// The files under `dir` (named `name` from the root) this holds, with their
+ /// paths and sizes.
+-fn walk(dir: &Path, name: &str, out: &mut Vec<(String, PathBuf, u64)>) -> io::Result<()> {
++fn walk(dir: &Path, name: &str, out: &mut Vec<(String, PathBuf, u64)>, check: &impl Fn() -> io::Result<()>) -> io::Result<()> {
++    check()?;
+     let entries = match fs::read_dir(dir) {
+         Ok(entries) => entries,
+         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+         Err(e) => return Err(e),
+     };
+     for entry in entries {
++        check()?;
+         let entry = entry?;
+         let path = entry.path();
+         let Some(file_name) = entry.file_name().to_str().map(str::to_owned) else {
+@@ -473,7 +507,7 @@
+         let child = format!("{name}/{file_name}");
+         let meta = fs::metadata(&path)?;
+         if meta.is_dir() {
+-            walk(&path, &child, out)?;
++            walk(&path, &child, out, check)?;
+         } else if holds_file(&child) {
+             out.push((child, path, meta.len()));
+         }
+@@ -788,6 +822,50 @@
+     }
+ 
+     #[test]
++    fn cancelled_optional_ticket_retains_reservation_until_drop_and_can_retry() {
++        let root=fixture("cancel-pending");
++        let ticket=MissingWrite::reserve(&root).unwrap().unwrap();
++        assert_eq!(cancel_background_writes(),1);
++        assert_eq!(cancel_background_writes(),0);
++        assert!(MissingWrite::reserve(&root).unwrap().is_none());
++        assert_eq!(ticket.write().unwrap_err().kind(),io::ErrorKind::Interrupted);
++        assert!(!root.join(FILE_NAME).exists());
++        MissingWrite::reserve(&root).unwrap().unwrap().write().unwrap();
++        assert!(PreparedFiles::open(&root).unwrap().is_some());
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn cancellation_during_unpublished_file_preserves_previous_and_cleans_only_own_temp() {
++        let root=fixture("cancel-writing");
++        write(&root).unwrap();
++        let previous=fs::read(root.join(FILE_NAME)).unwrap();
++        fs::write(root.join("data/demo/a"),vec![31u8;65536]).unwrap();
++        let marker=root.join("unrelated.tmp");
++        fs::write(&marker,b"keep").unwrap();
++        let cancel=AtomicBool::new(false);
++        let error=write_checked(&root,&|| {
++            // Test-only checkpoint: cancellation after the temp exists and
++            // some work has begun, but before publication.
++            if fs::read_dir(&root)?.flatten().any(|e| {
++                let name=e.file_name();let name=name.to_string_lossy();
++                name.starts_with(FILE_NAME) && name.ends_with(".tmp")
++            }) {cancel.store(true,Ordering::Relaxed);}
++            check_cancel(&cancel)
++        }).unwrap_err();
++        assert_eq!(error.kind(),io::ErrorKind::Interrupted);
++        assert_eq!(fs::read(root.join(FILE_NAME)).unwrap(),previous);
++        assert_eq!(fs::read(&marker).unwrap(),b"keep");
++        assert!(!fs::read_dir(&root).unwrap().flatten().any(|e| {
++            let name=e.file_name();let name=name.to_string_lossy();
++            name.starts_with(FILE_NAME) && name.ends_with(".tmp")
++        }));
++        write(&root).unwrap(); // Explicit preparation remains independent.
++        assert_eq!(PreparedFiles::open(&root).unwrap().unwrap().read("data/demo/a").unwrap().unwrap(),vec![31;65536]);
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
+     fn explicit_parallel_writers_cannot_truncate_or_rename_each_others_file() {
+         let root=fixture("explicit");let barrier=Barrier::new(12);
+         thread::scope(|scope| {
+diff --git a/engine/crates/horizon-client/src/game/pe_original_launch.rs b/engine/crates/horizon-client/src/game/pe_original_launch.rs
+--- a/engine/crates/horizon-client/src/game/pe_original_launch.rs
++++ b/engine/crates/horizon-client/src/game/pe_original_launch.rs
+@@ -12,14 +12,16 @@
+ fn await_poll(el:&ActiveEventLoop){el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(4)));}
+ use winit::application::ApplicationHandler;
+ use winit::event_loop::ActiveEventLoop;
++#[derive(Clone,Copy,PartialEq,Eq)]
++pub(super) enum DrainGate {Resources,OriginalWorkers}
+ pub(super) enum PendingPlay {
+- Drain{request:Launch,deadline:Deadline},
++ Drain{request:Launch,deadline:Deadline,waiting:DrainGate},
+  Selection{request:Launch,deadline:Deadline,worker:OwnedOriginalWorker<Result<Option<VerifiedSelection>,String>>},
+  Load{request:Launch,deadline:Deadline,worker:OwnedOriginalWorker<(LoadTicket,PackageSetIdentity,Result<PreparedOriginal,String>)>},
+ }
+ impl Host {
+  pub(super) fn pe_original_begin_play(&mut self,el:&ActiveEventLoop,request:Launch){
+-  self.pe_original_begin_when_drained(el,request,true,Deadline::new(Stage::Drain,active_now()));
++  self.pe_original_begin_when_drained(el,request,None,Deadline::new(Stage::Drain,active_now()));
+  }
+  fn pe_original_wait_expired(&mut self,el:&ActiveEventLoop,deadline:Deadline){
+   let stage=deadline.stage();
+@@ -31,25 +33,35 @@
+   if stage.may_have_entered_sdk(){runtime::cancel_authorized_load();}
+   self.leave(el,Some(stage.refusal().to_owned()));
+  }
+- fn pe_original_begin_when_drained(&mut self,el:&ActiveEventLoop,request:Launch,announce:bool,deadline:Deadline){
+-  if self.original_pending.is_some()||self.game.is_some(){return;}
++ fn pe_original_begin_when_drained(&mut self,el:&ActiveEventLoop,request:Launch,previous:Option<DrainGate>,deadline:Deadline){
++  if self.original_pending.is_some()||self.game.is_some(){
++   log::warn!("Horizon PE: original Play already owned; pending={} game={}",self.original_pending.is_some(),self.game.is_some());
++   return;
++  }
++  if previous.is_none() { log::info!("Horizon PE: Play entering worker retirement gate"); }
+   if deadline.expired(active_now()){self.pe_original_wait_expired(el,deadline);return;}
+   // No Game or new admission exists. An old resource producer can have
+   // published a preload just as its abandoned outer loader was exiting.
+   // Retire that handle too, then observe ALL tracked native joins. This is
+   // a resource-worker barrier only; ordinary SDK activation still decides.
+-  if let Err(e)=crate::game::world_loading::relinquish_unused_preload(){runtime::poison();(ui().failure)(&e.to_string());return;}
++  // An abandoned outer loader can start the optional writer after leaving.
++  // Request cancellation on each drain pass; the writer's actual thread and
++  // receipt still have to retire before the next admission.
++  let cancelled=horizon_core::prepared_files::cancel_background_writes();
++  if cancelled!=0{log::info!("Horizon PE: Play requested cache-writer cancellation count={cancelled}");}
++  if let Err(e)=crate::game::world_loading::relinquish_unused_preload(){log::warn!("Horizon PE: Play refused at preload retirement");runtime::poison();(ui().failure)(&e.to_string());return;}
+   match crate::game::resource_worker::resources_quiescent(){
+    Ok(true)=>{},
+-   Ok(false)=>{self.original_pending=Some(PendingPlay::Drain{request,deadline});await_poll(el);if announce{(ui().report)("Завершение предыдущей загрузки ресурсов…");}return;},
+-   Err(e)=>{runtime::poison();(ui().failure)(&e);return;}
++   Ok(false)=>{self.original_pending=Some(PendingPlay::Drain{request,deadline,waiting:DrainGate::Resources});await_poll(el);if previous!=Some(DrainGate::Resources){log::info!("Horizon PE: Play waiting for resource-worker retirement");(ui().report)("Завершение предыдущей загрузки ресурсов…");}return;},
++   Err(e)=>{log::warn!("Horizon PE: Play refused at resource-worker retirement");runtime::poison();(ui().failure)(&e);return;}
+   }
+   match original_workers_quiescent(){
+    Ok(true)=>{},
+-   Ok(false)=>{self.original_pending=Some(PendingPlay::Drain{request,deadline});await_poll(el);if announce{(ui().report)("Завершение предыдущей подготовки модов…");}return;},
+-   Err(e)=>{runtime::poison();(ui().failure)(&e);return;}
++   Ok(false)=>{self.original_pending=Some(PendingPlay::Drain{request,deadline,waiting:DrainGate::OriginalWorkers});await_poll(el);if previous!=Some(DrainGate::OriginalWorkers){log::info!("Horizon PE: Play waiting for original-worker retirement");(ui().report)("Завершение предыдущей подготовки модов…");}return;},
++   Err(e)=>{log::warn!("Horizon PE: Play refused at original-worker retirement");runtime::poison();(ui().failure)(&e);return;}
+   }
+-  let Some(wake)=WAKE.with_borrow(|p|p.clone())else{(ui().failure)("Не удалось запустить проверку модов.");return;};
++  log::info!("Horizon PE: Play retirement gates clear after {} ms",deadline.elapsed(active_now()).as_millis());
++  let Some(wake)=WAKE.with_borrow(|p|p.clone())else{log::warn!("Horizon PE: Play refused; event loop proxy missing");(ui().failure)("Не удалось запустить проверку модов.");return;};
+   let mode=request.mode;
+   let tap=Instant::now();let deadline=Deadline::new(Stage::Selection,active_now());
+   log::info!("Horizon PE: Play received; starting original admission");
+@@ -86,7 +98,7 @@
+  pub(super) fn pe_original_poll_play(&mut self,el:&ActiveEventLoop){
+   let Some(pending)=self.original_pending.take()else{return;};
+   match pending{
+-   PendingPlay::Drain{request,deadline}=>self.pe_original_begin_when_drained(el,request,false,deadline),
++   PendingPlay::Drain{request,deadline,waiting}=>self.pe_original_begin_when_drained(el,request,Some(waiting),deadline),
+    PendingPlay::Selection{request,deadline,mut worker}=>{
+     // A late worker result is never accepted after expiry. Drop retains the
+     // worker's join/receipt until actual cleanup; no SDK permit was issued.
+diff --git a/engine/crates/horizon-client/src/game/voxel.rs b/engine/crates/horizon-client/src/game/voxel.rs
+--- a/engine/crates/horizon-client/src/game/voxel.rs
++++ b/engine/crates/horizon-client/src/game/voxel.rs
+@@ -721,6 +721,11 @@
+         el.set_control_flow(ControlFlow::Wait);
+         #[cfg(feature="pe-original-code-runtime")]
+         if had_game && cleanup.is_ok() && error.is_none() {
++            // Cancel only the optional packed-file optimization. It starts
++            // just after rest-ready, often at idle priority. Join and all
++            // native/mod retirement barriers remain mandatory.
++            let cancelled = horizon_core::prepared_files::cancel_background_writes();
++            if cancelled != 0 { log::info!("Horizon PE: launcher requested cache-writer cancellation count={cancelled}"); }
+             self.reap_until = Some(Instant::now() + Duration::from_secs(5));
+             self.reap_in_launcher(el);
+         }
+@@ -766,8 +771,12 @@
+         #[cfg(feature="pe-original-code-runtime")]
+         { self.reap_until = None; }
+         log::info!("Horizon PE: launcher Play dequeued");
+-        if self.game.is_some() { return; }
++        if self.game.is_some() {
++            log::warn!("Horizon PE: launcher Play ignored; App still owned");
++            return;
++        }
+         if benchmark_running() {
++            log::warn!("Horizon PE: launcher Play refused; benchmark isolation active");
+             (ui().failure)("Перезапусти приложение перед запуском игры.");
+             return;
+         }

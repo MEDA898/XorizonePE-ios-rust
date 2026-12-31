@@ -1,0 +1,41 @@
+{
+  "base_commit": "90c3f755b70172aeeaca7a7aef1ae375ebfcd32e",
+  "schema": 1,
+  "steps": [
+    {
+      "files": {
+        "engine/crates/horizon-client/src/game/pe_original_launch.rs": {
+          "after": "8ffb863f49e2f7deacb6a374b17eda0aeae5ade9971f60a0ad6a7fc09f80c1a3",
+          "before": "cfd261b75069bcd7820475653cc00e8ab01c856feb3fc6d9917ced9ce988dd28"
+        },
+        "engine/crates/horizon-client/src/game/voxel.rs": {
+          "after": "a1011313a9af62b3b5312e26b5e0f35fde5416f17298d2e1fea70084f41080cc",
+          "before": "98f416fd0efd71aefc5c7da3f96a3725e93f1bc78e1d8a73696dba339cf26bcc"
+        },
+        "engine/crates/horizon-core/src/prepared_files.rs": {
+          "after": "39e7c0833ef38caa8d5f91da3d1a2936e670dd6a1cd7d1bef7b95134ad45465b",
+          "before": "b1e4bd7ae5ba39d93b57ef9c057c578838c12993da1e2059e457c320b3ffc61f"
+        }
+      },
+      "patch": "launcher-reentry-cache-cancel.patch",
+      "prefix": "",
+      "sha256": "a3e710403939254e9c238daa34d67e2d738e3c273b772a9ec31c1767552e1a9f"
+    },
+    {
+      "files": {
+        "engine/crates/horizon-client/src/pe_registry_install.rs": {
+          "after": "39222ed7001b1c432c0753f8ee67f7a7327931fbab83c7e81eef777c55fa4406",
+          "before": "d601e7b665db1ebd246d6065cb2c02e93596e0bc5e55d965fefae8b80db1f03e"
+        }
+      },
+      "patch": "catalog-metadata-routes-b112.patch",
+      "prefix": "engine",
+      "sha256": "6d6338b0e0a3b251218218bfb6d69ec890b3b4ff7d33b40a0103deae55f4fdd4"
+    }
+  ],
+  "unchanged_test_inputs": {
+    "engine/crates/horizon-client/src/game/resource_worker.rs": "38494f42fb909c887d2ecf03ee3e958bbb4d5a8035aa87293eb9c032f46f53f0",
+    "engine/crates/horizon-client/src/pe_original_runtime/launch_wait.rs": "1a4c7b9e6f2fb61b4d966b09d5075d02306913f245eb29c8054ed0109ea8a2b8",
+    "engine/crates/horizon-client/src/pe_original_runtime/owned_worker.rs": "e5b424aa537f71b276fd4accb5637d3229bde840cf72ed17961fbf857ee72c73"
+  }
+}

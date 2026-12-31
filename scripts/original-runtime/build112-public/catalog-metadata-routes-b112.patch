@@ -1,0 +1,350 @@
+--- a/crates/horizon-client/src/pe_registry_install.rs
++++ b/crates/horizon-client/src/pe_registry_install.rs
+@@ -5,6 +5,7 @@
+ use pe_registry_url::Url;
+ 
+ const BASE: &str = "https://dl.playhorizon.dev/{tag}/{file}";
++const METADATA_R2: &str = "https://dl.playhorizon.dev/r2/{tag}/{file}";
+ const MAX_ASSET: usize = 32 * 1024 * 1024;
+ const MAX_PREFLIGHT: usize = 12;
+ const MAX_TOTAL: usize = 64 * 1024 * 1024;
+@@ -82,6 +83,19 @@
+     (consumed != 0 && end < count).then_some(end)
+ }
+ 
++fn roles_file(name:&str)->bool {
++    name.strip_prefix("roles-").and_then(|n|n.strip_suffix(".json"))
++        .is_some_and(|n|!n.is_empty()&&n.bytes().all(|c|c.is_ascii_digit())&&n.parse::<u64>().is_ok())
++}
++fn metadata_name(url:&Url)->Option<&str> {
++    let (_,name)=url.path().rsplit_once("/dist/")?;
++    (name=="registry.json"||name=="releases.json"||roles_file(name)).then_some(name)
++}
++fn metadata_route(url:&Url)->&'static str {
++    if url.path().starts_with("/r2/dist/") {"r2"}
++    else if url.path().starts_with("/dist/") {"primary"}
++    else {"other"}
++}
+ fn get(url: &str, cap: usize, asset: bool) -> Result<Vec<u8>, String> {
+     get_with_index_timeout(url,cap,asset,false)
+ }
+@@ -114,14 +128,22 @@
+             || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+             return Err("Недоверенный адрес дополнения Horizon.".into());
+         }
++        let file=if !asset&&!index {metadata_name(&url).unwrap_or("metadata")}
++                 else if index {"index-object"} else {"package"};
++        let route=if !asset&&!index {metadata_route(&url)} else {"data"};
+         let response = agent.get(url.as_str()).set("User-Agent", "HorizonPE-Registry/1")
+             .call().map_err(|err| match err {
+                 ureq::Error::Status(code, _) => {
+-                    log::warn!("Horizon registry HTTP error: status={code}, index={index}, asset={asset}");
++                    if code==404 && !asset && !index && roles_file(file) {
++                        // A missing successor is normal when the signed roles are current.
++                        log::info!("Horizon registry role probe: status=404, route={route}, file={file}");
++                    } else {
++                        log::warn!("Horizon registry HTTP error: status={code}, route={route}, file={file}, index={index}, asset={asset}");
++                    }
+                     format!("Сервер Horizon вернул HTTP {code}. [HPE-HTTP-{code}]")
+                 }
+                 _ => {
+-                    log::warn!("Horizon registry transport error: index={index}, asset={asset}");
++                    log::warn!("Horizon registry transport error: route={route}, file={file}, index={index}, asset={asset}");
+                     "Не удалось связаться с Horizon. [HPE-CONNECTION]".to_owned()
+                 }
+             })?;
+@@ -133,11 +155,134 @@
+         if response.status() != 200 { return Err("Каталог Horizon не ответил.".into()); }
+         let mut bytes = Vec::new();
+         response.into_reader().take(cap.saturating_add(1) as u64).read_to_end(&mut bytes)
+-            .map_err(|e| e.to_string())?;
++            .map_err(|_| {
++                log::warn!("Horizon registry read error: route={route}, file={file}, index={index}, asset={asset}");
++                "Не удалось получить ответ Horizon. [HPE-CONNECTION]".to_owned()
++            })?;
+         if bytes.len() > cap { return Err("Файл Horizon превышает допустимый размер.".into()); }
+         return Ok(bytes);
+     }
+     Err("Слишком много перенаправлений Horizon.".into())
++}
++
++// The official registry's object base is /mods/{tag}/{file}. The upstream
++// refresh also uses named object bases for metadata, but /mods/dist/* does
++// not exist. Normalize ONLY this exact official metadata alias; keep the
++// signed object/package URLs, HTTPS allowlist and other signed bases intact.
++fn metadata_url(url:&str)->String {
++    if let Some(name)=url.strip_prefix("https://dl.playhorizon.dev/mods/dist/") {
++        if name=="registry.json"||name=="releases.json"||roles_file(name) {
++            return format!("https://dl.playhorizon.dev/dist/{name}");
++        }
++    }
++    url.to_owned()
++}
++type MetaReply=Result<Vec<u8>,String>;
++// Refresh groups calls by filename. Hold only the current group; do not
++// keep stale metadata or negative network cache across refreshes.
++#[derive(Default)]
++struct MetadataRound {
++    filename:String,
++    replies:std::collections::BTreeMap<(String,usize),MetaReply>,
++}
++impl MetadataRound {
++    fn fetch(&mut self,url:&str,cap:usize,fetch:impl FnOnce(&str,usize)->MetaReply)->MetaReply {
++        let actual=metadata_url(url);
++        let file=actual.rsplit('/').next().unwrap_or_default();
++        if self.filename!=file {
++            self.filename=file.to_owned();
++            self.replies.clear();
++        }
++        self.replies.entry((actual.clone(),cap))
++            .or_insert_with(||fetch(&actual,cap)).clone()
++    }
++}
++// Every successful fresh registry response is independently verified again
++// against the accepted state's epoch, sequence and digest. A live authorized
++// mirror can supply the same/newer accepted envelope; offline state cannot.
++#[derive(Default)]
++struct FreshRegistryReplies {
++    feeds:Vec<Vec<u8>>,
++    failure:Option<String>,
++    denied:Option<String>,
++}
++impl FreshRegistryReplies {
++    fn record(&mut self,url:&str,result:&MetaReply) {
++        let Ok(url)=Url::parse(url) else {return};
++        if url.host_str()!=Some("dl.playhorizon.dev")||metadata_name(&url)!=Some("registry.json") {return}
++        match result {
++            Ok(bytes) if !self.feeds.contains(bytes)=>self.feeds.push(bytes.clone()),
++            Err(reason)=>{
++                // An explicit HTTP denial is not a connectivity fallback.
++                // Do not use another endpoint or old data to make it disappear.
++                if ["[HPE-HTTP-401]","[HPE-HTTP-403]","[HPE-HTTP-451]"].iter().any(|marker|reason.contains(*marker)) {
++                    self.denied=Some(reason.clone());
++                }
++                if self.failure.is_none(){self.failure=Some(reason.clone());}
++            }
++            _=>()
++        }
++    }
++    fn confirm(&self,state:&dist_store::Snapshot)->Result<(),String> {
++        if let Some(reason)=&self.denied {return Err(reason.clone())}
++        if self.feeds.is_empty() {
++            return Err(self.failure.clone().unwrap_or_else(||"Подписанный каталог Horizon недоступен.".into()));
++        }
++        let accepted=state.list(Kind::Registry)?;
++        if self.feeds.iter().any(|bytes| {
++            dist::check_list(Kind::Registry,bytes,&state.roles).is_ok_and(|current|
++                current.epoch==accepted.epoch&&current.seq==accepted.seq&&current.digest==accepted.digest)
++        }) {Ok(())}else{Err("Каталог Horizon устарел или не прошёл проверку.".into())}
++    }
++}
++fn list_pair(base:&str)->[MetaReply;2] {
++    [get(&dist::fill(base,"dist","releases.json"),dist::MAX_ENVELOPE,false),
++     get(&dist::fill(base,"dist","registry.json"),dist::MAX_ENVELOPE,false)]
++}
++fn list_slot(url:&str,cap:usize)->Option<(usize,usize)> {
++    // Match only the two official public metadata routes. The normal
++    // verifier still walks the role chain and reads each list in order.
++    if cap!=dist::MAX_ENVELOPE {return None}
++    let (base,filename)=if let Some(name)=url.strip_prefix("https://dl.playhorizon.dev/dist/"){(0,name)}
++        else if let Some(name)=url.strip_prefix("https://dl.playhorizon.dev/r2/dist/"){(1,name)}
++        else{return None};
++    match filename {"releases.json"=>Some((base,0)),"registry.json"=>Some((base,1)),_=>None}
++}
++fn refresh_registry_metadata(dir:&Path,anchor:&dist_store::Anchor<'_>)->Result<FreshRegistryReplies,String> {
++    let built_in=[BASE.to_owned(),METADATA_R2.to_owned()];
++    let started=std::time::Instant::now();
++    std::thread::scope(|scope| {
++        // Registry and release metadata are signed; obtaining bounded bytes
++        // before verification is safe. Fetch the two actual transports in
++        // parallel with the role probes, but only the upstream verifier may
++        // accept them. If a worker cannot start, use ordinary synchronous GET.
++        let mut workers=[
++            std::thread::Builder::new().name("hpe-registry-primary".into()).spawn_scoped(scope,||list_pair(BASE)).ok(),
++            std::thread::Builder::new().name("hpe-registry-r2".into()).spawn_scoped(scope,||list_pair(METADATA_R2)).ok(),
++        ];
++        let mut lists:[Option<[MetaReply;2]>;2]=[None,None];
++        let mut round=MetadataRound::default();
++        let mut fresh=FreshRegistryReplies::default();
++        let refreshed=dist_store::refresh(dir,anchor,&built_in,|url,cap| {
++            let result=round.fetch(url,cap,|actual,limit| {
++                if let Some((base,file))=list_slot(actual,limit) {
++                    if lists[base].is_none() {
++                        lists[base]=workers[base].take().and_then(|worker|worker.join().ok());
++                    }
++                    if let Some(pair)=&lists[base] {return pair[file].clone()}
++                }
++                get(actual,limit,false)
++            });
++            fresh.record(url,&result);
++            result
++        });
++        // Join even if the state verifier returned before consuming a worker.
++        // A failed optional prefetch cannot unwind the catalog entry point.
++        for worker in workers.into_iter().flatten(){let _=worker.join();}
++        refreshed?;
++        log::info!("Horizon registry metadata: elapsed_ms={}, fresh_replies={}",started.elapsed().as_millis(),fresh.feeds.len());
++        Ok(fresh)
++    })
+ }
+ 
+ // This cache is only content, never authority. Callers must first refresh and
+@@ -156,6 +301,7 @@
+         if let Some(bytes)=RAW_INDEX.lock().ok().and_then(|entry|entry.as_ref()
+             .filter(|(d,n,b)|d==digest&&*n==cap&&pinned_index_bytes(b,digest,cap))
+             .map(|(_,_,b)|std::sync::Arc::clone(b))){
++            log::info!("Horizon registry index: source=raw-memory, bytes={cap}");
+             return Ok(bytes.to_vec());
+         }
+     }
+@@ -167,6 +313,7 @@
+                 if let Ok(mut entry)=RAW_INDEX.lock(){
+                     *entry=Some((digest.to_owned(),cap,std::sync::Arc::from(bytes.as_slice())));
+                 }
++                log::info!("Horizon registry index: source=verified-network, bytes={cap}");
+                 return Ok(bytes);
+             }
+             Ok(_)=>incompatible+=1,
+@@ -202,6 +349,7 @@
+             if let Ok(file)=fs::File::open(&path) {
+                 let mut bytes=Vec::new();
+                 if file.take(cap as u64+1).read_to_end(&mut bytes).is_ok() && pinned_index_bytes(&bytes,digest,cap){
++                    log::info!("Horizon registry index: source=disk-cache, bytes={cap}");
+                     return Ok(bytes);
+                 }
+             }
+@@ -215,6 +363,19 @@
+         }
+     }
+     Ok(bytes)
++}
++fn catalog_cache_dir(root:&Path)->Option<std::path::PathBuf> {
++    let library=hpe_paths::container(root).ok()?.join("Library");
++    if library.canonicalize().ok().as_deref()!=Some(library.as_path()){return None}
++    let caches=library.join("Caches");
++    match fs::create_dir(&caches) {
++        Ok(())=>(),
++        Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>(),
++        Err(_)=>return None,
++    }
++    if caches.canonicalize().ok().as_deref()!=Some(caches.as_path())||
++       !caches.symlink_metadata().is_ok_and(|m|m.is_dir()){return None}
++    Some(caches)
+ }
+ fn target(kind: &PackageKind, tab: u8) -> Option<(&'static str, &'static str, i32)> {
+     match (tab, kind) {
+@@ -351,14 +512,11 @@
+         .join("Library").join("Application Support").join("HorizonRegistryV2");
+     fs::create_dir_all(&state_dir).map_err(|e|e.to_string())?;
+     if state_dir.canonicalize().ok().as_deref()!=Some(state_dir.as_path()) { return Err("Небезопасный путь к локальному каталогу.".into()); }
+-    let anchor=dist_store::Anchor::built_in();let feed=dist::fill(BASE,"dist","registry.json");let mut fetched=None;
+-    dist_store::refresh(&state_dir,&anchor,&[BASE.to_owned()],|url,cap| {
+-        let bytes=get(url,cap,false)?;if url==feed {fetched=Some(bytes.clone());}Ok(bytes)
+-    })?;
++    let anchor=dist_store::Anchor::built_in();
++    let fresh=refresh_registry_metadata(&state_dir,&anchor)?;
+     let (index_sha256,exact_index)=dist_store::with_snapshot(&state_dir,&anchor,|state| -> Result<(String, Vec<u8>), String> {
+-        let state=state?;let accepted=state.list(Kind::Registry)?;
+-        let current=dist::check_list(Kind::Registry,&fetched.ok_or("Подписанный каталог Horizon недоступен.")?,&state.roles)?;
+-        if current.epoch!=accepted.epoch || current.seq!=accepted.seq || current.digest!=accepted.digest {return Err("Каталог Horizon устарел.".into());}
++        let state=state?;
++        fresh.confirm(&state)?;
+         let registry=state.registry()?;let cap=usize::try_from(registry.index.size).map_err(|e|e.to_string())?;
+         if cap==0 || cap>16*1024*1024 {return Err("Некорректный размер каталога Horizon.".into());}
+         let bytes=download_checked_index(&registry.bases,&registry.index.sha256,cap,true)?;
+@@ -401,22 +559,10 @@
+         return Err("Небезопасный путь к локальному каталогу.".into());
+     }
+     let anchor = dist_store::Anchor::built_in();
+-    let feed = dist::fill(BASE, "dist", "registry.json");
+-    let mut fetched = None;
+-    dist_store::refresh(&state_root, &anchor, &[BASE.to_owned()], |url, cap| {
+-        let result = get(url, cap, false)?;
+-        if url == feed { fetched = Some(result.clone()); }
+-        Ok(result)
+-    })?;
++    let fresh=refresh_registry_metadata(&state_root,&anchor)?;
+     dist_store::with_snapshot(&state_root, &anchor, |state| {
+         let state = state?;
+-        let accepted = state.list(Kind::Registry)?;
+-        let current = dist::check_list(Kind::Registry,
+-            &fetched.ok_or("Подписанный каталог Horizon недоступен.")?, &state.roles)?;
+-        if current.epoch != accepted.epoch || current.seq != accepted.seq
+-            || current.digest != accepted.digest {
+-            return Err("Каталог Horizon устарел.".into());
+-        }
++        fresh.confirm(&state)?;
+         let registry = state.registry()?;
+         if !request.revision.is_empty() && request.revision != registry.index.sha256 {
+             return Err("Каталог Horizon обновился. Нажми «Повторить», чтобы загрузить список заново.".into());
+@@ -430,12 +576,15 @@
+                 .filter(|(digest,size,_,_)| digest == &registry.index.sha256 && *size == cap)
+                 .map(|(_,_,index,bytes)| (std::sync::Arc::clone(index),std::sync::Arc::clone(bytes))))
+         };
+-        let (index,exact_index) = if let Some(hit) = hit { hit } else {
++        let (index,exact_index) = if let Some(hit) = hit {
++            log::info!("Horizon registry index: source=parsed-memory, bytes={cap}");
++            hit
++        } else {
+             let bytes=if install {
+                 download_checked_index(&registry.bases,&registry.index.sha256,cap,false)?
+             } else {
+-                let caches=hpe_paths::container(&root)?.join("Library").join("Caches");
+-                browse_index_object(Some(&caches),&registry.index.sha256,cap,
++                let caches=catalog_cache_dir(&root);
++                browse_index_object(caches.as_deref(),&registry.index.sha256,cap,
+                     ||download_checked_index(&registry.bases,&registry.index.sha256,cap,true))?
+             };
+             let parsed = std::sync::Arc::new(serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())?);
+@@ -584,6 +733,51 @@
+     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+ 
+     #[test]
++    fn metadata_alias_only_for_official_signed_lists() {
++        for name in ["roles-1.json","roles-2.json","releases.json","registry.json"]{
++            let alias=format!("https://dl.playhorizon.dev/mods/dist/{name}");
++            assert_eq!(metadata_url(&alias),format!("https://dl.playhorizon.dev/dist/{name}"));
++        }
++        for raw in ["https://dl.playhorizon.dev/mods/objects/abc",
++            "https://dl.playhorizon.dev/mods/dist/roles-x.json",
++            "https://dl.playhorizon.dev/mods/dist/registry.json?q=1",
++            "https://dl.playhorizon.dev.evil.example/mods/dist/registry.json",
++            "https://dl.playhorizon.dev/r2/dist/registry.json"] {
++            assert_eq!(metadata_url(raw),raw);
++        }
++    }
++    #[test]
++    fn duplicate_metadata_aliases_share_only_one_attempt_per_round() {
++        let canonical="https://dl.playhorizon.dev/dist/registry.json";
++        let alias="https://dl.playhorizon.dev/mods/dist/registry.json";
++        let r2="https://dl.playhorizon.dev/r2/dist/registry.json";
++        let mut round=MetadataRound::default();
++        assert_eq!(round.fetch(alias,123,|url,cap|{assert_eq!((url,cap),(canonical,123));Ok(vec![1])}),Ok(vec![1]));
++        assert_eq!(round.fetch(canonical,123,|_,_|panic!("duplicate fetch")),Ok(vec![1]));
++        assert_eq!(round.fetch(r2,123,|url,_|{assert_eq!(url,r2);Ok(vec![2])}),Ok(vec![2]));
++        assert_eq!(round.fetch(canonical,456,|_,_|Err("offline".into())),Err("offline".into()));
++        assert_eq!(round.fetch(alias,456,|_,_|panic!("duplicate timeout")),Err("offline".into()));
++        let mut renewed=MetadataRound::default();
++        assert_eq!(renewed.fetch(alias,456,|_,_|Ok(vec![3])),Ok(vec![3]));
++        assert_eq!(list_slot(canonical,dist::MAX_ENVELOPE),Some((0,1)));
++        assert_eq!(list_slot(r2,dist::MAX_ENVELOPE),Some((1,1)));
++        assert_eq!(list_slot(alias,dist::MAX_ENVELOPE),None);
++    }
++    #[test]
++    fn fresh_registry_keeps_real_mirror_reply_and_never_reuses_error() {
++        let mut fresh=FreshRegistryReplies::default();
++        fresh.record("https://dl.playhorizon.dev/dist/registry.json",&Err("[HPE-CONNECTION]".into()));
++        fresh.record("https://dl.playhorizon.dev/r2/dist/registry.json",&Ok(vec![11]));
++        fresh.record("https://dl.playhorizon.dev/mods/dist/registry.json",&Ok(vec![11]));
++        fresh.record("https://dl.playhorizon.dev/dist/releases.json",&Ok(vec![99]));
++        fresh.record("https://wrong.example/dist/registry.json",&Ok(vec![99]));
++        assert_eq!(fresh.feeds,vec![vec![11]]);
++        assert!(fresh.failure.is_some());
++        fresh.record("https://dl.playhorizon.dev/dist/registry.json",&Err("[HPE-HTTP-403]".into()));
++        assert_eq!(fresh.denied.as_deref(),Some("[HPE-HTTP-403]"));
++    }
++
++    #[test]
+     fn catalog_browse_cache_requires_current_size_and_pin() {
+         let temp=pe_registry_tempfile::tempdir().unwrap();
+         let cache=Some(temp.path());
