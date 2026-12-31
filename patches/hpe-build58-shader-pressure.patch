@@ -1,0 +1,617 @@
+diff --git a/crates/horizon-client-render/src/gfx/pack_images.rs b/crates/horizon-client-render/src/gfx/pack_images.rs
+--- a/crates/horizon-client-render/src/gfx/pack_images.rs
++++ b/crates/horizon-client-render/src/gfx/pack_images.rs
+@@ -14,6 +14,8 @@
+     /// Last frame's contents, for a pass that samples and stores the image (`copied`).
+     pub(super) copy: Option<wgpu::TextureView>,
+     pub(super) copied: bool,
++    /// Only images named by a surviving shader pass (or an explicit debug dump) need backing.
++    pub(super) live: bool,
+     /// The contents before a compute pass that reads them so (`snapshot`), apart from `copy`,
+     /// which a later pass may still sample.
+     pub(super) before: Option<wgpu::TextureView>,
+@@ -46,6 +48,7 @@
+             view: None,
+             copy: None,
+             copied: false,
++            live: true,
+             before: None,
+             snapshotted: false,
+             made_for: [0; 2],
+@@ -123,6 +126,9 @@
+     // The caller has dropped cached views on a size change. Release every old relative
+     // image (and both optional copies) before allocating any replacement.
+     for image in images.iter_mut() {
++        if !image.live {
++            continue;
++        }
+         if matches!(image.def.size, horizon_shaders::ImageSize::Relative(_))
+             && image.made_for != size
+         {
+@@ -133,6 +139,9 @@
+     }
+     let mut made = false;
+     for image in images {
++        if !image.live {
++            continue;
++        }
+         let relative = matches!(image.def.size, horizon_shaders::ImageSize::Relative(_));
+         if image.view.is_some() && (!relative || image.made_for == size) {
+             continue;
+@@ -187,6 +196,29 @@
+     made
+ }
+ 
++/// Nominal payload of the live textures that resize_images will allocate. Driver padding
++/// and allocations in flight are not included.
++#[cfg(target_os = "ios")]
++pub(super) fn planned_image_bytes(
++    device: &wgpu::Device,
++    images: &[PackImage],
++    size: [u32; 2],
++) -> u64 {
++    let largest = device.limits().max_texture_dimension_2d;
++    images
++        .iter()
++        .filter(|image| image.live)
++        .map(|image| {
++            let [w, h, d] = image.def.extent(size);
++            u64::from(w.min(largest))
++                * u64::from(h.min(largest))
++                * u64::from(d)
++                * u64::from(image.format.block_copy_size(None).unwrap_or(4))
++                * (1 + u64::from(image.copied) + u64::from(image.snapshotted))
++        })
++        .sum()
++}
++
+ /// The most images a pack may have.
+ pub(super) const IMAGES: usize = 64;
+ 
+@@ -388,6 +420,9 @@
+     objects: BTreeMap<u32, BufferObject>,
+     /// The fewest bytes each one's shaders bind it as (`Post::buffer_minimums`).
+     minimums: BTreeMap<u32, u64>,
++    /// None means every declaration is live (standalone fixtures); a set contains the
++    /// bindings named by successfully built passes. Extra layout entries get a minimal buffer.
++    live: Option<std::collections::BTreeSet<u32>>,
+     pub(super) group: Option<wgpu::BindGroup>,
+     buffers: Vec<wgpu::Buffer>,
+     made_for: [u32; 2],
+@@ -423,19 +458,54 @@
+             layout,
+             objects,
+             minimums,
++            live: None,
+             group: None,
+             buffers: Vec::new(),
+             made_for: [0; 2],
+         }
+     }
+ 
++    /// Records which storage bindings surviving programs actually bind. Layout entries still
++    /// exist for other declarations, but they must not allocate the pack's requested payload.
++    pub(super) fn set_live(&mut self, live: std::collections::BTreeSet<u32>) {
++        self.live = Some(live);
++    }
++
++    fn is_live(&self, binding: u32) -> bool {
++        self.live.as_ref().is_none_or(|live| live.contains(&binding))
++    }
++
++    fn wanted(&self, binding: u32, object: BufferObject, size: [u32; 2]) -> u64 {
++        // The shared layout still requires a binding for unused declarations. No surviving
++        // shader has that binding, so a four-byte valid storage buffer is sufficient.
++        if !self.is_live(binding) {
++            return 4;
++        }
++        let least = self.minimums.get(&binding).copied().unwrap_or(0);
++        buffer_size(object, size, least)
++    }
++
++    #[cfg(target_os = "ios")]
++    pub(super) fn planned_bytes(&self, device: &wgpu::Device, size: [u32; 2]) -> u64 {
++        if self.live.as_ref().is_some_and(|live| live.is_empty()) {
++            return 0;
++        }
++        let limits = device.limits();
++        let largest = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size) & !3;
++        self.objects.iter().map(|(&b, &o)| self.wanted(b, o, size).min(largest)).sum()
++    }
++
+     /// Makes the buffers (again, when one depends on the render size and it changed): their
+     /// contents start zeroed and persist across frames.
+     pub(super) fn resize(&mut self, device: &wgpu::Device, size: [u32; 2]) {
++        // No live pass binds set 4, so not even the common bind group is needed.
++        if self.live.as_ref().is_some_and(|live| live.is_empty()) {
++            return;
++        }
+         let relative = self
+             .objects
+-            .values()
+-            .any(|o| matches!(o, BufferObject::PerPixel { .. }));
++            .iter()
++            .any(|(&b, o)| self.is_live(b) && matches!(o, BufferObject::PerPixel { .. }));
+         if self.group.is_some() && (!relative || self.made_for == size) {
+             return;
+         }
+@@ -452,8 +522,7 @@
+             .objects
+             .iter()
+             .map(|(binding, o)| {
+-                let least = self.minimums.get(binding).copied().unwrap_or(0);
+-                let wanted = buffer_size(*o, size, least);
++                let wanted = self.wanted(*binding, *o, size);
+                 if wanted > largest {
+                     log::warn!(
+                         "shader pack: bufferObject.{binding} wants {wanted} bytes, this device \
+@@ -485,6 +554,11 @@
+         self.made_for = size;
+     }
+ 
++    #[cfg(test)]
++    pub(super) fn backing_sizes(&self) -> Vec<u64> {
++        self.buffers.iter().map(wgpu::Buffer::size).collect()
++    }
++
+     /// Whether the pack declares buffer `binding`.
+     pub(super) fn has(&self, binding: u32) -> bool {
+         self.objects.contains_key(&binding)
+diff --git a/crates/horizon-client-render/src/gfx/pack_post.rs b/crates/horizon-client-render/src/gfx/pack_post.rs
+--- a/crates/horizon-client-render/src/gfx/pack_post.rs
++++ b/crates/horizon-client-render/src/gfx/pack_post.rs
+@@ -397,6 +397,8 @@
+     images: Vec<(u32, Image)>,
+     /// Binds the pack's storage buffers in set 4.
+     buffers: bool,
++    /// Storage bindings declared by this actual pipeline, including its non-render stages.
++    buffer_bindings: Vec<u32>,
+     /// Buffers both sampled and bound as images: sampled from a copy taken first, as wgpu binds
+     /// a texture one way per pass.
+     copies: u16,
+@@ -1842,6 +1844,7 @@
+         copies: image_buffers(&images) & reads,
+         reads: reads | image_buffers(&images),
+         buffers: !interface.buffers.is_empty(),
++        buffer_bindings: interface.buffers.clone(),
+         images,
+         compute: Vec::new(),
+         sink,
+@@ -1974,6 +1977,7 @@
+         groups: HashMap::new(),
+         portal_groups: HashMap::new(),
+         buffers: !interface.buffers.is_empty(),
++        buffer_bindings: interface.buffers.clone(),
+         images,
+         compute: Vec::new(),
+         sink: false,
+@@ -2593,8 +2597,35 @@
+             .chain(weather.iter().flatten())
+             .chain(hand.iter().map(|h| &h.0))
+         };
+-        let shadow_targets = shadow_formats.map(|f| {
+-            let colors = every_pass().fold(0u16, |m, p| {
++        // Only the final graph matters: a declaration may belong solely to an unsupported,
++        // skipped or discarded pass. Allocating such images/storage can consume GiB on a phone.
++        // Keep stable image indices and the existing shared layout, but back only live resources.
++        let mut live_images = 0u64;
++        let mut live_buffers = std::collections::BTreeSet::new();
++        for p in every_pass().flat_map(|p| std::iter::once(p).chain(&p.compute)) {
++            live_images |= p.image_copies | p.snapshots;
++            for sampler in &p.samplers {
++                if let Source::Image(k) = sampler.source {
++                    live_images |= 1u64 << k;
++                }
++            }
++            for &(_, image) in &p.images {
++                if let Image::Custom(k) | Image::CustomBefore(k) = image {
++                    live_images |= 1u64 << k;
++                }
++            }
++            live_buffers.extend(p.buffer_bindings.iter().copied());
++        }
++        let dump_name = std::env::var("HORIZON_SHADER_PACK_DUMP").ok();
++        let shadows_live = every_pass()
++            .flat_map(|p| std::iter::once(p).chain(&p.compute))
++            .any(|p| {
++                p.group.shadow()
++                    || p.shadow_reads != 0
++                    || p.samplers.iter().any(|s| matches!(s.source, Source::ShadowDepth(..)))
++            });
++        let shadow_targets = shadow_formats.filter(|_| shadows_live).map(|f| {
++            let colors = every_pass().flat_map(|p| std::iter::once(p).chain(&p.compute)).fold(0u16, |m, p| {
+                 let own = if p.group.shadow() {
+                     p.reads | p.written | p.flip
+                 } else {
+@@ -2603,8 +2634,22 @@
+                 m | own | p.shadow_reads
+             }) & shadow_colors;
+             let depth1 = every_pass()
++                .flat_map(|p| std::iter::once(p).chain(&p.compute))
+                 .flat_map(|p| &p.samplers)
+                 .any(|s| matches!(s.source, Source::ShadowDepth(1, _)));
++            #[cfg(target_os = "ios")]
++            {
++                let size = shadow_config.resolution.clamp(1, device.limits().max_texture_dimension_2d);
++                let mut texel_bytes = 4 * (1 + u64::from(depth1));
++                for (i, format) in f.iter().enumerate() {
++                    if colors & 1 << i != 0 {
++                        texel_bytes += u64::from(format.block_copy_size(None).unwrap_or(4))
++                            * (1 + u64::from(shadow_doubled & 1 << i != 0));
++                    }
++                }
++                log::info!("shader shadow allocation plan: size={}x{} payload_mib={}",
++                    size, size, (u64::from(size).pow(2) * texel_bytes) >> 20);
++            }
+             let t = super::pack_shadow::ShadowTargets::new(
+                 device,
+                 &shadow_config,
+@@ -2863,10 +2908,16 @@
+                 for (k, image) in images.iter_mut().enumerate() {
+                     image.copied = image_copied & 1 << k != 0;
+                     image.snapshotted = snapshotted & 1 << k != 0;
++                    image.live = live_images & 1 << k != 0
++                        || dump_name.as_deref() == Some(image.def.name.as_str());
+                 }
+                 images
+             },
+-            buffers,
++            buffers: {
++                let mut buffers = buffers;
++                buffers.set_live(live_buffers);
++                buffers
++            },
+             indices,
+             shadow_culling: post.shadow_culling,
+             gpu,
+@@ -4083,9 +4134,64 @@
+         }
+     }
+ 
++    /// Drop references to retired/replaced arena pages only. Keep the current pass groups,
++    /// active targets and temporal history to avoid recreating live resources under pressure.
++    #[cfg(target_os = "ios")]
++    pub(super) fn reclaim_retired_bindings(
++        &mut self,
++        mut live: impl FnMut(u32, &wgpu::Buffer) -> bool,
++    ) {
++        self.page_groups.retain(|page, (buffer, _)| live(*page, buffer));
++    }
++
++    /// Shader target payload, not a Metal residency measurement. Count both ping-pong sides
++    /// when distinct, scratch copies and every requested mip, without changing pack settings.
++    #[cfg(target_os = "ios")]
++    fn planned_target_bytes(&self, size: [u32; 2]) -> (u64, u64) {
++        let mut color = 0u64;
++        for i in 0..BUFFERS {
++            if self.used & 1 << i == 0 {
++                continue;
++            }
++            let [w, h] = self.sizes[i].map_or(size, |s| s.resolve(size));
++            let texel = u64::from(self.formats[i].block_copy_size(None).unwrap_or(4));
++            let levels = if self.mipped & 1 << i != 0 {
++                32 - w.max(h).max(1).leading_zeros()
++            } else {
++                1
++            };
++            let base = u64::from(w) * u64::from(h) * texel;
++            let chain: u64 = (0..levels)
++                .map(|l| u64::from((w >> l).max(1)) * u64::from((h >> l).max(1)) * texel)
++                .sum();
++            color += chain * (1 + u64::from(self.doubled & 1 << i != 0));
++            if self.copied & 1 << i != 0 {
++                color += base;
++            }
++        }
++        let area = u64::from(size[0]) * u64::from(size[1]);
++        // depthtex0, optional depth snapshots, and R8 sink.
++        let depth_sink = area * (4 * (1 + u64::from(self.depth1) + u64::from(self.depth2)) + 1);
++        (color, depth_sink)
++    }
++
+     fn resize(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+         let targets_changed = self.targets.as_ref().is_none_or(|t| t.size != size);
++        #[cfg(target_os = "ios")]
+         if targets_changed {
++            let (color, depth_sink) = self.planned_target_bytes(size);
++            let custom = pack_images::planned_image_bytes(device, &self.images, size);
++            let storage = self.buffers.planned_bytes(device, size);
++            let unused = self.images.iter().filter(|image| !image.live).count();
++            log::info!(
++                "shader allocation plan: render={}x{} colortex_mib={} depth_sink_mib={} custom_images_mib={} ssbo_mib={} unused_images={} metal_allocated_mib={:?} available_mib={}",
++                size[0], size[1], color >> 20, depth_sink >> 20, custom >> 20,
++                storage >> 20, unused,
++                device.generate_allocator_report().map(|r| r.total_allocated_bytes >> 20),
++                horizon_threads::process_memory::available_to_limit_bytes() >> 20
++            );
++        }
++        if targets_changed {
+             // Cached groups own texture views. Drop the old targets and every cached view
+             // before creating any replacements; in-flight GPU commands retain their own refs.
+             self.forget_groups();
+@@ -4250,6 +4356,12 @@
+             depth2,
+             mips,
+         });
++        #[cfg(target_os = "ios")]
++        log::info!(
++            "shader targets ready: metal_allocated_mib={:?} available_mib={}",
++            device.generate_allocator_report().map(|r| r.total_allocated_bytes >> 20),
++            horizon_threads::process_memory::available_to_limit_bytes() >> 20
++        );
+     }
+ 
+     /// The shadow pass (2.1, passes 2 and 3): the shadow buffers cleared, then the `shadowcomp`
+diff --git a/crates/horizon-client-render/src/gfx/arena.rs b/crates/horizon-client-render/src/gfx/arena.rs
+--- a/crates/horizon-client-render/src/gfx/arena.rs
++++ b/crates/horizon-client-render/src/gfx/arena.rs
+@@ -609,6 +609,12 @@
+             grave.extend(items);
+         }
+     }
++    /// Retired pages may release their CPU-held handles now when iOS is under pressure.
++    /// GPU work retains its own references until it finishes; live arena pages are not here.
++    #[cfg(any(target_os = "ios", test))]
++    pub fn take_all(&mut self) -> Vec<T> {
++        self.graves.drain(..).flatten().collect()
++    }
+     /// A frame went by: what was released `GRAVE_FRAMES` frames ago, to free.
+     pub fn advance(&mut self) -> Vec<T> {
+         self.graves.push_back(Vec::new());
+@@ -654,6 +660,18 @@
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn memory_pressure_can_take_every_retired_handle_once() {
++        let mut graves = Graveyard::default();
++        graves.add([1, 2]);
++        let _ = graves.advance();
++        graves.add([3]);
++        assert_eq!(graves.take_all(), [1, 2, 3]);
++        assert!(graves.take_all().is_empty());
++        graves.add([4]);
++        assert_eq!(graves.take_all(), [4]);
++    }
++
+     /// A released page is handed back for freeing `GRAVE_FRAMES` frames later, in order.
+     #[test]
+     fn graveyard_frees_after_its_frames() {
+diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
+--- a/crates/horizon-client-render/src/gfx.rs
++++ b/crates/horizon-client-render/src/gfx.rs
+@@ -2375,7 +2375,9 @@
+     }
+     /// Device memory the backend's allocator holds, by the label of what holds
+     /// it, largest first, with its allocated and reserved totals (Vulkan and
+-    /// DirectX 12; none on Metal and OpenGL) (`horizon-ctl memory`).
++    /// DirectX 12; iOS Metal exposes the device allocation total only, reserved mirrors
++    /// allocated as a lower bound rather than a separate measurement; none on OpenGL)
++    /// (`horizon-ctl memory`).
+     pub fn gpu_memory_by_label(&self) -> Option<(u64, u64, Vec<(String, u64)>)> {
+         let report = self.device.generate_allocator_report()?;
+         let mut by_label: HashMap<String, u64> = HashMap::new();
+@@ -6456,9 +6458,45 @@
+         self.pack_post = Some((dimension, post));
+         if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
+             self.native = None;
++            // Improved transparency does not run with a GLSL pack. Its cached targets
++            // can be recreated if the pack is later disabled; preserve the saved option.
++            self.oit = None;
+         }
+         Ok(report)
+     }
++    /// Relieve iOS memory pressure without changing the configured shader, geometry or
++    /// active render targets. Retired GPU resources and binding caches are reconstructible.
++    #[cfg(target_os = "ios")]
++    pub fn reclaim_shader_pressure(&mut self) {
++        let Some((_, Some(post))) = &mut self.pack_post else {
++            return;
++        };
++        let arena = &self.arena;
++        post.reclaim_retired_bindings(|page, buffer| {
++            arena.has_page(page) && arena.buffer(page) == buffer
++        });
++        self.oit = None;
++        // A nonblocking poll retires work that is already complete. Do not stall the UI on
++        // a GPU wait, and don't destroy a resource still used by submitted commands.
++        let _ = self.device.poll(wgpu::PollType::Poll);
++        let retired = self.graveyard.take_all();
++        let bytes: u64 = retired.iter().map(wgpu::Buffer::size).sum();
++        arena::free_later(retired);
++        let mesh_bytes = self.arena.bytes()
++            + self.translucent_arena.as_ref().map_or(0, arena::Arena::bytes);
++        let block_bytes: u64 = self.sprite_textures.iter().map(texture_bytes).sum();
++        let atlas_bytes = self.pack_atlas.as_ref().map_or(0, |a| texture_bytes(a.view.texture()));
++        let material_bytes = self.pack_material_atlases.as_ref().map_or(0, |maps| {
++            maps.iter().map(|a| texture_bytes(a.view.texture())).sum::<u64>()
++        });
++        log::info!(
++            "shader pressure reclaim: meshes_mib={} sorted_indices_mib={} block_sprites_mib={} pack_atlas_mib={} pack_material_mib={} retired_arena_mib={} metal_allocated_mib={:?}",
++            mesh_bytes >> 20, self.sorted_indices.bytes() >> 20, block_bytes >> 20,
++            atlas_bytes >> 20, material_bytes >> 20, bytes >> 20,
++            self.device.generate_allocator_report().map(|r| r.total_allocated_bytes >> 20)
++        );
++    }
++
+     /// Drops the running shader pack, of either kind.
+     pub fn drop_shader_packs(&mut self) {
+         self.pack_post = None;
+diff --git a/crates/horizon-client/src/game/shader_packs.rs b/crates/horizon-client/src/game/shader_packs.rs
+--- a/crates/horizon-client/src/game/shader_packs.rs
++++ b/crates/horizon-client/src/game/shader_packs.rs
+@@ -338,6 +338,20 @@
+                 }
+                 Ok(())
+             });
++            // All temporary GLSL/Naga data from loading has dropped. Give its free allocator
++            // pages back before the first full-size GPU targets of this pack are allocated.
++            #[cfg(target_os = "ios")]
++            {
++                let before = horizon_threads::process_memory::available_to_limit_bytes();
++                let (commit_before, _) = horizon_threads::allocator_commit();
++                horizon_threads::release_free_memory();
++                let after = horizon_threads::process_memory::available_to_limit_bytes();
++                let (commit_after, _) = horizon_threads::allocator_commit();
++                log::info!(
++                    "shader compiler reclaim: available_mib={} -> {}, allocator_commit_mib={} -> {}",
++                    before >> 20, after >> 20, commit_before >> 20, commit_after >> 20
++                );
++            }
+             // A pack that can't run is turned off like one that panics.
+             if let Err(error) = loaded.flatten() {
+                 self.shader_pack_failed(name, dimension, &error);
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -22071,6 +22071,40 @@
+             game.exiting(event_loop);
+         }
+     }
++
++    /// UIKit can deliver many warnings in a burst. Respond to the first immediately and
++    /// coalesce repeats; leave all live world and shader state intact.
++    #[cfg(target_os = "ios")]
++    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
++        std::thread_local! {
++            static LAST_RECLAIM: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
++        }
++        let now = Instant::now();
++        if !LAST_RECLAIM.with(|last| {
++            if last.get().is_none_or(|at| now.duration_since(at) >= Duration::from_secs(2)) {
++                last.set(Some(now));
++                true
++            } else {
++                false
++            }
++        }) {
++            return;
++        }
++        let before = horizon_threads::process_memory::available_to_limit_bytes();
++        let (commit_before, _) = horizon_threads::allocator_commit();
++        if let App::Ready(game) = self
++            && let Some(renderer) = &mut game.host.renderer
++        {
++            renderer.reclaim_shader_pressure();
++        }
++        horizon_threads::release_free_memory();
++        let after = horizon_threads::process_memory::available_to_limit_bytes();
++        let (commit_after, _) = horizon_threads::allocator_commit();
++        log::info!(
++            "iOS memory warning reclaimed free caches: available_mib={} -> {}, allocator_commit_mib={} -> {}",
++            before >> 20, after >> 20, commit_before >> 20, commit_after >> 20
++        );
++    }
+ }
+ 
+ /// The event loop's handler, run on a big stack on iOS. iOS gives the main thread 1 MB of stack,
+diff --git a/crates/horizon-client-render/src/gfx/pack_post/custom_type_tests.rs b/crates/horizon-client-render/src/gfx/pack_post/custom_type_tests.rs
+--- a/crates/horizon-client-render/src/gfx/pack_post/custom_type_tests.rs
++++ b/crates/horizon-client-render/src/gfx/pack_post/custom_type_tests.rs
+@@ -74,3 +74,78 @@
+         "{red:?}, expected {want:?}"
+     );
+ }
++
++/// Exercise the production loader, pipeline graph, allocation and draw. A large declaration
++/// that no surviving pass uses must not get backing, and a live one keeps its exact content.
++#[test]
++fn only_live_shader_images_and_storage_buffers_get_backing() {
++    let Some(gpu) = Fixture::new() else { return };
++    let caps = Gpu::of(&gpu.adapter, gpu.device.features());
++    if !caps.storable(&gpu.adapter, wgpu::TextureFormat::Rgba8Unorm, gpu.device.features()) {
++        eprintln!("shader resource liveness test skipped: RGBA8 storage unavailable");
++        return;
++    }
++    for storage in [false, true] {
++        if storage && !caps.fragment_storage {
++            eprintln!("shader resource liveness: SSBO branch skipped without fragment storage");
++            continue;
++        }
++        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
++        let mut add = |name: &str, source: &str| {
++            zip.start_file(
++                format!("shaders/{name}"),
++                zip::write::SimpleFileOptions::default(),
++            )
++            .unwrap();
++            zip.write_all(source.as_bytes()).unwrap();
++        };
++        add(
++            "shaders.properties",
++            "image.used_img = usedSampler RGBA RGBA8 UNSIGNED_BYTE true true 0.5 0.5\n\
++             image.unused_img = unusedSampler RGBA RGBA8 UNSIGNED_BYTE true false 16 16\n\
++             bufferObject.0 = 64\n\
++             bufferObject.1 = 4096\n\
++             shadow.enabled=true\n",
++        );
++        add("final.vsh", VERTEX);
++        let ssbo = if storage {
++            "layout(std430,binding=0) buffer Keep { vec4 value; } keep;\n"
++        } else {
++            ""
++        };
++        let red = if storage { "used.r + keep.value.x" } else { "used.r" };
++        add(
++            "final.fsh",
++            &format!(
++                "#version 430 compatibility\nuniform sampler2D usedSampler;\n{ssbo}\n\
++                 void main(){{ vec4 used = texture2D(usedSampler, vec2(0.5));\n\
++                 gl_FragColor=vec4({red},0.25,0.75,1.0); }}\n"
++            ),
++        );
++        let pack = horizon_shaders::Pack::from_zip_bytes(
++            "original-unused-shader-resources",
++            zip.finish().unwrap().into_inner(),
++        )
++        .unwrap();
++        let mut macros = horizon_shaders::Macros::standard();
++        let (properties, _) = horizon_shaders::read_properties(&pack, &mut macros);
++        let post = horizon_shaders::load_post(&pack, "", &properties, &macros, &Default::default());
++        assert_eq!(post.images.len(), 2, "{:?}", post.notes);
++        let mut post = gpu.try_build(post).expect("the fixture runs");
++        assert_eq!(post.programs(), ["final"], "{:?}", post.notes);
++        let pixels = gpu.render(&mut post, [8, 8]);
++        assert!(pixels.iter().all(|p| p[0] == 0 && p[1].abs_diff(64) <= 1
++            && p[2].abs_diff(191) <= 1 && p[3] == 255), "{pixels:?}");
++        let used = post.images.iter().find(|i| i.def.name == "used_img").unwrap();
++        let unused = post.images.iter().find(|i| i.def.name == "unused_img").unwrap();
++        assert_eq!(used.view.as_ref().unwrap().texture().width(), 4);
++        assert!(unused.view.is_none());
++        assert!(post.shadow_targets.is_none());
++        if storage {
++            assert_eq!(post.buffers.backing_sizes(), [64, 4]);
++        } else {
++            assert!(post.buffers.group.is_none());
++            assert!(post.buffers.backing_sizes().is_empty());
++        }
++    }
++}
+diff --git a/third_party/wgpu-hal/src/metal/device.rs b/third_party/wgpu-hal/src/metal/device.rs
+--- a/third_party/wgpu-hal/src/metal/device.rs
++++ b/third_party/wgpu-hal/src/metal/device.rs
+@@ -2162,6 +2162,24 @@
+         self.counters.as_ref().clone()
+     }
+ 
++    #[cfg(target_os = "ios")]
++    fn generate_allocator_report(&self) -> Option<wgt::AllocatorReport> {
++        if !available!(macos = 10.14, ios = 12.0, tvos = 12.0, visionos = 1.0) {
++            return None;
++        }
++        // Public MTLDevice.currentAllocatedSize: actual GPU resource allocation, not
++        // process footprint and not the OS's advisory headroom. Metal does not expose
++        // per-allocation labels or a reserved total through this counter. The reported
++        // allocation is a lower bound for reserved bytes, so keep the report's invariant.
++        let allocated = self.shared.device.currentAllocatedSize() as u64;
++        Some(wgt::AllocatorReport {
++            allocations: Vec::new(),
++            blocks: Vec::new(),
++            total_allocated_bytes: allocated,
++            total_reserved_bytes: allocated,
++        })
++    }
++
+     fn check_if_oom(&self) -> Result<(), crate::DeviceError> {
+         // TODO: see https://github.com/gfx-rs/wgpu/issues/7460
+ 
