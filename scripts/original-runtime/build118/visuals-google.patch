@@ -1,0 +1,37 @@
+--- a/ios/TelegramLinkButton.swift
++++ b/ios/TelegramLinkButton.swift
+@@ -118,7 +118,24 @@
+                 }
+             }
+         } else {
++            if session == nil {
++                Text(ru ? "Сначала войдите в Horizon PE" : "Sign in to Horizon PE first")
++                    .font(.subheadline.weight(.medium))
++                Button {
++                    guard session == nil else { return }
++                    connectTapped()
++                } label: {
++                    Text(ru ? "Продолжить с Google" : "Continue with Google")
++                        .font(.subheadline.weight(.semibold))
++                        .frame(maxWidth: .infinity, minHeight: 44)
++                        .foregroundStyle(Lagoon.night)
++                        .background(.white, in: Capsule())
++                }
++                .buttonStyle(FloatPress())
++                .accessibilityIdentifier("visuals-google-sign-in")
++            }
+             Button {
++                guard session != nil else { return }
+                 connectTapped()
+             } label: {
+                 HStack(spacing: 10) {
+@@ -135,6 +152,9 @@
+                 .background(.white, in: Capsule())
+             }
+             .buttonStyle(FloatPress())
++            .disabled(session == nil)
++            .grayscale(session == nil ? 1 : 0)
++            .opacity(session == nil ? 0.48 : 1)
+             .accessibilityIdentifier(identifier)
+         }
+         if working { ProgressView() }

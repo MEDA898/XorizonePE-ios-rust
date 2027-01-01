@@ -1,0 +1,43 @@
+--- a/ios/TelegramLinkButton.swift
++++ b/ios/TelegramLinkButton.swift
+@@ -82,13 +82,19 @@
+                 await prepareUnlink()
+             }
+         } label: {
+-            Text(ru ? "Отвязать Telegram" : "Unlink Telegram")
++            Text(ru ? "Отвязать" : "Unlink")
+                 .font(.caption.weight(.semibold))
+                 .fixedSize(horizontal: false, vertical: true)
+-                .padding(.horizontal, 8).frame(minHeight: 40)
+-        }
+-        .buttonStyle(.bordered)
+-        .tint(.white.opacity(0.9))
++                .foregroundStyle(.white.opacity(0.93))
++                .padding(.horizontal, 12).frame(minHeight: 44)
++                .background(.white.opacity(0.08), in: Capsule())
++                .overlay {
++                    Capsule().strokeBorder(.white.opacity(0.13), lineWidth: 1)
++                        .allowsHitTesting(false)
++                }
++        }
++        .buttonStyle(.plain)
++        .accessibilityLabel(Text(ru ? "Отвязать Telegram" : "Unlink Telegram"))
+         .accessibilityIdentifier(identifier + "-unlink")
+     }
+ 
+@@ -116,6 +122,15 @@
+                     connectionStatus
+                     unlinkButton
+                 }
++            }
++            .padding(.horizontal, 12)
++            .padding(.vertical, 8)
++            .frame(maxWidth: .infinity, alignment: .leading)
++            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
++            .overlay {
++                RoundedRectangle(cornerRadius: 16, style: .continuous)
++                    .strokeBorder(.white.opacity(0.13), lineWidth: 1)
++                    .allowsHitTesting(false)
+             }
+         } else {
+             if session == nil {

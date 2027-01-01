@@ -1,0 +1,18 @@
+{
+  "base_commit": "5a1ec4622c6436c94fa17d15ea4361192af09505",
+  "base_tree": "831398cd495836fdf3a213512c3fa5a565d614df",
+  "base_source_path": "ios/TelegramLinkButton.swift",
+  "before": "76191ba0cf9b654ae422767b60c1111214bb422df78a39c2cfcd218893fa92a8",
+  "patches": [
+    {
+      "file": "visuals-google.patch",
+      "sha256": "f368667f5dcd92e11ac2f674a0d07008c07d16520b816528b6383eeba602dddb",
+      "after": "4029b623b90c8a11436306d93504bd663094c3279522b050865038ee428e52f7"
+    },
+    {
+      "file": "visuals-linked-glass.patch",
+      "sha256": "802b89cdc347d4b105f65bda01a9a0db35412c8893ab9554d70f50e77ccf463f",
+      "after": "c0fb64cfb5d2d28d941a0c7aa0e34b498fa15edeecbe9036f6ed35e11100d19c"
+    }
+  ]
+}
