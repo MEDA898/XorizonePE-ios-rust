@@ -1,0 +1,1226 @@
+--- a/ios/LauncherChatPanel.swift
++++ b/ios/LauncherChatPanel.swift
+@@ -310,11 +310,9 @@
+                 }
+             }
+             if let profile=model.profile {
+-                ChatIdentity(appearance:.init(nickname:profile.nickname,prefix:profile.prefix,
+-                    admin:profile.is_admin == true,tester:profile.is_tester == true,publicID:profile.public_id),
+-                    large:true,showPublicID:true)
+-                    .accessibilityIdentifier("launcher-chat-own-identity")
+-                HorizonTelegramLinkButton(model:model,identifier:"chat-settings-telegram-link")
++                HorizonTelegramLinkButton(model:model,identifier:"chat-settings-telegram-link",
++                    chatIdentity:.init(nickname:profile.nickname,prefix:profile.prefix,
++                        admin:profile.is_admin == true,tester:profile.is_tester == true,publicID:profile.public_id))
+                 action("Скрыто мной","eye.slash") { route = .hidden }
+                 action("Мои блокировки","hand.raised") { route = .blocked }
+                 action("Изменить ник","person.text.rectangle") {
+--- a/ios/LauncherChatService.swift
++++ b/ios/LauncherChatService.swift
+@@ -2,6 +2,7 @@
+ import Foundation
+ import Security
+ import SwiftUI
++import UIKit
+ 
+ struct LauncherChatConfiguration: Equatable, Sendable {
+     let project: URL
+@@ -306,6 +307,19 @@
+ @MainActor final class LauncherChatModel: ObservableObject {
+     @Published private(set) var signedIn = false
+     @Published private(set) var telegramLinkedAccount: UUID?
++    // Shared across both entry points. No code, URL or grant in model state.
++    @Published private(set) var telegramAction: UUID?
++    @Published private(set) var planRevision = UUID()
++    private var statusStarted: UInt64 = 0
++    private var statusApplied: UInt64 = 0
++    func claimTelegramAction(_ id: UUID) -> Bool {
++        guard telegramAction == nil else { return false }
++        telegramAction = id
++        return true
++    }
++    func releaseTelegramAction(_ id: UUID) {
++        if telegramAction == id { telegramAction = nil }
++    }
+     var telegramConnected: Bool { myID != nil && telegramLinkedAccount == myID }
+     @Published private(set) var profile: LauncherChatProfile?
+     @Published private(set) var profileResolved = false
+@@ -606,6 +620,7 @@
+         refresh?.cancel()
+         refresh=nil
+         if let transport { ChatKeychain.clear(transport.config.service) }
++        telegramAction=nil
+         telegramLinkedAccount=nil
+         session=nil; signedIn=false; profile=nil; messages=[]; draft=""; problem=nil; note=nil
+         VisualsTestAccess.shared.accountChanged(self)
+@@ -1503,14 +1518,20 @@
+ }
+ 
+ extension LauncherChatModel {
++    private struct SupersededStatus: Error {}
+     var horizonPlanSession: UUID { generation }
+ 
+     private func telegramRequest<T: Decodable>(_ operation: String, fields: [String:String] = [:], as type: T.Type) async throws -> T {
+-        guard let transport, let actor = myID else { throw ChatFailure.response(401, "") }
++        guard signedIn, let transport, let actor = myID else { throw ChatFailure.response(401, "") }
+         let epoch = generation
++        let owner = telegramAction
+         let bearer = try await access()
+         try Task.checkCancellation()
+         guard generation == epoch, myID == actor else { throw CancellationError() }
++        if operation != "app_status" {
++            guard let owner, owner == telegramAction else { throw CancellationError() }
++        }
++        guard UIApplication.shared.applicationState == .active else { throw CancellationError() }
+         guard fields["op"] == nil else { throw ChatFailure.signature }
+         var body = fields
+         body["op"] = operation
+@@ -1518,6 +1539,9 @@
+                     body: JSONEncoder().encode(body), bearer: bearer)
+         try Task.checkCancellation()
+         guard generation == epoch, myID == actor else { throw CancellationError() }
++        if operation != "app_status" {
++            guard let owner, owner == telegramAction else { throw CancellationError() }
++        }
+         return try transport.decode(type, from: data)
+     }
+ 
+@@ -1527,18 +1551,43 @@
+     func fetchHorizonAccountReport() async throws -> (account: UUID, linked: Bool, plan: HorizonPlanReport, remainingDays: Int?) {
+         guard let actor = myID else { throw ChatFailure.response(401, "") }
+         let epoch = generation
++        statusStarted += 1
++        let sequence = statusStarted
+         let value = try await telegramRequest("app_status", as: HorizonTelegramStatus.self)
+         try Task.checkCancellation()
+         guard generation == epoch, myID == actor else { throw CancellationError() }
+         guard value.ok else { throw ChatFailure.signature }
+-        telegramLinkedAccount = value.linked ? actor : nil
++        guard UIApplication.shared.applicationState == .active else { throw CancellationError() }
++        guard sequence > statusApplied else { throw SupersededStatus() }
++        statusApplied = sequence
++        if telegramConnected != value.linked {
++            telegramLinkedAccount = value.linked ? actor : nil
++            planRevision = UUID()
++        }
+         return (actor, value.linked, value.report(at: Date()), value.remainingDays.flatMap { $0 >= 0 ? $0 : nil })
++    }
++
++    // A faster chat refresh can overtake a plan read on foreground return.
++    // Read again once instead of presenting a network error for that race.
++    func currentHorizonPlan() async throws -> (account: UUID, linked: Bool, plan: HorizonPlanReport, remainingDays: Int?) {
++        let epoch = generation
++        let actor = myID
++        do { return try await fetchHorizonAccountReport() }
++        catch is SupersededStatus {
++            guard epoch == generation, actor == myID, !Task.isCancelled else { throw CancellationError() }
++            return try await fetchHorizonAccountReport()
++        }
+     }
+ 
+     func refreshTelegramConnection() async throws -> Bool {
+         guard let actor = myID else { return false }
+         let epoch = generation
+-        let value = try await fetchHorizonAccountReport()
++        let value: (account: UUID, linked: Bool, plan: HorizonPlanReport, remainingDays: Int?)
++        do { value = try await fetchHorizonAccountReport() }
++        catch is SupersededStatus {
++            guard generation == epoch, myID == actor, !Task.isCancelled else { throw CancellationError() }
++            return telegramConnected
++        }
+         try Task.checkCancellation()
+         guard generation == epoch, myID == actor, value.account == actor else { throw CancellationError() }
+         return value.linked
+@@ -1606,16 +1655,20 @@
+     func confirmTelegramUnlink(_ unlinkID: UUID) async throws -> HorizonTelegramUnlinkDecision {
+         guard let actor = myID else { throw HorizonTelegramUnlinkError.signInRequired }
+         let epoch = generation
++        let owner = telegramAction
+         let reply = try await unlinkRequest("app_unlink_decide_v2",
+                                             fields: ["unlink_id": unlinkID.uuidString.lowercased(), "decision": "accept"],
+                                             as: HorizonTelegramUnlinkDecision.self)
+         try Task.checkCancellation()
+         guard generation == epoch, myID == actor else { throw CancellationError() }
++        guard let owner, owner == telegramAction else { throw CancellationError() }
+         guard reply.ok, reply.status == .accepted else { throw HorizonTelegramUnlinkError.unavailable }
+         // Only a verified accepted backend response with the link absent may
+         // clear the shared label; the subsequent app_status rechecks current
+         // state (e.g. an accepted retry after somebody has re-linked).
++        statusApplied = statusStarted
+         if !reply.linked { telegramLinkedAccount = nil }
++        planRevision = UUID()
+         return reply
+     }
+ }
+--- a/ios/TelegramLinkButton.swift
++++ b/ios/TelegramLinkButton.swift
+@@ -1,6 +1,28 @@
+ import SwiftUI
+ import Foundation
+ import AuthenticationServices
++import UIKit
++
++// The launcher owns a UIWindow and UIHostingController. Give each active
++// interval its own identity, even when SwiftUI coalesces two notifications.
++private struct HorizonBridgeForeground: ViewModifier {
++    @Binding var interval: UUID?
++    func body(content: Content) -> some View {
++        content
++            .onAppear { interval = UIApplication.shared.applicationState == .active ? UUID() : nil }
++            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
++                interval = UUID()
++            }
++            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
++                interval = nil
++            }
++            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
++                interval = nil
++            }
++            .onDisappear { interval = nil }
++    }
++}
++
+ 
+ // Shared by Horizon Visuals and the account's Chat Settings. No payment, new
+ // auth provider, local entitlement, or changes to the existing Free gate.
+@@ -8,16 +30,28 @@
+     @ObservedObject var model: LauncherChatModel
+     let identifier: String
+     var refreshAutomatically = true
+-    @Environment(\.scenePhase) private var phase
+-    @State private var sheetRequest: HorizonTelegramSheetRequest?
++    var chatIdentity: LauncherChatPlayerAppearance? = nil
++    @Environment(\.webAuthenticationSession) private var browser
++    @State private var operation: HorizonTelegramLinkFlight?
++    @State private var opening: HorizonTelegramPending?
++    @State private var pending: HorizonTelegramPending?
++    @State private var googleAttempt: UUID?
++    @State private var visible = false
++    @State private var interval: UUID?
++    @State private var deferredLogin: HorizonTelegramLinkSession?
++    private var active: Bool { visible && interval != nil && UIApplication.shared.applicationState == .active }
++    private var connected: Bool { model.telegramConnected }
++    @State private var issue: String?
++    @State private var unlinkIntent: HorizonTelegramUnlinkIntent?
++    @State private var showUnlink = false
++    @State private var unlinkNotice: String?
+     private var ru: Bool { HPELocalize.language == "ru" }
+-    private var connected: Bool { model.telegramConnected }
+-
+-    private func openSheet(_ action: HorizonTelegramSheetRequest.Action) {
+-        let session = model.signedIn ? model.myID.map {
+-            HorizonTelegramLinkSession(account: $0, generation: model.horizonPlanSession)
+-        } : nil
+-        sheetRequest = HorizonTelegramSheetRequest(action: action, sessionAtTap: session)
++    private var session: HorizonTelegramLinkSession? {
++        guard model.signedIn, let account = model.myID else { return nil }
++        return HorizonTelegramLinkSession(account: account, generation: model.horizonPlanSession)
++    }
++    private var working: Bool {
++        opening != nil || model.telegramAction != nil || googleAttempt != nil || model.working
+     }
+ 
+     private var telegramBadge: some View {
+@@ -41,7 +75,13 @@
+     }
+ 
+     private var unlinkButton: some View {
+-        Button { openSheet(.unlink) } label: {
++        Button {
++            let tapped = session
++            Task { @MainActor in
++                guard tapped == session else { return }
++                await prepareUnlink()
++            }
++        } label: {
+             Text(ru ? "Отвязать Telegram" : "Unlink Telegram")
+                 .font(.caption.weight(.semibold))
+                 .fixedSize(horizontal: false, vertical: true)
+@@ -52,50 +92,471 @@
+         .accessibilityIdentifier(identifier + "-unlink")
+     }
+ 
++    private func connectTapped() {
++        let tapped = session
++        let epoch = model.horizonPlanSession
++        Task { @MainActor in
++            guard active, !working, epoch == model.horizonPlanSession, tapped == session else { return }
++            if tapped != nil { await issueAndOpen() }
++            else if !model.signedIn { await googleThenLink() }
++        }
++    }
++
++    @ViewBuilder private var visualsControls: some View {
++        Text(ru ? "Telegram аккаунт" : "Telegram account")
++            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
++        if connected {
++            ViewThatFits(in: .horizontal) {
++                HStack(spacing: 10) {
++                    connectionStatus.fixedSize(horizontal: true, vertical: false)
++                    Spacer(minLength: 0)
++                    unlinkButton.fixedSize(horizontal: true, vertical: false)
++                }
++                VStack(alignment: .leading, spacing: 6) {
++                    connectionStatus
++                    unlinkButton
++                }
++            }
++        } else {
++            Button {
++                connectTapped()
++            } label: {
++                HStack(spacing: 10) {
++                    telegramBadge
++                    Text(ru ? "Вход через Telegram" : "Connect Telegram")
++                        .font(.subheadline.weight(.semibold))
++                        .fixedSize(horizontal: false, vertical: true)
++                    Image(systemName: "arrow.right")
++                        .font(.caption.bold()).accessibilityHidden(true)
++                }
++                .foregroundStyle(Lagoon.night)
++                .padding(.horizontal, 12)
++                .frame(maxWidth: 360, minHeight: 44)
++                .background(.white, in: Capsule())
++            }
++            .buttonStyle(FloatPress())
++            .accessibilityIdentifier(identifier)
++        }
++        if working { ProgressView() }
++        if !connected && pending == nil && !working {
++            Text(ru ? "Для Free привязка необязательна." : "Telegram is optional for Free.")
++                .font(.footnote).foregroundStyle(.secondary)
++        }
++    }
++
++    private func compactButton(iconOnly: Bool) -> some View {
++        let linked = connected
++        let title = linked ? (ru ? "Telegram подключён. Отвязать Telegram" : "Telegram connected. Unlink Telegram")
++                           : (ru ? "Вход через Telegram" : "Connect Telegram")
++        return Button {
++            guard linked == connected else { return }
++            if linked {
++                let tapped = session
++                Task { @MainActor in
++                    guard tapped == session else { return }
++                    await prepareUnlink()
++                }
++            } else {
++                connectTapped()
++            }
++        } label: {
++            HStack(spacing: 5) {
++                if working {
++                    ProgressView().controlSize(.small).frame(width: 24, height: 24)
++                } else {
++                    telegramBadge
++                        .overlay(alignment: .bottomTrailing) {
++                            if linked {
++                                Image(systemName: "checkmark.circle.fill")
++                                    .font(.system(size: 12, weight: .bold))
++                                    .symbolRenderingMode(.palette).foregroundStyle(.white, .green)
++                                    .background(Circle().fill(Lagoon.night).padding(-1))
++                                    .offset(x: 3, y: 2)
++                            }
++                        }
++                }
++                if !iconOnly {
++                    Text("Telegram").font(.caption.weight(.semibold))
++                    if linked { Image(systemName: "minus.circle").font(.caption) }
++                }
++            }
++            .foregroundStyle(.white)
++            .padding(.horizontal, iconOnly ? 5 : 9).padding(.vertical, 5)
++            .background(.white.opacity(0.11), in: Capsule())
++            .frame(minWidth: 44, minHeight: 44)
++            .contentShape(Rectangle())
++        }
++        .buttonStyle(.plain)
++        .accessibilityLabel(Text(title))
++        .accessibilityIdentifier(linked ? identifier + "-unlink" : identifier)
++    }
++
++    private func chatRow(_ appearance: LauncherChatPlayerAppearance) -> some View {
++        let identity = ChatIdentity(appearance: appearance, large: true, showPublicID: true)
++            .accessibilityIdentifier("launcher-chat-own-identity")
++        // The large identity's last line is the nickname and public ID.
++        // Keep the action's lifecycle outside the alternatives.
++        return ViewThatFits(in: .horizontal) {
++            HStack(alignment: .lastTextBaseline, spacing: 8) {
++                identity
++                compactButton(iconOnly: false)
++            }.fixedSize(horizontal: true, vertical: false)
++            HStack(alignment: .bottom, spacing: 4) {
++                identity
++                compactButton(iconOnly: true).alignmentGuide(.bottom) { $0.height - 10 }
++            }.fixedSize(horizontal: true, vertical: false)
++            VStack(alignment: .leading, spacing: 0) {
++                identity.fixedSize(horizontal: false, vertical: true)
++                compactButton(iconOnly: true)
++            }
++        }
++    }
++
+     var body: some View {
+         VStack(alignment: .leading, spacing: 8) {
+-            Text(ru ? "Telegram аккаунт" : "Telegram account")
+-                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+-            if connected {
+-                ViewThatFits(in: .horizontal) {
+-                    HStack(spacing: 10) {
+-                        connectionStatus.fixedSize(horizontal: true, vertical: false)
+-                        Spacer(minLength: 0)
+-                        unlinkButton.fixedSize(horizontal: true, vertical: false)
++            if let chatIdentity {
++                chatRow(chatIdentity)
++            } else {
++                visualsControls
++            }
++            if pending != nil && !connected {
++                Text(ru ? "Привязка произойдёт только после вашего подтверждения в Telegram."
++                        : "Linking happens only after you confirm in Telegram.")
++                    .font(.footnote)
++                Text(ru ? "Нажмите «Старт», затем «Подтвердить» или «Отклонить». Запрос действует 5 минут."
++                        : "Tap Start, then Confirm or Decline. The request lasts 5 minutes.").font(.footnote)
++            }
++            if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
++            if let unlinkNotice { Text(unlinkNotice).font(.footnote).foregroundStyle(.green) }
++            if !model.signedIn, let problem = model.problem { Text(problem).font(.footnote).foregroundStyle(.orange) }
++        }
++        .disabled(working)
++        .frame(maxWidth: chatIdentity == nil ? 360 : .infinity, alignment: .leading)
++        .frame(maxWidth: .infinity, alignment: chatIdentity == nil ? .center : .leading)
++        .alert(ru ? "Отвязать Telegram?" : "Unlink Telegram?", isPresented: $showUnlink) {
++            Button(ru ? "Отвязать" : "Unlink", role: .destructive) {
++                let approved = unlinkIntent
++                Task { @MainActor in
++                    guard approved != nil, approved == unlinkIntent else { return }
++                    await confirmUnlink()
++                }
++            }
++            Button(ru ? "Отмена" : "Cancel", role: .cancel) { clearUnlink() }
++        } message: {
++            Text(ru ? "Аккаунт Horizon PE и Premium останутся на месте. Telegram можно привязать снова."
++                    : "Your Horizon PE account and Premium will stay. You can connect Telegram again.")
++        }
++        .task(id: opening) {
++            guard let attempt = opening else { return }
++            do { try await Task.sleep(for: .seconds(12)) } catch { return }
++            guard opening == attempt, pending == attempt, session == attempt.flight.session else { return }
++            opening = nil
++            pending = nil
++            issue = ru ? "Telegram не ответил. Повторите вход." : "Telegram did not respond. Try again."
++        }
++        .task(id: pending) { await clearExpiredPending() }
++        .task(id: unlinkIntent) { await expireUnlinkIntent() }
++        .onChange(of: session) { _, value in
++            if operation?.session != value { stopFlight() }
++            if deferredLogin != value { deferredLogin = nil }
++            if pending?.flight.session != value { pending = nil; opening = nil }
++            if unlinkIntent?.session != value { clearUnlink() }
++            issue = nil
++            unlinkNotice = nil
++        }
++        .onAppear { visible = true }
++        .modifier(HorizonBridgeForeground(interval: $interval))
++        .onChange(of: interval) { _, value in
++            if operation?.interval != value { stopFlight() }
++            if opening?.flight.interval != value { opening = nil }
++        }
++        .onChange(of: connected) { _, linked in
++            if linked { opening = nil; pending = nil; issue = nil; unlinkNotice = nil }
++            else { clearUnlink() }
++        }
++        .task(id: RefreshKey(session: session, interval: interval)) {
++            guard active, let session else { return }
++            if opening?.flight.interval != interval { opening = nil }
++            if operation?.interval != interval { stopFlight() }
++            if deferredLogin == session {
++                deferredLogin = nil
++                await issueAndOpen()
++                return
++            }
++            // Visuals already has a plan reader. Only add bounded checks
++            // there after a handoff, while a decision might be committing.
++            let waiting = pending
++            guard refreshAutomatically || waiting != nil else { return }
++            let start = interval
++            let delays: [UInt64] = waiting == nil ? [0] : [0, 400_000_000, 900_000_000]
++            for delay in delays {
++                if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
++                guard !Task.isCancelled, active, interval == start, self.session == session,
++                      waiting == pending, operation == nil else { return }
++                do {
++                    if try await model.refreshTelegramConnection() {
++                        if !Task.isCancelled, self.session == session, waiting == pending, operation == nil {
++                            issue = nil
++                        }
++                        return
+                     }
+-                    VStack(alignment: .leading, spacing: 6) {
+-                        connectionStatus
+-                        unlinkButton
++                    guard !Task.isCancelled, self.session == session, waiting == pending else { return }
++                    if waiting != nil {
++                        issue = ru ? "Привязка пока не подтверждена. Можно повторить вход."
++                                   : "Link not confirmed yet. You can try again."
+                     }
+-                }
++                } catch {
++                    guard !Task.isCancelled, self.session == session, waiting == pending, active else { return }
++                    issue = ru ? "Статус Telegram недоступен. Повторите попытку." : "Telegram status unavailable. Try again."
++                }
++            }
++        }
++        .onDisappear {
++            opening = nil
++            visible = false
++            stopFlight()
++            pending = nil
++            clearUnlink()
++            googleAttempt = nil
++            deferredLogin = nil
++        }
++    }
++
++    private struct RefreshKey: Equatable {
++        let session: HorizonTelegramLinkSession?
++        let interval: UUID?
++    }
++
++    @MainActor private func stopFlight() {
++        if let operation { model.releaseTelegramAction(operation.id) }
++        operation = nil
++    }
++
++    @MainActor private func startFlight() -> HorizonTelegramLinkFlight? {
++        guard active, !working, !Task.isCancelled, let session else { return nil }
++        guard let interval else { return nil }
++        let flight = HorizonTelegramLinkFlight(session: session, id: UUID(), interval: interval)
++        guard model.claimTelegramAction(flight.id) else { return nil }
++        operation = flight
++        return flight
++    }
++
++    @MainActor private func isCurrent(_ flight: HorizonTelegramLinkFlight) -> Bool {
++        active && flight.interval == interval && model.telegramAction == flight.id && !Task.isCancelled && flight.isCurrent(operation: operation, session: session, visible: visible)
++    }
++
++    @MainActor private func googleThenLink() async {
++        guard visible, !working else { return }
++        let epoch = model.horizonPlanSession
++        issue = nil
++        let login = UUID()
++        googleAttempt = login
++        defer { if googleAttempt == login { googleAttempt = nil } }
++        await model.authenticateGoogle { url, scheme in
++            do { return try await browser.authenticate(using: url, callbackURLScheme: scheme) }
++            catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
++                throw CancellationError()
++            }
++        }
++        guard visible, googleAttempt == login, !Task.isCancelled else { return }
++        guard session != nil else {
++            if model.problem == nil {
++                issue = ru ? "Вход в Horizon PE не завершён. Повторите вход через Google."
++                           : "Horizon PE sign-in was not completed. Try Google again."
++            }
++            return
++        }
++        googleAttempt = nil
++        guard model.horizonPlanSession == epoch, let session else { return }
++        if active { await issueAndOpen() }
++        else { deferredLogin = session }
++    }
++
++    @MainActor private func clearExpiredPending() async {
++        guard let attempt = pending else { return }
++        let delay = max(0, attempt.expiresAt.timeIntervalSinceNow)
++        do { try await Task.sleep(for: .milliseconds(Int64(delay * 1000))) }
++        catch { return }
++        guard !Task.isCancelled, visible, pending == attempt, session == attempt.flight.session else { return }
++        pending = nil
++        opening = nil
++        if !model.telegramConnected {
++            issue = ru ? "Срок запроса истёк. Повторите подключение." : "The request expired. Retry connecting."
++        }
++    }
++
++    @MainActor private func issueAndOpen() async {
++        guard let flight = startFlight() else { return }
++        defer { if operation == flight { stopFlight() } }
++        pending = nil
++        clearUnlink()
++        issue = nil
++        unlinkNotice = nil
++        do {
++            // Do not generate another challenge for an already-linked account.
++            let linked = try await model.refreshTelegramConnection()
++            guard isCurrent(flight), active else { return }
++            if linked || model.telegramConnected { return }
++            let requestedAt = Date()
++            let reply = try await model.issueTelegramLinkCode()
++            guard isCurrent(flight), active, !model.telegramConnected else { return }
++            guard let link = HorizonTelegramDeepLink.make(code: reply.link_code,
++                                                          expiresIn: reply.expires_in,
++                                                          requestedAt: requestedAt, now: Date()) else {
++                issue = ru ? "Срок запроса истёк. Повторите подключение." : "The request expired. Retry connecting."
++                return
++            }
++            // Keep only the pending identity/deadline. Never keep the code in
++            // UI state, clipboard, defaults, analytics, or console output.
++            let waiting = HorizonTelegramPending(flight: flight, expiresAt: link.expiresAt)
++            pending = waiting
++            // Suppress a second tap before UIKit has completed the handoff.
++            opening = waiting
++            UIApplication.shared.open(link.url, options: [:]) { accepted in
++                Task { @MainActor in
++                    guard visible, pending == waiting, session == flight.session else { return }
++                    opening = nil
++                    if !accepted {
++                        pending = nil
++                        issue = ru ? "Не удалось открыть Telegram. Проверьте, что приложение или браузер доступны, и повторите."
++                                   : "Couldn't open Telegram. Check that the app or browser is available, then retry."
++                    }
++                }
++            }
++        } catch {
++            guard isCurrent(flight) else { return }
++            issue = ru ? "Не удалось открыть Telegram. Проверьте интернет и повторите."
++                       : "Couldn't open Telegram. Check your connection, then retry."
++        }
++    }
++
++    private func describeUnlinkError(_ error: HorizonTelegramUnlinkError) -> String {
++        switch error {
++        case .pendingOrders:
++            return ru ? "Есть незавершённый заказ. Завершите его через бота или поддержку, прежде чем отвязывать Telegram."
++                      : "A pending order must be resolved through the bot or support before unlinking Telegram."
++        case .expired, .changed, .notPending:
++            return ru ? "Подтверждение устарело или связь изменилась. Повторите попытку."
++                      : "Confirmation expired or the link changed. Try again."
++        case .upgradeRequired:
++            return ru ? "Для отвязки требуется обновление Horizon PE." : "Update Horizon PE to unlink."
++        case .signInRequired:
++            return ru ? "Войдите в аккаунт Horizon PE снова." : "Sign in to Horizon PE again."
++        case .notLinked:
++            return ru ? "Telegram уже отвязан. Обновите статус." : "Telegram is already unlinked. Refresh the status."
++        case .unavailable:
++            return ru ? "Не удалось проверить результат. Проверьте интернет и обновите статус."
++                      : "Couldn't verify the result. Check your connection and refresh the status."
++        }
++    }
++
++    private func clearUnlink() {
++        unlinkIntent = nil
++        showUnlink = false
++    }
++
++    @MainActor private func expireUnlinkIntent() async {
++        guard let intent = unlinkIntent else { return }
++        let delay = max(0, intent.expiresAt.timeIntervalSinceNow)
++        do { try await Task.sleep(for: .milliseconds(Int64(delay * 1000))) }
++        catch { return }
++        guard !Task.isCancelled, visible, unlinkIntent == intent, session == intent.session else { return }
++        clearUnlink()
++        issue = describeUnlinkError(.expired)
++    }
++
++    @MainActor private func prepareUnlink() async {
++        guard model.telegramConnected, let flight = startFlight() else { return }
++        defer { if operation == flight { stopFlight() } }
++        clearUnlink()
++        pending = nil
++        issue = nil
++        unlinkNotice = nil
++        do {
++            let requestedAt = Date()
++            let reply = try await model.prepareTelegramUnlink()
++            guard isCurrent(flight), active, model.telegramConnected else { return }
++            guard let intent = HorizonTelegramUnlinkIntent.make(session: flight.session, reply: reply,
++                                                                requestedAt: requestedAt, now: Date()) else {
++                issue = describeUnlinkError(.expired); return
++            }
++            unlinkIntent = intent
++            showUnlink = true
++        } catch {
++            guard isCurrent(flight) else { return }
++            let problem = error as? HorizonTelegramUnlinkError ?? .unavailable
++            if problem == .notLinked || problem == .changed || problem == .notPending {
++                await verifyUnlinkStatus(flight: flight, confirmedByServer: false, problem: problem)
+             } else {
+-                Button { openSheet(.connect) } label: {
+-                    HStack(spacing: 10) {
+-                        telegramBadge
+-                        Text(ru ? "Вход через Telegram" : "Connect Telegram")
+-                            .font(.subheadline.weight(.semibold))
+-                            .fixedSize(horizontal: false, vertical: true)
+-                        Image(systemName: "arrow.right")
+-                            .font(.caption.bold()).accessibilityHidden(true)
+-                    }
+-                    .foregroundStyle(Lagoon.night)
+-                    .padding(.horizontal, 12)
+-                    .frame(maxWidth: 360, minHeight: 44)
+-                    .background(.white, in: Capsule())
+-                }
+-                .buttonStyle(FloatPress())
+-                .accessibilityIdentifier(identifier)
+-            }
+-        }
+-        .frame(maxWidth: 360, alignment: .leading)
+-        .frame(maxWidth: .infinity)
+-        .sheet(item: $sheetRequest) { request in HorizonTelegramLinkSheet(model: model, request: request) }
+-        .task(id: model.myID) { if refreshAutomatically { _ = try? await model.refreshTelegramConnection() } }
+-        .onChange(of: phase) { _, value in
+-            if refreshAutomatically && value == .active { Task { _ = try? await model.refreshTelegramConnection() } }
+-        }
+-    }
++                issue = describeUnlinkError(problem)
++            }
++        }
++    }
++
++    @MainActor private func confirmUnlink() async {
++        guard let intent = unlinkIntent, intent.isCurrent(session: session, at: Date()),
++              model.telegramConnected, let flight = startFlight() else {
++            clearUnlink()
++            issue = describeUnlinkError(.expired)
++            return
++        }
++        // The alert's destructive action is the only call site of this method.
++        // Consume the in-memory intent locally before sending; retries require
++        // a fresh prepare and a fresh explicit confirmation.
++        clearUnlink()
++        issue = nil
++        unlinkNotice = nil
++        defer { if operation == flight { stopFlight() } }
++        do {
++            let reply = try await model.confirmTelegramUnlink(intent.unlinkID)
++            guard isCurrent(flight) else { return }
++            await verifyUnlinkStatus(flight: flight, confirmedByServer: !reply.linked,
++                                     problem: reply.linked ? .changed : nil)
++        } catch {
++            guard isCurrent(flight) else { return }
++            let problem = error as? HorizonTelegramUnlinkError ?? .unavailable
++            // A timeout may happen after a committed unlink. Never repeat the
++            // destructive operation automatically; query authoritative status.
++            if problem == .unavailable || problem == .notLinked || problem == .changed || problem == .notPending {
++                await verifyUnlinkStatus(flight: flight, confirmedByServer: false, problem: problem)
++            } else {
++                issue = describeUnlinkError(problem)
++            }
++        }
++    }
++
++    @MainActor private func verifyUnlinkStatus(flight: HorizonTelegramLinkFlight,
++                                              confirmedByServer: Bool, problem: HorizonTelegramUnlinkError?) async {
++        guard isCurrent(flight) else { return }
++        let success = ru ? "Telegram отвязан. Аккаунт Horizon PE и доступ Premium не затронуты."
++                         : "Telegram unlinked. Your Horizon PE account and Premium are unchanged."
++        do {
++            let linked = try await model.refreshTelegramConnection()
++            guard isCurrent(flight) else { return }
++            if !linked {
++                clearUnlink()
++                pending = nil
++                issue = nil
++                unlinkNotice = success
++            } else {
++                unlinkNotice = nil
++                issue = describeUnlinkError(problem ?? .changed)
++            }
++        } catch {
++            guard isCurrent(flight) else { return }
++            if confirmedByServer {
++                // A verified backend decision already cleared the shared link.
++                unlinkNotice = success
++                issue = ru ? "Статус обновится после восстановления интернета."
++                           : "Status will refresh once the connection returns."
++            } else {
++                issue = describeUnlinkError(problem ?? .unavailable)
++            }
++        }
++    }
++
+ }
++
+ 
+ // Foundation-only helpers; no credential storage. The URL exists only for a
+ // single launch attempt. Only the authenticated consent-v2 operation issues it.
+@@ -107,6 +568,7 @@
+ private struct HorizonTelegramLinkFlight: Equatable {
+     let session: HorizonTelegramLinkSession
+     let id: UUID
++    let interval: UUID
+     func isCurrent(operation: Self?, session: HorizonTelegramLinkSession?, visible: Bool) -> Bool {
+         visible && operation == self && session == self.session
+     }
+@@ -146,22 +608,6 @@
+     }
+ }
+ 
+-private struct HorizonTelegramSheetRequest: Identifiable {
+-    enum Action: Equatable { case connect, unlink }
+-    let id = UUID()
+-    let action: Action
+-    let sessionAtTap: HorizonTelegramLinkSession?
+-
+-    func initialOperation(session: HorizonTelegramLinkSession?, connected: Bool) -> Action? {
+-        guard let session, session == sessionAtTap else { return nil }
+-        switch action {
+-        case .connect where !connected: return .connect
+-        case .unlink where connected: return .unlink
+-        default: return nil
+-        }
+-    }
+-}
+-
+ private struct HorizonTelegramUnlinkIntent: Equatable {
+     let session: HorizonTelegramLinkSession
+     let unlinkID: UUID
+@@ -187,378 +633,20 @@
+     }
+ }
+ 
+-private struct HorizonTelegramLinkSheet: View {
+-    @ObservedObject var model: LauncherChatModel
+-    let request: HorizonTelegramSheetRequest
+-    @Environment(\.dismiss) private var dismiss
+-    @Environment(\.scenePhase) private var phase
+-    @Environment(\.openURL) private var openURL
+-    @Environment(\.webAuthenticationSession) private var browser
+-    @State private var operation: HorizonTelegramLinkFlight?
+-    @State private var pending: HorizonTelegramPending?
+-    @State private var googleAttempt: UUID?
+-    @State private var visible = true
+-    @State private var initiallyStarted = false
+-    @State private var issue: String?
+-    @State private var unlinkIntent: HorizonTelegramUnlinkIntent?
+-    @State private var showUnlink = false
+-    @State private var unlinkNotice: String?
+-    private var ru: Bool { HPELocalize.language == "ru" }
+-    private var session: HorizonTelegramLinkSession? {
+-        guard model.signedIn, let account = model.myID else { return nil }
+-        return HorizonTelegramLinkSession(account: account, generation: model.horizonPlanSession)
+-    }
+-    private var working: Bool {
+-        (operation != nil && operation?.session == session) || googleAttempt != nil || model.working
+-    }
+-    private var awaitingConfirmation: Bool { pending?.isCurrent(session: session, at: Date()) == true }
+-
+-    var body: some View {
+-        NavigationStack {
+-            ScrollView {
+-                VStack(alignment: .leading, spacing: 18) {
+-                    Label(ru ? "Подключить Telegram" : "Connect Telegram", systemImage: "paperplane.fill")
+-                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+-                    Text(ru ? "Свяжите Telegram с вашим аккаунтом Horizon PE. Это необязательно и не влияет на доступ к Free."
+-                            : "Link Telegram to your Horizon PE account. This is optional and does not change Free access.")
+-                        .font(.subheadline)
+-                    if model.telegramConnected {
+-                        Label(ru ? "Telegram подключён" : "Telegram connected", systemImage: "checkmark.circle.fill")
+-                            .foregroundStyle(.green).font(.headline)
+-                        Button(ru ? "Отвязать Telegram" : "Unlink Telegram", role: .destructive) {
+-                            Task { await prepareUnlink() }
+-                        }.buttonStyle(.bordered).disabled(working)
+-                    } else if !model.signedIn {
+-                        Text(ru ? "Сначала войдите в аккаунт Horizon PE через Google." : "First sign in to your Horizon PE account with Google.")
+-                        Button(ru ? "Войти через Google" : "Sign in with Google") {
+-                            Task { await googleThenLink() }
+-                        }.buttonStyle(.borderedProminent).disabled(working)
+-                    } else {
+-                        if awaitingConfirmation {
+-                            Text(ru ? "В Telegram нажмите «Старт», затем «Подтвердить» или «Отклонить». После подтверждения вернитесь в Horizon PE."
+-                                    : "In Telegram, tap Start, then Confirm or Decline. After confirming, return to Horizon PE.")
+-                                .font(.subheadline)
+-                            Text(ru ? "Запрос действителен 5 минут." : "The request is valid for 5 minutes.")
+-                                .font(.footnote).foregroundStyle(.secondary)
+-                        } else {
+-                            Text(ru ? "Привязка произойдёт только после вашего подтверждения в Telegram."
+-                                    : "Linking happens only after you confirm in Telegram.")
+-                                .font(.subheadline)
+-                        }
+-                        Button {
+-                            Task { await issueAndOpen() }
+-                        } label: {
+-                            Label(awaitingConfirmation ? (ru ? "Повторить подключение" : "Retry connection")
+-                                                     : (ru ? "Открыть Telegram" : "Open Telegram"),
+-                                  systemImage: "paperplane.fill")
+-                        }.buttonStyle(.borderedProminent).disabled(working)
+-                        Button(ru ? "Проверить привязку" : "Check link") { Task { await refreshStatus(afterReturn: false) } }
+-                            .buttonStyle(.bordered).disabled(working)
+-                    }
+-                    if working { ProgressView() }
+-                    if let unlinkNotice { Text(unlinkNotice).font(.footnote).foregroundStyle(.green) }
+-                    if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
+-                    if let problem = model.problem, !model.signedIn { Text(problem).font(.footnote).foregroundStyle(.orange) }
+-                }.frame(maxWidth: 480, alignment: .leading).padding(20).frame(maxWidth: .infinity)
+-            }
+-            .navigationTitle("Telegram").navigationBarTitleDisplayMode(.inline)
+-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(ru ? "Готово" : "Done") { dismiss() } } }
+-        }
+-        .preferredColorScheme(.dark)
+-        .alert(ru ? "Отвязать Telegram?" : "Unlink Telegram?", isPresented: $showUnlink) {
+-            Button(ru ? "Отвязать" : "Unlink", role: .destructive) { Task { await confirmUnlink() } }
+-            Button(ru ? "Отмена" : "Cancel", role: .cancel) { clearUnlink() }
+-        } message: {
+-            Text(ru ? "Аккаунт Horizon PE и Premium останутся на месте. Telegram можно привязать снова."
+-                    : "Your Horizon PE account and Premium will stay. You can connect Telegram again.")
+-        }
+-        .onAppear { visible = true }
+-        .task {
+-            visible = true
+-            guard !initiallyStarted else { return }
+-            initiallyStarted = true
+-            if let action = request.initialOperation(session: session, connected: model.telegramConnected) {
+-                switch action {
+-                case .connect: await issueAndOpen()
+-                case .unlink: await prepareUnlink()
+-                }
+-            } else if model.signedIn { await refreshStatus(afterReturn: false) }
+-        }
+-        .task(id: pending) { await clearExpiredPending() }
+-        .task(id: unlinkIntent) { await expireUnlinkIntent() }
+-        .onChange(of: session) { _, value in
+-            if operation?.session != value { operation = nil }
+-            if pending?.flight.session != value { pending = nil }
+-            if unlinkIntent?.session != value { clearUnlink() }
+-            issue = nil
+-            unlinkNotice = nil
+-        }
+-        .onChange(of: phase) { _, value in
+-            if value == .active { Task { await refreshStatus(afterReturn: true) } }
+-        }
+-        .onDisappear {
+-            visible = false
+-            operation = nil
+-            pending = nil
+-            clearUnlink()
+-            unlinkNotice = nil
+-            googleAttempt = nil
+-        }
+-    }
+-
+-    @MainActor private func startFlight() -> HorizonTelegramLinkFlight? {
+-        guard visible, phase == .active, !working, !Task.isCancelled, let session else { return nil }
+-        let flight = HorizonTelegramLinkFlight(session: session, id: UUID())
+-        operation = flight
+-        return flight
+-    }
+-
+-    @MainActor private func isCurrent(_ flight: HorizonTelegramLinkFlight) -> Bool {
+-        !Task.isCancelled && flight.isCurrent(operation: operation, session: session, visible: visible)
+-    }
+-
+-    @MainActor private func googleThenLink() async {
+-        guard visible, !working else { return }
+-        let login = UUID()
+-        googleAttempt = login
+-        defer { if googleAttempt == login { googleAttempt = nil } }
+-        await model.authenticateGoogle { url, scheme in
+-            do { return try await browser.authenticate(using: url, callbackURLScheme: scheme) }
+-            catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+-                throw CancellationError()
+-            }
+-        }
+-        guard visible, googleAttempt == login, !Task.isCancelled, session != nil else { return }
+-        googleAttempt = nil
+-        // If a stale unlink sheet led to a new login, recheck status.
+-        // Never reinterpret the unlink action as authorization to relink.
+-        switch request.action {
+-        case .connect: await issueAndOpen()
+-        case .unlink: await refreshStatus(afterReturn: false)
+-        }
+-    }
+-
+-    @MainActor private func clearExpiredPending() async {
+-        guard let attempt = pending else { return }
+-        let delay = max(0, attempt.expiresAt.timeIntervalSinceNow)
+-        do { try await Task.sleep(for: .milliseconds(Int64(delay * 1000))) }
+-        catch { return }
+-        guard !Task.isCancelled, visible, pending == attempt, session == attempt.flight.session else { return }
+-        pending = nil
+-        if !model.telegramConnected {
+-            issue = ru ? "Срок запроса истёк. Повторите подключение." : "The request expired. Retry connecting."
+-        }
+-    }
+-
+-    @MainActor private func issueAndOpen() async {
+-        guard let flight = startFlight() else { return }
+-        defer { if operation == flight { operation = nil } }
+-        pending = nil
+-        clearUnlink()
+-        issue = nil
+-        unlinkNotice = nil
+-        do {
+-            // Do not generate another challenge for an already-linked account.
+-            let linked = try await model.refreshTelegramConnection()
+-            guard isCurrent(flight), phase == .active else { return }
+-            if linked { return }
+-            let requestedAt = Date()
+-            let reply = try await model.issueTelegramLinkCode()
+-            guard isCurrent(flight), phase == .active, !model.telegramConnected else { return }
+-            guard let link = HorizonTelegramDeepLink.make(code: reply.link_code,
+-                                                          expiresIn: reply.expires_in,
+-                                                          requestedAt: requestedAt, now: Date()) else {
+-                issue = ru ? "Срок запроса истёк. Повторите подключение." : "The request expired. Retry connecting."
+-                return
+-            }
+-            // Keep only the pending identity/deadline. Never keep the code in
+-            // UI state, clipboard, defaults, analytics, or console output.
+-            let waiting = HorizonTelegramPending(flight: flight, expiresAt: link.expiresAt)
+-            pending = waiting
+-            openURL(link.url) { accepted in
+-                Task { @MainActor in
+-                    guard visible, pending == waiting, session == flight.session else { return }
+-                    if !accepted {
+-                        pending = nil
+-                        issue = ru ? "Не удалось открыть Telegram. Проверьте, что приложение или браузер доступны, и повторите."
+-                                   : "Couldn't open Telegram. Check that the app or browser is available, then retry."
+-                    }
+-                }
+-            }
+-        } catch is CancellationError {} catch {
+-            guard isCurrent(flight) else { return }
+-            issue = ru ? "Не удалось открыть Telegram. Проверьте интернет и повторите."
+-                       : "Couldn't open Telegram. Check your connection, then retry."
+-        }
+-    }
+-
+-    @MainActor private func refreshStatus(afterReturn: Bool) async {
+-        guard !showUnlink, let flight = startFlight() else { return }
+-        defer { if operation == flight { operation = nil } }
+-        // A short, bounded retry only while the link sheet is awaiting the
+-        // user's decision, because the bot may still be committing it.
+-        // Ordinary Free accounts never receive a persistent polling loop.
+-        let delays: [UInt64] = afterReturn && awaitingConfirmation ? [0, 400_000_000, 900_000_000] : [0]
+-        do {
+-            for delay in delays {
+-                if delay > 0 { try await Task.sleep(nanoseconds: delay) }
+-                guard isCurrent(flight), phase == .active else { return }
+-                let linked = try await model.refreshTelegramConnection()
+-                guard isCurrent(flight), phase == .active else { return }
+-                if linked { pending = nil; issue = nil; return }
+-                if unlinkIntent != nil { clearUnlink() }
+-            }
+-            if let p = pending, !p.isCurrent(session: session, at: Date()) { pending = nil }
+-            if awaitingConfirmation {
+-                issue = ru ? "Привязка пока не подтверждена." : "The link has not been confirmed yet."
+-            } else {
+-                issue = nil
+-            }
+-        } catch is CancellationError {} catch {
+-            guard isCurrent(flight) else { return }
+-            issue = ru ? "Не удалось проверить привязку. Попробуйте ещё раз." : "Couldn't check the link. Try again."
+-        }
+-    }
+-    private func describeUnlinkError(_ error: HorizonTelegramUnlinkError) -> String {
+-        switch error {
+-        case .pendingOrders:
+-            return ru ? "Есть незавершённый заказ. Завершите его через бота или поддержку, прежде чем отвязывать Telegram."
+-                      : "A pending order must be resolved through the bot or support before unlinking Telegram."
+-        case .expired, .changed, .notPending:
+-            return ru ? "Подтверждение устарело или связь изменилась. Повторите попытку."
+-                      : "Confirmation expired or the link changed. Try again."
+-        case .upgradeRequired:
+-            return ru ? "Для отвязки требуется обновление Horizon PE." : "Update Horizon PE to unlink."
+-        case .signInRequired:
+-            return ru ? "Войдите в аккаунт Horizon PE снова." : "Sign in to Horizon PE again."
+-        case .notLinked:
+-            return ru ? "Telegram уже отвязан. Обновите статус." : "Telegram is already unlinked. Refresh the status."
+-        case .unavailable:
+-            return ru ? "Не удалось проверить результат. Проверьте интернет и обновите статус."
+-                      : "Couldn't verify the result. Check your connection and refresh the status."
+-        }
+-    }
+-
+-    private func clearUnlink() {
+-        unlinkIntent = nil
+-        showUnlink = false
+-    }
+-
+-    @MainActor private func expireUnlinkIntent() async {
+-        guard let intent = unlinkIntent else { return }
+-        let delay = max(0, intent.expiresAt.timeIntervalSinceNow)
+-        do { try await Task.sleep(for: .milliseconds(Int64(delay * 1000))) }
+-        catch { return }
+-        guard !Task.isCancelled, visible, unlinkIntent == intent, session == intent.session else { return }
+-        clearUnlink()
+-        issue = describeUnlinkError(.expired)
+-    }
+-
+-    @MainActor private func prepareUnlink() async {
+-        guard model.telegramConnected, let flight = startFlight() else { return }
+-        defer { if operation == flight { operation = nil } }
+-        clearUnlink()
+-        pending = nil
+-        issue = nil
+-        unlinkNotice = nil
+-        do {
+-            let requestedAt = Date()
+-            let reply = try await model.prepareTelegramUnlink()
+-            guard isCurrent(flight), phase == .active, model.telegramConnected else { return }
+-            guard let intent = HorizonTelegramUnlinkIntent.make(session: flight.session, reply: reply,
+-                                                                requestedAt: requestedAt, now: Date()) else {
+-                issue = describeUnlinkError(.expired); return
+-            }
+-            unlinkIntent = intent
+-            showUnlink = true
+-        } catch is CancellationError {} catch {
+-            guard isCurrent(flight) else { return }
+-            let problem = error as? HorizonTelegramUnlinkError ?? .unavailable
+-            if problem == .notLinked || problem == .changed || problem == .notPending {
+-                await verifyUnlinkStatus(flight: flight, confirmedByServer: false, problem: problem)
+-            } else {
+-                issue = describeUnlinkError(problem)
+-            }
+-        }
+-    }
+-
+-    @MainActor private func confirmUnlink() async {
+-        guard let intent = unlinkIntent, intent.isCurrent(session: session, at: Date()),
+-              model.telegramConnected, let flight = startFlight() else {
+-            clearUnlink()
+-            issue = describeUnlinkError(.expired)
+-            return
+-        }
+-        // The alert's destructive action is the only call site of this method.
+-        // Consume the in-memory intent locally before sending; retries require
+-        // a fresh prepare and a fresh explicit confirmation.
+-        clearUnlink()
+-        issue = nil
+-        unlinkNotice = nil
+-        defer { if operation == flight { operation = nil } }
+-        do {
+-            let reply = try await model.confirmTelegramUnlink(intent.unlinkID)
+-            guard isCurrent(flight) else { return }
+-            await verifyUnlinkStatus(flight: flight, confirmedByServer: !reply.linked,
+-                                     problem: reply.linked ? .changed : nil)
+-        } catch is CancellationError {} catch {
+-            guard isCurrent(flight) else { return }
+-            let problem = error as? HorizonTelegramUnlinkError ?? .unavailable
+-            // A timeout may happen after a committed unlink. Never repeat the
+-            // destructive operation automatically; query authoritative status.
+-            if problem == .unavailable || problem == .notLinked || problem == .changed || problem == .notPending {
+-                await verifyUnlinkStatus(flight: flight, confirmedByServer: false, problem: problem)
+-            } else {
+-                issue = describeUnlinkError(problem)
+-            }
+-        }
+-    }
+-
+-    @MainActor private func verifyUnlinkStatus(flight: HorizonTelegramLinkFlight,
+-                                              confirmedByServer: Bool, problem: HorizonTelegramUnlinkError?) async {
+-        guard isCurrent(flight) else { return }
+-        let success = ru ? "Telegram отвязан. Аккаунт Horizon PE и доступ Premium не затронуты."
+-                         : "Telegram unlinked. Your Horizon PE account and Premium are unchanged."
+-        do {
+-            let linked = try await model.refreshTelegramConnection()
+-            guard isCurrent(flight) else { return }
+-            if !linked {
+-                clearUnlink()
+-                pending = nil
+-                issue = nil
+-                unlinkNotice = success
+-            } else {
+-                unlinkNotice = nil
+-                issue = describeUnlinkError(problem ?? .changed)
+-            }
+-        } catch is CancellationError {} catch {
+-            guard isCurrent(flight) else { return }
+-            if confirmedByServer {
+-                // A verified backend decision already cleared the shared link.
+-                unlinkNotice = success
+-                issue = ru ? "Статус обновится после восстановления интернета."
+-                           : "Status will refresh once the connection returns."
+-            } else {
+-                issue = describeUnlinkError(problem ?? .unavailable)
+-            }
+-        }
+-    }
+-
+-}
+-
+-
+ // Display-only. The sample lives only in this visible SwiftUI view; it is
+ // associated with one actor/session and never supplies rights to a module.
+ struct HorizonAccountPlanCard: View {
+     @ObservedObject var model: LauncherChatModel
+-    @Environment(\.scenePhase) private var phase
++    @State private var interval: UUID?
+     @State private var retry = 0
+     @State private var sample: Sample?
+     private var ru: Bool { HPELocalize.language == "ru" }
+     private struct Key: Equatable {
+         let account: UUID?
+         let session: UUID
+-        let active: Bool
++        let interval: UUID?
++        let revision: UUID
++        var active: Bool { interval != nil }
+         let retry: Int
+     }
+     private struct Sample {
+@@ -569,7 +657,7 @@
+     }
+     private var key: Key {
+         Key(account: model.signedIn ? model.myID : nil, session: model.horizonPlanSession,
+-            active: phase == .active, retry: retry)
++            interval: interval, revision: model.planRevision, retry: retry)
+     }
+     private var display: HorizonPlanReport? {
+         guard key.active, let s = sample, s.key == key,
+@@ -579,7 +667,7 @@
+     }
+     private var title: String {
+         let free = ru ? "Ваш план: Free" : "Your plan: Free"
+-        let base = ru ? "Базовый доступ: Free" : "Base access: Free"
++        let base = ru ? "Ваш план" : "Your plan"
+         if key.account == nil { return free }
+         guard let value = display else { return base }
+         switch value {
+@@ -598,7 +686,7 @@
+         let indefinite = ru ? "Действие: бессрочное" : "Duration: lifetime"
+         // Free is the indefinite local base plan, not a local decision to grant
+         // access to any module. Unknown Premium is labeled separately.
+-        guard let value = display else { return indefinite }
++        guard let value = display else { return key.account == nil ? indefinite : nil }
+         switch value {
+         case .premiumLifetime:
+             return ru ? "Действие: бессрочное" : "Duration: lifetime"
+@@ -610,7 +698,8 @@
+             let days = sample?.remainingDays ?? Int(ceil(min(seconds, 315_569_520_000) / 86_400))
+             if ru { return "Истекает через: \(days) дн." }
+             return "Expires in: \(days) " + (days == 1 ? "day" : "days")
+-        case .unknown, .free: return indefinite
++        case .unknown: return nil
++        case .free: return indefinite
+         }
+     }
+ 
+@@ -629,7 +718,7 @@
+         .padding(20).background(Frost(radius:22))
+         .accessibilityIdentifier("visuals-account-plan")
+         .task(id: key) { await update(for: key) }
+-        .onChange(of: phase) { _, value in if value != .active { sample = nil } }
++        .modifier(HorizonBridgeForeground(interval: $interval))
+         .onDisappear { sample = nil }
+     }
+ 
+@@ -640,15 +729,14 @@
+         while !Task.isCancelled, requestKey == key {
+             let end: Date
+             do {
+-                let read = try await model.fetchHorizonAccountReport()
++                let read = try await model.currentHorizonPlan()
+                 guard !Task.isCancelled, requestKey == key, read.account == account else { return }
+                 sample = Sample(key: requestKey, value: read.plan, at: Date(), remainingDays: read.remainingDays)
+                 // No polling for Free, unknown or lifetime. Refresh on screen
+                 // entry, foreground, account change or the explicit button.
+                 guard case .premiumUntil(let deadline) = read.plan else { return }
+                 end = deadline
+-            } catch is CancellationError { return }
+-            catch {
++            } catch {
+                 guard !Task.isCancelled, requestKey == key else { return }
+                 sample = Sample(key: requestKey, value: .unknown, at: Date())
+                 return

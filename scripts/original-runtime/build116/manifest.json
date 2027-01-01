@@ -1,0 +1,15 @@
+{
+  "base_commit": "e27ff43798b77a1d65ecf349eb70555c19a4e641",
+  "base_tree": "f3952d6ac756b9b1d3b689f32ba8e7a23366b096",
+  "patch_sha256": "57e0d3b603eb7547c07d1be1934fece7d57ced6ab8327879b926bd570a39ba5a",
+  "before": {
+    "ios/TelegramLinkButton.swift": "51088d3f2d54d902a76d35f1ceaf697db749e60cae6c35bc55c6007a0707c0b0",
+    "ios/LauncherChatService.swift": "73ecb4305024d814a88ffe903057111ecd7922a3aa7c5ffebcb11bada4e46f17",
+    "ios/LauncherChatPanel.swift": "e22b5372b2f81299fe4ca6a90736381693203383e82f98960ecaacc3d536d804"
+  },
+  "after": {
+    "ios/TelegramLinkButton.swift": "76191ba0cf9b654ae422767b60c1111214bb422df78a39c2cfcd218893fa92a8",
+    "ios/LauncherChatService.swift": "51d766ff399223ce8bce9f89e93b6c3639b3d1446a15ac9966a8644bcced8ab2",
+    "ios/LauncherChatPanel.swift": "c46a9563f48fce06ee0ee966ecf50241452fc9b5eb3c8817c9eadbc9e275465f"
+  }
+}
