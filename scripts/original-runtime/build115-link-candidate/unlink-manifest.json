@@ -1,0 +1,13 @@
+{
+  "base_commit": "d50da63848eb16f4d4df6f93c74ce4b65acf803d",
+  "base_layer": "B115 consent-v2 exact staged source",
+  "patch_sha256": "3ac66ae0f31cf61ce80a2f932915d48a7be5aa893e273ca73be95dc656cff28e",
+  "before": {
+    "ios/TelegramLinkButton.swift": "cbc45e760be4f6b2374ab8210b995cbc63c3d0c48b3236d6e28fc34203004a3f",
+    "ios/LauncherChatService.swift": "688ab4a5fdf2f7614f35159125ed7fae8147bd7c115405dfbc73e263b4b096c2"
+  },
+  "after": {
+    "ios/TelegramLinkButton.swift": "51088d3f2d54d902a76d35f1ceaf697db749e60cae6c35bc55c6007a0707c0b0",
+    "ios/LauncherChatService.swift": "73ecb4305024d814a88ffe903057111ecd7922a3aa7c5ffebcb11bada4e46f17"
+  }
+}

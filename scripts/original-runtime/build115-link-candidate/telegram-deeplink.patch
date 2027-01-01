@@ -1,0 +1,356 @@
+diff --git a/ios/LauncherChatService.swift b/ios/LauncherChatService.swift
+--- a/ios/LauncherChatService.swift
++++ b/ios/LauncherChatService.swift
+@@ -1542,7 +1542,7 @@
+     }
+ 
+     func issueTelegramLinkCode() async throws -> HorizonTelegramLinkCode {
+-        let reply = try await telegramRequest("issue_link", as: HorizonTelegramLinkCode.self)
++        let reply = try await telegramRequest("issue_link_v2", as: HorizonTelegramLinkCode.self)
+         guard reply.ok, reply.expires_in == 300, reply.link_code.utf8.count == 48,
+               reply.link_code.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+         else { throw ChatFailure.signature }
+diff --git a/ios/TelegramLinkButton.swift b/ios/TelegramLinkButton.swift
+--- a/ios/TelegramLinkButton.swift
++++ b/ios/TelegramLinkButton.swift
+@@ -1,5 +1,5 @@
+ import SwiftUI
+-import UIKit
++import Foundation
+ import AuthenticationServices
+ 
+ // Shared by Horizon Visuals and the account's Chat Settings. No payment, new
+@@ -44,23 +44,76 @@
+     }
+ }
+ 
++// Foundation-only helpers; no credential storage. The URL exists only for a
++// single launch attempt. Only the authenticated consent-v2 operation issues it.
++private struct HorizonTelegramLinkSession: Equatable {
++    let account: UUID
++    let generation: UUID
++}
++
++private struct HorizonTelegramLinkFlight: Equatable {
++    let session: HorizonTelegramLinkSession
++    let id: UUID
++    func isCurrent(operation: Self?, session: HorizonTelegramLinkSession?, visible: Bool) -> Bool {
++        visible && operation == self && session == self.session
++    }
++}
++
++private struct HorizonTelegramPending: Equatable {
++    let flight: HorizonTelegramLinkFlight
++    let expiresAt: Date
++    func isCurrent(session: HorizonTelegramLinkSession?, at now: Date) -> Bool {
++        flight.session == session && expiresAt > now
++    }
++}
++
++private struct HorizonTelegramDeepLink {
++    let url: URL
++    let expiresAt: Date
++
++    static func make(code: String, expiresIn: Int, requestedAt: Date, now: Date) -> Self? {
++        guard expiresIn == 300, requestedAt <= now,
++              requestedAt.timeIntervalSinceReferenceDate.isFinite,
++              now.timeIntervalSinceReferenceDate.isFinite,
++              code.utf8.count == 48,
++              code.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
++        else { return nil }
++        // The client takes the earlier request-start time rather than
++        // stretching the server's 5-minute lifetime by network latency.
++        let expiry = requestedAt.addingTimeInterval(TimeInterval(expiresIn))
++        guard expiry > now else { return nil }
++        var c = URLComponents()
++        c.scheme = "https"
++        c.host = "t.me"
++        c.path = "/HorizonPE_bot"
++        c.queryItems = [URLQueryItem(name: "start", value: "link_" + code)]
++        guard let url = c.url,
++              url.absoluteString == "https://t.me/HorizonPE_bot?start=link_" + code else { return nil }
++        return Self(url: url, expiresAt: expiry)
++    }
++}
++
+ private struct HorizonTelegramLinkSheet: View {
+     @ObservedObject var model: LauncherChatModel
+     @Environment(\.dismiss) private var dismiss
+     @Environment(\.scenePhase) private var phase
+     @Environment(\.openURL) private var openURL
+     @Environment(\.webAuthenticationSession) private var browser
+-    @State private var code: String?
+-    @State private var expiresAt: Date?
+-    @State private var codeAccount: UUID?
+-    @State private var working = false
++    @State private var operation: HorizonTelegramLinkFlight?
++    @State private var pending: HorizonTelegramPending?
++    @State private var googleAttempt: UUID?
++    @State private var visible = true
++    @State private var initiallyStarted = false
+     @State private var issue: String?
+-    @State private var copied = false
+     private var ru: Bool { HPELocalize.language == "ru" }
+-    private var validCode: String? {
+-        guard codeAccount == model.myID, let code, let expiresAt, expiresAt > Date() else { return nil }
+-        return code
+-    }
++    private var session: HorizonTelegramLinkSession? {
++        guard model.signedIn, let account = model.myID else { return nil }
++        return HorizonTelegramLinkSession(account: account, generation: model.horizonPlanSession)
++    }
++    private var working: Bool {
++        (operation != nil && operation?.session == session) || googleAttempt != nil || model.working
++    }
++    private var awaitingConfirmation: Bool { pending?.isCurrent(session: session, at: Date()) == true }
+ 
+     var body: some View {
+         NavigationStack {
+@@ -77,43 +130,28 @@
+                     } else if !model.signedIn {
+                         Text(ru ? "Сначала войдите в аккаунт Horizon PE через Google." : "First sign in to your Horizon PE account with Google.")
+                         Button(ru ? "Войти через Google" : "Sign in with Google") {
+-                            Task {
+-                                await model.authenticateGoogle { url, scheme in
+-                                    do { return try await browser.authenticate(using: url, callbackURLScheme: scheme) }
+-                                    catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+-                                        throw CancellationError()
+-                                    }
+-                                }
+-                                await refresh()
+-                            }
+-                        }.buttonStyle(.borderedProminent).disabled(model.working)
++                            Task { await googleThenLink() }
++                        }.buttonStyle(.borderedProminent).disabled(working)
+                     } else {
+-                        if let value = validCode {
+-                            Text(ru ? "1. Скопируйте одноразовый код." : "1. Copy the one-time code.")
+-                            Text(verbatim: value).font(.system(.footnote, design: .monospaced))
+-                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+-                                .accessibilityIdentifier("telegram-link-code")
+-                            Button(copied ? (ru ? "Скопировано" : "Copied") : (ru ? "Скопировать код" : "Copy code")) {
+-                                if let valid = validCode {
+-                                    UIPasteboard.general.setItems([["public.utf8-plain-text": valid]],
+-                                        options: [.localOnly: true, .expirationDate: expiresAt ?? Date()])
+-                                    copied = true
+-                                }
+-                            }.buttonStyle(.bordered)
+-                            Text(ru ? "2. Откройте @HorizonPE_bot, выберите привязку аккаунта и отправьте код только этому боту."
+-                                    : "2. Open @HorizonPE_bot, choose account linking and send the code only to this bot.")
+-                            Button {
+-                                guard validCode != nil, let url = URL(string: "https://t.me/HorizonPE_bot") else { return }
+-                                openURL(url)
+-                            } label: { Label(ru ? "Открыть Telegram" : "Open Telegram", systemImage: "paperplane.fill") }
+-                                .buttonStyle(.borderedProminent)
+-                            Text(ru ? "3. Вернитесь в Horizon PE и проверьте статус. Код действителен 5 минут."
+-                                    : "3. Return to Horizon PE and check the status. The code is valid for 5 minutes.")
++                        if awaitingConfirmation {
++                            Text(ru ? "В Telegram нажмите «Старт», затем «Подтвердить» или «Отклонить». После подтверждения вернитесь в Horizon PE."
++                                    : "In Telegram, tap Start, then Confirm or Decline. After confirming, return to Horizon PE.")
++                                .font(.subheadline)
++                            Text(ru ? "Запрос действителен 5 минут." : "The request is valid for 5 minutes.")
++                                .font(.footnote).foregroundStyle(.secondary)
+                         } else {
+-                            Button(ru ? "Получить код" : "Get code") { Task { await issueCode() } }
+-                                .buttonStyle(.borderedProminent).disabled(working)
++                            Text(ru ? "Привязка произойдёт только после вашего подтверждения в Telegram."
++                                    : "Linking happens only after you confirm in Telegram.")
++                                .font(.subheadline)
+                         }
+-                        Button(ru ? "Проверить привязку" : "Check link") { Task { await refresh() } }
++                        Button {
++                            Task { await issueAndOpen() }
++                        } label: {
++                            Label(awaitingConfirmation ? (ru ? "Повторить подключение" : "Retry connection")
++                                                     : (ru ? "Открыть Telegram" : "Open Telegram"),
++                                  systemImage: "paperplane.fill")
++                        }.buttonStyle(.borderedProminent).disabled(working)
++                        Button(ru ? "Проверить привязку" : "Check link") { Task { await refreshStatus(afterReturn: false) } }
+                             .buttonStyle(.bordered).disabled(working)
+                     }
+                     if working { ProgressView() }
+@@ -125,58 +163,140 @@
+             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(ru ? "Готово" : "Done") { dismiss() } } }
+         }
+         .preferredColorScheme(.dark)
+-        .task(id: model.myID) { clearCode(); await refresh() }
+-        .task(id: expiresAt) { await clearExpiredCode() }
+-        .onChange(of: phase) { _, value in if value == .active { Task { await refresh() } } }
+-        .onDisappear { clearCode() }
+-    }
+-
+-    @MainActor private func clearCode() {
+-        code = nil; codeAccount = nil; expiresAt = nil; copied = false
+-    }
+-    @MainActor private func clearExpiredCode() async {
+-        guard let deadline = expiresAt, let account = codeAccount else { return }
+-        let delay = max(0, deadline.timeIntervalSinceNow)
++        .onAppear { visible = true }
++        .task {
++            visible = true
++            guard !initiallyStarted else { return }
++            initiallyStarted = true
++            if model.signedIn && !model.telegramConnected { await issueAndOpen() }
++            else if model.signedIn { await refreshStatus(afterReturn: false) }
++        }
++        .task(id: pending) { await clearExpiredPending() }
++        .onChange(of: session) { _, value in
++            if operation?.session != value { operation = nil }
++            if pending?.flight.session != value { pending = nil }
++            issue = nil
++        }
++        .onChange(of: phase) { _, value in
++            if value == .active { Task { await refreshStatus(afterReturn: true) } }
++        }
++        .onDisappear {
++            visible = false
++            operation = nil
++            pending = nil
++            googleAttempt = nil
++        }
++    }
++
++    @MainActor private func startFlight() -> HorizonTelegramLinkFlight? {
++        guard visible, phase == .active, !working, !Task.isCancelled, let session else { return nil }
++        let flight = HorizonTelegramLinkFlight(session: session, id: UUID())
++        operation = flight
++        return flight
++    }
++
++    @MainActor private func isCurrent(_ flight: HorizonTelegramLinkFlight) -> Bool {
++        !Task.isCancelled && flight.isCurrent(operation: operation, session: session, visible: visible)
++    }
++
++    @MainActor private func googleThenLink() async {
++        guard visible, !working else { return }
++        let login = UUID()
++        googleAttempt = login
++        defer { if googleAttempt == login { googleAttempt = nil } }
++        await model.authenticateGoogle { url, scheme in
++            do { return try await browser.authenticate(using: url, callbackURLScheme: scheme) }
++            catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
++                throw CancellationError()
++            }
++        }
++        guard visible, googleAttempt == login, !Task.isCancelled, session != nil else { return }
++        googleAttempt = nil
++        // The user's explicit Google sign-in completes first, then the
++        // existing Horizon JWT is used to request the Telegram link.
++        await issueAndOpen()
++    }
++
++    @MainActor private func clearExpiredPending() async {
++        guard let attempt = pending else { return }
++        let delay = max(0, attempt.expiresAt.timeIntervalSinceNow)
+         do { try await Task.sleep(for: .milliseconds(Int64(delay * 1000))) }
+         catch { return }
+-        guard !Task.isCancelled, expiresAt == deadline, codeAccount == account, model.myID == account else { return }
+-        clearCode()
+-        issue = ru ? "Срок кода истёк. Получите новый." : "Code expired. Request a new one."
+-    }
+-    @MainActor private func refresh() async {
+-        guard model.signedIn, !working else { return }
+-        working = true; defer { working = false }
++        guard !Task.isCancelled, visible, pending == attempt, session == attempt.flight.session else { return }
++        pending = nil
++        if !model.telegramConnected {
++            issue = ru ? "Срок запроса истёк. Повторите подключение." : "The request expired. Retry connecting."
++        }
++    }
++
++    @MainActor private func issueAndOpen() async {
++        guard let flight = startFlight() else { return }
++        defer { if operation == flight { operation = nil } }
++        pending = nil
++        issue = nil
+         do {
+-            if try await model.refreshTelegramConnection() { clearCode() }
+-            else if validCode == nil { clearCode() }
+-            issue = nil
+-        } catch is CancellationError {} catch {
+-            issue = ru ? "Не удалось проверить привязку. Попробуйте ещё раз." : "Couldn't check the link. Try again."
+-        }
+-    }
+-    @MainActor private func issueCode() async {
+-        guard !working, let account = model.myID else { return }
+-        working = true; defer { working = false }
+-        do {
+-            // Avoid issuing a fresh code if already linked.
+-            if try await model.refreshTelegramConnection() { clearCode(); issue = nil; return }
++            // Do not generate another challenge for an already-linked account.
++            let linked = try await model.refreshTelegramConnection()
++            guard isCurrent(flight), phase == .active else { return }
++            if linked { return }
+             let requestedAt = Date()
+             let reply = try await model.issueTelegramLinkCode()
+-            guard model.myID == account, !Task.isCancelled else { return }
+-            let deadline = requestedAt.addingTimeInterval(TimeInterval(reply.expires_in))
+-            guard deadline > Date() else {
+-                clearCode()
+-                issue = ru ? "Срок кода истёк. Получите новый." : "Code expired. Request a new one."
++            guard isCurrent(flight), phase == .active, !model.telegramConnected else { return }
++            guard let link = HorizonTelegramDeepLink.make(code: reply.link_code,
++                                                          expiresIn: reply.expires_in,
++                                                          requestedAt: requestedAt, now: Date()) else {
++                issue = ru ? "Срок запроса истёк. Повторите подключение." : "The request expired. Retry connecting."
+                 return
+             }
+-            code = reply.link_code; codeAccount = account
+-            expiresAt = deadline
+-            copied = false; issue = nil
++            // Keep only the pending identity/deadline. Never keep the code in
++            // UI state, clipboard, defaults, analytics, or console output.
++            let waiting = HorizonTelegramPending(flight: flight, expiresAt: link.expiresAt)
++            pending = waiting
++            openURL(link.url) { accepted in
++                Task { @MainActor in
++                    guard visible, pending == waiting, session == flight.session else { return }
++                    if !accepted {
++                        pending = nil
++                        issue = ru ? "Не удалось открыть Telegram. Проверьте, что приложение или браузер доступны, и повторите."
++                                   : "Couldn't open Telegram. Check that the app or browser is available, then retry."
++                    }
++                }
++            }
+         } catch is CancellationError {} catch {
+-            issue = ru ? "Не удалось получить код. Проверьте интернет и повторите." : "Couldn't get a code. Check your connection and try again."
+-        }
+-    }
+-}
++            guard isCurrent(flight) else { return }
++            issue = ru ? "Не удалось открыть Telegram. Проверьте интернет и повторите."
++                       : "Couldn't open Telegram. Check your connection, then retry."
++        }
++    }
++
++    @MainActor private func refreshStatus(afterReturn: Bool) async {
++        guard let flight = startFlight() else { return }
++        defer { if operation == flight { operation = nil } }
++        // A short, bounded retry only while the link sheet is awaiting the
++        // user's decision, because the bot may still be committing it.
++        // Ordinary Free accounts never receive a persistent polling loop.
++        let delays: [UInt64] = afterReturn && awaitingConfirmation ? [0, 400_000_000, 900_000_000] : [0]
++        do {
++            for delay in delays {
++                if delay > 0 { try await Task.sleep(nanoseconds: delay) }
++                guard isCurrent(flight), phase == .active else { return }
++                let linked = try await model.refreshTelegramConnection()
++                guard isCurrent(flight), phase == .active else { return }
++                if linked { pending = nil; issue = nil; return }
++            }
++            if let p = pending, !p.isCurrent(session: session, at: Date()) { pending = nil }
++            if awaitingConfirmation {
++                issue = ru ? "Привязка пока не подтверждена." : "The link has not been confirmed yet."
++            } else {
++                issue = nil
++            }
++        } catch is CancellationError {} catch {
++            guard isCurrent(flight) else { return }
++            issue = ru ? "Не удалось проверить привязку. Попробуйте ещё раз." : "Couldn't check the link. Try again."
++        }
++    }
++}
++
+ 
+ // Display-only. The sample lives only in this visible SwiftUI view; it is
+ // associated with one actor/session and never supplies rights to a module.

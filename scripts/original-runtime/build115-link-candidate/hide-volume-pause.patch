@@ -1,0 +1,18 @@
+--- a/ios/HorizonVisuals.swift
++++ b/ios/HorizonVisuals.swift
+@@ -88,15 +88,6 @@
+                             .font(.footnote).foregroundStyle(.secondary)
+                             .fixedSize(horizontal: false, vertical: true)
+                     }
+-                    Divider().overlay(Color.white.opacity(0.14))
+-                    Toggle(isOn: $volumePause) {
+-                        Label(ru ? "Пауза по громкости" : "Volume pause", systemImage: "speaker.wave.2")
+-                            .font(.subheadline.weight(.medium))
+-                    }.tint(violet).accessibilityIdentifier("visuals-volume-pause")
+-                    Text(ru ? "В игре быстро измените громкость − + − +. После отсчёта Visuals выключатся. Громкость меняется как обычно."
+-                            : "In game, change volume quickly − + − +. Visuals turn off after the countdown. Volume works normally.")
+-                        .font(.footnote).foregroundStyle(.secondary)
+-                        .fixedSize(horizontal: false, vertical: true)
+                 }
+                 if !access.canUse {
+                     Text(access.notice).font(.callout).foregroundStyle(.orange)

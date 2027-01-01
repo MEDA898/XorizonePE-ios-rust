@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "base_commit": "d50da63848eb16f4d4df6f93c74ce4b65acf803d",
+  "file": "ios/HorizonVisuals.swift",
+  "before": "bb659a0e0e32049bade65bde995bffec930073013d472badd123da32edda315f",
+  "after": "133d19c365f8d1df00d796f45abd81f731a55ff4221dcb0eccb4181d7e33223e",
+  "patch": "hide-volume-pause.patch",
+  "patch_sha256": "aecec2b21dcec381295346fd7b25bb5f821e54e16a0b947b202cf4635955487e"
+}

@@ -1,0 +1,24 @@
+{
+  "base_commit": "d50da63848eb16f4d4df6f93c74ce4b65acf803d",
+  "base_stage": "B114 Telegram link + B115 deeplink/unlink; App.swift unchanged by deeplink/unlink",
+  "files": {
+    "ios/App.swift": {
+      "after": "58a5ef585b26407e6e2d0adbe953ecc662350edba8e94b5c4cc61d3e1625a398",
+      "before": "ec2ab7840dc82ed67ff28ce49dfb7cea18ab23ddc76b35f715999d1c20153809"
+    },
+    "ios/PanoramaWorkspace.swift": {
+      "after": "b211931bf204feb03337c61a918673d71bfc2894caf97bd76c894d10a48762b4",
+      "before": "dc64e3dc7b966324cce2e75433909e527e01f9d043779be96f682de35b789d01"
+    }
+  },
+  "historical_b112": "a331ad78226a3b7104a17140623b2ae5fab52269",
+  "patch": "hide-bedrock-settings.patch",
+  "patch_sha256": "fdd94d3fffe8ee837278a1d68f534733f67a971526237a829d06ae73835cc179",
+  "retained": {
+    "ios/HPEBedrockDiagnostic.html": "9dc3290fef3321553a08f4edba282d187ce3d3b3b4c5bc77ed158ab88b42d9aa",
+    "ios/HPEBedrockDiagnostic.swift": "706ba32b1ee9c809f60cb613a1e21084006b48062742ba6be963dc91040488de",
+    "ios/HPEBedrockMenuState.swift": "d70760a60e5448663db0a2908351247cdd9a30fa7381dff3a4a2b8c723e1a568",
+    "ios/HPEBedrockSettingsSection.swift": "24a59dbc1dbf2b52776493d2a8537795a174b88381f3f79f2392c352d7f7e9e2"
+  },
+  "schema": 1
+}

@@ -1,0 +1,43 @@
+diff --git a/ios/App.swift b/ios/App.swift
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -2438,9 +2438,6 @@
+ 
+     @ViewBuilder private func settings(decoding: Bool, wallpaperIssue: String?,
+                                        chooseWallpaper: @escaping () -> Void) -> some View {
+-        PanoramaChapterContent(chapter:.bedrock) {
+-            HPEBedrockSettingsSection().id(PanelChapter.bedrock)
+-        }
+         if look == .panorama {
+             PanoramaChapterContent(chapter:.theme) {
+                 launcherViewCard
+diff --git a/ios/PanoramaWorkspace.swift b/ios/PanoramaWorkspace.swift
+--- a/ios/PanoramaWorkspace.swift
++++ b/ios/PanoramaWorkspace.swift
+@@ -38,7 +38,7 @@
+     var chapters: [PanelChapter] {
+         switch self {
+         case .controls: [.hudControls,.actions,.inventory]
+-        case .settings: [.theme,.layout,.display,.memory,.benchmark,.bedrock,.about]
++        case .settings: [.theme,.layout,.display,.memory,.benchmark,.about]
+         case .profile: [.player,.skin]
+         case .resources: [.package,.source]
+         case .news,.catalog,.assistant,.assistantDM: []
+@@ -98,7 +98,7 @@
+         GeometryReader { geo in
+             let sizes = LauncherLayout(size:geo.size, accessible:type.isAccessibilitySize)
+             let split = sizes.split
+-            let activeChapter: PanelChapter? = split && switchesChapters ? (selectedChapter ?? chapters.first) : nil
++            let activeChapter: PanelChapter? = split && switchesChapters ? (selectedChapter.flatMap { chapters.contains($0) ? $0 : nil } ?? chapters.first) : nil
+             let guiding = split && switchesChapters && assistantRequest?.id != guidedChapter && assistantRequest != nil
+             let layout = split ? AnyLayout(HStackLayout(alignment:.top,spacing:16))
+                                : AnyLayout(VStackLayout(alignment:.leading,spacing:8))
+@@ -172,7 +172,7 @@
+                                 AssistantStep(id:$0.id,target:.chapter($0.chapter))
+                             } : nil, reader:scroll) { id, visible in
+                                 guard let request = assistantRequest, request.id == id else { return }
+-                                guard visible else { assistantDidReveal(request,false); return }
++                                guard visible, chapters.contains(request.chapter) else { assistantDidReveal(request,false); return }
+                                 pointer?.click()
+                                 selectedChapter = request.chapter
+                                 guidedChapter = id
