@@ -1,0 +1,1063 @@
+diff --git a/engine/crates/horizon-client/src/game/visual_text.rs b/engine/crates/horizon-client/src/game/visual_text.rs
+index 97a171f221b2c09418dda3264d11cffc13cc4e4c..0423550e8e12d99cebe6ef356b2a5364a0d6b278 100644
+--- a/engine/crates/horizon-client/src/game/visual_text.rs
++++ b/engine/crates/horizon-client/src/game/visual_text.rs
+@@ -176,3 +176,26 @@ mod tests {
+         close(import);
+     }
+ }
++
++// B117. Single-slot native mailboxes. No Rust pointers escape the call.
++pub mod hv117 {
++    use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
++    pub static REQUEST: Mutex<Option<String>> = Mutex::new(None);
++    pub static REPLY: Mutex<Option<(String,std::time::Instant)>> = Mutex::new(None);
++    pub static READY: AtomicBool = AtomicBool::new(false);
++    pub fn deliver(s:String) {
++        if let Ok(mut r)=REPLY.lock() {
++            *r=Some((s,std::time::Instant::now()));
++            READY.store(true,Ordering::Release);
++        }
++    }
++    pub fn take()->Option<(String,std::time::Instant)> {
++        if READY.swap(false,Ordering::AcqRel) { REPLY.lock().ok()?.take() } else {None}
++    }
++    pub fn enqueue(s:String)->bool {
++        let Ok(mut pending)=REQUEST.lock() else{return false};
++        if pending.as_ref().is_some_and(|p|p!="{}"){return false}
++        *pending=Some(s);
++        true
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/mod.rs b/engine/crates/horizon-client/src/game/visuals/mod.rs
+index 6ab51517b74f3997497b6e68231d0f32cc5e8335..646763f55c81ab6ade0d532c6e92d1278644e973 100644
+--- a/engine/crates/horizon-client/src/game/visuals/mod.rs
++++ b/engine/crates/horizon-client/src/game/visuals/mod.rs
+@@ -130,6 +130,7 @@ struct Motion {
+     confirmed: Option<f32>,
+ }
+ pub(super) struct State {
++    access117: ui::Access,
+     store: Store,
+     dir: std::path::PathBuf,
+     mode: Mode,
+@@ -213,6 +214,7 @@ impl State {
+     pub(super) fn load() -> Self {
+         let dir = Game::game_dir().join("HorizonVisuals");
+         Self {
++            access117: Default::default(),
+             store: Store::load(&dir.join("profiles.json")),
+             dir: dir.clone(),
+             mode: Mode::Play,
+@@ -283,9 +285,10 @@ impl State {
+         }
+     }
+     fn cfg(&self) -> &Profile {
+-        &self.store.profiles[self.store.active]
++        self.access117.profile(&self.store.profiles[self.store.active])
+     }
+     fn cfg_mut(&mut self) -> &mut Profile {
++        self.access117.view.take();
+         &mut self.store.profiles[self.store.active]
+     }
+     pub(super) fn get(&self, f: Fx) -> Settings {
+@@ -745,6 +748,7 @@ impl Game<'_> {
+         }
+     }
+     pub(super) fn visuals_tick(&mut self) {
++        self.visuals.premium_sync();
+         if self.res.rest.get().is_none() {self.visuals.sync_test_access();return;}
+         if let Some(start) = self.visuals.pausing
+             && (pause::remaining(start,Instant::now()).is_none() || !self.visuals.accessible()
+@@ -967,8 +971,8 @@ impl Game<'_> {
+         }
+         let pos = DVec3::new(player.position.x, player.position.y, player.position.z);
+         v.location.xyz = pos.to_array();
+-        if v.pausing.is_none() {v.scripts.load(&v.dir);}
+-        if v.scripts.active() {
++        if v.pausing.is_none() && !v.gated117("s9") {v.scripts.load(&v.dir);}
++        if !v.gated117("s9.run") && !v.gated117("s9.list") && v.scripts.active() {
+             v.scripts.pump(ui::ScriptFrame{elapsed:now,dt,health:player.health.health(),fps:v.fps,
+                 speed:v.motion.bps,local_flight:flight_permit,airborne:!player.ground.on_ground,
+                 position:pos.to_array(),heading:[self.yaw,self.pitch],
+@@ -1143,6 +1147,7 @@ impl Game<'_> {
+         fov: f32,
+         title: bool,
+     ) {
++        self.visuals.premium_sync();
+         self.update_pin(camera,yaw,pitch,title);
+         let mut canvas = std::mem::take(&mut self.renderer.as_mut().unwrap().hv_canvas);
+         let v = &mut self.visuals;
+@@ -1224,17 +1229,17 @@ mod drop_tests {
+ }
+ 
+ impl State {
+-    pub(super) fn scripts_running(&self)->bool{self.scripts.active()}
++    pub(super) fn scripts_running(&self)->bool{!self.gated117("s9.run") && self.scripts.active()}
+     pub(super) fn typing_script(&self)->bool{
+         self.accessible() && self.mode==Mode::Menu && self.category==9 && self.query.is_empty()
+-            && self.typing.is_none() && self.scripts.editing()
++            && !self.gated117("s9.edit") && !self.access117.editing() && self.typing.is_none() && self.scripts.editing()
+     }
+     pub(super) fn script_append(&mut self,text:&str)->bool {
+         self.accessible() && self.mode==Mode::Menu && self.category==9 && self.query.is_empty()
+-            && self.typing.is_none() && self.scripts.append(text)
++            && !self.gated117("s9.edit") && !self.access117.editing() && self.typing.is_none() && self.scripts.append(text)
+     }
+     pub(super) fn script_flight(&mut self,allowed:bool,manual:bool)->bool {
+-        let ok=allowed && self.accessible() && !self.modal() && self.free_position().is_none();
++        let ok=allowed && !self.gated117("s9.run") && self.accessible() && !self.modal() && self.free_position().is_none();
+         self.scripts.flight_input(ok,manual)
+     }
+ }
+diff --git a/engine/crates/horizon-client/src/game/visuals/premium-keys.json b/engine/crates/horizon-client/src/game/visuals/premium-keys.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..9fe1ae629c9d6f8ad9c60f663df6fe4f80dcf677
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/premium-keys.json
+@@ -0,0 +1 @@
++["s0","s0.Arrows","s0.Arrows.accent","s0.Arrows.back","s0.Arrows.bind","s0.Arrows.button","s0.Arrows.color.0","s0.Arrows.color.1","s0.Arrows.color.2","s0.Arrows.color.3","s0.Arrows.color.4","s0.Arrows.color.5","s0.Arrows.color.6","s0.Arrows.color.custom","s0.Arrows.filter.0","s0.Arrows.filter.1","s0.Arrows.filter.10","s0.Arrows.filter.11","s0.Arrows.filter.12","s0.Arrows.filter.13","s0.Arrows.filter.14","s0.Arrows.filter.15","s0.Arrows.filter.2","s0.Arrows.filter.3","s0.Arrows.filter.4","s0.Arrows.filter.5","s0.Arrows.filter.6","s0.Arrows.filter.7","s0.Arrows.filter.8","s0.Arrows.filter.9","s0.Arrows.flag.0","s0.Arrows.flag.1","s0.Arrows.flag.2","s0.Arrows.flag.3","s0.Arrows.frame","s0.Arrows.layout","s0.Arrows.part.0","s0.Arrows.part.1","s0.Arrows.part.2","s0.Arrows.part.3","s0.Arrows.part.4","s0.Arrows.part.5","s0.Arrows.preview","s0.Arrows.style.0","s0.Arrows.style.1","s0.Arrows.trace","s0.Arrows.value.0","s0.Arrows.value.1","s0.Arrows.value.2","s0.Arrows.value.3","s0.Arrows.value.4","s0.Arrows.value.5","s0.Arrows.value.6","s0.Arrows.value.7","s0.Blast","s0.Blast.accent","s0.Blast.back","s0.Blast.bind","s0.Blast.button","s0.Blast.color.0","s0.Blast.color.1","s0.Blast.color.2","s0.Blast.color.3","s0.Blast.color.4","s0.Blast.color.5","s0.Blast.color.6","s0.Blast.color.custom","s0.Blast.flag.0","s0.Blast.flag.1","s0.Blast.flag.2","s0.Blast.flag.3","s0.Blast.layout","s0.Blast.preview","s0.Blast.style.0","s0.Blast.style.1","s0.Blast.style.2","s0.Blast.style.3","s0.Blast.style.4","s0.Blast.value.0","s0.Blast.value.1","s0.Blast.value.2","s0.Blast.value.3","s0.Blast.value.4","s0.Blast.value.5","s0.Blast.value.6","s0.Blast.value.7","s0.Block","s0.Block.accent","s0.Block.back","s0.Block.bind","s0.Block.button","s0.Block.color.0","s0.Block.color.1","s0.Block.color.2","s0.Block.color.3","s0.Block.color.4","s0.Block.color.5","s0.Block.color.6","s0.Block.color.custom","s0.Block.flag.0","s0.Block.flag.1","s0.Block.flag.2","s0.Block.flag.3","s0.Block.layout","s0.Block.preview","s0.Block.value.0","s0.Block.value.1","s0.Block.value.2","s0.Block.value.3","s0.Block.value.4","s0.Block.value.5","s0.Block.value.6","s0.Block.value.7","s0.Confirm","s0.Confirm.accent","s0.Confirm.back","s0.Confirm.bind","s0.Confirm.button","s0.Confirm.color.0","s0.Confirm.color.1","s0.Confirm.color.2","s0.Confirm.color.3","s0.Confirm.color.4","s0.Confirm.color.5","s0.Confirm.color.6","s0.Confirm.color.custom","s0.Confirm.flag.0","s0.Confirm.flag.1","s0.Confirm.flag.2","s0.Confirm.flag.3","s0.Confirm.layout","s0.Confirm.preview","s0.Confirm.style.0","s0.Confirm.style.1","s0.Confirm.style.2","s0.Confirm.style.3","s0.Confirm.value.0","s0.Confirm.value.1","s0.Confirm.value.2","s0.Confirm.value.3","s0.Confirm.value.4","s0.Confirm.value.5","s0.Confirm.value.6","s0.Confirm.value.7","s0.Crit","s0.Crit.accent","s0.Crit.back","s0.Crit.bind","s0.Crit.button","s0.Crit.color.0","s0.Crit.color.1","s0.Crit.color.2","s0.Crit.color.3","s0.Crit.color.4","s0.Crit.color.5","s0.Crit.color.6","s0.Crit.color.custom","s0.Crit.flag.0","s0.Crit.flag.1","s0.Crit.flag.2","s0.Crit.flag.3","s0.Crit.layout","s0.Crit.preview","s0.Crit.style.0","s0.Crit.style.1","s0.Crit.style.2","s0.Crit.value.0","s0.Crit.value.1","s0.Crit.value.2","s0.Crit.value.3","s0.Crit.value.4","s0.Crit.value.5","s0.Crit.value.6","s0.Crit.value.7","s0.Cross","s0.Cross.accent","s0.Cross.back","s0.Cross.bind","s0.Cross.button","s0.Cross.color.0","s0.Cross.color.1","s0.Cross.color.2","s0.Cross.color.3","s0.Cross.color.4","s0.Cross.color.5","s0.Cross.color.6","s0.Cross.color.custom","s0.Cross.flag.0","s0.Cross.flag.1","s0.Cross.flag.2","s0.Cross.flag.3","s0.Cross.layout","s0.Cross.preview","s0.Cross.style.0","s0.Cross.style.1","s0.Cross.style.2","s0.Cross.style.3","s0.Cross.value.0","s0.Cross.value.1","s0.Cross.value.2","s0.Cross.value.3","s0.Cross.value.4","s0.Cross.value.5","s0.Cross.value.6","s0.Cross.value.7","s0.EntityEsp","s0.EntityEsp.accent","s0.EntityEsp.back","s0.EntityEsp.bind","s0.EntityEsp.button","s0.EntityEsp.color.0","s0.EntityEsp.color.1","s0.EntityEsp.color.2","s0.EntityEsp.color.3","s0.EntityEsp.color.4","s0.EntityEsp.color.5","s0.EntityEsp.color.6","s0.EntityEsp.color.custom","s0.EntityEsp.filter.0","s0.EntityEsp.filter.1","s0.EntityEsp.filter.10","s0.EntityEsp.filter.11","s0.EntityEsp.filter.12","s0.EntityEsp.filter.13","s0.EntityEsp.filter.14","s0.EntityEsp.filter.15","s0.EntityEsp.filter.2","s0.EntityEsp.filter.3","s0.EntityEsp.filter.4","s0.EntityEsp.filter.5","s0.EntityEsp.filter.6","s0.EntityEsp.filter.7","s0.EntityEsp.filter.8","s0.EntityEsp.filter.9","s0.EntityEsp.flag.0","s0.EntityEsp.flag.1","s0.EntityEsp.flag.2","s0.EntityEsp.flag.3","s0.EntityEsp.frame","s0.EntityEsp.layout","s0.EntityEsp.part.0","s0.EntityEsp.part.1","s0.EntityEsp.part.2","s0.EntityEsp.part.3","s0.EntityEsp.part.4","s0.EntityEsp.part.5","s0.EntityEsp.preview","s0.EntityEsp.style.0","s0.EntityEsp.style.1","s0.EntityEsp.style.2","s0.EntityEsp.style.3","s0.EntityEsp.style.4","s0.EntityEsp.trace","s0.EntityEsp.value.0","s0.EntityEsp.value.1","s0.EntityEsp.value.2","s0.EntityEsp.value.3","s0.EntityEsp.value.4","s0.EntityEsp.value.5","s0.EntityEsp.value.6","s0.EntityEsp.value.7","s0.Focus","s0.Focus.accent","s0.Focus.back","s0.Focus.bind","s0.Focus.button","s0.Focus.color.0","s0.Focus.color.1","s0.Focus.color.2","s0.Focus.color.3","s0.Focus.color.4","s0.Focus.color.5","s0.Focus.color.6","s0.Focus.color.custom","s0.Focus.flag.0","s0.Focus.flag.1","s0.Focus.flag.2","s0.Focus.flag.3","s0.Focus.layout","s0.Focus.preview","s0.Focus.style.0","s0.Focus.style.1","s0.Focus.style.2","s0.Focus.style.3","s0.Focus.value.0","s0.Focus.value.1","s0.Focus.value.2","s0.Focus.value.3","s0.Focus.value.4","s0.Focus.value.5","s0.Focus.value.6","s0.Focus.value.7","s0.Glint","s0.Glint.accent","s0.Glint.back","s0.Glint.bind","s0.Glint.button","s0.Glint.color.0","s0.Glint.color.1","s0.Glint.color.2","s0.Glint.color.3","s0.Glint.color.4","s0.Glint.color.5","s0.Glint.color.6","s0.Glint.color.custom","s0.Glint.flag.0","s0.Glint.flag.1","s0.Glint.flag.2","s0.Glint.flag.3","s0.Glint.layout","s0.Glint.preview","s0.Glint.value.0","s0.Glint.value.1","s0.Glint.value.2","s0.Glint.value.3","s0.Glint.value.4","s0.Glint.value.5","s0.Glint.value.6","s0.Glint.value.7","s0.Hit","s0.Hit.accent","s0.Hit.back","s0.Hit.bind","s0.Hit.button","s0.Hit.color.0","s0.Hit.color.1","s0.Hit.color.2","s0.Hit.color.3","s0.Hit.color.4","s0.Hit.color.5","s0.Hit.color.6","s0.Hit.color.custom","s0.Hit.flag.0","s0.Hit.flag.1","s0.Hit.flag.2","s0.Hit.flag.3","s0.Hit.layout","s0.Hit.preview","s0.Hit.style.0","s0.Hit.style.1","s0.Hit.style.2","s0.Hit.style.3","s0.Hit.value.0","s0.Hit.value.1","s0.Hit.value.2","s0.Hit.value.3","s0.Hit.value.4","s0.Hit.value.5","s0.Hit.value.6","s0.Hit.value.7","s0.HurtSound","s0.HurtSound.accent","s0.HurtSound.back","s0.HurtSound.bind","s0.HurtSound.button","s0.HurtSound.color.0","s0.HurtSound.color.1","s0.HurtSound.color.2","s0.HurtSound.color.3","s0.HurtSound.color.4","s0.HurtSound.color.5","s0.HurtSound.color.6","s0.HurtSound.color.custom","s0.HurtSound.flag.0","s0.HurtSound.flag.1","s0.HurtSound.flag.2","s0.HurtSound.flag.3","s0.HurtSound.layout","s0.HurtSound.preview","s0.HurtSound.style.0","s0.HurtSound.style.1","s0.HurtSound.style.2","s0.HurtSound.style.3","s0.HurtSound.value.0","s0.HurtSound.value.1","s0.HurtSound.value.2","s0.HurtSound.value.3","s0.HurtSound.value.4","s0.HurtSound.value.5","s0.HurtSound.value.6","s0.HurtSound.value.7","s0.ItemTags","s0.ItemTags.accent","s0.ItemTags.back","s0.ItemTags.bind","s0.ItemTags.button","s0.ItemTags.color.0","s0.ItemTags.color.1","s0.ItemTags.color.2","s0.ItemTags.color.3","s0.ItemTags.color.4","s0.ItemTags.color.5","s0.ItemTags.color.6","s0.ItemTags.color.custom","s0.ItemTags.filter.0","s0.ItemTags.filter.1","s0.ItemTags.filter.10","s0.ItemTags.filter.11","s0.ItemTags.filter.12","s0.ItemTags.filter.13","s0.ItemTags.filter.14","s0.ItemTags.filter.15","s0.ItemTags.filter.2","s0.ItemTags.filter.3","s0.ItemTags.filter.4","s0.ItemTags.filter.5","s0.ItemTags.filter.6","s0.ItemTags.filter.7","s0.ItemTags.filter.8","s0.ItemTags.filter.9","s0.ItemTags.flag.0","s0.ItemTags.flag.1","s0.ItemTags.flag.2","s0.ItemTags.flag.3","s0.ItemTags.frame","s0.ItemTags.layout","s0.ItemTags.part.0","s0.ItemTags.part.1","s0.ItemTags.part.2","s0.ItemTags.part.3","s0.ItemTags.part.4","s0.ItemTags.part.5","s0.ItemTags.preview","s0.ItemTags.style.0","s0.ItemTags.style.1","s0.ItemTags.style.2","s0.ItemTags.trace","s0.ItemTags.value.0","s0.ItemTags.value.1","s0.ItemTags.value.2","s0.ItemTags.value.3","s0.ItemTags.value.4","s0.ItemTags.value.5","s0.ItemTags.value.6","s0.ItemTags.value.7","s0.Items","s0.Items.accent","s0.Items.back","s0.Items.bind","s0.Items.button","s0.Items.color.0","s0.Items.color.1","s0.Items.color.2","s0.Items.color.3","s0.Items.color.4","s0.Items.color.5","s0.Items.color.6","s0.Items.color.custom","s0.Items.flag.0","s0.Items.flag.1","s0.Items.flag.2","s0.Items.flag.3","s0.Items.layout","s0.Items.preview","s0.Items.value.0","s0.Items.value.1","s0.Items.value.2","s0.Items.value.3","s0.Items.value.4","s0.Items.value.5","s0.Items.value.6","s0.Items.value.7","s0.Jump","s0.Jump.accent","s0.Jump.back","s0.Jump.bind","s0.Jump.button","s0.Jump.color.0","s0.Jump.color.1","s0.Jump.color.2","s0.Jump.color.3","s0.Jump.color.4","s0.Jump.color.5","s0.Jump.color.6","s0.Jump.color.custom","s0.Jump.flag.0","s0.Jump.flag.1","s0.Jump.flag.2","s0.Jump.flag.3","s0.Jump.layout","s0.Jump.preview","s0.Jump.style.0","s0.Jump.style.1","s0.Jump.style.2","s0.Jump.style.3","s0.Jump.style.4","s0.Jump.value.0","s0.Jump.value.1","s0.Jump.value.2","s0.Jump.value.3","s0.Jump.value.4","s0.Jump.value.5","s0.Jump.value.6","s0.Jump.value.7","s0.PlayerEsp","s0.PlayerEsp.accent","s0.PlayerEsp.back","s0.PlayerEsp.bind","s0.PlayerEsp.button","s0.PlayerEsp.color.0","s0.PlayerEsp.color.1","s0.PlayerEsp.color.2","s0.PlayerEsp.color.3","s0.PlayerEsp.color.4","s0.PlayerEsp.color.5","s0.PlayerEsp.color.6","s0.PlayerEsp.color.custom","s0.PlayerEsp.filter.0","s0.PlayerEsp.filter.1","s0.PlayerEsp.filter.10","s0.PlayerEsp.filter.11","s0.PlayerEsp.filter.12","s0.PlayerEsp.filter.13","s0.PlayerEsp.filter.14","s0.PlayerEsp.filter.15","s0.PlayerEsp.filter.2","s0.PlayerEsp.filter.3","s0.PlayerEsp.filter.4","s0.PlayerEsp.filter.5","s0.PlayerEsp.filter.6","s0.PlayerEsp.filter.7","s0.PlayerEsp.filter.8","s0.PlayerEsp.filter.9","s0.PlayerEsp.flag.0","s0.PlayerEsp.flag.1","s0.PlayerEsp.flag.2","s0.PlayerEsp.flag.3","s0.PlayerEsp.frame","s0.PlayerEsp.layout","s0.PlayerEsp.part.0","s0.PlayerEsp.part.1","s0.PlayerEsp.part.2","s0.PlayerEsp.part.3","s0.PlayerEsp.part.4","s0.PlayerEsp.part.5","s0.PlayerEsp.preview","s0.PlayerEsp.style.0","s0.PlayerEsp.style.1","s0.PlayerEsp.style.2","s0.PlayerEsp.style.3","s0.PlayerEsp.style.4","s0.PlayerEsp.trace","s0.PlayerEsp.value.0","s0.PlayerEsp.value.1","s0.PlayerEsp.value.2","s0.PlayerEsp.value.3","s0.PlayerEsp.value.4","s0.PlayerEsp.value.5","s0.PlayerEsp.value.6","s0.PlayerEsp.value.7","s0.Predict","s0.Predict.accent","s0.Predict.back","s0.Predict.bind","s0.Predict.button","s0.Predict.color.0","s0.Predict.color.1","s0.Predict.color.2","s0.Predict.color.3","s0.Predict.color.4","s0.Predict.color.5","s0.Predict.color.6","s0.Predict.color.custom","s0.Predict.flag.0","s0.Predict.flag.1","s0.Predict.flag.2","s0.Predict.flag.3","s0.Predict.layout","s0.Predict.preview","s0.Predict.style.0","s0.Predict.style.1","s0.Predict.style.2","s0.Predict.value.0","s0.Predict.value.1","s0.Predict.value.2","s0.Predict.value.3","s0.Predict.value.4","s0.Predict.value.5","s0.Predict.value.6","s0.Predict.value.7","s0.Projectiles","s0.Projectiles.accent","s0.Projectiles.back","s0.Projectiles.bind","s0.Projectiles.button","s0.Projectiles.color.0","s0.Projectiles.color.1","s0.Projectiles.color.2","s0.Projectiles.color.3","s0.Projectiles.color.4","s0.Projectiles.color.5","s0.Projectiles.color.6","s0.Projectiles.color.custom","s0.Projectiles.flag.0","s0.Projectiles.flag.1","s0.Projectiles.flag.2","s0.Projectiles.flag.3","s0.Projectiles.layout","s0.Projectiles.preview","s0.Projectiles.style.0","s0.Projectiles.style.1","s0.Projectiles.style.2","s0.Projectiles.value.0","s0.Projectiles.value.1","s0.Projectiles.value.2","s0.Projectiles.value.3","s0.Projectiles.value.4","s0.Projectiles.value.5","s0.Projectiles.value.6","s0.Projectiles.value.7","s0.Sound","s0.Sound.accent","s0.Sound.back","s0.Sound.bind","s0.Sound.button","s0.Sound.color.0","s0.Sound.color.1","s0.Sound.color.2","s0.Sound.color.3","s0.Sound.color.4","s0.Sound.color.5","s0.Sound.color.6","s0.Sound.color.custom","s0.Sound.flag.0","s0.Sound.flag.1","s0.Sound.flag.2","s0.Sound.flag.3","s0.Sound.layout","s0.Sound.preview","s0.Sound.style.0","s0.Sound.style.1","s0.Sound.style.2","s0.Sound.style.3","s0.Sound.value.0","s0.Sound.value.1","s0.Sound.value.2","s0.Sound.value.3","s0.Sound.value.4","s0.Sound.value.5","s0.Sound.value.6","s0.Sound.value.7","s0.Tnt","s0.Tnt.accent","s0.Tnt.back","s0.Tnt.bind","s0.Tnt.button","s0.Tnt.color.0","s0.Tnt.color.1","s0.Tnt.color.2","s0.Tnt.color.3","s0.Tnt.color.4","s0.Tnt.color.5","s0.Tnt.color.6","s0.Tnt.color.custom","s0.Tnt.flag.0","s0.Tnt.flag.1","s0.Tnt.flag.2","s0.Tnt.flag.3","s0.Tnt.layout","s0.Tnt.preview","s0.Tnt.style.0","s0.Tnt.style.1","s0.Tnt.value.0","s0.Tnt.value.1","s0.Tnt.value.2","s0.Tnt.value.3","s0.Tnt.value.4","s0.Tnt.value.5","s0.Tnt.value.6","s0.Tnt.value.7","s0.Trail","s0.Trail.accent","s0.Trail.back","s0.Trail.bind","s0.Trail.button","s0.Trail.color.0","s0.Trail.color.1","s0.Trail.color.2","s0.Trail.color.3","s0.Trail.color.4","s0.Trail.color.5","s0.Trail.color.6","s0.Trail.color.custom","s0.Trail.flag.0","s0.Trail.flag.1","s0.Trail.flag.2","s0.Trail.flag.3","s0.Trail.layout","s0.Trail.preview","s0.Trail.value.0","s0.Trail.value.1","s0.Trail.value.2","s0.Trail.value.3","s0.Trail.value.4","s0.Trail.value.5","s0.Trail.value.6","s0.Trail.value.7","s0.Vignette","s0.Vignette.accent","s0.Vignette.back","s0.Vignette.bind","s0.Vignette.button","s0.Vignette.color.0","s0.Vignette.color.1","s0.Vignette.color.2","s0.Vignette.color.3","s0.Vignette.color.4","s0.Vignette.color.5","s0.Vignette.color.6","s0.Vignette.color.custom","s0.Vignette.flag.0","s0.Vignette.flag.1","s0.Vignette.flag.2","s0.Vignette.flag.3","s0.Vignette.layout","s0.Vignette.preview","s0.Vignette.value.0","s0.Vignette.value.1","s0.Vignette.value.2","s0.Vignette.value.3","s0.Vignette.value.4","s0.Vignette.value.5","s0.Vignette.value.6","s0.Vignette.value.7","s1","s1.Aspect","s1.Aspect.accent","s1.Aspect.back","s1.Aspect.bind","s1.Aspect.button","s1.Aspect.color.0","s1.Aspect.color.1","s1.Aspect.color.2","s1.Aspect.color.3","s1.Aspect.color.4","s1.Aspect.color.5","s1.Aspect.color.6","s1.Aspect.color.custom","s1.Aspect.flag.0","s1.Aspect.flag.1","s1.Aspect.flag.2","s1.Aspect.flag.3","s1.Aspect.layout","s1.Aspect.preview","s1.Aspect.style.0","s1.Aspect.style.1","s1.Aspect.style.2","s1.Aspect.style.3","s1.Aspect.value.0","s1.Aspect.value.1","s1.Aspect.value.2","s1.Aspect.value.3","s1.Aspect.value.4","s1.Aspect.value.5","s1.Aspect.value.6","s1.Aspect.value.7","s1.Clip","s1.Clip.accent","s1.Clip.back","s1.Clip.bind","s1.Clip.button","s1.Clip.color.0","s1.Clip.color.1","s1.Clip.color.2","s1.Clip.color.3","s1.Clip.color.4","s1.Clip.color.5","s1.Clip.color.6","s1.Clip.color.custom","s1.Clip.flag.0","s1.Clip.flag.1","s1.Clip.flag.2","s1.Clip.flag.3","s1.Clip.layout","s1.Clip.preview","s1.Clip.value.0","s1.Clip.value.1","s1.Clip.value.2","s1.Clip.value.3","s1.Clip.value.4","s1.Clip.value.5","s1.Clip.value.6","s1.Clip.value.7","s1.Filters","s1.Filters.accent","s1.Filters.back","s1.Filters.bind","s1.Filters.button","s1.Filters.color.0","s1.Filters.color.1","s1.Filters.color.2","s1.Filters.color.3","s1.Filters.color.4","s1.Filters.color.5","s1.Filters.color.6","s1.Filters.color.custom","s1.Filters.flag.0","s1.Filters.flag.1","s1.Filters.flag.2","s1.Filters.flag.3","s1.Filters.layout","s1.Filters.preview","s1.Filters.value.0","s1.Filters.value.1","s1.Filters.value.2","s1.Filters.value.3","s1.Filters.value.4","s1.Filters.value.5","s1.Filters.value.6","s1.Filters.value.7","s1.Fire","s1.Fire.accent","s1.Fire.back","s1.Fire.bind","s1.Fire.button","s1.Fire.color.0","s1.Fire.color.1","s1.Fire.color.2","s1.Fire.color.3","s1.Fire.color.4","s1.Fire.color.5","s1.Fire.color.6","s1.Fire.color.custom","s1.Fire.flag.0","s1.Fire.flag.1","s1.Fire.flag.2","s1.Fire.flag.3","s1.Fire.layout","s1.Fire.preview","s1.Fire.style.0","s1.Fire.style.1","s1.Fire.style.2","s1.Fire.style.3","s1.Fire.value.0","s1.Fire.value.1","s1.Fire.value.2","s1.Fire.value.3","s1.Fire.value.4","s1.Fire.value.5","s1.Fire.value.6","s1.Fire.value.7","s1.Fov","s1.Fov.accent","s1.Fov.back","s1.Fov.bind","s1.Fov.button","s1.Fov.color.0","s1.Fov.color.1","s1.Fov.color.2","s1.Fov.color.3","s1.Fov.color.4","s1.Fov.color.5","s1.Fov.color.6","s1.Fov.color.custom","s1.Fov.flag.0","s1.Fov.flag.1","s1.Fov.flag.2","s1.Fov.flag.3","s1.Fov.layout","s1.Fov.preview","s1.Fov.value.0","s1.Fov.value.1","s1.Fov.value.2","s1.Fov.value.3","s1.Fov.value.4","s1.Fov.value.5","s1.Fov.value.6","s1.Fov.value.7","s1.Free","s1.Free.accent","s1.Free.back","s1.Free.bind","s1.Free.button","s1.Free.color.0","s1.Free.color.1","s1.Free.color.2","s1.Free.color.3","s1.Free.color.4","s1.Free.color.5","s1.Free.color.6","s1.Free.color.custom","s1.Free.flag.0","s1.Free.flag.1","s1.Free.flag.2","s1.Free.flag.3","s1.Free.layout","s1.Free.preview","s1.Free.value.0","s1.Free.value.1","s1.Free.value.2","s1.Free.value.3","s1.Free.value.4","s1.Free.value.5","s1.Free.value.6","s1.Free.value.7","s1.Look","s1.Look.accent","s1.Look.back","s1.Look.bind","s1.Look.button","s1.Look.color.0","s1.Look.color.1","s1.Look.color.2","s1.Look.color.3","s1.Look.color.4","s1.Look.color.5","s1.Look.color.6","s1.Look.color.custom","s1.Look.flag.0","s1.Look.flag.1","s1.Look.flag.2","s1.Look.flag.3","s1.Look.layout","s1.Look.preview","s1.Look.value.0","s1.Look.value.1","s1.Look.value.2","s1.Look.value.3","s1.Look.value.4","s1.Look.value.5","s1.Look.value.6","s1.Look.value.7","s1.NoBob","s1.NoBob.accent","s1.NoBob.back","s1.NoBob.bind","s1.NoBob.button","s1.NoBob.color.0","s1.NoBob.color.1","s1.NoBob.color.2","s1.NoBob.color.3","s1.NoBob.color.4","s1.NoBob.color.5","s1.NoBob.color.6","s1.NoBob.color.custom","s1.NoBob.flag.0","s1.NoBob.flag.1","s1.NoBob.flag.2","s1.NoBob.flag.3","s1.NoBob.layout","s1.NoBob.preview","s1.NoBob.value.0","s1.NoBob.value.1","s1.NoBob.value.2","s1.NoBob.value.3","s1.NoBob.value.4","s1.NoBob.value.5","s1.NoBob.value.6","s1.NoBob.value.7","s1.NoHurt","s1.NoHurt.accent","s1.NoHurt.back","s1.NoHurt.bind","s1.NoHurt.button","s1.NoHurt.color.0","s1.NoHurt.color.1","s1.NoHurt.color.2","s1.NoHurt.color.3","s1.NoHurt.color.4","s1.NoHurt.color.5","s1.NoHurt.color.6","s1.NoHurt.color.custom","s1.NoHurt.flag.0","s1.NoHurt.flag.1","s1.NoHurt.flag.2","s1.NoHurt.flag.3","s1.NoHurt.layout","s1.NoHurt.preview","s1.NoHurt.value.0","s1.NoHurt.value.1","s1.NoHurt.value.2","s1.NoHurt.value.3","s1.NoHurt.value.4","s1.NoHurt.value.5","s1.NoHurt.value.6","s1.NoHurt.value.7","s1.Shield","s1.Shield.accent","s1.Shield.back","s1.Shield.bind","s1.Shield.button","s1.Shield.color.0","s1.Shield.color.1","s1.Shield.color.2","s1.Shield.color.3","s1.Shield.color.4","s1.Shield.color.5","s1.Shield.color.6","s1.Shield.color.custom","s1.Shield.flag.0","s1.Shield.flag.1","s1.Shield.flag.2","s1.Shield.flag.3","s1.Shield.layout","s1.Shield.preview","s1.Shield.value.0","s1.Shield.value.1","s1.Shield.value.2","s1.Shield.value.3","s1.Shield.value.4","s1.Shield.value.5","s1.Shield.value.6","s1.Shield.value.7","s1.Swing","s1.Swing.accent","s1.Swing.back","s1.Swing.bind","s1.Swing.button","s1.Swing.color.0","s1.Swing.color.1","s1.Swing.color.2","s1.Swing.color.3","s1.Swing.color.4","s1.Swing.color.5","s1.Swing.color.6","s1.Swing.color.custom","s1.Swing.flag.0","s1.Swing.flag.1","s1.Swing.flag.2","s1.Swing.flag.3","s1.Swing.layout","s1.Swing.preview","s1.Swing.style.0","s1.Swing.style.1","s1.Swing.style.2","s1.Swing.style.3","s1.Swing.style.4","s1.Swing.style.5","s1.Swing.style.6","s1.Swing.style.7","s1.Swing.value.0","s1.Swing.value.1","s1.Swing.value.2","s1.Swing.value.3","s1.Swing.value.4","s1.Swing.value.5","s1.Swing.value.6","s1.Swing.value.7","s1.Swords","s1.Swords.accent","s1.Swords.back","s1.Swords.bind","s1.Swords.button","s1.Swords.color.0","s1.Swords.color.1","s1.Swords.color.2","s1.Swords.color.3","s1.Swords.color.4","s1.Swords.color.5","s1.Swords.color.6","s1.Swords.color.custom","s1.Swords.flag.0","s1.Swords.flag.1","s1.Swords.flag.2","s1.Swords.flag.3","s1.Swords.layout","s1.Swords.model.0","s1.Swords.model.1","s1.Swords.model.2","s1.Swords.model.3","s1.Swords.model.4","s1.Swords.model.5","s1.Swords.preview","s1.Swords.style.0","s1.Swords.style.1","s1.Swords.style.2","s1.Swords.value.0","s1.Swords.value.1","s1.Swords.value.2","s1.Swords.value.3","s1.Swords.value.4","s1.Swords.value.5","s1.Swords.value.6","s1.Swords.value.7","s1.View","s1.View.accent","s1.View.back","s1.View.bind","s1.View.button","s1.View.color.0","s1.View.color.1","s1.View.color.2","s1.View.color.3","s1.View.color.4","s1.View.color.5","s1.View.color.6","s1.View.color.custom","s1.View.flag.0","s1.View.flag.1","s1.View.flag.2","s1.View.flag.3","s1.View.layout","s1.View.preview","s1.View.value.0","s1.View.value.1","s1.View.value.2","s1.View.value.3","s1.View.value.4","s1.View.value.5","s1.View.value.6","s1.View.value.7","s1.Zoom","s1.Zoom.accent","s1.Zoom.back","s1.Zoom.bind","s1.Zoom.button","s1.Zoom.color.0","s1.Zoom.color.1","s1.Zoom.color.2","s1.Zoom.color.3","s1.Zoom.color.4","s1.Zoom.color.5","s1.Zoom.color.6","s1.Zoom.color.custom","s1.Zoom.flag.0","s1.Zoom.flag.1","s1.Zoom.flag.2","s1.Zoom.flag.3","s1.Zoom.layout","s1.Zoom.preview","s1.Zoom.value.0","s1.Zoom.value.1","s1.Zoom.value.2","s1.Zoom.value.3","s1.Zoom.value.4","s1.Zoom.value.5","s1.Zoom.value.6","s1.Zoom.value.7","s10","s10.Aura","s10.Aura.accent","s10.Aura.back","s10.Aura.bind","s10.Aura.button","s10.Aura.color.0","s10.Aura.color.1","s10.Aura.color.2","s10.Aura.color.3","s10.Aura.color.4","s10.Aura.color.5","s10.Aura.color.6","s10.Aura.color.custom","s10.Aura.flag.0","s10.Aura.flag.1","s10.Aura.flag.2","s10.Aura.flag.3","s10.Aura.layout","s10.Aura.preview","s10.Aura.style.0","s10.Aura.style.1","s10.Aura.style.2","s10.Aura.value.0","s10.Aura.value.1","s10.Aura.value.2","s10.Aura.value.3","s10.Aura.value.4","s10.Aura.value.5","s10.Aura.value.6","s10.Aura.value.7","s10.AutoArmor","s10.AutoArmor.accent","s10.AutoArmor.back","s10.AutoArmor.bind","s10.AutoArmor.button","s10.AutoArmor.color.0","s10.AutoArmor.color.1","s10.AutoArmor.color.2","s10.AutoArmor.color.3","s10.AutoArmor.color.4","s10.AutoArmor.color.5","s10.AutoArmor.color.6","s10.AutoArmor.color.custom","s10.AutoArmor.flag.0","s10.AutoArmor.flag.1","s10.AutoArmor.flag.2","s10.AutoArmor.flag.3","s10.AutoArmor.layout","s10.AutoArmor.preview","s10.AutoArmor.value.0","s10.AutoArmor.value.1","s10.AutoArmor.value.2","s10.AutoArmor.value.3","s10.AutoArmor.value.4","s10.AutoArmor.value.5","s10.AutoArmor.value.6","s10.AutoArmor.value.7","s10.Gg","s10.Gg.accent","s10.Gg.back","s10.Gg.bind","s10.Gg.button","s10.Gg.color.0","s10.Gg.color.1","s10.Gg.color.2","s10.Gg.color.3","s10.Gg.color.4","s10.Gg.color.5","s10.Gg.color.6","s10.Gg.color.custom","s10.Gg.flag.0","s10.Gg.flag.1","s10.Gg.flag.2","s10.Gg.flag.3","s10.Gg.layout","s10.Gg.message","s10.Gg.preview","s10.Gg.style.0","s10.Gg.style.1","s10.Gg.style.2","s10.Gg.value.0","s10.Gg.value.1","s10.Gg.value.2","s10.Gg.value.3","s10.Gg.value.4","s10.Gg.value.5","s10.Gg.value.6","s10.Gg.value.7","s10.Totem","s10.Totem.accent","s10.Totem.back","s10.Totem.bind","s10.Totem.button","s10.Totem.color.0","s10.Totem.color.1","s10.Totem.color.2","s10.Totem.color.3","s10.Totem.color.4","s10.Totem.color.5","s10.Totem.color.6","s10.Totem.color.custom","s10.Totem.flag.0","s10.Totem.flag.1","s10.Totem.flag.2","s10.Totem.flag.3","s10.Totem.layout","s10.Totem.preview","s10.Totem.style.0","s10.Totem.style.1","s10.Totem.value.0","s10.Totem.value.1","s10.Totem.value.2","s10.Totem.value.3","s10.Totem.value.4","s10.Totem.value.5","s10.Totem.value.6","s10.Totem.value.7","s10.Weapon","s10.Weapon.accent","s10.Weapon.back","s10.Weapon.bind","s10.Weapon.button","s10.Weapon.color.0","s10.Weapon.color.1","s10.Weapon.color.2","s10.Weapon.color.3","s10.Weapon.color.4","s10.Weapon.color.5","s10.Weapon.color.6","s10.Weapon.color.custom","s10.Weapon.flag.0","s10.Weapon.flag.1","s10.Weapon.flag.2","s10.Weapon.flag.3","s10.Weapon.layout","s10.Weapon.preview","s10.Weapon.value.0","s10.Weapon.value.1","s10.Weapon.value.2","s10.Weapon.value.3","s10.Weapon.value.4","s10.Weapon.value.5","s10.Weapon.value.6","s10.Weapon.value.7","s11","s11.AirPlace","s11.AirPlace.accent","s11.AirPlace.back","s11.AirPlace.bind","s11.AirPlace.button","s11.AirPlace.color.0","s11.AirPlace.color.1","s11.AirPlace.color.2","s11.AirPlace.color.3","s11.AirPlace.color.4","s11.AirPlace.color.5","s11.AirPlace.color.6","s11.AirPlace.color.custom","s11.AirPlace.flag.0","s11.AirPlace.flag.1","s11.AirPlace.flag.2","s11.AirPlace.flag.3","s11.AirPlace.layout","s11.AirPlace.preview","s11.AirPlace.value.0","s11.AirPlace.value.1","s11.AirPlace.value.2","s11.AirPlace.value.3","s11.AirPlace.value.4","s11.AirPlace.value.5","s11.AirPlace.value.6","s11.AirPlace.value.7","s11.Container","s11.Container.accent","s11.Container.back","s11.Container.bind","s11.Container.button","s11.Container.color.0","s11.Container.color.1","s11.Container.color.2","s11.Container.color.3","s11.Container.color.4","s11.Container.color.5","s11.Container.color.6","s11.Container.color.custom","s11.Container.flag.0","s11.Container.flag.1","s11.Container.flag.2","s11.Container.flag.3","s11.Container.layout","s11.Container.preview","s11.Container.value.0","s11.Container.value.1","s11.Container.value.2","s11.Container.value.3","s11.Container.value.4","s11.Container.value.5","s11.Container.value.6","s11.Container.value.7","s11.Excavate","s11.Excavate.accent","s11.Excavate.area","s11.Excavate.back","s11.Excavate.bind","s11.Excavate.button","s11.Excavate.color.0","s11.Excavate.color.1","s11.Excavate.color.2","s11.Excavate.color.3","s11.Excavate.color.4","s11.Excavate.color.5","s11.Excavate.color.6","s11.Excavate.color.custom","s11.Excavate.flag.0","s11.Excavate.flag.1","s11.Excavate.flag.2","s11.Excavate.flag.3","s11.Excavate.layout","s11.Excavate.preview","s11.Excavate.queue","s11.Excavate.run","s11.Excavate.value.0","s11.Excavate.value.1","s11.Excavate.value.2","s11.Excavate.value.3","s11.Excavate.value.4","s11.Excavate.value.5","s11.Excavate.value.6","s11.Excavate.value.7","s11.FastPlace","s11.FastPlace.accent","s11.FastPlace.back","s11.FastPlace.bind","s11.FastPlace.button","s11.FastPlace.color.0","s11.FastPlace.color.1","s11.FastPlace.color.2","s11.FastPlace.color.3","s11.FastPlace.color.4","s11.FastPlace.color.5","s11.FastPlace.color.6","s11.FastPlace.color.custom","s11.FastPlace.flag.0","s11.FastPlace.flag.1","s11.FastPlace.flag.2","s11.FastPlace.flag.3","s11.FastPlace.layout","s11.FastPlace.preview","s11.FastPlace.value.0","s11.FastPlace.value.1","s11.FastPlace.value.2","s11.FastPlace.value.3","s11.FastPlace.value.4","s11.FastPlace.value.5","s11.FastPlace.value.6","s11.FastPlace.value.7","s11.Harvest","s11.Harvest.accent","s11.Harvest.area","s11.Harvest.back","s11.Harvest.bind","s11.Harvest.button","s11.Harvest.color.0","s11.Harvest.color.1","s11.Harvest.color.2","s11.Harvest.color.3","s11.Harvest.color.4","s11.Harvest.color.5","s11.Harvest.color.6","s11.Harvest.color.custom","s11.Harvest.flag.0","s11.Harvest.flag.1","s11.Harvest.flag.2","s11.Harvest.flag.3","s11.Harvest.layout","s11.Harvest.preview","s11.Harvest.queue","s11.Harvest.run","s11.Harvest.value.0","s11.Harvest.value.1","s11.Harvest.value.2","s11.Harvest.value.3","s11.Harvest.value.4","s11.Harvest.value.5","s11.Harvest.value.6","s11.Harvest.value.7","s11.Tool","s11.Tool.accent","s11.Tool.back","s11.Tool.bind","s11.Tool.button","s11.Tool.color.0","s11.Tool.color.1","s11.Tool.color.2","s11.Tool.color.3","s11.Tool.color.4","s11.Tool.color.5","s11.Tool.color.6","s11.Tool.color.custom","s11.Tool.flag.0","s11.Tool.flag.1","s11.Tool.flag.2","s11.Tool.flag.3","s11.Tool.layout","s11.Tool.preview","s11.Tool.value.0","s11.Tool.value.1","s11.Tool.value.2","s11.Tool.value.3","s11.Tool.value.4","s11.Tool.value.5","s11.Tool.value.6","s11.Tool.value.7","s2","s2.Bright","s2.Bright.accent","s2.Bright.back","s2.Bright.bind","s2.Bright.button","s2.Bright.color.0","s2.Bright.color.1","s2.Bright.color.2","s2.Bright.color.3","s2.Bright.color.4","s2.Bright.color.5","s2.Bright.color.6","s2.Bright.color.custom","s2.Bright.flag.0","s2.Bright.flag.1","s2.Bright.flag.2","s2.Bright.flag.3","s2.Bright.layout","s2.Bright.preview","s2.Bright.value.0","s2.Bright.value.1","s2.Bright.value.2","s2.Bright.value.3","s2.Bright.value.4","s2.Bright.value.5","s2.Bright.value.6","s2.Bright.value.7","s2.Clouds","s2.Clouds.accent","s2.Clouds.back","s2.Clouds.bind","s2.Clouds.button","s2.Clouds.color.0","s2.Clouds.color.1","s2.Clouds.color.2","s2.Clouds.color.3","s2.Clouds.color.4","s2.Clouds.color.5","s2.Clouds.color.6","s2.Clouds.color.custom","s2.Clouds.flag.0","s2.Clouds.flag.1","s2.Clouds.flag.2","s2.Clouds.flag.3","s2.Clouds.layout","s2.Clouds.preview","s2.Clouds.style.0","s2.Clouds.style.1","s2.Clouds.value.0","s2.Clouds.value.1","s2.Clouds.value.2","s2.Clouds.value.3","s2.Clouds.value.4","s2.Clouds.value.5","s2.Clouds.value.6","s2.Clouds.value.7","s2.Dust","s2.Dust.accent","s2.Dust.back","s2.Dust.bind","s2.Dust.button","s2.Dust.color.0","s2.Dust.color.1","s2.Dust.color.2","s2.Dust.color.3","s2.Dust.color.4","s2.Dust.color.5","s2.Dust.color.6","s2.Dust.color.custom","s2.Dust.flag.0","s2.Dust.flag.1","s2.Dust.flag.2","s2.Dust.flag.3","s2.Dust.layout","s2.Dust.preview","s2.Dust.style.0","s2.Dust.style.1","s2.Dust.style.2","s2.Dust.value.0","s2.Dust.value.1","s2.Dust.value.2","s2.Dust.value.3","s2.Dust.value.4","s2.Dust.value.5","s2.Dust.value.6","s2.Dust.value.7","s2.Fog","s2.Fog.accent","s2.Fog.back","s2.Fog.bind","s2.Fog.button","s2.Fog.color.0","s2.Fog.color.1","s2.Fog.color.2","s2.Fog.color.3","s2.Fog.color.4","s2.Fog.color.5","s2.Fog.color.6","s2.Fog.color.custom","s2.Fog.flag.0","s2.Fog.flag.1","s2.Fog.flag.2","s2.Fog.flag.3","s2.Fog.layout","s2.Fog.preview","s2.Fog.value.0","s2.Fog.value.1","s2.Fog.value.2","s2.Fog.value.3","s2.Fog.value.4","s2.Fog.value.5","s2.Fog.value.6","s2.Fog.value.7","s2.Minerals","s2.Minerals.accent","s2.Minerals.back","s2.Minerals.bind","s2.Minerals.button","s2.Minerals.color.0","s2.Minerals.color.1","s2.Minerals.color.2","s2.Minerals.color.3","s2.Minerals.color.4","s2.Minerals.color.5","s2.Minerals.color.6","s2.Minerals.color.custom","s2.Minerals.filter.0","s2.Minerals.filter.1","s2.Minerals.filter.10","s2.Minerals.filter.11","s2.Minerals.filter.12","s2.Minerals.filter.13","s2.Minerals.filter.14","s2.Minerals.filter.15","s2.Minerals.filter.2","s2.Minerals.filter.3","s2.Minerals.filter.4","s2.Minerals.filter.5","s2.Minerals.filter.6","s2.Minerals.filter.7","s2.Minerals.filter.8","s2.Minerals.filter.9","s2.Minerals.flag.0","s2.Minerals.flag.1","s2.Minerals.flag.2","s2.Minerals.flag.3","s2.Minerals.frame","s2.Minerals.layout","s2.Minerals.ore.0","s2.Minerals.ore.1","s2.Minerals.ore.10","s2.Minerals.ore.11","s2.Minerals.ore.12","s2.Minerals.ore.13","s2.Minerals.ore.14","s2.Minerals.ore.15","s2.Minerals.ore.2","s2.Minerals.ore.3","s2.Minerals.ore.4","s2.Minerals.ore.5","s2.Minerals.ore.6","s2.Minerals.ore.7","s2.Minerals.ore.8","s2.Minerals.ore.9","s2.Minerals.part.0","s2.Minerals.part.1","s2.Minerals.part.2","s2.Minerals.part.3","s2.Minerals.part.4","s2.Minerals.part.5","s2.Minerals.preview","s2.Minerals.style.0","s2.Minerals.style.1","s2.Minerals.style.2","s2.Minerals.trace","s2.Minerals.value.0","s2.Minerals.value.1","s2.Minerals.value.2","s2.Minerals.value.3","s2.Minerals.value.4","s2.Minerals.value.5","s2.Minerals.value.6","s2.Minerals.value.7","s2.NoClouds","s2.NoClouds.accent","s2.NoClouds.back","s2.NoClouds.bind","s2.NoClouds.button","s2.NoClouds.color.0","s2.NoClouds.color.1","s2.NoClouds.color.2","s2.NoClouds.color.3","s2.NoClouds.color.4","s2.NoClouds.color.5","s2.NoClouds.color.6","s2.NoClouds.color.custom","s2.NoClouds.flag.0","s2.NoClouds.flag.1","s2.NoClouds.flag.2","s2.NoClouds.flag.3","s2.NoClouds.layout","s2.NoClouds.preview","s2.NoClouds.value.0","s2.NoClouds.value.1","s2.NoClouds.value.2","s2.NoClouds.value.3","s2.NoClouds.value.4","s2.NoClouds.value.5","s2.NoClouds.value.6","s2.NoClouds.value.7","s2.Saturation","s2.Saturation.accent","s2.Saturation.back","s2.Saturation.bind","s2.Saturation.button","s2.Saturation.color.0","s2.Saturation.color.1","s2.Saturation.color.2","s2.Saturation.color.3","s2.Saturation.color.4","s2.Saturation.color.5","s2.Saturation.color.6","s2.Saturation.color.custom","s2.Saturation.flag.0","s2.Saturation.flag.1","s2.Saturation.flag.2","s2.Saturation.flag.3","s2.Saturation.layout","s2.Saturation.preview","s2.Saturation.value.0","s2.Saturation.value.1","s2.Saturation.value.2","s2.Saturation.value.3","s2.Saturation.value.4","s2.Saturation.value.5","s2.Saturation.value.6","s2.Saturation.value.7","s2.Sky","s2.Sky.accent","s2.Sky.back","s2.Sky.bind","s2.Sky.button","s2.Sky.color.0","s2.Sky.color.1","s2.Sky.color.2","s2.Sky.color.3","s2.Sky.color.4","s2.Sky.color.5","s2.Sky.color.6","s2.Sky.color.custom","s2.Sky.flag.0","s2.Sky.flag.1","s2.Sky.flag.2","s2.Sky.flag.3","s2.Sky.layout","s2.Sky.preview","s2.Sky.style.0","s2.Sky.style.1","s2.Sky.style.2","s2.Sky.style.3","s2.Sky.style.4","s2.Sky.style.5","s2.Sky.value.0","s2.Sky.value.1","s2.Sky.value.2","s2.Sky.value.3","s2.Sky.value.4","s2.Sky.value.5","s2.Sky.value.6","s2.Sky.value.7","s2.Storage","s2.Storage.accent","s2.Storage.back","s2.Storage.bind","s2.Storage.button","s2.Storage.color.0","s2.Storage.color.1","s2.Storage.color.2","s2.Storage.color.3","s2.Storage.color.4","s2.Storage.color.5","s2.Storage.color.6","s2.Storage.color.custom","s2.Storage.filter.0","s2.Storage.filter.1","s2.Storage.filter.10","s2.Storage.filter.11","s2.Storage.filter.12","s2.Storage.filter.13","s2.Storage.filter.14","s2.Storage.filter.15","s2.Storage.filter.2","s2.Storage.filter.3","s2.Storage.filter.4","s2.Storage.filter.5","s2.Storage.filter.6","s2.Storage.filter.7","s2.Storage.filter.8","s2.Storage.filter.9","s2.Storage.flag.0","s2.Storage.flag.1","s2.Storage.flag.2","s2.Storage.flag.3","s2.Storage.frame","s2.Storage.layout","s2.Storage.part.0","s2.Storage.part.1","s2.Storage.part.2","s2.Storage.part.3","s2.Storage.part.4","s2.Storage.part.5","s2.Storage.preview","s2.Storage.style.0","s2.Storage.style.1","s2.Storage.style.2","s2.Storage.trace","s2.Storage.value.0","s2.Storage.value.1","s2.Storage.value.2","s2.Storage.value.3","s2.Storage.value.4","s2.Storage.value.5","s2.Storage.value.6","s2.Storage.value.7","s2.Time","s2.Time.accent","s2.Time.back","s2.Time.bind","s2.Time.button","s2.Time.color.0","s2.Time.color.1","s2.Time.color.2","s2.Time.color.3","s2.Time.color.4","s2.Time.color.5","s2.Time.color.6","s2.Time.color.custom","s2.Time.flag.0","s2.Time.flag.1","s2.Time.flag.2","s2.Time.flag.3","s2.Time.layout","s2.Time.preview","s2.Time.style.0","s2.Time.style.1","s2.Time.style.2","s2.Time.style.3","s2.Time.value.0","s2.Time.value.1","s2.Time.value.2","s2.Time.value.3","s2.Time.value.4","s2.Time.value.5","s2.Time.value.6","s2.Time.value.7","s2.Water","s2.Water.accent","s2.Water.back","s2.Water.bind","s2.Water.button","s2.Water.color.0","s2.Water.color.1","s2.Water.color.2","s2.Water.color.3","s2.Water.color.4","s2.Water.color.5","s2.Water.color.6","s2.Water.color.custom","s2.Water.flag.0","s2.Water.flag.1","s2.Water.flag.2","s2.Water.flag.3","s2.Water.layout","s2.Water.preview","s2.Water.value.0","s2.Water.value.1","s2.Water.value.2","s2.Water.value.3","s2.Water.value.4","s2.Water.value.5","s2.Water.value.6","s2.Water.value.7","s3","s3.Cape","s3.Cape.accent","s3.Cape.back","s3.Cape.bind","s3.Cape.button","s3.Cape.color.0","s3.Cape.color.1","s3.Cape.color.2","s3.Cape.color.3","s3.Cape.color.4","s3.Cape.color.5","s3.Cape.color.6","s3.Cape.color.custom","s3.Cape.flag.0","s3.Cape.flag.1","s3.Cape.flag.2","s3.Cape.flag.3","s3.Cape.layout","s3.Cape.preview","s3.Cape.value.0","s3.Cape.value.1","s3.Cape.value.2","s3.Cape.value.3","s3.Cape.value.4","s3.Cape.value.5","s3.Cape.value.6","s3.Cape.value.7","s3.Emote","s3.Emote.accent","s3.Emote.back","s3.Emote.bind","s3.Emote.button","s3.Emote.color.0","s3.Emote.color.1","s3.Emote.color.2","s3.Emote.color.3","s3.Emote.color.4","s3.Emote.color.5","s3.Emote.color.6","s3.Emote.color.custom","s3.Emote.flag.0","s3.Emote.flag.1","s3.Emote.flag.2","s3.Emote.flag.3","s3.Emote.layout","s3.Emote.preview","s3.Emote.value.0","s3.Emote.value.1","s3.Emote.value.2","s3.Emote.value.3","s3.Emote.value.4","s3.Emote.value.5","s3.Emote.value.6","s3.Emote.value.7","s3.Halo","s3.Halo.accent","s3.Halo.back","s3.Halo.bind","s3.Halo.button","s3.Halo.color.0","s3.Halo.color.1","s3.Halo.color.2","s3.Halo.color.3","s3.Halo.color.4","s3.Halo.color.5","s3.Halo.color.6","s3.Halo.color.custom","s3.Halo.flag.0","s3.Halo.flag.1","s3.Halo.flag.2","s3.Halo.flag.3","s3.Halo.layout","s3.Halo.preview","s3.Halo.value.0","s3.Halo.value.1","s3.Halo.value.2","s3.Halo.value.3","s3.Halo.value.4","s3.Halo.value.5","s3.Halo.value.6","s3.Halo.value.7","s3.Hat","s3.Hat.accent","s3.Hat.back","s3.Hat.bind","s3.Hat.button","s3.Hat.color.0","s3.Hat.color.1","s3.Hat.color.2","s3.Hat.color.3","s3.Hat.color.4","s3.Hat.color.5","s3.Hat.color.6","s3.Hat.color.custom","s3.Hat.flag.0","s3.Hat.flag.1","s3.Hat.flag.2","s3.Hat.flag.3","s3.Hat.layout","s3.Hat.preview","s3.Hat.style.0","s3.Hat.style.1","s3.Hat.style.2","s3.Hat.value.0","s3.Hat.value.1","s3.Hat.value.2","s3.Hat.value.3","s3.Hat.value.4","s3.Hat.value.5","s3.Hat.value.6","s3.Hat.value.7","s3.Pet","s3.Pet.accent","s3.Pet.back","s3.Pet.bind","s3.Pet.button","s3.Pet.color.0","s3.Pet.color.1","s3.Pet.color.2","s3.Pet.color.3","s3.Pet.color.4","s3.Pet.color.5","s3.Pet.color.6","s3.Pet.color.custom","s3.Pet.flag.0","s3.Pet.flag.1","s3.Pet.flag.2","s3.Pet.flag.3","s3.Pet.layout","s3.Pet.preview","s3.Pet.style.1","s3.Pet.style.2","s3.Pet.style.3","s3.Pet.style.4","s3.Pet.value.0","s3.Pet.value.1","s3.Pet.value.2","s3.Pet.value.3","s3.Pet.value.4","s3.Pet.value.5","s3.Pet.value.6","s3.Pet.value.7","s3.Wings","s3.Wings.accent","s3.Wings.back","s3.Wings.bind","s3.Wings.button","s3.Wings.color.0","s3.Wings.color.1","s3.Wings.color.2","s3.Wings.color.3","s3.Wings.color.4","s3.Wings.color.5","s3.Wings.color.6","s3.Wings.color.custom","s3.Wings.flag.0","s3.Wings.flag.1","s3.Wings.flag.2","s3.Wings.flag.3","s3.Wings.layout","s3.Wings.preview","s3.Wings.value.0","s3.Wings.value.1","s3.Wings.value.2","s3.Wings.value.3","s3.Wings.value.4","s3.Wings.value.5","s3.Wings.value.6","s3.Wings.value.7","s4","s4.Armor","s4.Armor.accent","s4.Armor.back","s4.Armor.bind","s4.Armor.button","s4.Armor.color.0","s4.Armor.color.1","s4.Armor.color.2","s4.Armor.color.3","s4.Armor.color.4","s4.Armor.color.5","s4.Armor.color.6","s4.Armor.color.custom","s4.Armor.flag.0","s4.Armor.flag.1","s4.Armor.flag.2","s4.Armor.flag.3","s4.Armor.layout","s4.Armor.preview","s4.Armor.style.0","s4.Armor.style.1","s4.Armor.value.0","s4.Armor.value.1","s4.Armor.value.2","s4.Armor.value.3","s4.Armor.value.4","s4.Armor.value.5","s4.Armor.value.6","s4.Armor.value.7","s4.Bps","s4.Bps.accent","s4.Bps.back","s4.Bps.bind","s4.Bps.button","s4.Bps.color.0","s4.Bps.color.1","s4.Bps.color.2","s4.Bps.color.3","s4.Bps.color.4","s4.Bps.color.5","s4.Bps.color.6","s4.Bps.color.custom","s4.Bps.flag.0","s4.Bps.flag.1","s4.Bps.flag.2","s4.Bps.flag.3","s4.Bps.layout","s4.Bps.preview","s4.Bps.value.0","s4.Bps.value.1","s4.Bps.value.2","s4.Bps.value.3","s4.Bps.value.4","s4.Bps.value.5","s4.Bps.value.6","s4.Bps.value.7","s4.Clock","s4.Clock.accent","s4.Clock.back","s4.Clock.bind","s4.Clock.button","s4.Clock.color.0","s4.Clock.color.1","s4.Clock.color.2","s4.Clock.color.3","s4.Clock.color.4","s4.Clock.color.5","s4.Clock.color.6","s4.Clock.color.custom","s4.Clock.flag.0","s4.Clock.flag.1","s4.Clock.flag.2","s4.Clock.flag.3","s4.Clock.layout","s4.Clock.preview","s4.Clock.style.0","s4.Clock.style.1","s4.Clock.value.0","s4.Clock.value.1","s4.Clock.value.2","s4.Clock.value.3","s4.Clock.value.4","s4.Clock.value.5","s4.Clock.value.6","s4.Clock.value.7","s4.Compass","s4.Compass.accent","s4.Compass.back","s4.Compass.bind","s4.Compass.button","s4.Compass.color.0","s4.Compass.color.1","s4.Compass.color.2","s4.Compass.color.3","s4.Compass.color.4","s4.Compass.color.5","s4.Compass.color.6","s4.Compass.color.custom","s4.Compass.flag.0","s4.Compass.flag.1","s4.Compass.flag.2","s4.Compass.flag.3","s4.Compass.layout","s4.Compass.preview","s4.Compass.value.0","s4.Compass.value.1","s4.Compass.value.2","s4.Compass.value.3","s4.Compass.value.4","s4.Compass.value.5","s4.Compass.value.6","s4.Compass.value.7","s4.Coords","s4.Coords.accent","s4.Coords.back","s4.Coords.bind","s4.Coords.button","s4.Coords.color.0","s4.Coords.color.1","s4.Coords.color.2","s4.Coords.color.3","s4.Coords.color.4","s4.Coords.color.5","s4.Coords.color.6","s4.Coords.color.custom","s4.Coords.flag.0","s4.Coords.flag.1","s4.Coords.flag.2","s4.Coords.flag.3","s4.Coords.layout","s4.Coords.preview","s4.Coords.value.0","s4.Coords.value.1","s4.Coords.value.2","s4.Coords.value.3","s4.Coords.value.4","s4.Coords.value.5","s4.Coords.value.6","s4.Coords.value.7","s4.Death","s4.Death.accent","s4.Death.back","s4.Death.bind","s4.Death.button","s4.Death.color.0","s4.Death.color.1","s4.Death.color.2","s4.Death.color.3","s4.Death.color.4","s4.Death.color.5","s4.Death.color.6","s4.Death.color.custom","s4.Death.flag.0","s4.Death.flag.1","s4.Death.flag.2","s4.Death.flag.3","s4.Death.layout","s4.Death.place.0","s4.Death.place.1","s4.Death.place.2","s4.Death.place.3","s4.Death.place.4","s4.Death.place.5","s4.Death.place.6","s4.Death.preview","s4.Death.value.0","s4.Death.value.1","s4.Death.value.2","s4.Death.value.3","s4.Death.value.4","s4.Death.value.5","s4.Death.value.6","s4.Death.value.7","s4.Held","s4.Held.accent","s4.Held.back","s4.Held.bind","s4.Held.button","s4.Held.color.0","s4.Held.color.1","s4.Held.color.2","s4.Held.color.3","s4.Held.color.4","s4.Held.color.5","s4.Held.color.6","s4.Held.color.custom","s4.Held.flag.0","s4.Held.flag.1","s4.Held.flag.2","s4.Held.flag.3","s4.Held.layout","s4.Held.preview","s4.Held.value.0","s4.Held.value.1","s4.Held.value.2","s4.Held.value.3","s4.Held.value.4","s4.Held.value.5","s4.Held.value.6","s4.Held.value.7","s4.Inventory","s4.Inventory.accent","s4.Inventory.back","s4.Inventory.bind","s4.Inventory.button","s4.Inventory.color.0","s4.Inventory.color.1","s4.Inventory.color.2","s4.Inventory.color.3","s4.Inventory.color.4","s4.Inventory.color.5","s4.Inventory.color.6","s4.Inventory.color.custom","s4.Inventory.flag.0","s4.Inventory.flag.1","s4.Inventory.flag.2","s4.Inventory.flag.3","s4.Inventory.layout","s4.Inventory.preview","s4.Inventory.value.0","s4.Inventory.value.1","s4.Inventory.value.2","s4.Inventory.value.3","s4.Inventory.value.4","s4.Inventory.value.5","s4.Inventory.value.6","s4.Inventory.value.7","s4.List","s4.List.accent","s4.List.back","s4.List.bind","s4.List.button","s4.List.color.0","s4.List.color.1","s4.List.color.2","s4.List.color.3","s4.List.color.4","s4.List.color.5","s4.List.color.6","s4.List.color.custom","s4.List.flag.0","s4.List.flag.1","s4.List.flag.2","s4.List.flag.3","s4.List.layout","s4.List.preview","s4.List.value.0","s4.List.value.1","s4.List.value.2","s4.List.value.3","s4.List.value.4","s4.List.value.5","s4.List.value.6","s4.List.value.7","s4.Pickup","s4.Pickup.accent","s4.Pickup.back","s4.Pickup.bind","s4.Pickup.button","s4.Pickup.color.0","s4.Pickup.color.1","s4.Pickup.color.2","s4.Pickup.color.3","s4.Pickup.color.4","s4.Pickup.color.5","s4.Pickup.color.6","s4.Pickup.color.custom","s4.Pickup.flag.0","s4.Pickup.flag.1","s4.Pickup.flag.2","s4.Pickup.flag.3","s4.Pickup.layout","s4.Pickup.preview","s4.Pickup.value.0","s4.Pickup.value.1","s4.Pickup.value.2","s4.Pickup.value.3","s4.Pickup.value.4","s4.Pickup.value.5","s4.Pickup.value.6","s4.Pickup.value.7","s4.Ping","s4.Ping.accent","s4.Ping.back","s4.Ping.bind","s4.Ping.button","s4.Ping.color.0","s4.Ping.color.1","s4.Ping.color.2","s4.Ping.color.3","s4.Ping.color.4","s4.Ping.color.5","s4.Ping.color.6","s4.Ping.color.custom","s4.Ping.flag.0","s4.Ping.flag.1","s4.Ping.flag.2","s4.Ping.flag.3","s4.Ping.layout","s4.Ping.preview","s4.Ping.value.0","s4.Ping.value.1","s4.Ping.value.2","s4.Ping.value.3","s4.Ping.value.4","s4.Ping.value.5","s4.Ping.value.6","s4.Ping.value.7","s4.Potion","s4.Potion.accent","s4.Potion.back","s4.Potion.bind","s4.Potion.button","s4.Potion.color.0","s4.Potion.color.1","s4.Potion.color.2","s4.Potion.color.3","s4.Potion.color.4","s4.Potion.color.5","s4.Potion.color.6","s4.Potion.color.custom","s4.Potion.flag.0","s4.Potion.flag.1","s4.Potion.flag.2","s4.Potion.flag.3","s4.Potion.layout","s4.Potion.preview","s4.Potion.style.0","s4.Potion.style.1","s4.Potion.value.0","s4.Potion.value.1","s4.Potion.value.2","s4.Potion.value.3","s4.Potion.value.4","s4.Potion.value.5","s4.Potion.value.6","s4.Potion.value.7","s4.Stats","s4.Stats.accent","s4.Stats.back","s4.Stats.bind","s4.Stats.button","s4.Stats.color.0","s4.Stats.color.1","s4.Stats.color.2","s4.Stats.color.3","s4.Stats.color.4","s4.Stats.color.5","s4.Stats.color.6","s4.Stats.color.custom","s4.Stats.flag.0","s4.Stats.flag.1","s4.Stats.flag.2","s4.Stats.flag.3","s4.Stats.layout","s4.Stats.preview","s4.Stats.value.0","s4.Stats.value.1","s4.Stats.value.2","s4.Stats.value.3","s4.Stats.value.4","s4.Stats.value.5","s4.Stats.value.6","s4.Stats.value.7","s4.Target","s4.Target.accent","s4.Target.back","s4.Target.bind","s4.Target.button","s4.Target.color.0","s4.Target.color.1","s4.Target.color.2","s4.Target.color.3","s4.Target.color.4","s4.Target.color.5","s4.Target.color.6","s4.Target.color.custom","s4.Target.flag.0","s4.Target.flag.1","s4.Target.flag.2","s4.Target.flag.3","s4.Target.layout","s4.Target.preview","s4.Target.style.0","s4.Target.style.1","s4.Target.style.2","s4.Target.value.0","s4.Target.value.1","s4.Target.value.2","s4.Target.value.3","s4.Target.value.4","s4.Target.value.5","s4.Target.value.6","s4.Target.value.7","s4.Watermark","s4.Watermark.accent","s4.Watermark.back","s4.Watermark.bind","s4.Watermark.button","s4.Watermark.color.0","s4.Watermark.color.1","s4.Watermark.color.2","s4.Watermark.color.3","s4.Watermark.color.4","s4.Watermark.color.5","s4.Watermark.color.6","s4.Watermark.color.custom","s4.Watermark.flag.0","s4.Watermark.flag.1","s4.Watermark.flag.2","s4.Watermark.flag.3","s4.Watermark.layout","s4.Watermark.preview","s4.Watermark.value.0","s4.Watermark.value.1","s4.Watermark.value.2","s4.Watermark.value.3","s4.Watermark.value.4","s4.Watermark.value.5","s4.Watermark.value.6","s4.Watermark.value.7","s4.Way","s4.Way.accent","s4.Way.back","s4.Way.bind","s4.Way.button","s4.Way.color.0","s4.Way.color.1","s4.Way.color.2","s4.Way.color.3","s4.Way.color.4","s4.Way.color.5","s4.Way.color.6","s4.Way.color.custom","s4.Way.flag.0","s4.Way.flag.1","s4.Way.flag.2","s4.Way.flag.3","s4.Way.layout","s4.Way.place.0","s4.Way.place.1","s4.Way.place.2","s4.Way.place.3","s4.Way.place.4","s4.Way.place.5","s4.Way.place.6","s4.Way.preview","s4.Way.value.0","s4.Way.value.1","s4.Way.value.2","s4.Way.value.3","s4.Way.value.4","s4.Way.value.5","s4.Way.value.6","s4.Way.value.7","s4.WorkHud","s4.WorkHud.accent","s4.WorkHud.area","s4.WorkHud.back","s4.WorkHud.bind","s4.WorkHud.button","s4.WorkHud.color.0","s4.WorkHud.color.1","s4.WorkHud.color.2","s4.WorkHud.color.3","s4.WorkHud.color.4","s4.WorkHud.color.5","s4.WorkHud.color.6","s4.WorkHud.color.custom","s4.WorkHud.flag.0","s4.WorkHud.flag.1","s4.WorkHud.flag.2","s4.WorkHud.flag.3","s4.WorkHud.layout","s4.WorkHud.preview","s4.WorkHud.queue","s4.WorkHud.run","s4.WorkHud.value.0","s4.WorkHud.value.1","s4.WorkHud.value.2","s4.WorkHud.value.3","s4.WorkHud.value.4","s4.WorkHud.value.5","s4.WorkHud.value.6","s4.WorkHud.value.7","s5","s6","s6.copy","s6.delete","s6.export","s6.import","s6.new","s6.preset.0","s6.preset.1","s6.preset.2","s6.rename","s7","s7.Badge","s7.Badge.accent","s7.Badge.back","s7.Badge.bind","s7.Badge.button","s7.Badge.color.0","s7.Badge.color.1","s7.Badge.color.2","s7.Badge.color.3","s7.Badge.color.4","s7.Badge.color.5","s7.Badge.color.6","s7.Badge.color.custom","s7.Badge.flag.0","s7.Badge.flag.1","s7.Badge.flag.2","s7.Badge.flag.3","s7.Badge.layout","s7.Badge.preview","s7.Badge.style.0","s7.Badge.style.1","s7.Badge.style.2","s7.Badge.value.0","s7.Badge.value.1","s7.Badge.value.2","s7.Badge.value.3","s7.Badge.value.4","s7.Badge.value.5","s7.Badge.value.6","s7.Badge.value.7","s7.option.1","s7.option.2","s7.option.3","s7.option.4","s7.option.5","s7.option.6","s7.option.7","s7.option.8","s7.option.9","s7.theme","s7.value.0","s7.value.1","s7.value.2","s7.value.3","s8","s8.Fly","s8.Fly.accent","s8.Fly.back","s8.Fly.bind","s8.Fly.button","s8.Fly.color.0","s8.Fly.color.1","s8.Fly.color.2","s8.Fly.color.3","s8.Fly.color.4","s8.Fly.color.5","s8.Fly.color.6","s8.Fly.color.custom","s8.Fly.flag.0","s8.Fly.flag.1","s8.Fly.flag.2","s8.Fly.flag.3","s8.Fly.layout","s8.Fly.preview","s8.Fly.value.0","s8.Fly.value.1","s8.Fly.value.2","s8.Fly.value.3","s8.Fly.value.4","s8.Fly.value.5","s8.Fly.value.6","s8.Fly.value.7","s8.Sprint","s8.Sprint.accent","s8.Sprint.back","s8.Sprint.bind","s8.Sprint.button","s8.Sprint.color.0","s8.Sprint.color.1","s8.Sprint.color.2","s8.Sprint.color.3","s8.Sprint.color.4","s8.Sprint.color.5","s8.Sprint.color.6","s8.Sprint.color.custom","s8.Sprint.flag.0","s8.Sprint.flag.1","s8.Sprint.flag.2","s8.Sprint.flag.3","s8.Sprint.layout","s8.Sprint.preview","s8.Sprint.value.0","s8.Sprint.value.1","s8.Sprint.value.2","s8.Sprint.value.3","s8.Sprint.value.4","s8.Sprint.value.5","s8.Sprint.value.6","s8.Sprint.value.7","s8.Walk","s8.Walk.accent","s8.Walk.back","s8.Walk.bind","s8.Walk.button","s8.Walk.color.0","s8.Walk.color.1","s8.Walk.color.2","s8.Walk.color.3","s8.Walk.color.4","s8.Walk.color.5","s8.Walk.color.6","s8.Walk.color.custom","s8.Walk.flag.0","s8.Walk.flag.1","s8.Walk.flag.2","s8.Walk.flag.3","s8.Walk.layout","s8.Walk.preview","s8.Walk.value.0","s8.Walk.value.1","s8.Walk.value.2","s8.Walk.value.3","s8.Walk.value.4","s8.Walk.value.5","s8.Walk.value.6","s8.Walk.value.7","s8.WaterSpeed","s8.WaterSpeed.accent","s8.WaterSpeed.back","s8.WaterSpeed.bind","s8.WaterSpeed.button","s8.WaterSpeed.color.0","s8.WaterSpeed.color.1","s8.WaterSpeed.color.2","s8.WaterSpeed.color.3","s8.WaterSpeed.color.4","s8.WaterSpeed.color.5","s8.WaterSpeed.color.6","s8.WaterSpeed.color.custom","s8.WaterSpeed.flag.0","s8.WaterSpeed.flag.1","s8.WaterSpeed.flag.2","s8.WaterSpeed.flag.3","s8.WaterSpeed.layout","s8.WaterSpeed.preview","s8.WaterSpeed.value.0","s8.WaterSpeed.value.1","s8.WaterSpeed.value.2","s8.WaterSpeed.value.3","s8.WaterSpeed.value.4","s8.WaterSpeed.value.5","s8.WaterSpeed.value.6","s8.WaterSpeed.value.7","s9","s9.ai","s9.control","s9.delete","s9.edit","s9.export","s9.import","s9.layout","s9.list","s9.new","s9.run"]
+\ No newline at end of file
+diff --git a/engine/crates/horizon-client/src/game/visuals/premium.rs b/engine/crates/horizon-client/src/game/visuals/premium.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ef8135f78b2738f3bbe245a5b6d23360adfc765
+--- /dev/null
++++ b/engine/crates/horizon-client/src/game/visuals/premium.rs
+@@ -0,0 +1,422 @@
++// Access layer. All gameplay reads use cfg(); saved values stay in Store.
++use super::*;
++use std::collections::BTreeSet;
++use crate::game::visual_text::hv117;
++use std::sync::OnceLock;
++type Rules=BTreeSet<String>;
++fn keys()->&'static Vec<String> {
++    static REGISTRY:OnceLock<Vec<String>>=OnceLock::new();
++    REGISTRY.get_or_init(||serde_json::from_str(include_str!("premium-keys.json")).expect("checked B117 registry"))
++}
++fn root(f:Fx)->String { format!("s{}.{f:?}",f.cat()) }
++fn child(f:Fx,k:&str)->String {format!("{}.{k}",root(f))}
++fn slot(f:Fx,k:&str,n:usize)->String {format!("{}.{k}.{n}",root(f))}
++fn marked(set:&Rules,key:&str)->bool {
++    let mut k=key;
++    loop {
++        if set.contains(k){return true}
++        if let Some((parent,_))=k.rsplit_once('.') {k=parent} else {return false}
++    }
++}
++#[derive(serde::Deserialize)]
++struct Report {
++    owner:u64,
++    revision:i64,locked:Vec<String>,editor:bool,seconds:f64,session:String,status:String,
++}
++pub(crate) struct Access {
++    pub(crate) view:std::cell::OnceCell<Profile>,
++    owner:u64, locked:Rules, revision:i64, session:String,
++    draft:Option<Rules>,pending:Option<Instant>, editor:Option<Instant>,paid:Option<Instant>,
++    toast:Option<(&'static str,Instant)>,shake:Option<(String,Instant)>,
++}
++impl Default for Access {
++    fn default()->Self {
++        Self{owner:0,view:Default::default(),locked:Rules::from(["s9".to_owned()]),revision:0,session:String::new(),
++             draft:None,pending:None,editor:None,paid:None,toast:None,shake:None}
++    }
++}
++impl Access {
++    fn say(&mut self,s:&'static str){self.toast=Some((s,Instant::now()));}
++    fn blocked(&self,k:&str)->bool { self.paid.is_none() && marked(&self.locked,k) }
++    pub(crate) fn owner(&self)->bool{self.editor.is_some()}
++    pub(crate) fn editing(&self)->bool { self.editor.is_some() && self.draft.is_some() }
++    fn deny(&mut self,k:String){
++        self.say("Доступно с Premium");
++        self.shake=Some((k,Instant::now()));
++    }
++    fn receive(&mut self,r:Report,when:Instant) {
++        // Policy revision and launcher ownership are independent. A reset
++        // must revoke access even when the disk policy cache is older.
++        if r.owner==0 || r.owner<self.owner {return}
++        if r.owner>self.owner {
++            self.owner=r.owner;
++            self.editor=None;self.paid=None;self.draft=None;
++            if self.pending.take().is_some(){self.say("Статус записи неизвестен");}
++            self.session=r.session.clone();
++        } else if r.session!=self.session {return}
++        if r.revision<self.revision || r.locked.iter().any(|k|keys().binary_search(k).is_err()) ||
++           !r.seconds.is_finite() || !(0.0..=90.0).contains(&r.seconds) {return}
++        let set:Rules=r.locked.into_iter().collect();
++        if self.revision==r.revision && self.locked!=set{return}
++        let changed=self.revision!=r.revision;
++        if r.session!=self.session || changed || !r.editor {self.draft=None;}
++        let saving=if r.status=="ok" && !changed {false}else{self.pending.take().is_some()};
++        match r.status.as_str(){
++            "saved" if saving=>self.say("Правила Premium сохранены"),
++            "conflict"=>self.say("Новая ревизия. Обновляю правила"),
++            "offline" if self.editor.is_some()=>self.say("Нет связи • действуют последние правила"),
++            "failed"=>self.say("Сохранение не подтверждено"),
++            "reset" if saving=>self.say("Статус записи неизвестен"),
++            "ok" if changed && self.revision>0=>self.say("Правила Premium обновлены"),
++            _=>{}
++        }
++        self.locked=set; self.revision=r.revision;self.session=r.session;
++        self.editor=r.editor.then(||when+std::time::Duration::from_secs(90));
++        self.paid=(r.seconds>0.).then(||when+std::time::Duration::from_secs_f64(r.seconds));
++    }
++    fn edit(&mut self,a:Action){
++        if self.editor.is_none() || self.pending.is_some(){return}
++        match a {
++            PremiumEdit=>self.draft=if self.draft.is_none(){Some(self.locked.clone())}else{None},
++            PremiumPick(i)=>{
++                if let (Some(k),Some(d))=(keys().get(i),self.draft.as_mut()) {
++                    if !d.remove(k){d.insert(k.clone());}
++                }
++            }
++            PremiumSave=>{
++                if let Some(d)=&self.draft && d!=&self.locked {
++                    let msg=serde_json::json!({"revision":self.revision,"locked":d,"session":self.session});
++                    if hv117::enqueue(msg.to_string()) { self.pending=Some(Instant::now()); self.say("Сохранение…"); }
++                    else { self.say("Запись уже ожидает ответа"); }
++                }
++            }
++            _=>{}
++        }
++    }
++    pub(crate) fn profile<'a>(&'a self,raw:&'a Profile)->&'a Profile {
++        if self.paid.is_some() || self.locked.is_empty() || (self.locked.len()==1 && self.locked.contains("s9")) {return raw}
++        self.view.get_or_init(||self.project(raw))
++    }
++    fn project(&self,raw:&Profile)->Profile {
++        let mut p=raw.clone();
++        let base=Profile::default();
++        let b=|k:&str|self.blocked(k);
++        if b("s7.theme"){p.theme=base.theme}
++        if b("s7.option.1") && !p.classic {p.classic=true}
++        if b("s7.option.4") && p.classic {p.classic=false}
++        if b("s7.option.9"){p.columns=false}
++        if b("s7.option.2"){p.pixel=base.pixel}
++        if b("s7.option.3"){p.quality=base.quality}
++        if b("s7.option.5"){p.world_menu=false;p.persistent=false}
++        if b("s7.option.6"){p.scatter=base.scatter}
++        if b("s7.option.7"){p.hidden_edge=false}
++        if b("s7.option.8"){p.persistent=false}
++        if b("s7.value.0"){p.blur=base.blur}
++        if b("s7.value.1"){p.dark=base.dark}
++        if b("s7.value.2"){p.scale=base.scale}
++        if b("s7.value.3"){p.duration=base.duration}
++        if b(&child(Fx::Gg,"message")){p.message=base.message.clone()}
++        if b(&child(Fx::Harvest,"queue")){p.jobs=base.jobs.clone()}
++        for i in 0..16 { if b(&slot(Fx::Minerals,"ore",i)){p.ore_colors[i]=None;} }
++        for f in [Fx::Way,Fx::Death] {
++            let places=if f==Fx::Way {&mut p.marks}else{&mut p.deaths};
++            for place in places {
++                if b(&slot(f,"place",5)){place.icon=0}
++                if b(&slot(f,"place",6)){place.color=0}
++            }
++        }
++        for &f in ALL {
++            let k=root(f);
++            let d=base.get(f);
++            let s=p.set(f);
++            let parent=b(&k);
++            if parent {s.on=false;s.bind=false;continue}
++            if b("s5") || b(&child(f,"bind")) {s.bind=false}
++            if !self.locked.range(k.clone()..).next().is_some_and(|id|id.starts_with(&(k.clone()+"."))){continue}
++            let gate=|name:&str|b(&child(f,name));
++            let hit=|name:&str,i:usize|b(&slot(f,name,i));
++            if gate("layout"){s.pos=d.pos;s.pos_stretch=d.pos_stretch}
++            if gate("button"){s.button=d.button;s.button_stretch=d.button_stretch}
++            if gate("back"){s.back=d.back}
++            if gate("accent"){s.accent=d.accent}
++            if gate("trace"){s.trace=d.trace}
++            if gate("frame"){s.filter=d.filter}
++            for i in 0..8 {if hit("value",i){s.value[i]=d.value[i]}}
++            for i in 0..4 {if hit("flag",i){s.flags[i]=d.flags[i]}}
++            for i in 0..6 {if hit("part",i){s.display[i]=false}}
++            for i in 0..16 {if hit("filter",i){s.filter&=!(1u16<<i)}}
++            if gate("color.custom"){s.rgba=None}
++            if hit("color",s.color){
++                if let Some(n)=(0..COLORS.len()).find(|&n|!hit("color",n)){s.color=n}
++                else if s.rgba.is_none(){s.on=false}
++            }
++            let n=styles(f).len();
++            if n>0 {
++                let current=if f==Fx::Pet{s.style}else{s.style%n};
++                if hit("style",current) {
++                    let allowed=(0..n).map(|i|if f==Fx::Pet{PET_IDS[i]}else{i}).find(|i|!hit("style",*i));
++                    if let Some(i)=allowed {
++                        s.style=i;
++                        if f==Fx::Time {s.value[0]=[0.25,0.5,0.75,0.][i];}
++                    } else {s.on=false}
++                }
++            }
++        }
++        let model=|i:u8|b(&slot(Fx::Swords,"model",i as usize));
++        if (0..=5).all(model){p.set(Fx::Swords).on=false}
++        else {
++            let fallback=(0..=5).find(|i|!model(*i)).unwrap_or(0);
++            if model(1){p.swords.entry("*".to_owned()).or_insert(fallback);}
++            for id in p.swords.values_mut(){if model(*id){*id=fallback;}}
++        }
++        p
++    }
++}
++impl State {
++    pub(crate) fn premium_sync(&mut self) {
++        let a=&mut self.access117;
++        let old_paid=a.paid.is_some();
++        let old_revision=a.revision;
++        if let Some((s,t))=hv117::take() && let Ok(r)=serde_json::from_str::<Report>(&s) {a.receive(r,t);}
++        let now=Instant::now();
++        if a.pending.is_some_and(|t|t.elapsed().as_secs()>45){a.pending=None;a.say("Нет ответа • проверьте ревизию");hv117::enqueue("{}".into());}
++        if a.editor.is_some_and(|t|now>=t){a.editor=None;a.draft=None}
++        if a.paid.is_some_and(|t|now>=t){a.paid=None;}
++        if old_paid==a.paid.is_some() && old_revision==a.revision{return}
++        let restrict=a.paid.is_none();
++        a.view.take();
++        if old_paid && restrict {a.say("Premium недоступен • настройки сохранены");}
++        if !restrict{return}
++        self.drags.clear();self.zones.get_mut().clear();
++        self.release_pin();self.pin=Default::default();
++        self.picker=None;self.segment=None;self.column_release();
++        if self.access117.blocked("s9") || self.access117.blocked("s9.run") || self.access117.blocked("s9.list") {
++            self.scripts.clear();
++        }
++        if self.docs.is_some() || self.edit_text.is_some() || self.typing.is_some() && self.category==6 {
++            self.cancel_native();self.typing=None;self.edit_text=None;
++        }
++        if self.access117.locked.iter().any(|k|!k.starts_with("s9")) {
++            // Only interrupt volatile state belonging to a newly unavailable route.
++            let denied=|f:Fx|self.access117.blocked(&root(f));
++            let stop_work=self.work.job.is_some_and(|f|denied(f) ||
++                self.access117.blocked(&child(f,"run")) || self.access117.blocked(&child(f,"area")) ||
++                self.access117.blocked(&child(f,"queue")));
++            let stop_assist=[Fx::Aura,Fx::Fly,Fx::WaterSpeed,Fx::FastPlace,Fx::AirPlace].into_iter().any(denied);
++            let stop_camera=[Fx::Free,Fx::Zoom,Fx::Look].into_iter().any(denied);
++            if denied(Fx::Totem){self.totems=Default::default();}
++            if denied(Fx::AutoArmor){self.wardrobe=Default::default();}
++            if stop_work { self.work.finish("manual"); }
++            if stop_assist { self.assist=Default::default(); }
++            if stop_camera { self.motion=Default::default(); }
++            if denied(Fx::Swords) || self.access117.locked.iter().any(|k|k.contains(".Swords.model.")){
++                self.swords=Default::default();
++            }
++            if denied(Fx::Target){self.target=None;}
++            if denied(Fx::Pickup){self.pickup.clear();}
++            if denied(Fx::Focus){self.focus=None;}
++            if denied(Fx::Time){self.sun=None;}
++            if denied(Fx::Minerals) || denied(Fx::Storage) {self.survey=Default::default();}
++        }
++    }
++    pub(crate) fn gated117(&self,k:&str)->bool { self.access117.blocked(k) }
++    pub(crate) fn fx_blocked117(&self,f:Fx)->bool {self.gated117(&root(f))}
++    fn rule117(&self,a:Action)->Option<String>{
++        use scripts::Command as C;
++        Some(match a {
++            Cat(i)=>format!("s{i}"),
++            Detail(f)|Toggle(f)|Info(f)|ColumnRow(_,Some(f),_)=>root(f),
++            Bind(f)=>child(f,"bind"),
++            Slide(Some(f),i)=>slot(f,"value",i), Slide(None,i)=>format!("s7.value.{i}"),
++            Swatch(f,i)=>slot(f,"color",i), Palette(Some(f))=>child(f,"color.custom"),
++            Palette(None)=>"s7.theme".into(),
++            Ink(_)=>{let p=self.picker.as_ref()?;return self.rule117(p.ore.map_or(Palette(p.fx),OrePicker))},
++            Variant(f,i)=>slot(f,"style",if f==Fx::Pet{*PET_IDS.get(i)?}else{i}),
++            MarkerPart(f,i)=>slot(f,"part",i),TraceOrigin(f)=>child(f,"trace"),
++            BlockFilter(f,i)=>slot(f,"filter",i),
++            OrePicker(i)|OreReset(i)=>slot(Fx::Minerals,"ore",i),
++            Flag(f,i)=>slot(f,"flag",i), Second(f)=>child(f,"accent"),Background(f)=>child(f,"back"),
++            PreviewCue(f)=>child(f,"preview"),ItemFrame=>child(Fx::ItemTags,"frame"),
++            Message=>child(Fx::Gg,"message"),PlaceAction(f,i)=>slot(f,"place",i),
++            SwordModel(Some(n))=>slot(Fx::Swords,"model",n as usize),
++            Job(f,0)=>child(f,"run"),Job(f,3|4)=>child(f,"area"),Job(f,5..=12)=>child(f,"queue"),
++            Move(f,b,_)|ScaleHud(f,b,_)=>child(f,if b{"button"}else{"layout"}),
++            Setting(i @ 1..=9)=>format!("s7.option.{i}"),
++            Manage(2)=>"s6.new".into(),Manage(3)=>"s6.copy".into(),Rename=>"s6.rename".into(),
++            Manage(5)=>"s6.delete".into(),Manage(6|11|12)=>"s6.import".into(),Manage(7)=>"s6.export".into(),
++            Manage(n @ 8..=10)=>format!("s6.preset.{}",n-8),
++            Script(cmd)=>match cmd {
++                C::New=>"s9.new",C::Import=>"s9.import",C::AI=>"s9.ai",C::Select(_)=>"s9.list",
++                C::FileToggle(_)|C::Reload(_)=>"s9.run",C::Export(_)=>"s9.export",C::Delete(_)=>"s9.delete",
++                C::Module(..)|C::Set(..)|C::Push(..)=>"s9.control",
++                C::FileEdit(_)|C::Newline|C::Erase|C::LaunchEditor=>"s9.edit",
++                C::Prev|C::Next|C::Scroll(_)|C::Cancel|C::Save|C::FileClose=>return None,
++            }.into(),
++            ScriptSlider(..)=>"s9.control".into(),ScriptMove(..)|ScriptSize(..)|ScriptHide(..)=>"s9.layout".into(),
++            Quick=>slot(Fx::Container,"flag",0),Transfer(_)=>root(Fx::Container),
++            Stick|Lift(_)=>root(Fx::Free),
++            PremiumBlock(_)|PremiumEdit|PremiumSave|PremiumPick(_)|Open|Back|Close|PauseVisuals|Edit|Done|AddHud|Remove(..)|
++            Page(_)|Accept|Search|Key(_)|Setting(_)|Reset(_)|Manage(_)|Rotate|Handle|Resize|Nothing|
++            SwatchDone|SwingTab(_)|SwordModel(None)|SwordSlot(_)|ColumnRow(_,None,_)|ColumnDrag(_)|
++            ColumnStep(..)|ColumnPage(_)|Job(..)=>return None,
++        })
++    }
++    fn bound117(&self,a:Action)->Option<String>{
++        use scripts::Command as C;
++        if let PremiumBlock(i)=a{return keys().get(i).cloned()}
++        let k=self.rule117(a)?;
++        if self.gated117(&k){return Some(k)}
++        if let Job(Fx::Excavate,0)=a && self.gated117(&child(Fx::Excavate,"area")){
++            return Some(child(Fx::Excavate,"area"))
++        }
++        match a {
++            Bind(_)|ScaleHud(_,true,_)|Move(_,true,_) if self.gated117("s5")=>Some("s5".into()),
++            Script(C::FileToggle(_)|C::Reload(_)|C::FileEdit(_)) if self.gated117("s9.list")=>Some("s9.list".into()),
++            Slide(Some(Fx::Fire),i) if i>=2 && self.gated117(&slot(Fx::Fire,"style",3))=>Some(slot(Fx::Fire,"style",3)),
++            Variant(Fx::Time,_) if self.gated117(&slot(Fx::Time,"value",0))=>Some(slot(Fx::Time,"value",0)),
++            Variant(Fx::Hit,n) if self.gated117(&slot(Fx::Hit,"color",*[0,6,1,2].get(n)?))=>Some(k),
++            _=>None,
++        }
++    }
++    pub(super) fn allowed117(&mut self,a:Action)->bool{
++        if matches!(a,Cat(_)|Open|Back|Close|PauseVisuals|Done|Job(_,1|2)|SwatchDone|PremiumEdit|PremiumSave|PremiumPick(_)){return true}
++        if self.access117.editing() {
++            return matches!(a,Detail(_)|Info(_)|ColumnRow(_,Some(_),0|1)|ColumnRow(_,None,_)|ColumnPage(_)|ColumnStep(..)|
++                Page(_)|Search|Key(_)|Accept|SwingTab(_)|SwordSlot(_)|Script(scripts::Command::Select(_)|scripts::Command::FileClose|
++                scripts::Command::Next|scripts::Command::Prev)|Edit|AddHud|Nothing|Rotate|Handle);
++        }
++        if let Some(k)=self.bound117(a) {
++            self.access117.deny(k);
++            return false
++        }
++        true
++    }
++    pub(super) fn intercept117(&mut self,a:Action)->bool{
++        self.premium_sync();
++        if matches!(a,PremiumEdit|PremiumSave|PremiumPick(_)){
++            self.access117.edit(a);
++            self.drags.clear();
++            self.zones.get_mut().clear();
++            return true
++        }
++        if matches!(a,Open) {hv117::enqueue("{}".into());}
++        if matches!(a,Close|PauseVisuals) { self.access117.draft=None; }
++        if !self.access117.editing() && let Toggle(f)|ColumnRow(_,Some(f),2)=a
++            && self.store.profiles[self.store.active].get(f).on && self.bound117(a).is_some(){
++            self.cfg_mut().set(f).on=false;
++            self.save();
++            return true
++        }
++        !self.allowed117(a)
++    }
++    fn lock117(&self,c:&mut Canvas,mut r:Rect,k:&str){
++        if let Some((id,t))=&self.access117.shake && id==k {
++            let u=t.elapsed().as_secs_f32()/0.29;
++            if u<1. {r[0]+=3.4*(u*24.).sin()*(1.-u);}
++        }
++        let [x,y,w,h]=r;
++        let radius=11_f32.min(h*0.4).min(w*0.4);
++        if w>114. && h>30. {c.lens(r,radius,c.glint_phase);}
++        c.panel(r,radius,[215,153,42,69],true);
++        c.panel([x+2.,y+1.,(w-4.).max(1.),1.],0.5,[255,224,145,116],false);
++        let cx=x+w*0.5;
++        let cy=y+h*0.5;
++        c.panel([cx-11.,cy-11.,22.,22.],11.,[49,33,23,202],true);
++        scripts::script_lock(c,cx,cy,[255,218,122,255],[67,40,22,255]);
++    }
++    fn circle117(&self,c:&mut Canvas,r:Rect,k:&str,left:f32){
++        let Some(draft)=&self.access117.draft else{return};
++        let Ok(i)=keys().binary_search_by(|s|s.as_str().cmp(k)) else{return};
++        let [x,y,w,h]=r;
++        let cx=x+(w-left).max(8.).min(w-2.);
++        let cy=y+h.min(32.)*0.5;
++        let ink=if marked(draft,k){[255,213,101,255]}else{[225,211,255,234]};
++        c.panel([cx-7.,cy-7.,14.,14.],7.,ink,true);
++        c.panel([cx-5.3,cy-5.3,10.6,10.6],5.3,[32,23,50,255],false);
++        if draft.contains(k){c.panel([cx-3.7,cy-3.7,7.4,7.4],3.7,ink,false);}
++        self.zone([cx-10.,cy-10.,20.,20.],PremiumPick(i));
++    }
++    pub(super) fn paint117(&self,c:&mut Canvas){
++        let access=&self.access117;
++        let [x,y,w,h]=self.layout();
++        let columns=self.column_home();
++        let editing=access.editing();
++        let scripts=self.category==9 && self.query.is_empty() && self.detail.is_none() &&
++            self.help.is_none() && self.picker.is_none() && !columns && self.mode!=Mode::Edit;
++        let whole=scripts && self.gated117("s9") && !editing;
++        if whole {
++            let r=[x+145.,y+58.,w-276.,h-70.];
++            self.lock117(c,r,"s9");
++            if let Ok(i)=keys().binary_search_by(|v|v.as_str().cmp("s9")){self.zone(r,PremiumBlock(i));}
++        }
++        if editing || (!whole && access.paid.is_none() && !(access.locked.len()==1 && access.locked.contains("s9") && !scripts && self.mode!=Mode::Edit)) {
++            let zones=self.zones.borrow().clone();
++            for (mut r,a) in zones {
++                if r[2]<10. || r[3]<10. {continue}
++                let mut offset=11.;
++                match a {
++                    ColumnDrag(group) if editing && group<8=>{
++                        let cat=[0,10,1,2,3,4,8,11][group];
++                        self.circle117(c,r,&format!("s{cat}"),13.);
++                        continue
++                    }
++                    Info(_)|Ink(_)|ColumnRow(_,Some(_),1|2)=>continue,
++                    Cat(_) if !editing=>continue,
++                    Detail(f)=>{
++                        if r[2]<60. {continue}
++                        offset=if f==Fx::Watermark {47.}else if f==Fx::Badge{39.}else{84.};
++                    }
++                    ColumnRow(_,Some(_),0)=>{
++                        if r[2]<46. {continue}
++                        r[2]+=51.;offset=77.;
++                    }
++                    Toggle(_) if self.detail.is_none() && self.mode!=Mode::Edit=>continue,
++                    Bind(_) if self.detail.is_none() && self.category==5=>{}
++                    _=>{}
++                }
++                let Some(k)=self.rule117(a) else{continue};
++                if editing {
++                    self.circle117(c,r,&k,offset);
++                } else if let Some(k)=self.bound117(a) {
++                    self.lock117(c,r,&k);
++                    if let Detail(f)|ColumnRow(_,Some(f),0)=a && self.store.profiles[self.store.active].get(f).on && f!=Fx::Watermark {
++                        self.button(c,[r[0]+r[2]-49.,r[1]+(r[3]-24.)*0.5,44.,24.],"OFF",Toggle(f),false);
++                    }
++                }
++            }
++        }
++        if access.editor.is_some() && self.mode!=Mode::Edit {
++            let left=if columns {x+w-285.}else{x+w-366.};
++            let top=y+13.;
++            let dirty=access.draft.as_ref().is_some_and(|d|*d!=access.locked);
++            c.panel([left,top,81.,31.],12.,[47,40,73,246],true);
++            self.button(c,[left,top,81.,31.],if access.pending.is_some(){"…"}else if editing{"Отмена"}else{"✎ Premium"},PremiumEdit,editing);
++            if dirty && access.pending.is_none(){
++                let at=if columns {x+w-414.}else{x+w-235.};
++                c.panel([at,top,125.,31.],12.,[47,40,73,251],true);
++                self.button(c,[at,top,125.,31.],"Подтвердить",PremiumSave,true);
++            }
++            if editing && scripts {
++                // Script capabilities remain editable even before any package exists.
++                for (j,key) in ["s9.list","s9.run","s9.edit","s9.control","s9.layout","s9.export","s9.delete"].iter().enumerate(){
++                    let rect=[x+w-121.,y+62.+j as f32*28.,108.,26.];
++                    c.panel(rect,9.,[36,27,56,222],true);
++                    c.text(rect[0]+5.,rect[1]+5.,["Список","Запуск","Правка","Действия","Виджеты","Экспорт","Удаление"][j],13.,W,82.);
++                    self.circle117(c,rect,key,12.);
++                }
++            }
++        }
++        self.toast117(c);
++    }
++    pub(super) fn toast117(&self,c:&mut Canvas){
++        if let Some((msg,t))=self.access117.toast {
++            let u=t.elapsed().as_secs_f32();
++            if u<2.6 {
++                let w=(Canvas::width(msg,14.)+28.).min(self.size[0]-20.);
++                let r=[(self.size[0]-w)*0.5,self.size[1]-38.,w,30.];
++                c.panel(r,13.,[36,26,45,238],true);
++                center(c,r,msg,14.,[255,221,139,255]);
++            }
++        }
++    }
++}
+diff --git a/engine/crates/horizon-client/src/game/visuals/scripts.rs b/engine/crates/horizon-client/src/game/visuals/scripts.rs
+index ae3a778f9585f5e7bff12832c168b7d39eb340d8..591ce9487a8f1a2f3359a471ece1f06756dda3e7 100644
+--- a/engine/crates/horizon-client/src/game/visuals/scripts.rs
++++ b/engine/crates/horizon-client/src/game/visuals/scripts.rs
+@@ -638,6 +638,7 @@ impl Desk {
+ }
+ impl State {
+     pub(super) fn command(&mut self, cmd: Command) {
++        if !self.allowed117(Script(cmd)) || self.gated117("s9"){return}
+         let ru = self.cfg().ru;
+         if cfg!(target_os = "ios") {
+             match cmd {
+@@ -969,6 +970,7 @@ impl State {
+             );
+             return;
+         }
++        if match kind {4=>self.gated117("s9.edit"),5=>self.gated117("s9.import"),7=>self.gated117("s6.import"),_=>false}{return}
+         match kind {
+             4 => {
+                 if let Some((_, _, text)) = self.scripts.draft.as_mut() {
+@@ -1001,7 +1003,7 @@ impl State {
+ }
+ 
+ // Rounded shackle and keyhole keep the glyph legible on a small display.
+-fn script_lock(c:&mut Canvas, x:f32,y:f32,ink:Color,inset:Color) {
++pub(super) fn script_lock(c:&mut Canvas, x:f32,y:f32,ink:Color,inset:Color) {
+     let mut last=[x-4.4,y-1.];
+     for j in 0..=12 {
+         let a=std::f32::consts::PI*(j as f32/12.);
+diff --git a/engine/crates/horizon-client/src/game/visuals/ui.rs b/engine/crates/horizon-client/src/game/visuals/ui.rs
+index e0fbb4c3c7cbb059803b9086f26a4dda0a13fa59..6b8b7abc5de8e38a2fbc677ff5a35f5efad330ec 100644
+--- a/engine/crates/horizon-client/src/game/visuals/ui.rs
++++ b/engine/crates/horizon-client/src/game/visuals/ui.rs
+@@ -38,6 +38,7 @@ pub(super) enum Mode {
+ }
+ #[derive(Clone, Copy, PartialEq)]
+ pub(super) enum Action {
++    PremiumEdit, PremiumSave, PremiumPick(usize), PremiumBlock(usize),
+     Open,
+     Close,
+     PauseVisuals,
+@@ -98,6 +99,8 @@ pub(super) enum Action {
+     Nothing,
+ }
+ use Action::*;
++#[path="premium.rs"] mod premium;
++pub(crate) use premium::Access;
+ pub(super) struct Drag {
+     pub(super) action: Action,
+     rect: Rect,
+@@ -480,7 +483,7 @@ impl State {
+                 c.pinned=Some(pose);
+                 c.pin_alpha=1.-ease((self.now-self.changed)/0.24);
+             }
+-            if (self.typing.is_none() || cfg!(target_os="ios")) && !self.column_home() {
++            if (self.typing.is_none() || cfg!(target_os="ios")) && !self.column_home() && !(self.access117.editing() && self.category==9) {
+                 let [x, y, w, h] = self.layout();
+                 self.mannequin(g, c, [x + w - 122., y + 60., 112., h - 88.]);
+             }
+@@ -503,9 +506,11 @@ impl State {
+             self.aim(g, c);
+         }
+         self.hud(g, c, edit);
+-        self.script_hud(c);
++        if !self.gated117("s9.run"){self.script_hud(c);}
++        if !edit {self.toast117(c);}
+         if edit {
+             let save=self.editor_tools(c);
++            self.paint117(c);
+             self.button(
+                 c,
+                 save,
+@@ -642,6 +647,10 @@ impl State {
+         [(self.size[0] - w) * 0.5, (self.size[1] - h) * 0.5, w, h]
+     }
+     fn menu(&self, game:Option<&Game<'_>>,c: &mut Canvas) {
++        self.menu_body117(game,c);
++        self.paint117(c);
++    }
++    fn menu_body117(&self, game:Option<&Game<'_>>,c: &mut Canvas) {
+         let p = self.cfg();
+         let ru = p.ru;
+         let [sw, sh] = self.size;
+@@ -737,14 +746,15 @@ impl State {
+         } else {
+             tabs[self.category]
+         };
+-        c.text(u, y + 15., title, 21., W, width - 122.);
++        let head117=if self.access117.owner(){(width-238.).max(60.)}else{width-122.};
++        c.text(u, y + 15., title, 21., W, head117);
+         let count = p.mods.values().filter(|s| s.on).count();
+         let stats = if ru {
+             format!("Включено  {count} / {}", ALL.len())
+         } else {
+             format!("{count} / {}  enabled", ALL.len())
+         };
+-        c.text(u, y + 37., &stats, 12.5, MUTED, width - 122.);
++        c.text(u, y + 37., &stats, 12.5, MUTED, head117);
+         c.panel([u, y + 54., width, 0.9], 0.4, [255, 255, 255, 38], false);
+         self.zone([u, y + 6., 130., 42.], Back);
+         let dot = [x+w-279.,y+13.,34.,31.];
+@@ -943,7 +953,7 @@ impl State {
+             self.zone(rect, Detail(f));
+             let cy = b + (row - 5.) * 0.5;
+             let name = f.name(ru);
+-            let px = 16.4f32.min((col - 111.) / Canvas::width(name, 1.));
++            let px = 16.4f32.min((col - if self.access117.editing(){132.}else{111.}).max(34.) / Canvas::width(name, 1.));
+             c.text(a + 10., cy - px * 0.5, name, px, W, col - 77.);
+             let mark = a + 23. + Canvas::width(name, px);
+             c.panel(
+@@ -1004,6 +1014,8 @@ impl State {
+         }
+     }
+     fn accept_config(&mut self,p:Profile,replace:bool) {
++        if self.gated117("s6.import"){return}
++        self.access117.view.take();
+         if !self.store.import_visual(p,replace) {
+             self.notice=self.tr("24 configs maximum","Максимум 24 конфига").into();
+             return
+@@ -1014,6 +1026,7 @@ impl State {
+         self.save()
+     }
+     fn receive_config(&mut self,mut p:Profile) {
++        if self.gated117("s6.import"){return}
+         p.sane();
+         if self.store.profiles.iter().any(|q|p.name==q.name){
+             self.replace_profile=Some(p);
+@@ -1150,7 +1163,7 @@ impl State {
+     }
+ 
+     fn act(&mut self, a: Action, allow_free: bool, mark: Option<Place>) {
+-        if !self.accessible() { return; }
++        if !self.accessible() || self.intercept117(a) { return; }
+         match a {
+             ColumnPage(n)=>{self.column_page(n);return}
+             ColumnStep(k,n)=>{self.column_scroll(k,n as f32*3.*37.,false);return}
+@@ -1302,7 +1315,7 @@ impl State {
+                 if f == Fx::Emote {
+                     self.motion.emote = self.now;
+                 }
+-                if f == Fx::Way && enable && self.site_index(f).is_none() {
++                if f == Fx::Way && enable && self.site_index(f).is_none() && self.allowed117(PlaceAction(f,0)) {
+                     self.place_action(f, 0, mark);
+                 }
+                 if self.mode == Mode::Play {
+@@ -1459,6 +1472,7 @@ impl State {
+                 }
+             }
+             Manage(n) => {
++                self.access117.view.take();
+                 if n==6 && cfg!(target_os="ios"){self.open_document(7,"");return}
+                 if n==7 && cfg!(target_os="ios"){
+                     if let Ok(s)=serde_json::to_string(&self.cfg().for_export()) {self.open_document(8,&s);}
+@@ -1474,7 +1488,7 @@ impl State {
+                         ..Profile::default()
+                     }),
+                     8..=10 => self.store.copy(Profile::preset(n - 8, self.cfg().ru)),
+-                    3 => self.store.copy(self.cfg().clone()),
++                    3 => self.store.copy(self.store.profiles[self.store.active].clone()),
+                     11..=13=>{
+                         if let Some(incoming)=self.replace_profile.take() {
+                             if n!=13 {self.accept_config(incoming,n==11);}
+@@ -1517,6 +1531,7 @@ impl State {
+                 if len == 24 && matches!(n, 2 | 3 | 6 | 8..=10) {
+                     self.notice = self.tr("24 profiles maximum", "Максимум 24 профиля").into();
+                 }
++                self.access117.view.take();
+                 self.motion = Motion::default();
+                 self.target = None;
+                 self.save();
+@@ -1550,6 +1565,7 @@ impl State {
+         }
+     }
+     fn drag(&mut self, d: &Drag, at: [f32; 2]) {
++        if !self.allowed117(d.action){return}
+         let [x, y, w, h] = d.rect;
+         let [sw, sh] = self.size;
+         match d.action {
+@@ -2184,6 +2200,7 @@ impl Game<'_> {
+         x: f32,
+         y: f32,
+     ) -> bool {
++        self.visuals.premium_sync();
+         if !self.visuals.accessible() || self.visuals.pausing.is_some() {
+             // Consume only an already-owned finger release; never execute its
+             // Visuals action or forward a stale release into vanilla.
+@@ -2243,6 +2260,7 @@ impl Game<'_> {
+             let Some((r, a)) = zone.or_else(|| v.modal().then_some(([0.; 4], Nothing))) else {
+                 return false;
+             };
++            if !matches!(a,Toggle(_)|ColumnRow(_,Some(_),2)) && !v.allowed117(a) {return true}
+             if matches!(a,Stick|Lift(_)) &&
+                 (v.modal() || !v.on(Fx::Free) || v.drags.values().any(|d|d.action==a)) {
+                 return true;
+@@ -2283,6 +2301,7 @@ impl Game<'_> {
+                 ColumnDrag(_) => {v.column_release();v.save();}
+                 Open if d.moved => v.save(),
+                 _ if phase == TouchPhase::Ended && !d.moved && contains(d.rect, at) => {
++                    if matches!(d.action,Transfer(_)|Quick|PreviewCue(_)|Job(..)) && !v.allowed117(d.action){return true}
+                     if let Transfer(take) = d.action {
+                         self.transfer(take);
+                         return true;
+diff --git a/engine/crates/horizon-client/src/game/visuals/utility.rs b/engine/crates/horizon-client/src/game/visuals/utility.rs
+index 4041085a05c2f3d1880df4da99fa707540e02850..5acd415c0171d82ebb264a77e71e8c77784d6b1c 100644
+--- a/engine/crates/horizon-client/src/game/visuals/utility.rs
++++ b/engine/crates/horizon-client/src/game/visuals/utility.rs
+@@ -257,6 +257,7 @@ impl Game<'_> {
+     // During Session::update the session is temporarily taken out of State.
+     // Defer its request until utility_tick can recheck the restored session.
+     fn queue_slot(&mut self, kind: Fx, slot: usize, task: Option<Fx>) {
++        if self.visuals.fx_blocked117(kind){return}
+         if self.screen != Screen::Playing
+             || self.carried.is_some()
+             || self.using.is_some()
+@@ -353,6 +354,7 @@ impl Game<'_> {
+             return;
+         };
+         if p.previous != self.selected
++            || self.visuals.fx_blocked117(p.kind)
+             || !(self.visuals.on(p.kind)||p.kind==Fx::Tool&&self.visuals.work_active())
+             || self.inventory[p.slot].as_ref() != Some(&p.stack)
+         {
+diff --git a/engine/crates/horizon-client/src/game/visuals/world_panel.rs b/engine/crates/horizon-client/src/game/visuals/world_panel.rs
+index 945390e9f4f2cb97e2adbab1b8757ccb87d35233..3dff9e1d349b8f703106603ada2d8dcbe8b52b64 100644
+--- a/engine/crates/horizon-client/src/game/visuals/world_panel.rs
++++ b/engine/crates/horizon-client/src/game/visuals/world_panel.rs
+@@ -34,7 +34,7 @@ impl State {
+         let Some(pose)=self.pin.pose else {return};
+         self.menu(Some(g),c);
+         let [x,y,w,h]=self.layout();
+-        if (self.typing.is_none() || cfg!(target_os="ios")) && !self.column_home(){
++        if (self.typing.is_none() || cfg!(target_os="ios")) && !self.column_home() && !(self.access117.editing() && self.category==9){
+             self.mannequin(g,c,[x+w-122.,y+60.,112.,h-88.]);
+         }
+         let mid=x+w*0.5;
+@@ -102,6 +102,7 @@ impl Game<'_> {
+         }
+     }
+     pub(crate) fn visual_panel_use(&mut self,down:bool)->bool {
++        self.visuals.premium_sync();
+         if !down {
+             if !std::mem::take(&mut self.visuals.pin.consumed) {return false}
+             let v=&mut self.visuals;
+@@ -127,6 +128,7 @@ impl Game<'_> {
+         };
+         let v=&mut self.visuals;
+         v.pin.consumed=true;
++        if !matches!(action,Toggle(_)|ColumnRow(_,Some(_),2)) && !v.allowed117(action){return true}
+         v.pin.flash=Some((rect,v.now));
+         let drag=Drag{action,rect,start:at,last:at,moved:false};
+         match action {
+diff --git a/engine/crates/horizon-client/src/ios_ffi.rs b/engine/crates/horizon-client/src/ios_ffi.rs
+index d1c306295b41cbd8c1c0b052ab463457f73ca21e..e6b4a6618563c712644991c765cfbd7b619cad68 100644
+--- a/engine/crates/horizon-client/src/ios_ffi.rs
++++ b/engine/crates/horizon-client/src/ios_ffi.rs
+@@ -546,3 +546,25 @@ pub unsafe extern "C" fn hv_text_event(id: u64, action: i32, text: *const c_char
+         horizon_client::game::visual_text::event(id, action, s);
+     }
+ }
++
++#[cfg(target_os="ios")]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn hv117_poll(dst:*mut u8,cap:usize)->usize {
++    use horizon_client::game::visual_text::hv117::REQUEST;
++    if dst.is_null(){return 0}
++    let Ok(mut q)=REQUEST.lock() else{return 0};
++    let Some(s)=q.take() else{return 0};
++    if s.len()>cap{return 0}
++    // Swift provides an exclusive buffer for this synchronous call.
++    unsafe {std::ptr::copy_nonoverlapping(s.as_ptr(),dst,s.len())};
++    s.len()
++}
++#[cfg(target_os="ios")]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn hv117_deliver(src:*const u8,len:usize) {
++    if src.is_null() || len==0 || len>250000{return}
++    let bytes=unsafe {std::slice::from_raw_parts(src,len)};
++    if let Ok(s)=std::str::from_utf8(bytes){
++        horizon_client::game::visual_text::hv117::deliver(s.to_owned());
++    }
++}
+diff --git a/ios/LauncherChatService.swift b/ios/LauncherChatService.swift
+index 925b92c423d2cb55602c47f59b5a95017d7661a9..ca2966693f7d74cf362b1883085262bd8f1c1918 100644
+--- a/ios/LauncherChatService.swift
++++ b/ios/LauncherChatService.swift
+@@ -347,6 +347,17 @@ private enum ChatKeychain {
+     private var session: ChatSession?
+     private var refresh: Task<ChatSession, Error>?
+     private var generation = UUID()
++    // These properties are isolated by LauncherChatModel's @MainActor.
++    private static weak var active117: LauncherChatModel?
++    private static var bridgeEpoch117: UInt64 = 0
++    private var instanceEpoch117: UInt64 = 0
++    private var loop117: Task<Void,Never>?
++    private var rules117: HVPolicy?
++    private var request117: Task<Void,Never>?
++    private var serial117 = UUID()
++    private var due117: TimeInterval = 0
++    private var earliest117: TimeInterval = 0
++    private var failures117 = 0
+     @Published private(set) var accountChoiceBusy:UUID?
+     @Published private(set) var accountChoiceRevision=0
+     @Published private(set) var accountActivityIssue:String?
+@@ -387,6 +398,7 @@ private enum ChatKeychain {
+         self.transport=config.map { ChatTransport(config:$0) }
+         session=config.flatMap { ChatKeychain.read($0.service) }
+         signedIn=session != nil
++        start117(enabled: config?.project.host == "mscprmluhznyttllxjlp.supabase.co")
+     }
+ 
+     func authenticate(email:String, password:String, registering:Bool) async {
+@@ -584,6 +596,7 @@ private enum ChatKeychain {
+             beforePageID=nil; hasOlderPage=false; pageAvatarHD=[:]
+         }
+         signedIn=true
++        if previousAccount != myID { reset117() }
+         if previousAccount != myID { VisualsTestAccess.shared.accountChanged(self) }
+     }
+ 
+@@ -617,6 +630,7 @@ private enum ChatKeychain {
+         let oldSession=session
+         accountActivityIssue=nil; lastAccountTouch=nil;accountWindow=nil
+         generation=UUID()
++        reset117()
+         refresh?.cancel()
+         refresh=nil
+         if let transport { ChatKeychain.clear(transport.config.service) }
+@@ -1672,3 +1686,187 @@ extension LauncherChatModel {
+         return reply
+     }
+ }
++
++// MARK: Build 117 • in-memory authority, separate from the Telegram card
++@_silgen_name("hv117_poll") private func hv117Poll(_ dst: UnsafeMutablePointer<UInt8>, _ cap: UInt) -> UInt
++@_silgen_name("hv117_deliver") private func hv117Deliver(_ src: UnsafePointer<UInt8>, _ n: UInt)
++private struct HVPolicy: Codable {
++    let version: Int
++    let revision: Int64
++    let locked: [String]
++    let editor: Bool
++    let server_time: Double
++    var valid: Bool {
++        version == 117 && revision > 0 && locked.count <= 6000 &&
++        Set(locked).count == locked.count && server_time.isFinite &&
++        locked.allSatisfy { !$0.isEmpty && $0.utf8.count <= 80 }
++    }
++}
++private struct HVRequest: Decodable {
++    let revision: Int64?
++    let locked: [String]?
++    let session: String?
++}
++private struct HVSave: Encodable {
++    let p_version = 117
++    let p_revision: Int64
++    let p_locked: [String]
++}
++private struct HVSnapshot: Encodable {
++    let owner: UInt64
++    let revision: Int64
++    let locked: [String]
++    let editor: Bool
++    let seconds: Double
++    let session: String
++    let status: String
++}
++extension LauncherChatModel {
++    private static let editor117 = UUID(uuidString:"59095d1b-5e03-4285-a0af-4b08ae526731")!
++    private static let cache117 = "visuals.117.policy"
++    private var owns117: Bool {
++        Self.active117 === self && instanceEpoch117 == Self.bridgeEpoch117
++    }
++    private var bridgeSession117: String {
++        generation.uuidString + "." + String(instanceEpoch117)
++    }
++    private func retire117() {
++        loop117?.cancel()
++        loop117 = nil
++        request117?.cancel()
++        request117 = nil
++        serial117 = UUID()
++        let nc = NotificationCenter.default
++        nc.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
++        nc.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
++    }
++    private func emit117(_ status: String, fresh: HVPolicy? = nil, seconds: Double = 0) {
++        guard owns117 else { return }
++        let state = HVSnapshot(owner: instanceEpoch117, revision: rules117?.revision ?? 0, locked: rules117?.locked ?? ["s9"],
++            editor: fresh?.editor == true && myID == Self.editor117 && signedIn,
++            seconds: max(0, min(seconds, 90)), session: bridgeSession117, status: status)
++        guard let data = try? JSONEncoder().encode(state) else { return }
++        data.withUnsafeBytes { bytes in
++            if let p = bytes.bindMemory(to: UInt8.self).baseAddress { hv117Deliver(p, UInt(bytes.count)) }
++        }
++    }
++    @objc private func lifecycle117(_ note: Notification) { reset117() }
++    private func reset117() {
++        guard owns117 else { return }
++        Self.bridgeEpoch117 += 1
++        instanceEpoch117 = Self.bridgeEpoch117
++        request117?.cancel()
++        request117 = nil
++        serial117 = UUID()
++        emit117("reset")
++        due117 = 0
++    }
++    private func start117(enabled: Bool) {
++        // Transfer the process-wide mailbox synchronously, even if the new
++        // launcher has no account or lacks a usable project configuration.
++        let previous = Self.active117
++        Self.bridgeEpoch117 += 1
++        instanceEpoch117 = Self.bridgeEpoch117
++        Self.active117 = self
++        previous?.retire117()
++        if let data = UserDefaults.standard.data(forKey: Self.cache117),
++           let cached = try? JSONDecoder().decode(HVPolicy.self, from: data), cached.valid {
++            rules117 = cached
++        }
++        emit117("reset")
++        guard enabled else { return }
++        let nc = NotificationCenter.default
++        nc.addObserver(self, selector: #selector(lifecycle117(_:)), name: UIApplication.willResignActiveNotification, object: nil)
++        nc.addObserver(self, selector: #selector(lifecycle117(_:)), name: UIApplication.didBecomeActiveNotification, object: nil)
++        loop117 = Task { @MainActor [weak self] in
++            var buffer = [UInt8](repeating: 0, count: 250000)
++            while !Task.isCancelled && self?.owns117 == true {
++                if UIApplication.shared.applicationState == .active { self?.pump117(&buffer) }
++                try? await Task.sleep(nanoseconds: 500_000_000)
++            }
++        }
++    }
++    private func pump117(_ buffer: inout [UInt8]) {
++        guard owns117, request117 == nil, let transport else { return }
++        let count = buffer.withUnsafeMutableBufferPointer { hv117Poll($0.baseAddress!, UInt($0.count)) }
++        let now = ProcessInfo.processInfo.systemUptime
++        let input = count == 0 ? nil : (try? JSONDecoder().decode(HVRequest.self, from: Data(buffer.prefix(Int(count)))))
++        let saving = input?.locked != nil
++        guard saving || now >= due117 || (count > 0 && now >= earliest117) else { return }
++        let bridge = instanceEpoch117
++        let actor = myID
++        let epoch = generation
++        let serial = UUID()
++        serial117 = serial
++        earliest117 = now + 5
++        request117 = Task { @MainActor [weak self] in
++            guard let self, self.owns117, self.instanceEpoch117 == bridge else { return }
++            defer { if serial == serial117 { request117 = nil } }
++            @MainActor func current() -> Bool {
++                self.owns117 && bridge == self.instanceEpoch117 && !Task.isCancelled &&
++                serial == self.serial117 && epoch == self.generation &&
++                actor == self.myID && UIApplication.shared.applicationState == .active
++            }
++            do {
++                var token: String?
++                if actor != nil { token = try await access() }
++                guard current() else { return }
++                let body: Data
++                if let ids = input?.locked, let revision = input?.revision {
++                    guard actor == Self.editor117, input?.session == bridgeSession117,
++                          revision == rules117?.revision, rules117?.editor == true else {
++                        emit117("conflict")
++                        due117 = 0
++                        return
++                    }
++                    body = try JSONEncoder().encode(HVSave(p_revision: revision, p_locked: ids))
++                } else {
++                    body = try JSONEncoder().encode(["p_version":117])
++                }
++                let data = try await transport.request(["rest","v1","rpc",saving ? "hv117_save" : "hv117_read"],
++                                                       body: body, bearer: token)
++                guard current() else { return }
++                let result = try JSONDecoder().decode(HVPolicy.self, from: data)
++                guard result.valid, result.revision >= (rules117?.revision ?? 0),
++                      !saving || (result.revision - 1 == input?.revision &&
++                      Set(result.locked) == Set(input?.locked ?? [])) else { throw ChatFailure.signature }
++                if result.revision != rules117?.revision {
++                    // Persist only policy IDs and revision. Never persist access or entitlement.
++                    let cache = HVPolicy(version: 117, revision: result.revision, locked: result.locked, editor: false, server_time: 0)
++                    UserDefaults.standard.set(try JSONEncoder().encode(cache), forKey: Self.cache117)
++                }
++                rules117 = result
++                var ttl: Double = 0
++                if actor != nil, let value = try? await telegramRequest("app_status", as: HorizonTelegramStatus.self) {
++                    let server = Date(timeIntervalSince1970: result.server_time)
++                    switch value.report(at: server) {
++                    case .premiumLifetime: ttl = 90
++                    case .premiumUntil(let expiry): ttl = min(90, expiry.timeIntervalSince(server))
++                    default: break
++                    }
++                }
++                guard current() else { return }
++                let t = ProcessInfo.processInfo.systemUptime
++                emit117(saving ? "saved" : "ok", fresh: result, seconds: ttl - (t - now))
++                failures117 = 0
++                due117 = t + (actor == nil ? 90 : 55)
++            } catch {
++                guard current() else { return }
++                failures117 = min(5, failures117 + 1)
++                due117 = ProcessInfo.processInfo.systemUptime + Double(5 << failures117)
++                earliest117 = due117
++                if case ChatFailure.response(_, "40001") = error {
++                    emit117("conflict")
++                    due117 = 0
++                } else {
++                    if saving {
++                        emit117("failed")
++                        due117 = ProcessInfo.processInfo.systemUptime + 5
++                    } else {
++                        emit117("offline")
++                    }
++                }
++            }
++        }
++    }
++}
