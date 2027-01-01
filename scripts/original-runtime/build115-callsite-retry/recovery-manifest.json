@@ -1,0 +1,20 @@
+{
+  "base_commit": "a42d1db023c37cef3c0f1a9e1b590f38a29e1b5b",
+  "files": {
+    "ios/App.swift": {
+      "after": "f8e664ca198821a28b5155e1862f2742ae1cdc0d128ae83898223330dee8adfe",
+      "before": "58a5ef585b26407e6e2d0adbe953ecc662350edba8e94b5c4cc61d3e1625a398"
+    },
+    "ios/HorizonVisuals.swift": {
+      "after": "1817ff4dc98ea5b814570d089a17e90689a04a1d9cf4ce22900b711c9f526767",
+      "before": "133d19c365f8d1df00d796f45abd81f731a55ff4221dcb0eccb4181d7e33223e"
+    },
+    "ios/PlayerSkins.swift": {
+      "after": "40f6a388ac26015bcd21b2bbe1b45e04a7d21941960e1455ef048c298fdf1992",
+      "before": "6653ca1a1f407c4cd95b08ded23a8f697ab3eface434d36c0e4afc6e00293c4f"
+    }
+  },
+  "patch": "recovery-shared-chat.patch",
+  "patch_sha256": "462cc852882c9bd57fa7f62230a08a41e76f9a9f17a6568f2a6aca5a25ab3c87",
+  "schema": 1
+}

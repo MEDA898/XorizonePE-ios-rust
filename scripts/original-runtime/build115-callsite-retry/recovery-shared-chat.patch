@@ -1,0 +1,56 @@
+diff --git a/ios/App.swift b/ios/App.swift
+--- a/ios/App.swift
++++ b/ios/App.swift
+@@ -2702,10 +2702,10 @@
+             PanoramaChapterContent(chapter:.player) {
+                 PanoramaProfileIdentity(nick:$nick,validateNick:{ rust($0) })
+             }
+-            PanoramaChapterContent(chapter:.skin) { PlayerSkinPanel() }
++            PanoramaChapterContent(chapter:.skin) { PlayerSkinPanel(chatModel:chatModel) }
+         } else {
+             profileIdentityCard
+-            PlayerSkinPanel()
++            PlayerSkinPanel(chatModel:chatModel)
+         }
+     }
+ 
+diff --git a/ios/HorizonVisuals.swift b/ios/HorizonVisuals.swift
+--- a/ios/HorizonVisuals.swift
++++ b/ios/HorizonVisuals.swift
+@@ -135,6 +135,7 @@
+ 
+ /// A visible route to the same gated master control. Opening it never changes the switch.
+ struct VisualsRecoveryLink: View {
++    @ObservedObject var chatModel: LauncherChatModel
+     @State private var showing = false
+     @State private var off = !HorizonVisualsSwitch.isOn
+     @ObservedObject private var access = VisualsTestAccess.shared
+@@ -155,7 +156,7 @@
+         }
+         .onAppear { off = !HorizonVisualsSwitch.isOn }
+         .fullScreenCover(isPresented: $showing, onDismiss: { off = !HorizonVisualsSwitch.isOn }) {
+-            HorizonVisualsHome()
++            HorizonVisualsHome(chatModel:chatModel)
+         }
+     }
+ }
+diff --git a/ios/PlayerSkins.swift b/ios/PlayerSkins.swift
+--- a/ios/PlayerSkins.swift
++++ b/ios/PlayerSkins.swift
+@@ -223,6 +223,7 @@
+ }
+ 
+ struct PlayerSkinPanel: View {
++    @ObservedObject var chatModel: LauncherChatModel
+     @AppStorage(LauncherLook.key) private var look: LauncherLook = .panorama
+     @State private var selection = SkinSelection.load()
+     @State private var importing = false
+@@ -267,7 +268,7 @@
+     }
+ 
+     @ViewBuilder private var skinContents: some View {
+-        VisualsRecoveryLink()
++        VisualsRecoveryLink(chatModel:chatModel)
+         if look == .panorama {
+             Text(HPELocalize.text("Скин игрока")).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+         } else {

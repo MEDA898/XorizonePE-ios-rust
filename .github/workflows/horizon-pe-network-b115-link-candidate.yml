@@ -1,4 +1,4 @@
-name: Horizon PE 0.25.0 Release Build 115 (Telegram linking/unlinking, explicit confirmation and launcher settings)
+name: Horizon PE 0.25.0 Release Build 115 (corrected shared model call sites)
 # Keep the invitations ABI in the iOS host; the engine forbids unsafe code.
 on:
   push:
@@ -59,191 +59,204 @@ jobs:
             !*.mid
             !*.midi
             !**/music/**
-          fetch-depth: 52
-      - name: Pin exact B114, B112 retry, B112, B111, B110 and B102; isolate reviewed overlays
+          fetch-depth: 53
+      - name: Pin exact B115, B114, B112 retry, B112, B111, B110 and B102; isolate reviewed overlays
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = d50da63848eb16f4d4df6f93c74ce4b65acf803d
-          test "$(git rev-parse HEAD^1^{tree})" = dd7d9230cf86d3ced5ebe4a885b4461a1148dbba
+          test "$(git rev-parse HEAD^)" = a42d1db023c37cef3c0f1a9e1b590f38a29e1b5b
+          test "$(git rev-parse HEAD^1^{tree})" = 76aba6815d365aa82758e70a64e089dd0910d560
           test "$(git rev-list --parents -n 1 HEAD^ | awk '{print NF}')" = 2
-          test "$(git rev-parse HEAD~2)" = a331ad78226a3b7104a17140623b2ae5fab52269
-          test "$(git rev-parse HEAD~2^{tree})" = 4cd77ac506fbc83dad2618e548a21f51f10015c9
+          test "$(git rev-parse HEAD~2)" = d50da63848eb16f4d4df6f93c74ce4b65acf803d
+          test "$(git rev-parse HEAD~2^{tree})" = dd7d9230cf86d3ced5ebe4a885b4461a1148dbba
           test "$(git rev-list --parents -n 1 HEAD~2 | awk '{print NF}')" = 2
-          test "$(git rev-parse HEAD~3)" = 3eea77fedd305fc9ef7b1d80b4b149cf380e69e0
-          test "$(git rev-parse HEAD~3^{tree})" = 09d05aba2a096adde8f01c16c0ea7ed95d3b4fea
+          test "$(git rev-parse HEAD~3)" = a331ad78226a3b7104a17140623b2ae5fab52269
+          test "$(git rev-parse HEAD~3^{tree})" = 4cd77ac506fbc83dad2618e548a21f51f10015c9
           test "$(git rev-list --parents -n 1 HEAD~3 | awk '{print NF}')" = 2
-          test "$(git rev-parse HEAD~4)" = 90c3f755b70172aeeaca7a7aef1ae375ebfcd32e
-          test "$(git rev-parse HEAD~4^{tree})" = 5d09f602eb88e0d59251c41e9bde1ac9e23e8771
+          test "$(git rev-parse HEAD~4)" = 3eea77fedd305fc9ef7b1d80b4b149cf380e69e0
+          test "$(git rev-parse HEAD~4^{tree})" = 09d05aba2a096adde8f01c16c0ea7ed95d3b4fea
           test "$(git rev-list --parents -n 1 HEAD~4 | awk '{print NF}')" = 2
-          test "$(git rev-parse HEAD~5)" = 5fc734657d3a20d31b574ae064ed1a88f566a1df
-          test "$(git rev-parse HEAD~5^{tree})" = 8401cdd2a95f1bb0263df7bd3e237f59b1d67a78
+          test "$(git rev-parse HEAD~5)" = 90c3f755b70172aeeaca7a7aef1ae375ebfcd32e
+          test "$(git rev-parse HEAD~5^{tree})" = 5d09f602eb88e0d59251c41e9bde1ac9e23e8771
           test "$(git rev-list --parents -n 1 HEAD~5 | awk '{print NF}')" = 2
-          test "$(git rev-parse HEAD~6)" = 4a407b13adf8b3dddca5b67a7e6e8e8926b31f44
-          test "$(git rev-parse HEAD~6^{tree})" = 67049f22a6cd130d7cc1355d6da99103920c96e5
+          test "$(git rev-parse HEAD~6)" = 5fc734657d3a20d31b574ae064ed1a88f566a1df
+          test "$(git rev-parse HEAD~6^{tree})" = 8401cdd2a95f1bb0263df7bd3e237f59b1d67a78
+          test "$(git rev-list --parents -n 1 HEAD~6 | awk '{print NF}')" = 2
+          test "$(git rev-parse HEAD~7)" = 4a407b13adf8b3dddca5b67a7e6e8e8926b31f44
+          test "$(git rev-parse HEAD~7^{tree})" = 67049f22a6cd130d7cc1355d6da99103920c96e5
           test "$(git rev-list --parents -n 1 HEAD | awk '{print NF}')" = 2
-          test "$(git diff --name-only HEAD~6 HEAD~5 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b110-public.yml scripts/original-runtime/build110-public/build103-network.patch scripts/original-runtime/build110-public/build104-owner-approved.patch scripts/original-runtime/build110-public/build106-nonvisual.patch scripts/original-runtime/build110-public/build110-visuals.patch scripts/original-runtime/build110-public/manifest.json scripts/original-runtime/build110-public/owner-approved-companion.patch scripts/original-runtime/build110-public/stage110.py | LC_ALL=C sort)"
-          test "$(git diff --name-only HEAD~5 HEAD~4 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b111-public.yml scripts/original-runtime/build111-public/catalog-network-alltabs.patch scripts/original-runtime/build111-public/catalog-network-engine.patch scripts/original-runtime/build111-public/catalog-network-swift.patch scripts/original-runtime/build111-public/check_catalog.py scripts/original-runtime/build111-public/launcher-reentry.patch scripts/original-runtime/build111-public/local-mod-import.patch scripts/original-runtime/build111-public/manifest.json scripts/original-runtime/build111-public/metal-drawable.patch scripts/original-runtime/build111-public/stability-journal.patch scripts/original-runtime/build111-public/stage111.py scripts/original-runtime/build111-public/test_import.py scripts/original-runtime/build111-public/test_metal.py scripts/original-runtime/build111-public/test_reentry.py scripts/original-runtime/build111-public/test_stability.py | LC_ALL=C sort)"
-          test "$(git diff --name-only HEAD~4 HEAD~3 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b112-public.yml scripts/original-runtime/build112-public/catalog-metadata-routes-b112.patch scripts/original-runtime/build112-public/check_catalog_b112.py scripts/original-runtime/build112-public/launcher-reentry-cache-cancel.patch scripts/original-runtime/build112-public/manifest.json scripts/original-runtime/build112-public/stage112.py scripts/original-runtime/build112-public/test_catalog_routes.py scripts/original-runtime/build112-public/test_reentry.py | LC_ALL=C sort)"
-          test "$(git diff --name-only HEAD~3 HEAD~2 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b112-public.yml scripts/original-runtime/build112-public/test_reentry.py | LC_ALL=C sort)"
-          test "$(git diff --name-only HEAD~2 HEAD^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b114-transfer-candidate.yml scripts/original-runtime/build114-transfer/link/LauncherChatTelegram.methods.swift scripts/original-runtime/build114-transfer/link/TelegramLinkButton.swift scripts/original-runtime/build114-transfer/link/manifest.json scripts/original-runtime/build114-transfer/link/stage_link.py scripts/original-runtime/build114-transfer/link/test_link.py scripts/original-runtime/build114-transfer/link/tests/after.swift scripts/original-runtime/build114-transfer/link/tests/before.swift scripts/original-runtime/build114-transfer/link/tests/run_visible.py scripts/original-runtime/build114-transfer/link/tests/view_test.swift.inc scripts/original-runtime/build114-transfer/make_packager.py scripts/original-runtime/build114-transfer/notes-manifest.json scripts/original-runtime/build114-transfer/release-access-copy.patch scripts/original-runtime/build114-transfer/shader/shader-manifest.json scripts/original-runtime/build114-transfer/shader/shader-pressure.patch scripts/original-runtime/build114-transfer/shader/shader-prior.patch scripts/original-runtime/build114-transfer/shader/stage_shader.py scripts/original-runtime/build114-transfer/shader/test_shader.py scripts/original-runtime/build114-transfer/stage114.py scripts/original-runtime/build114-transfer/test_notes.py scripts/original-runtime/build114-transfer/whats-new-0250.patch | LC_ALL=C sort)"
-          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b115-link-candidate.yml scripts/original-runtime/build115-link-candidate/bedrock-manifest.json scripts/original-runtime/build115-link-candidate/hide-bedrock-settings.patch scripts/original-runtime/build115-link-candidate/hide-volume-pause.patch scripts/original-runtime/build115-link-candidate/make_packager115.py scripts/original-runtime/build115-link-candidate/manifest.json scripts/original-runtime/build115-link-candidate/shader-fixed/shader-manifest.json scripts/original-runtime/build115-link-candidate/shader-fixed/shader-pressure.patch scripts/original-runtime/build115-link-candidate/shader-fixed/shader-prior.patch scripts/original-runtime/build115-link-candidate/shader-fixed/stage_shader.py scripts/original-runtime/build115-link-candidate/shader-fixed/test_shader.py scripts/original-runtime/build115-link-candidate/stage115.py scripts/original-runtime/build115-link-candidate/stage_bedrock.py scripts/original-runtime/build115-link-candidate/stage_unlink.py scripts/original-runtime/build115-link-candidate/stage_volume.py scripts/original-runtime/build115-link-candidate/telegram-deeplink.patch scripts/original-runtime/build115-link-candidate/telegram-unlink.patch scripts/original-runtime/build115-link-candidate/test-cases.swift.inc scripts/original-runtime/build115-link-candidate/test-fixture.swift.inc scripts/original-runtime/build115-link-candidate/test115.py scripts/original-runtime/build115-link-candidate/test_bedrock.py scripts/original-runtime/build115-link-candidate/test_unlink.py scripts/original-runtime/build115-link-candidate/test_volume.py scripts/original-runtime/build115-link-candidate/unlink-manifest.json scripts/original-runtime/build115-link-candidate/unlink-test-cases.swift.inc scripts/original-runtime/build115-link-candidate/unlink-test-fixture.swift.inc scripts/original-runtime/build115-link-candidate/volume-manifest.json | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~7 HEAD~6 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b110-public.yml scripts/original-runtime/build110-public/build103-network.patch scripts/original-runtime/build110-public/build104-owner-approved.patch scripts/original-runtime/build110-public/build106-nonvisual.patch scripts/original-runtime/build110-public/build110-visuals.patch scripts/original-runtime/build110-public/manifest.json scripts/original-runtime/build110-public/owner-approved-companion.patch scripts/original-runtime/build110-public/stage110.py | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~6 HEAD~5 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b111-public.yml scripts/original-runtime/build111-public/catalog-network-alltabs.patch scripts/original-runtime/build111-public/catalog-network-engine.patch scripts/original-runtime/build111-public/catalog-network-swift.patch scripts/original-runtime/build111-public/check_catalog.py scripts/original-runtime/build111-public/launcher-reentry.patch scripts/original-runtime/build111-public/local-mod-import.patch scripts/original-runtime/build111-public/manifest.json scripts/original-runtime/build111-public/metal-drawable.patch scripts/original-runtime/build111-public/stability-journal.patch scripts/original-runtime/build111-public/stage111.py scripts/original-runtime/build111-public/test_import.py scripts/original-runtime/build111-public/test_metal.py scripts/original-runtime/build111-public/test_reentry.py scripts/original-runtime/build111-public/test_stability.py | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~5 HEAD~4 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b112-public.yml scripts/original-runtime/build112-public/catalog-metadata-routes-b112.patch scripts/original-runtime/build112-public/check_catalog_b112.py scripts/original-runtime/build112-public/launcher-reentry-cache-cancel.patch scripts/original-runtime/build112-public/manifest.json scripts/original-runtime/build112-public/stage112.py scripts/original-runtime/build112-public/test_catalog_routes.py scripts/original-runtime/build112-public/test_reentry.py | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~4 HEAD~3 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b112-public.yml scripts/original-runtime/build112-public/test_reentry.py | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~3 HEAD~2 | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b114-transfer-candidate.yml scripts/original-runtime/build114-transfer/link/LauncherChatTelegram.methods.swift scripts/original-runtime/build114-transfer/link/TelegramLinkButton.swift scripts/original-runtime/build114-transfer/link/manifest.json scripts/original-runtime/build114-transfer/link/stage_link.py scripts/original-runtime/build114-transfer/link/test_link.py scripts/original-runtime/build114-transfer/link/tests/after.swift scripts/original-runtime/build114-transfer/link/tests/before.swift scripts/original-runtime/build114-transfer/link/tests/run_visible.py scripts/original-runtime/build114-transfer/link/tests/view_test.swift.inc scripts/original-runtime/build114-transfer/make_packager.py scripts/original-runtime/build114-transfer/notes-manifest.json scripts/original-runtime/build114-transfer/release-access-copy.patch scripts/original-runtime/build114-transfer/shader/shader-manifest.json scripts/original-runtime/build114-transfer/shader/shader-pressure.patch scripts/original-runtime/build114-transfer/shader/shader-prior.patch scripts/original-runtime/build114-transfer/shader/stage_shader.py scripts/original-runtime/build114-transfer/shader/test_shader.py scripts/original-runtime/build114-transfer/stage114.py scripts/original-runtime/build114-transfer/test_notes.py scripts/original-runtime/build114-transfer/whats-new-0250.patch | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD~2 HEAD^ | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b115-link-candidate.yml scripts/original-runtime/build115-link-candidate/bedrock-manifest.json scripts/original-runtime/build115-link-candidate/hide-bedrock-settings.patch scripts/original-runtime/build115-link-candidate/hide-volume-pause.patch scripts/original-runtime/build115-link-candidate/make_packager115.py scripts/original-runtime/build115-link-candidate/manifest.json scripts/original-runtime/build115-link-candidate/shader-fixed/shader-manifest.json scripts/original-runtime/build115-link-candidate/shader-fixed/shader-pressure.patch scripts/original-runtime/build115-link-candidate/shader-fixed/shader-prior.patch scripts/original-runtime/build115-link-candidate/shader-fixed/stage_shader.py scripts/original-runtime/build115-link-candidate/shader-fixed/test_shader.py scripts/original-runtime/build115-link-candidate/stage115.py scripts/original-runtime/build115-link-candidate/stage_bedrock.py scripts/original-runtime/build115-link-candidate/stage_unlink.py scripts/original-runtime/build115-link-candidate/stage_volume.py scripts/original-runtime/build115-link-candidate/telegram-deeplink.patch scripts/original-runtime/build115-link-candidate/telegram-unlink.patch scripts/original-runtime/build115-link-candidate/test-cases.swift.inc scripts/original-runtime/build115-link-candidate/test-fixture.swift.inc scripts/original-runtime/build115-link-candidate/test115.py scripts/original-runtime/build115-link-candidate/test_bedrock.py scripts/original-runtime/build115-link-candidate/test_unlink.py scripts/original-runtime/build115-link-candidate/test_volume.py scripts/original-runtime/build115-link-candidate/unlink-manifest.json scripts/original-runtime/build115-link-candidate/unlink-test-cases.swift.inc scripts/original-runtime/build115-link-candidate/unlink-test-fixture.swift.inc scripts/original-runtime/build115-link-candidate/volume-manifest.json | LC_ALL=C sort)"
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' .github/workflows/horizon-pe-network-b115-link-candidate.yml scripts/original-runtime/build115-callsite-retry/recovery-manifest.json scripts/original-runtime/build115-callsite-retry/recovery-shared-chat.patch scripts/original-runtime/build115-callsite-retry/stage_recovery.py scripts/original-runtime/build115-callsite-retry/test_recovery.py | LC_ALL=C sort)"
+          mkdir "$RUNNER_TEMP/hpe115-retry"
+          git show "HEAD:scripts/original-runtime/build115-callsite-retry/recovery-manifest.json" > "$RUNNER_TEMP/hpe115-retry/recovery-manifest.json"
+          printf '%s  %s\n' "3e0aee0a1876f21afcac50d43bebc2a5e2deea49ca009b1cbb5f60c5b62f7c5c" "$RUNNER_TEMP/hpe115-retry/recovery-manifest.json" | shasum -a 256 -c -
+          git show "HEAD:scripts/original-runtime/build115-callsite-retry/recovery-shared-chat.patch" > "$RUNNER_TEMP/hpe115-retry/recovery-shared-chat.patch"
+          printf '%s  %s\n' "462cc852882c9bd57fa7f62230a08a41e76f9a9f17a6568f2a6aca5a25ab3c87" "$RUNNER_TEMP/hpe115-retry/recovery-shared-chat.patch" | shasum -a 256 -c -
+          git show "HEAD:scripts/original-runtime/build115-callsite-retry/stage_recovery.py" > "$RUNNER_TEMP/hpe115-retry/stage_recovery.py"
+          printf '%s  %s\n' "1d10b85f90faaeb14335947b31d00c5580e868ae48d85b4d3516b363360e28b7" "$RUNNER_TEMP/hpe115-retry/stage_recovery.py" | shasum -a 256 -c -
+          git show "HEAD:scripts/original-runtime/build115-callsite-retry/test_recovery.py" > "$RUNNER_TEMP/hpe115-retry/test_recovery.py"
+          printf '%s  %s\n' "f314ddd238e25238d0ad7c4120fa25278a200984d33d203eccf58bc58ea7e44e" "$RUNNER_TEMP/hpe115-retry/test_recovery.py" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/hpe115-link"
           mkdir -p "$RUNNER_TEMP/hpe115-link/shader-fixed"
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/bedrock-manifest.json" > "$RUNNER_TEMP/hpe115-link/bedrock-manifest.json"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/bedrock-manifest.json" > "$RUNNER_TEMP/hpe115-link/bedrock-manifest.json"
           printf '%s  %s\n' "3a2b2198da9ec447a2010a41b92067c4c249e2c3e22f378cf25e819d663a7980" "$RUNNER_TEMP/hpe115-link/bedrock-manifest.json" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/hide-bedrock-settings.patch" > "$RUNNER_TEMP/hpe115-link/hide-bedrock-settings.patch"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/hide-bedrock-settings.patch" > "$RUNNER_TEMP/hpe115-link/hide-bedrock-settings.patch"
           printf '%s  %s\n' "fdd94d3fffe8ee837278a1d68f534733f67a971526237a829d06ae73835cc179" "$RUNNER_TEMP/hpe115-link/hide-bedrock-settings.patch" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/hide-volume-pause.patch" > "$RUNNER_TEMP/hpe115-link/hide-volume-pause.patch"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/hide-volume-pause.patch" > "$RUNNER_TEMP/hpe115-link/hide-volume-pause.patch"
           printf '%s  %s\n' "aecec2b21dcec381295346fd7b25bb5f821e54e16a0b947b202cf4635955487e" "$RUNNER_TEMP/hpe115-link/hide-volume-pause.patch" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/make_packager115.py" > "$RUNNER_TEMP/hpe115-link/make_packager115.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/make_packager115.py" > "$RUNNER_TEMP/hpe115-link/make_packager115.py"
           printf '%s  %s\n' "58cee5249c345b06934b219d85b6ef943f1fefee685ca861912e0894cdb1d3cd" "$RUNNER_TEMP/hpe115-link/make_packager115.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/manifest.json" > "$RUNNER_TEMP/hpe115-link/manifest.json"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/manifest.json" > "$RUNNER_TEMP/hpe115-link/manifest.json"
           printf '%s  %s\n' "6be1ad55c607b1c0cf73433948d5ca017b0b413d77db0d0c5b1b693f08e42441" "$RUNNER_TEMP/hpe115-link/manifest.json" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/shader-fixed/shader-manifest.json" > "$RUNNER_TEMP/hpe115-link/shader-fixed/shader-manifest.json"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/shader-fixed/shader-manifest.json" > "$RUNNER_TEMP/hpe115-link/shader-fixed/shader-manifest.json"
           printf '%s  %s\n' "54c9e08817558dbd1d2eac87fbc502d5d5ecc43912b22c5d687694835b6812e5" "$RUNNER_TEMP/hpe115-link/shader-fixed/shader-manifest.json" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/shader-fixed/shader-pressure.patch" > "$RUNNER_TEMP/hpe115-link/shader-fixed/shader-pressure.patch"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/shader-fixed/shader-pressure.patch" > "$RUNNER_TEMP/hpe115-link/shader-fixed/shader-pressure.patch"
           printf '%s  %s\n' "9b8f14227e7293128bd62cb89462a888ea5540b217917132c5c4f16d37418063" "$RUNNER_TEMP/hpe115-link/shader-fixed/shader-pressure.patch" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/shader-fixed/shader-prior.patch" > "$RUNNER_TEMP/hpe115-link/shader-fixed/shader-prior.patch"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/shader-fixed/shader-prior.patch" > "$RUNNER_TEMP/hpe115-link/shader-fixed/shader-prior.patch"
           printf '%s  %s\n' "98d12e753ddb9f196dbd353b0f9812174aec096f3b73f33b545c778c632f4b44" "$RUNNER_TEMP/hpe115-link/shader-fixed/shader-prior.patch" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/shader-fixed/stage_shader.py" > "$RUNNER_TEMP/hpe115-link/shader-fixed/stage_shader.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/shader-fixed/stage_shader.py" > "$RUNNER_TEMP/hpe115-link/shader-fixed/stage_shader.py"
           printf '%s  %s\n' "8b1ff37ff6b6dd12027fd417ee5087b581167da15c13f63b0fa3060b7d5a8dbf" "$RUNNER_TEMP/hpe115-link/shader-fixed/stage_shader.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/shader-fixed/test_shader.py" > "$RUNNER_TEMP/hpe115-link/shader-fixed/test_shader.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/shader-fixed/test_shader.py" > "$RUNNER_TEMP/hpe115-link/shader-fixed/test_shader.py"
           printf '%s  %s\n' "99c2d686c374e94411cd648d84c898b9cd2586e339b0162f5a8eb0da9ccc7c8b" "$RUNNER_TEMP/hpe115-link/shader-fixed/test_shader.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/stage115.py" > "$RUNNER_TEMP/hpe115-link/stage115.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/stage115.py" > "$RUNNER_TEMP/hpe115-link/stage115.py"
           printf '%s  %s\n' "3b33cf76547cd0bd71604796922039d26fc682a882386599bac226b951fda8ea" "$RUNNER_TEMP/hpe115-link/stage115.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/stage_bedrock.py" > "$RUNNER_TEMP/hpe115-link/stage_bedrock.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/stage_bedrock.py" > "$RUNNER_TEMP/hpe115-link/stage_bedrock.py"
           printf '%s  %s\n' "c3c910a51f4428b013f578a6aef2d237b1dc92edf5ae1cfc76021014c93275df" "$RUNNER_TEMP/hpe115-link/stage_bedrock.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/stage_unlink.py" > "$RUNNER_TEMP/hpe115-link/stage_unlink.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/stage_unlink.py" > "$RUNNER_TEMP/hpe115-link/stage_unlink.py"
           printf '%s  %s\n' "7e979b2c4ff7a29e060b2238528629a4a65689c332cbd88551ff9fdee5e3d220" "$RUNNER_TEMP/hpe115-link/stage_unlink.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/stage_volume.py" > "$RUNNER_TEMP/hpe115-link/stage_volume.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/stage_volume.py" > "$RUNNER_TEMP/hpe115-link/stage_volume.py"
           printf '%s  %s\n' "b1081edf1a7032e71faf5d902189d15f9e2de9fd88224bf99d645397e66aa895" "$RUNNER_TEMP/hpe115-link/stage_volume.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/telegram-deeplink.patch" > "$RUNNER_TEMP/hpe115-link/telegram-deeplink.patch"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/telegram-deeplink.patch" > "$RUNNER_TEMP/hpe115-link/telegram-deeplink.patch"
           printf '%s  %s\n' "907f6868c5a920da004f2a8f8d58b5f11d8b5ba252f207b14eced58bf68fffad" "$RUNNER_TEMP/hpe115-link/telegram-deeplink.patch" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/telegram-unlink.patch" > "$RUNNER_TEMP/hpe115-link/telegram-unlink.patch"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/telegram-unlink.patch" > "$RUNNER_TEMP/hpe115-link/telegram-unlink.patch"
           printf '%s  %s\n' "3ac66ae0f31cf61ce80a2f932915d48a7be5aa893e273ca73be95dc656cff28e" "$RUNNER_TEMP/hpe115-link/telegram-unlink.patch" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/test-cases.swift.inc" > "$RUNNER_TEMP/hpe115-link/test-cases.swift.inc"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/test-cases.swift.inc" > "$RUNNER_TEMP/hpe115-link/test-cases.swift.inc"
           printf '%s  %s\n' "106793ad49cb93cb9aa3eacbdb6942b2a76239937532b04d34dd1d6adda06920" "$RUNNER_TEMP/hpe115-link/test-cases.swift.inc" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/test-fixture.swift.inc" > "$RUNNER_TEMP/hpe115-link/test-fixture.swift.inc"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/test-fixture.swift.inc" > "$RUNNER_TEMP/hpe115-link/test-fixture.swift.inc"
           printf '%s  %s\n' "ea7032c44eea06b267dfb390071a62e0c7c6b56335c8ac61dd237d3edcc5fea6" "$RUNNER_TEMP/hpe115-link/test-fixture.swift.inc" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/test115.py" > "$RUNNER_TEMP/hpe115-link/test115.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/test115.py" > "$RUNNER_TEMP/hpe115-link/test115.py"
           printf '%s  %s\n' "36ce4f4bc0ba2a1a0b6e13ac6795c8e982c0dcb4b640c989f636034d282ce87c" "$RUNNER_TEMP/hpe115-link/test115.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/test_bedrock.py" > "$RUNNER_TEMP/hpe115-link/test_bedrock.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/test_bedrock.py" > "$RUNNER_TEMP/hpe115-link/test_bedrock.py"
           printf '%s  %s\n' "77452980c198eed68d9d89f91179ceb96432a76aebbafd77bf85d69683e6eefb" "$RUNNER_TEMP/hpe115-link/test_bedrock.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/test_unlink.py" > "$RUNNER_TEMP/hpe115-link/test_unlink.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/test_unlink.py" > "$RUNNER_TEMP/hpe115-link/test_unlink.py"
           printf '%s  %s\n' "b6eb8c1cae66e7d609b4162c08b29d37afeeb1e1964f5352ab36382e2f8956ab" "$RUNNER_TEMP/hpe115-link/test_unlink.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/test_volume.py" > "$RUNNER_TEMP/hpe115-link/test_volume.py"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/test_volume.py" > "$RUNNER_TEMP/hpe115-link/test_volume.py"
           printf '%s  %s\n' "0cb4287522b38a2bbd1ed453beb170010a59afe993cf3a61554fd2199757893c" "$RUNNER_TEMP/hpe115-link/test_volume.py" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/unlink-manifest.json" > "$RUNNER_TEMP/hpe115-link/unlink-manifest.json"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/unlink-manifest.json" > "$RUNNER_TEMP/hpe115-link/unlink-manifest.json"
           printf '%s  %s\n' "97a38cd305aff1b0d3445ed37e3334b7cd5772b33a757a4dc075d8724f3c6e53" "$RUNNER_TEMP/hpe115-link/unlink-manifest.json" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/unlink-test-cases.swift.inc" > "$RUNNER_TEMP/hpe115-link/unlink-test-cases.swift.inc"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/unlink-test-cases.swift.inc" > "$RUNNER_TEMP/hpe115-link/unlink-test-cases.swift.inc"
           printf '%s  %s\n' "d863991ac9e45608a02835f3ec7b351977f670c42e64c2cd14e5a79b0ee1d06d" "$RUNNER_TEMP/hpe115-link/unlink-test-cases.swift.inc" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/unlink-test-fixture.swift.inc" > "$RUNNER_TEMP/hpe115-link/unlink-test-fixture.swift.inc"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/unlink-test-fixture.swift.inc" > "$RUNNER_TEMP/hpe115-link/unlink-test-fixture.swift.inc"
           printf '%s  %s\n' "1956b83e6e43d442e7989f59a05166f880785db81df387b10ceaef3a2a26b118" "$RUNNER_TEMP/hpe115-link/unlink-test-fixture.swift.inc" | shasum -a 256 -c -
-          git show "HEAD:scripts/original-runtime/build115-link-candidate/volume-manifest.json" > "$RUNNER_TEMP/hpe115-link/volume-manifest.json"
+          git show "HEAD^:scripts/original-runtime/build115-link-candidate/volume-manifest.json" > "$RUNNER_TEMP/hpe115-link/volume-manifest.json"
           printf '%s  %s\n' "9bdad8603b7f65b8cfdc8de8a6c544746fb4fb863fd65574053e5acfaedbec42" "$RUNNER_TEMP/hpe115-link/volume-manifest.json" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/hpe114-transfer"
           mkdir -p "$RUNNER_TEMP/hpe114-transfer/link"
           mkdir -p "$RUNNER_TEMP/hpe114-transfer/link/tests"
           mkdir -p "$RUNNER_TEMP/hpe114-transfer/shader"
-          git show "HEAD^:scripts/original-runtime/build114-transfer/link/LauncherChatTelegram.methods.swift" > "$RUNNER_TEMP/hpe114-transfer/link/LauncherChatTelegram.methods.swift"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/link/LauncherChatTelegram.methods.swift" > "$RUNNER_TEMP/hpe114-transfer/link/LauncherChatTelegram.methods.swift"
           printf '%s  %s\n' "e286b307a908b5198f5c9586ea5fff1c15ef3464cf3f3084650b65ec7196d06f" "$RUNNER_TEMP/hpe114-transfer/link/LauncherChatTelegram.methods.swift" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/link/TelegramLinkButton.swift" > "$RUNNER_TEMP/hpe114-transfer/link/TelegramLinkButton.swift"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/link/TelegramLinkButton.swift" > "$RUNNER_TEMP/hpe114-transfer/link/TelegramLinkButton.swift"
           printf '%s  %s\n' "0a40788ae7bfe93f55348c89feee130d1ba598ce90de5b824540e7e0e6f0c2bf" "$RUNNER_TEMP/hpe114-transfer/link/TelegramLinkButton.swift" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/link/manifest.json" > "$RUNNER_TEMP/hpe114-transfer/link/manifest.json"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/link/manifest.json" > "$RUNNER_TEMP/hpe114-transfer/link/manifest.json"
           printf '%s  %s\n' "3ded8d270c24d5b5e62c8556522616f0ce985e738939ef6f94f2f9a4489e25dd" "$RUNNER_TEMP/hpe114-transfer/link/manifest.json" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/link/stage_link.py" > "$RUNNER_TEMP/hpe114-transfer/link/stage_link.py"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/link/stage_link.py" > "$RUNNER_TEMP/hpe114-transfer/link/stage_link.py"
           printf '%s  %s\n' "400bce1c8101385553794900c338d50de901689e4e62c4432adde432bb446de6" "$RUNNER_TEMP/hpe114-transfer/link/stage_link.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/link/test_link.py" > "$RUNNER_TEMP/hpe114-transfer/link/test_link.py"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/link/test_link.py" > "$RUNNER_TEMP/hpe114-transfer/link/test_link.py"
           printf '%s  %s\n' "c38abe5200f955fa163cea73c7430ebaea77b6d8103b02e0e7195b0c549d8fdb" "$RUNNER_TEMP/hpe114-transfer/link/test_link.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/link/tests/after.swift" > "$RUNNER_TEMP/hpe114-transfer/link/tests/after.swift"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/link/tests/after.swift" > "$RUNNER_TEMP/hpe114-transfer/link/tests/after.swift"
           printf '%s  %s\n' "cf3eaea3bb100a11010fb8f6ff4b4862655b5c7fd6b791ed419715eb7a9542b2" "$RUNNER_TEMP/hpe114-transfer/link/tests/after.swift" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/link/tests/before.swift" > "$RUNNER_TEMP/hpe114-transfer/link/tests/before.swift"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/link/tests/before.swift" > "$RUNNER_TEMP/hpe114-transfer/link/tests/before.swift"
           printf '%s  %s\n' "289443c1d95a7ef5d6d4c1b8961b9b2982f540cce6e422d8a2766dee7115a2a0" "$RUNNER_TEMP/hpe114-transfer/link/tests/before.swift" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/link/tests/run_visible.py" > "$RUNNER_TEMP/hpe114-transfer/link/tests/run_visible.py"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/link/tests/run_visible.py" > "$RUNNER_TEMP/hpe114-transfer/link/tests/run_visible.py"
           printf '%s  %s\n' "55b21a5175c87a00a8a4dcf4d14e459320c92ca63619b175ad3684954701edae" "$RUNNER_TEMP/hpe114-transfer/link/tests/run_visible.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/link/tests/view_test.swift.inc" > "$RUNNER_TEMP/hpe114-transfer/link/tests/view_test.swift.inc"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/link/tests/view_test.swift.inc" > "$RUNNER_TEMP/hpe114-transfer/link/tests/view_test.swift.inc"
           printf '%s  %s\n' "f062db2e4b07853296afea0d899463a4f2c2984d370f7f9b1df7f4c6203bb566" "$RUNNER_TEMP/hpe114-transfer/link/tests/view_test.swift.inc" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/make_packager.py" > "$RUNNER_TEMP/hpe114-transfer/make_packager.py"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/make_packager.py" > "$RUNNER_TEMP/hpe114-transfer/make_packager.py"
           printf '%s  %s\n' "a174243efc7dd67ab1ef0fda0e38ff71772db636eb62cfc0b2c436bf2380ebf0" "$RUNNER_TEMP/hpe114-transfer/make_packager.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/notes-manifest.json" > "$RUNNER_TEMP/hpe114-transfer/notes-manifest.json"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/notes-manifest.json" > "$RUNNER_TEMP/hpe114-transfer/notes-manifest.json"
           printf '%s  %s\n' "092237f94456354a813ae9901c6d63cbb067b9aa5f6f4efb40946d448ec46e0d" "$RUNNER_TEMP/hpe114-transfer/notes-manifest.json" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/release-access-copy.patch" > "$RUNNER_TEMP/hpe114-transfer/release-access-copy.patch"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/release-access-copy.patch" > "$RUNNER_TEMP/hpe114-transfer/release-access-copy.patch"
           printf '%s  %s\n' "5b681319066571475af3bb38cb3232ad22842abaa7ef15f0567e0e397b1b0344" "$RUNNER_TEMP/hpe114-transfer/release-access-copy.patch" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/shader/shader-manifest.json" > "$RUNNER_TEMP/hpe114-transfer/shader/shader-manifest.json"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/shader/shader-manifest.json" > "$RUNNER_TEMP/hpe114-transfer/shader/shader-manifest.json"
           printf '%s  %s\n' "8d0769c7ce7fef9f6b618ff05ca65cf6468de2054b0ec1c76515a2efd9069724" "$RUNNER_TEMP/hpe114-transfer/shader/shader-manifest.json" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/shader/shader-pressure.patch" > "$RUNNER_TEMP/hpe114-transfer/shader/shader-pressure.patch"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/shader/shader-pressure.patch" > "$RUNNER_TEMP/hpe114-transfer/shader/shader-pressure.patch"
           printf '%s  %s\n' "3b617f790adcb725ad4e487b7a71327245273223d003c8ef129240ab9b5786da" "$RUNNER_TEMP/hpe114-transfer/shader/shader-pressure.patch" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/shader/shader-prior.patch" > "$RUNNER_TEMP/hpe114-transfer/shader/shader-prior.patch"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/shader/shader-prior.patch" > "$RUNNER_TEMP/hpe114-transfer/shader/shader-prior.patch"
           printf '%s  %s\n' "98d12e753ddb9f196dbd353b0f9812174aec096f3b73f33b545c778c632f4b44" "$RUNNER_TEMP/hpe114-transfer/shader/shader-prior.patch" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/shader/stage_shader.py" > "$RUNNER_TEMP/hpe114-transfer/shader/stage_shader.py"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/shader/stage_shader.py" > "$RUNNER_TEMP/hpe114-transfer/shader/stage_shader.py"
           printf '%s  %s\n' "8b1ff37ff6b6dd12027fd417ee5087b581167da15c13f63b0fa3060b7d5a8dbf" "$RUNNER_TEMP/hpe114-transfer/shader/stage_shader.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/shader/test_shader.py" > "$RUNNER_TEMP/hpe114-transfer/shader/test_shader.py"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/shader/test_shader.py" > "$RUNNER_TEMP/hpe114-transfer/shader/test_shader.py"
           printf '%s  %s\n' "99c2d686c374e94411cd648d84c898b9cd2586e339b0162f5a8eb0da9ccc7c8b" "$RUNNER_TEMP/hpe114-transfer/shader/test_shader.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/stage114.py" > "$RUNNER_TEMP/hpe114-transfer/stage114.py"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/stage114.py" > "$RUNNER_TEMP/hpe114-transfer/stage114.py"
           printf '%s  %s\n' "99ae70d8838ac70ead2ec1d2f84b596bc011e67c5faa7f3ec0df38811dacdfd4" "$RUNNER_TEMP/hpe114-transfer/stage114.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/test_notes.py" > "$RUNNER_TEMP/hpe114-transfer/test_notes.py"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/test_notes.py" > "$RUNNER_TEMP/hpe114-transfer/test_notes.py"
           printf '%s  %s\n' "0dd78e1563a22e658234bc28abe6a08765431a22a1c1f3a7142ce00661357c8d" "$RUNNER_TEMP/hpe114-transfer/test_notes.py" | shasum -a 256 -c -
-          git show "HEAD^:scripts/original-runtime/build114-transfer/whats-new-0250.patch" > "$RUNNER_TEMP/hpe114-transfer/whats-new-0250.patch"
+          git show "HEAD~2:scripts/original-runtime/build114-transfer/whats-new-0250.patch" > "$RUNNER_TEMP/hpe114-transfer/whats-new-0250.patch"
           printf '%s  %s\n' "d0eff71fe9f07a83cb781421e4722f97a641b39ff532490364539ca1ffba2b71" "$RUNNER_TEMP/hpe114-transfer/whats-new-0250.patch" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/hpe112-public"
-          git show "HEAD~3:scripts/original-runtime/build112-public/catalog-metadata-routes-b112.patch" > "$RUNNER_TEMP/hpe112-public/catalog-metadata-routes-b112.patch"
+          git show "HEAD~4:scripts/original-runtime/build112-public/catalog-metadata-routes-b112.patch" > "$RUNNER_TEMP/hpe112-public/catalog-metadata-routes-b112.patch"
           printf '%s  %s\n' "6d6338b0e0a3b251218218bfb6d69ec890b3b4ff7d33b40a0103deae55f4fdd4" "$RUNNER_TEMP/hpe112-public/catalog-metadata-routes-b112.patch" | shasum -a 256 -c -
-          git show "HEAD~3:scripts/original-runtime/build112-public/check_catalog_b112.py" > "$RUNNER_TEMP/hpe112-public/check_catalog_b112.py"
+          git show "HEAD~4:scripts/original-runtime/build112-public/check_catalog_b112.py" > "$RUNNER_TEMP/hpe112-public/check_catalog_b112.py"
           printf '%s  %s\n' "35f0e6a943be3d5ab161c3908d083ae254e84014dbc40a7e005caf26534e4b19" "$RUNNER_TEMP/hpe112-public/check_catalog_b112.py" | shasum -a 256 -c -
-          git show "HEAD~3:scripts/original-runtime/build112-public/launcher-reentry-cache-cancel.patch" > "$RUNNER_TEMP/hpe112-public/launcher-reentry-cache-cancel.patch"
+          git show "HEAD~4:scripts/original-runtime/build112-public/launcher-reentry-cache-cancel.patch" > "$RUNNER_TEMP/hpe112-public/launcher-reentry-cache-cancel.patch"
           printf '%s  %s\n' "a3e710403939254e9c238daa34d67e2d738e3c273b772a9ec31c1767552e1a9f" "$RUNNER_TEMP/hpe112-public/launcher-reentry-cache-cancel.patch" | shasum -a 256 -c -
-          git show "HEAD~3:scripts/original-runtime/build112-public/manifest.json" > "$RUNNER_TEMP/hpe112-public/manifest.json"
+          git show "HEAD~4:scripts/original-runtime/build112-public/manifest.json" > "$RUNNER_TEMP/hpe112-public/manifest.json"
           printf '%s  %s\n' "56fd1f5fd83694092842ec85faf830761b195193e496be6edaac82aac8ee61aa" "$RUNNER_TEMP/hpe112-public/manifest.json" | shasum -a 256 -c -
-          git show "HEAD~3:scripts/original-runtime/build112-public/stage112.py" > "$RUNNER_TEMP/hpe112-public/stage112.py"
+          git show "HEAD~4:scripts/original-runtime/build112-public/stage112.py" > "$RUNNER_TEMP/hpe112-public/stage112.py"
           printf '%s  %s\n' "0844399fbfda6cdce1883f08a48987b24a74a7f3e1d44279cd82a37f487c1136" "$RUNNER_TEMP/hpe112-public/stage112.py" | shasum -a 256 -c -
-          git show "HEAD~3:scripts/original-runtime/build112-public/test_catalog_routes.py" > "$RUNNER_TEMP/hpe112-public/test_catalog_routes.py"
+          git show "HEAD~4:scripts/original-runtime/build112-public/test_catalog_routes.py" > "$RUNNER_TEMP/hpe112-public/test_catalog_routes.py"
           printf '%s  %s\n' "86007e63b73e4b83fb610f8e16ddef4270470f30b959bcffda839bdc410270fe" "$RUNNER_TEMP/hpe112-public/test_catalog_routes.py" | shasum -a 256 -c -
-          git show "HEAD~2:scripts/original-runtime/build112-public/test_reentry.py" > "$RUNNER_TEMP/hpe112-public/test_reentry.py"
+          git show "HEAD~3:scripts/original-runtime/build112-public/test_reentry.py" > "$RUNNER_TEMP/hpe112-public/test_reentry.py"
           printf '%s  %s\n' "a52e5508131216133cea560fe3a9cb610c8769e212dd6a24717349b6e5d7d80d" "$RUNNER_TEMP/hpe112-public/test_reentry.py" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/hpe111-public"
-          git show "HEAD~4:scripts/original-runtime/build111-public/catalog-network-alltabs.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-alltabs.patch"
+          git show "HEAD~5:scripts/original-runtime/build111-public/catalog-network-alltabs.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-alltabs.patch"
           printf '%s  %s\n' "ce77848b959f3f221eb03c83b0a89adc9725ddede1fa8480e045f8fdc42af598" "$RUNNER_TEMP/hpe111-public/catalog-network-alltabs.patch" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/catalog-network-engine.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-engine.patch"
+          git show "HEAD~5:scripts/original-runtime/build111-public/catalog-network-engine.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-engine.patch"
           printf '%s  %s\n' "ddea928d1932264c40b34675e0d31e770dee580d32f3425653b752e7bf9145a8" "$RUNNER_TEMP/hpe111-public/catalog-network-engine.patch" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/catalog-network-swift.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-swift.patch"
+          git show "HEAD~5:scripts/original-runtime/build111-public/catalog-network-swift.patch" > "$RUNNER_TEMP/hpe111-public/catalog-network-swift.patch"
           printf '%s  %s\n' "b6375a8f171600ef264fec5370a906eba5761bd5fecf4630ce7abc6ebf0fc568" "$RUNNER_TEMP/hpe111-public/catalog-network-swift.patch" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/check_catalog.py" > "$RUNNER_TEMP/hpe111-public/check_catalog.py"
+          git show "HEAD~5:scripts/original-runtime/build111-public/check_catalog.py" > "$RUNNER_TEMP/hpe111-public/check_catalog.py"
           printf '%s  %s\n' "2deb8090e008995209de7361b00f7c52f4faa353dca432756ee5ab71ae0ad241" "$RUNNER_TEMP/hpe111-public/check_catalog.py" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/launcher-reentry.patch" > "$RUNNER_TEMP/hpe111-public/launcher-reentry.patch"
+          git show "HEAD~5:scripts/original-runtime/build111-public/launcher-reentry.patch" > "$RUNNER_TEMP/hpe111-public/launcher-reentry.patch"
           printf '%s  %s\n' "a956e33d551b4f0e826a4ffd1081aa37f569ade4ed5d252fa501222baabd73a0" "$RUNNER_TEMP/hpe111-public/launcher-reentry.patch" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/local-mod-import.patch" > "$RUNNER_TEMP/hpe111-public/local-mod-import.patch"
+          git show "HEAD~5:scripts/original-runtime/build111-public/local-mod-import.patch" > "$RUNNER_TEMP/hpe111-public/local-mod-import.patch"
           printf '%s  %s\n' "80fc29da444e7b7b5d900ed2c460399c57afd1bcdcc45d6cdafc1f87ecf62bc6" "$RUNNER_TEMP/hpe111-public/local-mod-import.patch" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/manifest.json" > "$RUNNER_TEMP/hpe111-public/manifest.json"
+          git show "HEAD~5:scripts/original-runtime/build111-public/manifest.json" > "$RUNNER_TEMP/hpe111-public/manifest.json"
           printf '%s  %s\n' "ac6641e890f9348b77de26cc5881254fc99b290919280a16dfbe108c7992effb" "$RUNNER_TEMP/hpe111-public/manifest.json" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/metal-drawable.patch" > "$RUNNER_TEMP/hpe111-public/metal-drawable.patch"
+          git show "HEAD~5:scripts/original-runtime/build111-public/metal-drawable.patch" > "$RUNNER_TEMP/hpe111-public/metal-drawable.patch"
           printf '%s  %s\n' "caf93d823c7769bd568f6c49c825af4a2facf0c92b71b5dd8cbf3be3263539ec" "$RUNNER_TEMP/hpe111-public/metal-drawable.patch" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/stability-journal.patch" > "$RUNNER_TEMP/hpe111-public/stability-journal.patch"
+          git show "HEAD~5:scripts/original-runtime/build111-public/stability-journal.patch" > "$RUNNER_TEMP/hpe111-public/stability-journal.patch"
           printf '%s  %s\n' "e4dcad22713b43cb0d832d6476c7fe9a2e6ba5e7a95b0993e17a72880ba307c3" "$RUNNER_TEMP/hpe111-public/stability-journal.patch" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/stage111.py" > "$RUNNER_TEMP/hpe111-public/stage111.py"
+          git show "HEAD~5:scripts/original-runtime/build111-public/stage111.py" > "$RUNNER_TEMP/hpe111-public/stage111.py"
           printf '%s  %s\n' "67bdcdb88f850c0d5c33d4343df22d38f19094934d23e28c15b405a91aad8243" "$RUNNER_TEMP/hpe111-public/stage111.py" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/test_import.py" > "$RUNNER_TEMP/hpe111-public/test_import.py"
+          git show "HEAD~5:scripts/original-runtime/build111-public/test_import.py" > "$RUNNER_TEMP/hpe111-public/test_import.py"
           printf '%s  %s\n' "8e7f902c34d22a84315c4be8e5bec6323699fdca6b184c868127f33703773b34" "$RUNNER_TEMP/hpe111-public/test_import.py" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/test_metal.py" > "$RUNNER_TEMP/hpe111-public/test_metal.py"
+          git show "HEAD~5:scripts/original-runtime/build111-public/test_metal.py" > "$RUNNER_TEMP/hpe111-public/test_metal.py"
           printf '%s  %s\n' "2af81f0bc3669243eed33b82ba2029762c03dcb5915e80593b17bd5cc434b970" "$RUNNER_TEMP/hpe111-public/test_metal.py" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/test_reentry.py" > "$RUNNER_TEMP/hpe111-public/test_reentry.py"
+          git show "HEAD~5:scripts/original-runtime/build111-public/test_reentry.py" > "$RUNNER_TEMP/hpe111-public/test_reentry.py"
           printf '%s  %s\n' "d9b15a81b87d37a4580872250fbce0d3fbf2388ca4bada7bb49e3b6f97a32dbf" "$RUNNER_TEMP/hpe111-public/test_reentry.py" | shasum -a 256 -c -
-          git show "HEAD~4:scripts/original-runtime/build111-public/test_stability.py" > "$RUNNER_TEMP/hpe111-public/test_stability.py"
+          git show "HEAD~5:scripts/original-runtime/build111-public/test_stability.py" > "$RUNNER_TEMP/hpe111-public/test_stability.py"
           printf '%s  %s\n' "1b790da93cf1613663978e8925bec468f6da79675e5ebfb918387815abba1ee0" "$RUNNER_TEMP/hpe111-public/test_stability.py" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/hpe110-public"
-          git show "HEAD~5:scripts/original-runtime/build110-public/build103-network.patch" > "$RUNNER_TEMP/hpe110-public/build103-network.patch"
+          git show "HEAD~6:scripts/original-runtime/build110-public/build103-network.patch" > "$RUNNER_TEMP/hpe110-public/build103-network.patch"
           printf '%s  %s\n' "0627fd5f433385f26da32fe6dbe93213dc9bab7691f35713bf7ce8738f5562aa" "$RUNNER_TEMP/hpe110-public/build103-network.patch" | shasum -a 256 -c -
-          git show "HEAD~5:scripts/original-runtime/build110-public/build104-owner-approved.patch" > "$RUNNER_TEMP/hpe110-public/build104-owner-approved.patch"
+          git show "HEAD~6:scripts/original-runtime/build110-public/build104-owner-approved.patch" > "$RUNNER_TEMP/hpe110-public/build104-owner-approved.patch"
           printf '%s  %s\n' "fa4e1f91474f93af13824f8b0e275e2c0cd127ebf923565d6813ddb6d06ea5c7" "$RUNNER_TEMP/hpe110-public/build104-owner-approved.patch" | shasum -a 256 -c -
-          git show "HEAD~5:scripts/original-runtime/build110-public/build106-nonvisual.patch" > "$RUNNER_TEMP/hpe110-public/build106-nonvisual.patch"
+          git show "HEAD~6:scripts/original-runtime/build110-public/build106-nonvisual.patch" > "$RUNNER_TEMP/hpe110-public/build106-nonvisual.patch"
           printf '%s  %s\n' "c3a048b019d4be7916e1d0ab7cf017bdd5dd864acc569a7380f2983c300e9565" "$RUNNER_TEMP/hpe110-public/build106-nonvisual.patch" | shasum -a 256 -c -
-          git show "HEAD~5:scripts/original-runtime/build110-public/build110-visuals.patch" > "$RUNNER_TEMP/hpe110-public/build110-visuals.patch"
+          git show "HEAD~6:scripts/original-runtime/build110-public/build110-visuals.patch" > "$RUNNER_TEMP/hpe110-public/build110-visuals.patch"
           printf '%s  %s\n' "e444232a5825f945999237ffa98867d9ce875e2ef364d3c67fc5e0e1dff083d0" "$RUNNER_TEMP/hpe110-public/build110-visuals.patch" | shasum -a 256 -c -
-          git show "HEAD~5:scripts/original-runtime/build110-public/manifest.json" > "$RUNNER_TEMP/hpe110-public/manifest.json"
+          git show "HEAD~6:scripts/original-runtime/build110-public/manifest.json" > "$RUNNER_TEMP/hpe110-public/manifest.json"
           printf '%s  %s\n' "4dbaa25ab0939024687bc99af75d9ca354f4fb5d385ac6c85a89a26953620fce" "$RUNNER_TEMP/hpe110-public/manifest.json" | shasum -a 256 -c -
-          git show "HEAD~5:scripts/original-runtime/build110-public/owner-approved-companion.patch" > "$RUNNER_TEMP/hpe110-public/owner-approved-companion.patch"
+          git show "HEAD~6:scripts/original-runtime/build110-public/owner-approved-companion.patch" > "$RUNNER_TEMP/hpe110-public/owner-approved-companion.patch"
           printf '%s  %s\n' "53cb8fb4c094d37d090d7007b483f8f81043d6aa96851ecf6adfc4d714cc5f50" "$RUNNER_TEMP/hpe110-public/owner-approved-companion.patch" | shasum -a 256 -c -
-          git show "HEAD~5:scripts/original-runtime/build110-public/stage110.py" > "$RUNNER_TEMP/hpe110-public/stage110.py"
+          git show "HEAD~6:scripts/original-runtime/build110-public/stage110.py" > "$RUNNER_TEMP/hpe110-public/stage110.py"
           printf '%s  %s\n' "3a0c8f18f5ddf3dca0a302d96240409ab1e65241df801697312f11b2af9a5dc5" "$RUNNER_TEMP/hpe110-public/stage110.py" | shasum -a 256 -c -
           git checkout --detach 4a407b13adf8b3dddca5b67a7e6e8e8926b31f44
           test "$(git rev-parse HEAD)" = 4a407b13adf8b3dddca5b67a7e6e8e8926b31f44
@@ -254,6 +267,7 @@ jobs:
           echo HPE112_PUBLIC_B111_PINNED_NO_ENCRYPTED_INPUT
           echo HPE114_TRANSFER_B112_PINNED_NO_ENCRYPTED_INPUT
           echo HPE115_LINK_B114_PINNED_NO_ENCRYPTED_INPUT
+          echo HPE115_RETRY_EXACT_B115_PINNED
       - name: Materialize reviewed historical source blobs without persisted credentials
         env:
           HPE_HISTORY_READ_TOKEN: ${{ github.token }}
@@ -3426,6 +3440,9 @@ jobs:
           python3 "$RUNNER_TEMP/hpe115-link/stage_volume.py" apply
           python3 "$RUNNER_TEMP/hpe115-link/stage_volume.py" verify
           python3 "$RUNNER_TEMP/hpe115-link/test_volume.py" "$PWD"
+          python3 "$RUNNER_TEMP/hpe115-retry/stage_recovery.py" "$PWD" apply
+          python3 "$RUNNER_TEMP/hpe115-retry/stage_recovery.py" "$PWD" verify
+          python3 "$RUNNER_TEMP/hpe115-retry/test_recovery.py" "$PWD"
           xcrun --sdk iphoneos swiftc -parse-as-library -module-name HorizonPEUI -target arm64-apple-ios17.0 -swift-version 5 -D HORIZON_SIGNED_REGISTRY -D HORIZON_GEMMA_CONTEXT_CANDIDATE -D HORIZON_ANONYMOUS_DIAGNOSTICS -typecheck ios/*.swift
           # Actual combined Apple-target typecheck, including signed installer,
           # full old Game+Orbital+native SDK, BEFORE linking/package. Independent
@@ -3441,6 +3458,8 @@ jobs:
           echo HPE_INTERNAL_IOS_FULL_TARGET_TYPECHECK_PASSED
           export HPE_IOS_TARGET_RUSTC_PHASE=package
           HPE_RELEASE_VERSION=0.25.0 HPE_RELEASE_BUILD=115 HPE_INTERNAL_LEGACY=0 python3 scripts/original-runtime/build102/packaging115.py package
+          python3 "$RUNNER_TEMP/hpe115-retry/stage_recovery.py" "$PWD" verify
+          python3 "$RUNNER_TEMP/hpe115-retry/stage_recovery.py" "$PWD" reverse
           python3 "$RUNNER_TEMP/hpe115-link/stage_volume.py" verify
           python3 "$RUNNER_TEMP/hpe115-link/stage_volume.py" reverse
           python3 "$RUNNER_TEMP/hpe115-link/stage_bedrock.py" "$PWD" verify
@@ -3627,6 +3646,9 @@ jobs:
           python3 "$RUNNER_TEMP/hpe115-link/stage_bedrock.py" "$PWD" verify
           python3 "$RUNNER_TEMP/hpe115-link/stage_volume.py" apply
           python3 "$RUNNER_TEMP/hpe115-link/stage_volume.py" verify
+          python3 "$RUNNER_TEMP/hpe115-retry/stage_recovery.py" "$PWD" apply
+          python3 "$RUNNER_TEMP/hpe115-retry/stage_recovery.py" "$PWD" verify
+          python3 "$RUNNER_TEMP/hpe115-retry/stage_recovery.py" "$PWD" reverse
           python3 "$RUNNER_TEMP/hpe115-link/stage_volume.py" reverse
           python3 "$RUNNER_TEMP/hpe115-link/stage_bedrock.py" "$PWD" reverse
           python3 "$RUNNER_TEMP/hpe115-link/stage_unlink.py" reverse
