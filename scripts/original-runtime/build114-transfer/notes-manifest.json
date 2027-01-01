@@ -1,0 +1,45 @@
+{
+  "base_commit": "a331ad78226a3b7104a17140623b2ae5fab52269",
+  "combined": {
+    "ios/PanelDesign.swift": {
+      "after": "2f0fc5c270735dad4fd0096dd4d3be52ab12fed2dab34fbeb99b1467b44cb170",
+      "before": "6103105585f061f185b60b85760896c5adfe7d9685ecb32d66f3ec5f3a954d25"
+    },
+    "ios/VisualsTestAccess.swift": {
+      "after": "480be4fddabd56d4e64b938b05daa4060ac4299482b8e9090c4c4326c6814edc",
+      "before": "02795acb288dc4fd9bfe14453ca9659fb48fe60daaa41d57414169da3b6b1a3f"
+    }
+  },
+  "schema": 1,
+  "steps": [
+    {
+      "files": {
+        "ios/PanelDesign.swift": {
+          "after": "2f0fc5c270735dad4fd0096dd4d3be52ab12fed2dab34fbeb99b1467b44cb170",
+          "before": "6103105585f061f185b60b85760896c5adfe7d9685ecb32d66f3ec5f3a954d25"
+        }
+      },
+      "patch": "whats-new-0250.patch",
+      "sha256": "d0eff71fe9f07a83cb781421e4722f97a641b39ff532490364539ca1ffba2b71"
+    },
+    {
+      "files": {
+        "ios/VisualsTestAccess.swift": {
+          "after": "480be4fddabd56d4e64b938b05daa4060ac4299482b8e9090c4c4326c6814edc",
+          "before": "02795acb288dc4fd9bfe14453ca9659fb48fe60daaa41d57414169da3b6b1a3f"
+        }
+      },
+      "patch": "release-access-copy.patch",
+      "sha256": "5b681319066571475af3bb38cb3232ad22842abaa7ef15f0567e0e397b1b0344"
+    }
+  ],
+  "tests": [
+    {
+      "name": "test_notes.py",
+      "sha256": "0dd78e1563a22e658234bc28abe6a08765431a22a1c1f3a7142ce00661357c8d"
+    }
+  ],
+  "unchanged": {
+    "engine/crates/horizon-client/src/game/visuals_test_access.rs": "8c2feb8c10e598f16173ee16d0824cca9f8efbdb53b9ee08234059b3d59f097d"
+  }
+}

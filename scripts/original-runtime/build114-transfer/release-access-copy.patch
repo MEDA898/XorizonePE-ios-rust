@@ -1,0 +1,24 @@
+diff --git a/ios/VisualsTestAccess.swift b/ios/VisualsTestAccess.swift
+--- a/ios/VisualsTestAccess.swift
++++ b/ios/VisualsTestAccess.swift
+@@ -99,14 +99,14 @@
+     private var ru: Bool { HPELocalize.language == "ru" }
+     var notice: String {
+         switch status {
+-        case .checking: return ru ? "Проверяем доступ к тестовой сборке…" : "Checking access to the test build…"
+-        case .signInRequired: return ru ? "Войдите в аккаунт Horizon PE, которому открыт тестовый доступ." : "Sign in to a Horizon PE account with test access."
+-        case .allowed: return ru ? "Тестовый доступ подтверждён." : "Test access confirmed."
+-        case .denied: return ru ? "У этого аккаунта нет доступа к этой тестовой сборке." : "This account has no access to this test build."
++        case .checking: return ru ? "Проверяем доступ к Horizon Visuals…" : "Checking access to Horizon Visuals…"
++        case .signInRequired: return ru ? "Войдите в аккаунт Horizon PE, которому открыт доступ к Horizon Visuals." : "Sign in to a Horizon PE account with access to Horizon Visuals."
++        case .allowed: return ru ? "Доступ к Horizon Visuals подтверждён." : "Access to Horizon Visuals confirmed."
++        case .denied: return ru ? "У этого аккаунта пока нет доступа к Horizon Visuals." : "This account does not currently have access to Horizon Visuals."
+         case .unavailable: return ru ? "Не удалось подтвердить доступ. Для Horizon Visuals нужен интернет." : "Access could not be verified. Horizon Visuals requires an internet connection."
+         case .updateRequired(let next):
+-            if let next { return ru ? "Тестовая версия закрыта. Для Horizon Visuals требуется сборка \(next). Получите её у разработчика." : "This test version is closed. Horizon Visuals requires build \(next). Get it from the developer." }
+-            return ru ? "Тестовая версия закрыта. Для Horizon Visuals нужна новая сборка от разработчика." : "This test version is closed. Get a new Horizon Visuals build from the developer."
++            if let next { return ru ? "Для Horizon Visuals требуется сборка \(next). Получите её у разработчика." : "Horizon Visuals requires build \(next). Get it from the developer." }
++            return ru ? "Для Horizon Visuals нужна новая сборка от разработчика." : "Get a new Horizon Visuals build from the developer."
+         }
+     }
+     var title: String { ru ? "Horizon Visuals: требуется обновление" : "Horizon Visuals: update required" }

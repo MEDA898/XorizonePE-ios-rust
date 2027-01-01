@@ -1,0 +1,208 @@
+{
+  "base_commit": "a331ad78226a3b7104a17140623b2ae5fab52269",
+  "engine_commit": "69462f01ee04c2d1040eb553fdbfc70217f71ff3",
+  "files": {
+    "engine/crates/horizon-client-render/src/gfx.rs": {
+      "after": {
+        "anchor": "ce2d0171ad591fa08ec2ad30ffd2135bdcedff819d25424fd4076453d1c8d1d6",
+        "reverse": [
+          "shader-pressure.patch",
+          "shader-prior.patch"
+        ]
+      },
+      "before": "ce2d0171ad591fa08ec2ad30ffd2135bdcedff819d25424fd4076453d1c8d1d6"
+    },
+    "engine/crates/horizon-client-render/src/gfx/arena.rs": {
+      "after": "ac4c6e218d08fb280532cc10365ff79e9534e2392fece753a7029a5bd7d6737a",
+      "before": "d825b128d022b70820276c474af0c006e8f9307d39fd62db814f3202f8858faf"
+    },
+    "engine/crates/horizon-client-render/src/gfx/pack_images.rs": {
+      "after": "75ea0c73d7f855af9b2633e273965912d2afc4035002c9fe302b9623870fcf5d",
+      "before": "3df395b041c4139b5d3e3badab9921385d25b0ceb56f6d2b4d19fe140fa715cf"
+    },
+    "engine/crates/horizon-client-render/src/gfx/pack_post.rs": {
+      "after": "beb96636a30dc3fa0009d75e9388b9bf6bd7eaeba56649beaaa771af32810ca5",
+      "before": "3e7524b516a019f99f854c19776b06f98c56daa2ccc47e1abf3f4396c1b6183b"
+    },
+    "engine/crates/horizon-client-render/src/gfx/pack_post/custom_type_tests.rs": {
+      "after": "3895b9273b0cfbffbb90585a53b230cd0316cd9ad4f016cbb1463d47499591ad",
+      "before": "22bd4786aab0819b9c16627f841c853ede05df0f5c210d72be19eccb1bdfccb2"
+    },
+    "engine/crates/horizon-client-render/src/gfx/pack_post/world_target_tests.rs": {
+      "after": "7438edb93a4f7d6bdbb5249f37255037104eb680ded54ad10a851c2405d0a38d",
+      "before": "db07ec3d99e4450d818976a00808d6578d6dcfaf58a177ce9c26cc04b3bb2fb7"
+    },
+    "engine/crates/horizon-client/src/game.rs": {
+      "after": {
+        "anchor": "ffbd312f3fee43a97682e06371517ea6a714921e53c764e870e927d87088232f",
+        "reverse": [
+          "shader-pressure.patch"
+        ]
+      },
+      "before": "ffbd312f3fee43a97682e06371517ea6a714921e53c764e870e927d87088232f"
+    },
+    "engine/crates/horizon-client/src/game/shader_packs.rs": {
+      "after": "bfe0b4247bf8bbbac9d2336f96bb4629ff8ab83dab6eb8af45cc12e4bfecfca9",
+      "before": "a7d95e9c83898396fbb5570f7f3498e4af1d0774e368c6268a8f3c1ed1e6894f"
+    },
+    "engine/crates/horizon-shaders/src/post.rs": {
+      "after": "727b84c75411e35bb8706d4882dbdbb044a40a2cea4d64d069ffaca6ec0e74cf",
+      "before": "d2983d126aded90c117c2d602d973cfa7478366bca48f6ec921bb229865c3981"
+    },
+    "engine/crates/horizon-shaders/src/properties.rs": {
+      "after": "a427c3099e126eba784b86a500aef8bfd083d9946d5ab81cfa6bd05a88061047",
+      "before": "e3a9de8285d2d11f54e4ae0902baaab4864a91c757e943a9d275141a77b56c00"
+    },
+    "engine/third_party/wgpu-hal/src/metal/device.rs": {
+      "after": "84be3c0e5368f99090ae4b5fd65c0737020921c1cb0e753d2a8d016bd7645985",
+      "before": "a4766b4d735d177ede3a06042452ac1e21530879c8e7a773ec6e3339416cae5f"
+    }
+  },
+  "historical_hash_anchor": {
+    "game": "Build112 successful run 52875845536 job 163692292153 HPE111_VERIFIED_FINAL_GAME_RS_SHA256",
+    "gfx": "Build110 manifest base104_preimages; verified at build104-owner-approved gate; no subsequent steps target gfx.rs through B112"
+  },
+  "pristine_fixture": {
+    "engine/crates/horizon-client-render/src/gfx.rs": {
+      "before": "463f3d6c220e24021708345032b94c4beb88b9e40bf1bb4b4d93dd03fccd0666",
+      "pressure": "b124149d3a2fc65721bd4f29df52669eab55a1cf6035d27e06e24a1b0a383f89",
+      "prior": "1a9221f3c6ff5a09397e026b774b3be36367165517a24cb7b60fa20d1762b34e"
+    },
+    "engine/crates/horizon-client-render/src/gfx/arena.rs": {
+      "before": "d825b128d022b70820276c474af0c006e8f9307d39fd62db814f3202f8858faf",
+      "pressure": "ac4c6e218d08fb280532cc10365ff79e9534e2392fece753a7029a5bd7d6737a"
+    },
+    "engine/crates/horizon-client-render/src/gfx/pack_images.rs": {
+      "before": "3df395b041c4139b5d3e3badab9921385d25b0ceb56f6d2b4d19fe140fa715cf",
+      "pressure": "75ea0c73d7f855af9b2633e273965912d2afc4035002c9fe302b9623870fcf5d",
+      "prior": "0c39959979f74229296530da34b9c8388cabc0f6a55f04a2cee74ea4cb434ec5"
+    },
+    "engine/crates/horizon-client-render/src/gfx/pack_post.rs": {
+      "before": "3e7524b516a019f99f854c19776b06f98c56daa2ccc47e1abf3f4396c1b6183b",
+      "pressure": "beb96636a30dc3fa0009d75e9388b9bf6bd7eaeba56649beaaa771af32810ca5",
+      "prior": "231e8424ba997e10e96ea01fc870b9f6384849bb3c4b8c35234f479e59bf1a57"
+    },
+    "engine/crates/horizon-client-render/src/gfx/pack_post/custom_type_tests.rs": {
+      "before": "22bd4786aab0819b9c16627f841c853ede05df0f5c210d72be19eccb1bdfccb2",
+      "pressure": "3895b9273b0cfbffbb90585a53b230cd0316cd9ad4f016cbb1463d47499591ad"
+    },
+    "engine/crates/horizon-client-render/src/gfx/pack_post/world_target_tests.rs": {
+      "before": "db07ec3d99e4450d818976a00808d6578d6dcfaf58a177ce9c26cc04b3bb2fb7",
+      "prior": "7438edb93a4f7d6bdbb5249f37255037104eb680ded54ad10a851c2405d0a38d"
+    },
+    "engine/crates/horizon-client/src/game.rs": {
+      "before": "3f67437169001cfc9f6b69cf8e2dc796266197e206cd9574cede9c6f13a80303",
+      "pressure": "23fcb74e229765a8b17e8a43ccab172085106d12da144c6a5fbfb81127fa391d"
+    },
+    "engine/crates/horizon-client/src/game/shader_packs.rs": {
+      "before": "a7d95e9c83898396fbb5570f7f3498e4af1d0774e368c6268a8f3c1ed1e6894f",
+      "pressure": "bfe0b4247bf8bbbac9d2336f96bb4629ff8ab83dab6eb8af45cc12e4bfecfca9"
+    },
+    "engine/crates/horizon-shaders/src/post.rs": {
+      "before": "d2983d126aded90c117c2d602d973cfa7478366bca48f6ec921bb229865c3981",
+      "prior": "727b84c75411e35bb8706d4882dbdbb044a40a2cea4d64d069ffaca6ec0e74cf"
+    },
+    "engine/crates/horizon-shaders/src/properties.rs": {
+      "before": "e3a9de8285d2d11f54e4ae0902baaab4864a91c757e943a9d275141a77b56c00",
+      "prior": "a427c3099e126eba784b86a500aef8bfd083d9946d5ab81cfa6bd05a88061047"
+    },
+    "engine/third_party/wgpu-hal/src/metal/device.rs": {
+      "before": "a4766b4d735d177ede3a06042452ac1e21530879c8e7a773ec6e3339416cae5f",
+      "pressure": "84be3c0e5368f99090ae4b5fd65c0737020921c1cb0e753d2a8d016bd7645985"
+    }
+  },
+  "schema": 1,
+  "steps": [
+    {
+      "digest": "98d12e753ddb9f196dbd353b0f9812174aec096f3b73f33b545c778c632f4b44",
+      "files": {
+        "engine/crates/horizon-client-render/src/gfx.rs": {
+          "after": {
+            "anchor": "ce2d0171ad591fa08ec2ad30ffd2135bdcedff819d25424fd4076453d1c8d1d6",
+            "reverse": [
+              "shader-prior.patch"
+            ]
+          },
+          "before": "ce2d0171ad591fa08ec2ad30ffd2135bdcedff819d25424fd4076453d1c8d1d6"
+        },
+        "engine/crates/horizon-client-render/src/gfx/pack_images.rs": {
+          "after": "0c39959979f74229296530da34b9c8388cabc0f6a55f04a2cee74ea4cb434ec5",
+          "before": "3df395b041c4139b5d3e3badab9921385d25b0ceb56f6d2b4d19fe140fa715cf"
+        },
+        "engine/crates/horizon-client-render/src/gfx/pack_post.rs": {
+          "after": "231e8424ba997e10e96ea01fc870b9f6384849bb3c4b8c35234f479e59bf1a57",
+          "before": "3e7524b516a019f99f854c19776b06f98c56daa2ccc47e1abf3f4396c1b6183b"
+        },
+        "engine/crates/horizon-client-render/src/gfx/pack_post/world_target_tests.rs": {
+          "after": "7438edb93a4f7d6bdbb5249f37255037104eb680ded54ad10a851c2405d0a38d",
+          "before": "db07ec3d99e4450d818976a00808d6578d6dcfaf58a177ce9c26cc04b3bb2fb7"
+        },
+        "engine/crates/horizon-shaders/src/post.rs": {
+          "after": "727b84c75411e35bb8706d4882dbdbb044a40a2cea4d64d069ffaca6ec0e74cf",
+          "before": "d2983d126aded90c117c2d602d973cfa7478366bca48f6ec921bb229865c3981"
+        },
+        "engine/crates/horizon-shaders/src/properties.rs": {
+          "after": "a427c3099e126eba784b86a500aef8bfd083d9946d5ab81cfa6bd05a88061047",
+          "before": "e3a9de8285d2d11f54e4ae0902baaab4864a91c757e943a9d275141a77b56c00"
+        }
+      },
+      "patch": "shader-prior.patch",
+      "source_digest": "4dc038247a507befacd3b60ab2215666001464df72d17cfe4e077ed69127ceba"
+    },
+    {
+      "digest": "3b617f790adcb725ad4e487b7a71327245273223d003c8ef129240ab9b5786da",
+      "files": {
+        "engine/crates/horizon-client-render/src/gfx.rs": {
+          "after": {
+            "anchor": "ce2d0171ad591fa08ec2ad30ffd2135bdcedff819d25424fd4076453d1c8d1d6",
+            "reverse": [
+              "shader-pressure.patch",
+              "shader-prior.patch"
+            ]
+          },
+          "before": {
+            "anchor": "ce2d0171ad591fa08ec2ad30ffd2135bdcedff819d25424fd4076453d1c8d1d6",
+            "reverse": [
+              "shader-prior.patch"
+            ]
+          }
+        },
+        "engine/crates/horizon-client-render/src/gfx/arena.rs": {
+          "after": "ac4c6e218d08fb280532cc10365ff79e9534e2392fece753a7029a5bd7d6737a",
+          "before": "d825b128d022b70820276c474af0c006e8f9307d39fd62db814f3202f8858faf"
+        },
+        "engine/crates/horizon-client-render/src/gfx/pack_images.rs": {
+          "after": "75ea0c73d7f855af9b2633e273965912d2afc4035002c9fe302b9623870fcf5d",
+          "before": "0c39959979f74229296530da34b9c8388cabc0f6a55f04a2cee74ea4cb434ec5"
+        },
+        "engine/crates/horizon-client-render/src/gfx/pack_post.rs": {
+          "after": "beb96636a30dc3fa0009d75e9388b9bf6bd7eaeba56649beaaa771af32810ca5",
+          "before": "231e8424ba997e10e96ea01fc870b9f6384849bb3c4b8c35234f479e59bf1a57"
+        },
+        "engine/crates/horizon-client-render/src/gfx/pack_post/custom_type_tests.rs": {
+          "after": "3895b9273b0cfbffbb90585a53b230cd0316cd9ad4f016cbb1463d47499591ad",
+          "before": "22bd4786aab0819b9c16627f841c853ede05df0f5c210d72be19eccb1bdfccb2"
+        },
+        "engine/crates/horizon-client/src/game.rs": {
+          "after": {
+            "anchor": "ffbd312f3fee43a97682e06371517ea6a714921e53c764e870e927d87088232f",
+            "reverse": [
+              "shader-pressure.patch"
+            ]
+          },
+          "before": "ffbd312f3fee43a97682e06371517ea6a714921e53c764e870e927d87088232f"
+        },
+        "engine/crates/horizon-client/src/game/shader_packs.rs": {
+          "after": "bfe0b4247bf8bbbac9d2336f96bb4629ff8ab83dab6eb8af45cc12e4bfecfca9",
+          "before": "a7d95e9c83898396fbb5570f7f3498e4af1d0774e368c6268a8f3c1ed1e6894f"
+        },
+        "engine/third_party/wgpu-hal/src/metal/device.rs": {
+          "after": "84be3c0e5368f99090ae4b5fd65c0737020921c1cb0e753d2a8d016bd7645985",
+          "before": "a4766b4d735d177ede3a06042452ac1e21530879c8e7a773ec6e3339416cae5f"
+        }
+      },
+      "patch": "shader-pressure.patch",
+      "source_digest": "ef2e6a8f5884b4b3156b5130a384711aad8f6b2c199cc13aeaf72150f41290ee"
+    }
+  ]
+}

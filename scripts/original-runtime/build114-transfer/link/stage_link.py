@@ -1,0 +1,104 @@
+"""Reversible, exact B112 host-only Telegram overlay. No network, builds, or access grants."""
+from pathlib import Path
+import argparse, hashlib, json
+HERE=Path(__file__).resolve().parent
+BASELINE="a331ad78226a3b7104a17140623b2ae5fab52269"
+PRE={
+ 'ios/App.swift':'7abb5b60b91d73dd44d3cd9c61a064f35c592c907bb48ab7004f2ede4315b5a2',
+ 'ios/LauncherChatService.swift':'490bb60f78dc44ba81f8d4662706997466452b29fafdee48c5e0628f8d6ecc29',
+ 'ios/LauncherChatPanel.swift':'e91f465f7873cbdeacb834fbfa8c501dfcbdb6cec86fd73128772092c0eca610',
+ 'ios/HorizonVisuals.swift':'c2d301f58ed4b17802c9546f75182172cb059fbf2cc9475928ebdbf7c2a7482a',
+ 'ios/TelegramLinkButton.swift':None
+}
+PAYLOAD={
+ 'LauncherChatTelegram.methods.swift':'e286b307a908b5198f5c9586ea5fff1c15ef3464cf3f3084650b65ec7196d06f',
+ 'TelegramLinkButton.swift':'0a40788ae7bfe93f55348c89feee130d1ba598ce90de5b824540e7e0e6f0c2bf'
+}
+def digest(b):return hashlib.sha256(b).hexdigest()
+def need(test,why):
+    if not test:raise RuntimeError(why)
+def file_at(root,n):
+    p=root/n
+    need(p.resolve().is_relative_to(root) and not p.is_symlink() and not p.parent.is_symlink(),"unsafe path: "+n)
+    return p
+def verify(root,expected):
+    for n,h in expected.items():
+        p=file_at(root,n)
+        if h is None:need(not p.exists(),n+" already exists")
+        else:need(p.is_file() and digest(p.read_bytes())==h,n+" unexpected source; review merge instead of forcing")
+def replace_exact(s,old,new,label):
+    need(s.count(old)==1,label+" expected exactly one original anchor")
+    return s.replace(old,new,1)
+def transform(root):
+    verify(root,PRE)
+    verify(HERE,PAYLOAD)
+    ios=root/'ios'
+    edits={}
+    p='ios/LauncherChatService.swift'
+    s=file_at(root,p).read_text()
+    s=replace_exact(s,'    @Published private(set) var signedIn = false\n',
+       '    @Published private(set) var signedIn = false\n'
+       '    @Published private(set) var telegramLinkedAccount: UUID?\n'
+       '    var telegramConnected: Bool { myID != nil && telegramLinkedAccount == myID }\n','chat model')
+    s=replace_exact(s,'        session=nil; signedIn=false; profile=nil; messages=[]; draft=""; problem=nil; note=nil\n',
+       '        telegramLinkedAccount=nil\n        session=nil; signedIn=false; profile=nil; messages=[]; draft=""; problem=nil; note=nil\n','logout')
+    s=s.rstrip()+'\n'+(HERE/'LauncherChatTelegram.methods.swift').read_text()
+    edits[p]=s.encode()
+    p='ios/LauncherChatPanel.swift';s=file_at(root,p).read_text()
+    anchor='                    .accessibilityIdentifier("launcher-chat-own-identity")\n'
+    s=replace_exact(s,anchor,anchor+'                HorizonTelegramLinkButton(model:model,identifier:"chat-settings-telegram-link")\n','chat identity/ID')
+    edits[p]=s.encode()
+    p='ios/App.swift';s=file_at(root,p).read_text()
+    s=replace_exact(s,'HorizonVisualsHome().onAppear','HorizonVisualsHome(chatModel:chatModel).onAppear','visuals destination')
+    edits[p]=s.encode()
+    p='ios/HorizonVisuals.swift';s=file_at(root,p).read_text()
+    s=replace_exact(s,'struct HorizonVisualsHome: View {\n','struct HorizonVisualsHome: View {\n    @ObservedObject var chatModel: LauncherChatModel\n','visuals model')
+    anchor='    private var options: some View {\n        VStack(alignment:.leading,spacing:18) {\n'
+    s=replace_exact(s,anchor,anchor+'            HorizonTelegramLinkButton(model:chatModel,identifier:"visuals-telegram-link")\n','above visuals toggle')
+    s=replace_exact(s,'identifier:"visuals-telegram-link")','identifier:"visuals-telegram-link",refreshAutomatically:false)','single plan refresh')
+    begin='            VStack(alignment:.leading,spacing:12) {\n                Text(ru ? "Тариф" : "Plan")'
+    end='            }.padding(20).background(Frost(radius:22))\n'
+    need(s.count(begin)==1,'legacy static plan card')
+    i=s.index(begin);j=s.index(end,i)+len(end)
+    need('Text("Free")' in s[i:j] and 'Label("Premium",systemImage:"sparkles")' in s[i:j],'legacy plan card shape')
+    s=s[:i]+'            HorizonAccountPlanCard(model:chatModel)\n'+s[j:]
+    edits[p]=s.encode()
+    p='ios/TelegramLinkButton.swift';edits[p]=(HERE/'TelegramLinkButton.swift').read_bytes()
+    need(set(edits)==set(PRE),'overlay scope changed')
+    return edits
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('root',type=Path);parser.add_argument('mode',choices=['check','apply','verify','reverse'])
+    parser.add_argument('--backup',type=Path)
+    a=parser.parse_args();root=a.root.resolve()
+    doc=json.loads((HERE/'manifest.json').read_text())
+    need(doc['base']==BASELINE and doc['before']==PRE and doc['payloads']==PAYLOAD,'unexpected manifest')
+    post=doc['after'];need(set(post)==set(PRE),'unexpected manifest scope')
+    verify(HERE,PAYLOAD)
+    if a.mode in ('check','apply'):
+        edits=transform(root)
+        need({n:digest(b) for n,b in edits.items()}==post,'generated bytes disagree with reviewed postimages')
+        if a.mode=='apply':
+            need(a.backup is not None,'provide --backup')
+            b=a.backup.resolve();need(not b.is_relative_to(root),'backup must be outside staged project')
+            b.mkdir(parents=True,exist_ok=False)
+            for n,h in PRE.items():
+                if h is not None:
+                    q=file_at(b,n);q.parent.mkdir(parents=True,exist_ok=True)
+                    q.write_bytes(file_at(root,n).read_bytes())
+            verify(b,PRE)
+            for n,data in edits.items():file_at(root,n).write_bytes(data)
+            verify(root,post)
+    elif a.mode=='verify':
+        verify(root,post)
+    else:
+        need(a.backup is not None,'provide --backup')
+        b=a.backup.resolve();need(not b.is_relative_to(root),'invalid backup path')
+        verify(root,post);verify(b,PRE)
+        for n,h in PRE.items():
+            dest=file_at(root,n)
+            if h is None:dest.unlink()
+            else:dest.write_bytes(file_at(b,n).read_bytes())
+        verify(root,PRE)
+    print("HPE_B114_TELEGRAM_LINK_"+a.mode.upper()+"_PASS")
+if __name__=='__main__':main()

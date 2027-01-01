@@ -1,0 +1,21 @@
+{
+  "base": "a331ad78226a3b7104a17140623b2ae5fab52269",
+  "before": {
+    "ios/App.swift": "7abb5b60b91d73dd44d3cd9c61a064f35c592c907bb48ab7004f2ede4315b5a2",
+    "ios/LauncherChatService.swift": "490bb60f78dc44ba81f8d4662706997466452b29fafdee48c5e0628f8d6ecc29",
+    "ios/LauncherChatPanel.swift": "e91f465f7873cbdeacb834fbfa8c501dfcbdb6cec86fd73128772092c0eca610",
+    "ios/HorizonVisuals.swift": "c2d301f58ed4b17802c9546f75182172cb059fbf2cc9475928ebdbf7c2a7482a",
+    "ios/TelegramLinkButton.swift": null
+  },
+  "payloads": {
+    "LauncherChatTelegram.methods.swift": "e286b307a908b5198f5c9586ea5fff1c15ef3464cf3f3084650b65ec7196d06f",
+    "TelegramLinkButton.swift": "0a40788ae7bfe93f55348c89feee130d1ba598ce90de5b824540e7e0e6f0c2bf"
+  },
+  "after": {
+    "ios/LauncherChatService.swift": "bbde5fed00532f20f2f0e813de8495efee68b35a898b0a10136e034c8a1b7c33",
+    "ios/LauncherChatPanel.swift": "e22b5372b2f81299fe4ca6a90736381693203383e82f98960ecaacc3d536d804",
+    "ios/App.swift": "ec2ab7840dc82ed67ff28ce49dfb7cea18ab23ddc76b35f715999d1c20153809",
+    "ios/HorizonVisuals.swift": "bb659a0e0e32049bade65bde995bffec930073013d472badd123da32edda315f",
+    "ios/TelegramLinkButton.swift": "0a40788ae7bfe93f55348c89feee130d1ba598ce90de5b824540e7e0e6f0c2bf"
+  }
+}

@@ -1,0 +1,36 @@
+diff --git a/ios/PanelDesign.swift b/ios/PanelDesign.swift
+--- a/ios/PanelDesign.swift
++++ b/ios/PanelDesign.swift
+@@ -189,6 +189,24 @@
+     }
+     @Environment(\.accessibilityReduceMotion) private var reduced
+     private var lines: [(String, String)] {
++        if PanelLook.version == "0.25.0", PanelLook.isRelease, PanelLook.approvedReleaseNotes {
++            let entries: [(String, String, String)] = [
++                ("eye", "Добавлен Horizon Visuals с игровым меню, визуальными эффектами, настройкой HUD, косметикой и компаньонами.", "Added Horizon Visuals with an in-game menu, visual effects, HUD customization, cosmetics and companions."),
++                ("person.crop.circle.badge.checkmark", "В Horizon Visuals доступны тарифы Free и Premium. Аккаунт Horizon PE можно привязать к Telegram.", "Horizon Visuals offers Free and Premium plans. Your Horizon PE account can be linked to Telegram."),
++                ("gyroscope", "Добавлено управление камерой с помощью гироскопа и настройка чувствительности.", "Added gyroscope camera controls and adjustable sensitivity."),
++                ("speedometer", "Улучшены плавность игры, поддержка ProMotion и производительность на iPhone.", "Improved game smoothness, ProMotion support and performance on iPhone."),
++                ("memorychip", "Оптимизирована работа шейдеров и снижена нагрузка на память.", "Optimized shader operation and reduced memory usage."),
++                ("server.rack", "Улучшено подключение к серверам. Исправлены ошибки загрузки и применения серверных наборов ресурсов.", "Improved server connectivity. Fixed downloading and applying server resource packs."),
++                ("puzzlepiece", "Доработана поддержка оригинальных модов. Добавлены импорт локальных дополнений и улучшения каталога.", "Improved support for original mods, added local add-on import and improved the catalog."),
++                ("magnifyingglass", "Исправлены поиск предметов и рецептов в JEI, включая русские названия.", "Fixed item and recipe searches in JEI, including Russian names."),
++                ("tray.and.arrow.down", "Исправлены ошибки повторного входа в мир, загрузки ресурсов и отображения игрового интерфейса.", "Fixed re-entering worlds, resource loading and in-game interface display."),
++                ("bubble.left", "Добавлены публичные ID игроков и поиск пользователей по имени или ID в чате.", "Added public player IDs and user search by name or ID in chat."),
++                ("cursorarrow.click", "Доработан Horizon Assistant: улучшены точность курсора, распознавание запросов и управление лаунчером.", "Improved Horizon Assistant cursor accuracy, request recognition and launcher controls."),
++                ("keyboard", "Исправлены ошибки сенсорного управления и экранной клавиатуры.", "Fixed touch controls and the on-screen keyboard."),
++                ("checkmark.shield", "Повышена общая стабильность приложения.", "Improved overall application stability.")
++            ]
++            return entries.map { ($0.0, HPELocalize.language == "ru" ? $0.1 : $0.2) }
++        }
+         if PanelLook.version == "0.24.38", PanelLook.build == 68, PanelLook.isRelease, PanelLook.approvedReleaseNotes {
+             return [
+                 ("puzzlepiece", "Расширена поддержка модов. Доработаны установка, запуск и отображение состояния модов."),
+@@ -335,6 +353,7 @@
+         }
+     }
+     private var summary: String {
++        if PanelLook.version == "0.25.0", PanelLook.isRelease, PanelLook.approvedReleaseNotes { return HPELocalize.language == "ru" ? "Horizon Visuals, гироскоп и улучшения игры" : "Horizon Visuals, gyroscope and gameplay improvements" }
+         if PanelLook.version == "0.24.38", PanelLook.build == 68, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Новое в 0.24.38 Release" }
+         if PanelLook.version == "0.24.38", PanelLook.build == 60, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Новое в 0.24.38 Release" }
+         if PanelLook.version == "0.24.37", PanelLook.build == 59, PanelLook.isRelease, PanelLook.approvedReleaseNotes { return "Главное с 0.24.11 по 0.24.37 (59)" }
